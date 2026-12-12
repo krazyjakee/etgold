@@ -320,3 +320,57 @@ fn packs_and_roundtrips_extended_area_flags_and_dynamic_gate_ids() {
     assert!(decoded.polys_for_dynamic_gate(99).is_empty());
     assert_eq!(EgwNavMesh::vfs_path("maps/oasis.bsp"), "maps/oasis.egwnav");
 }
+
+#[test]
+fn query_polys_in_aabb_uses_tile_grid_and_falls_back_on_sparse_or_unsorted_tiles() {
+    let mesh = sample_two_tile_navmesh();
+
+    // Single tile hit, inverted bounds normalization, and buffer clearing.
+    assert_eq!(
+        mesh.query_polys_in_aabb(Vec3::new(32.0, 32.0, -8.0), Vec3::new(96.0, 96.0, 8.0)),
+        vec![NavPolyRef::new(0, 0)]
+    );
+    let mut buf = vec![NavPolyRef::new(9, 9)];
+    mesh.query_polys_in_aabb_into(
+        Vec3::new(400.0, 200.0, 40.0),
+        Vec3::new(300.0, 100.0, -8.0),
+        &mut buf,
+    );
+    assert_eq!(buf, vec![NavPolyRef::new(1, 0)]);
+
+    // Shared tile edge (x == 256) and cross-tile overlap include both tiles.
+    assert_eq!(
+        mesh.query_polys_in_aabb(Vec3::new(256.0, 64.0, -8.0), Vec3::new(300.0, 128.0, 32.0)),
+        vec![NavPolyRef::new(0, 0), NavPolyRef::new(1, 0)]
+    );
+
+    // Z-axis miss, outside-grid miss, and NaN inputs return empty.
+    assert!(
+        mesh.query_polys_in_aabb(Vec3::new(32.0, 32.0, 100.0), Vec3::new(96.0, 96.0, 128.0))
+            .is_empty()
+    );
+    assert!(
+        mesh.query_polys_in_aabb(Vec3::new(600.0, 0.0, 0.0), Vec3::new(700.0, 64.0, 32.0))
+            .is_empty()
+    );
+    assert!(
+        mesh.query_polys_in_aabb(Vec3::NAN, Vec3::new(64.0, 64.0, 32.0))
+            .is_empty()
+    );
+
+    // Sparse grid (grid_dims larger than tiles.len()) falls back to linear scan.
+    let mut sparse = sample_two_tile_navmesh();
+    sparse.grid_dims = [4, 4];
+    assert_eq!(
+        sparse.query_polys_in_aabb(Vec3::new(200.0, 64.0, -8.0), Vec3::new(300.0, 128.0, 32.0)),
+        vec![NavPolyRef::new(0, 0), NavPolyRef::new(1, 0)]
+    );
+
+    // Non-row-major dense grid falls back to linear scan and preserves tile indices.
+    let mut swapped = sample_two_tile_navmesh();
+    swapped.tiles.swap(0, 1);
+    assert_eq!(
+        swapped.query_polys_in_aabb(Vec3::new(32.0, 32.0, -8.0), Vec3::new(96.0, 96.0, 8.0)),
+        vec![NavPolyRef::new(1, 0)]
+    );
+}

@@ -671,7 +671,7 @@ const ZIP_CDFH_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
 /// which lists `ui/version_generated.h` twice). id Tech 3's `FS_LoadZipFile` walks every raw
 /// central-directory record via minizip (`unzGoToFirstFile` / `unzGoToNextFile`), so duplicate
 /// entries must remain in `fs_headerLongs` for `sv_referencedPaks` / `sv_paks` checksums to match.
-fn collect_central_dir_crc_bytes<R: Read + Seek>(
+pub(crate) fn collect_central_dir_crc_bytes<R: Read + Seek>(
     reader: &mut R,
     cd_start: u64,
 ) -> Result<Vec<u8>, VfsError> {

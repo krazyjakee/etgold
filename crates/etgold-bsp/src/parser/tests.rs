@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::{BSP_MAGIC, BSP_VERSION, LUMP_COUNT, LumpDirEntry};
 
 /// Two leaves split by the `x = 0` plane: `+X` = cluster 0, `-X` = cluster 1.
 fn split_map(neg_cluster: i32) -> BspMap {

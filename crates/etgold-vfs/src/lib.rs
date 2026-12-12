@@ -6,6 +6,7 @@
 //! verified mirror fallback shared with `etgold-mirror-pack`, including compressed and
 //! ZIP-wrapped mirror objects.
 
+pub mod binary_arch;
 pub mod checksum;
 pub mod codec;
 pub mod download;
@@ -18,6 +19,7 @@ pub mod text;
 pub mod vfs;
 mod zip_guard;
 
+pub use binary_arch::{BinaryArch, inspect_binary_arch, inspect_file_arch};
 pub use checksum::{
     com_block_checksum, com_block_checksum_key, compute_pak_checksums_from_bytes, crc32_bytes,
     encode_crc32_table,
@@ -45,7 +47,7 @@ pub use mirror::{
 };
 pub use path::{
     DLCACHE_DIR, is_valid_download_segment, normalize_vfs_dir, normalize_vfs_path,
-    sanitize_download_path, sanitize_local_download_path,
+    sanitize_download_path, sanitize_local_download_path, sanitize_map_stem,
 };
 pub use pure::{MAX_CP_COMMAND_LEN, PakInfo, PureState};
 pub use text::{

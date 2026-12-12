@@ -1,4 +1,3 @@
-use etgold_bsp::navmesh::MAX_NAV_TILES;
 use etgold_bsp::{BspMap, EGW_HARD_COORD_BOUND, FaceType};
 use etgold_physics::{
     CONTENTS_SOLID, CollisionWorld, IbspCollisionWorld, SURF_CARPET, SURF_GLASS, SURF_GRASS,
@@ -8,6 +7,7 @@ use etgold_physics::{
 use glam::Vec3;
 
 use crate::config::{MASK_WALKABLE_SOLID, NavBakeConfig, TileGridSpec};
+use crate::grid::fit_tile_grid_to_budget;
 
 /// Classification of a dynamic inline brush model (`*N`) in an IBSP v47 map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -569,7 +569,7 @@ pub(super) fn compute_bsp_tile_grid(
         return None;
     }
 
-    let mut tile_size = config
+    let tile_size = config
         .tile_size
         .unwrap_or_else(|| config.max_auto_tile_size.min(1024.0))
         .max(64.0);
@@ -578,45 +578,9 @@ pub(super) fn compute_bsp_tile_grid(
     let span_x = (hi.x - lo.x).max(tile_size.min(64.0));
     let span_y = (hi.y - lo.y).max(tile_size.min(64.0));
 
-    let mut cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    let mut rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    while cols.saturating_mul(rows) > MAX_NAV_TILES {
-        tile_size *= 2.0;
-        cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-        rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    }
-
-    let mut cells_per_tile = (tile_size / config.cell_size)
-        .round()
-        .clamp(4.0, config.max_cells_per_tile_axis as f32) as usize;
-    while cols
-        .saturating_mul(cells_per_tile)
-        .saturating_mul(rows.saturating_mul(cells_per_tile))
-        > config.budget.max_total_columns
-    {
-        if cells_per_tile > 4 {
-            cells_per_tile = (cells_per_tile / 2).max(4);
-        } else {
-            tile_size *= 2.0;
-            cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-            rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-            if cols == 1 && rows == 1 {
-                break;
-            }
-        }
-    }
-    let cell_size = tile_size / cells_per_tile as f32;
-
-    Some(TileGridSpec {
-        origin_xy,
-        tile_size,
-        cols,
-        rows,
-        cells_per_tile,
-        cell_size,
-        min_z: lo.z,
-        max_z: hi.z,
-    })
+    Some(fit_tile_grid_to_budget(
+        origin_xy, span_x, span_y, tile_size, lo.z, hi.z, config,
+    ))
 }
 
 /// Returns `true` when `surface_flags` represent a soft ground surface suitable for Engineer

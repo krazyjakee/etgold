@@ -20,6 +20,7 @@ pub mod pm_debug;
 pub mod pm_events;
 pub mod pmove;
 pub mod slide;
+pub mod spatial_util;
 pub mod vehicle;
 pub mod weapon;
 pub mod wet_move;
@@ -94,18 +95,19 @@ pub use egw_collision::{
     MAX_SPLAT_LAYER_DIM,
 };
 pub use pmove::{
-    Buttons, ChargeTimes, CompositeWorld, DT_BACK, DT_FORWARD, DynamicEntityCollider,
-    EXTENDEDPRONE_TIME, EntityFlags, ForcedWeaponSelect, GroundState, HOLDBREATHTIME, INV_BINOCS,
-    MAX_PERSISTANT, MAX_POWERUPS, MAX_PS_EVENTS, MAX_STATS, MAX_WEAPONS, PERS_HWEAPON_USE,
-    PERS_TEAM, PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig,
-    PmoveExt, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH,
-    STAT_KEYS, STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons, pm_drop_timers, pmove,
-    pmove_final_time, snap_vector,
+    Buttons, ChargeTimes, CompositeColliderIndex, CompositeWorld, DT_BACK, DT_FORWARD,
+    DynamicEntityCollider, EXTENDEDPRONE_TIME, EntityFlags, ForcedWeaponSelect, GroundState,
+    HOLDBREATHTIME, INV_BINOCS, IndexedCompositeWorld, MAX_PERSISTANT, MAX_POWERUPS, MAX_PS_EVENTS,
+    MAX_STATS, MAX_WEAPONS, PERS_HWEAPON_USE, PERS_TEAM, PM_JUMP_DELAY, PRONEDELAY_JUMP,
+    PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput, PmoveLocals,
+    PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH, STAT_KEYS, STAT_PLAYER_CLASS,
+    TEAM_SPECTATOR, WButtons, pm_drop_timers, pmove, pmove_final_time, snap_vector,
 };
 pub use slide::{
     DEAD_SQUARE_MAXS, MAX_CLIP_PLANES, OVERCLIP, pm_clip_velocity, pm_slide_move,
     pm_step_slide_move,
 };
+pub use spatial_util::compute_sweep_aabb;
 pub use vehicle::definition::{
     BUILTIN_TANK_VEHICLE_TOML, BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML, DynamicSeatSpec,
     DynamicVehicleSpec, DynamicVehicleWeaponSpec, MAX_CUSTOM_VEHICLE_WEAPONS,

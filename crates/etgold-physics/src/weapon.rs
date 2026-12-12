@@ -173,7 +173,6 @@ const DROPPING_TORELOAD: i32 = WeaponState::DroppingToReload as i32;
 const FIRING: i32 = WeaponState::Firing as i32;
 const RELOADING: i32 = WeaponState::Reloading as i32;
 
-/// `IS_VALID_WEAPON`.
 #[must_use]
 pub const fn is_valid_weapon(weapon: i32) -> bool {
     weapon > WP_NONE && weapon < WP_NUM_WEAPONS as i32
@@ -230,7 +229,6 @@ fn akimbo_fire(ps: &PmovePlayerState, weapon: i32) -> bool {
     )
 }
 
-/// `PM_WeaponAmmoAvailable`.
 #[must_use]
 pub fn pm_weapon_ammo_available(ps: &PmovePlayerState, config: &PmoveConfig, weapon: i32) -> i32 {
     let wd = weapon_entry_for(config.game, weapon);
@@ -243,7 +241,6 @@ pub fn pm_weapon_ammo_available(ps: &PmovePlayerState, config: &PmoveConfig, wea
     ps.ammoclip[ammo_slot(wd.clip_index)]
 }
 
-/// `PM_WeaponClipEmpty`.
 #[must_use]
 pub fn pm_weapon_clip_empty(ps: &PmovePlayerState, config: &PmoveConfig, weapon: i32) -> bool {
     let wd = weapon_entry_for(config.game, weapon);
@@ -253,7 +250,6 @@ pub fn pm_weapon_clip_empty(ps: &PmovePlayerState, config: &PmoveConfig, weapon:
     ps.ammoclip[ammo_slot(wd.clip_index)] == 0
 }
 
-/// `PM_WeaponUseAmmo`.
 pub fn pm_weapon_use_ammo(
     ps: &mut PmovePlayerState,
     config: &PmoveConfig,
@@ -280,7 +276,6 @@ fn idle_anim_for_weapon(game: crate::GameProfile, weapon: i32) -> i32 {
     }
 }
 
-/// `PM_ReloadAnimForWeapon`.
 fn reload_anim_for_weapon(config: &PmoveConfig, weapon: i32) -> i32 {
     if fast_reload(config, weapon)
         || weapon_entry_for(config.game, weapon).kind & (WEAPON_TYPE_SET | WEAPON_TYPE_RIFLENADE)
@@ -292,7 +287,6 @@ fn reload_anim_for_weapon(config: &PmoveConfig, weapon: i32) -> i32 {
     }
 }
 
-/// `PM_StartWeaponAnim`.
 fn start_weapon_anim(ps: &mut PmovePlayerState, cmd: &PmoveInput, anim: i32) {
     if matches!(
         ps.pm_type,
@@ -304,7 +298,6 @@ fn start_weapon_anim(ps: &mut PmovePlayerState, cmd: &PmoveInput, anim: i32) {
     ps.weap_anim = ((ps.weap_anim & ANIM_TOGGLEBIT) ^ ANIM_TOGGLEBIT) | anim;
 }
 
-/// `PM_ContinueWeaponAnim`.
 fn continue_weapon_anim(ps: &mut PmovePlayerState, cmd: &PmoveInput, anim: i32) {
     if ps.weap_anim & !ANIM_TOGGLEBIT == anim {
         return;
@@ -571,11 +564,9 @@ pub fn pm_weapon(
     if ps.pm_flags.contains(PmFlags::RESPAWNED) {
         return;
     }
-    // Ignore if spectator.
     if ps.persistant[PERS_TEAM] == TEAM_SPECTATOR {
         return;
     }
-    // Check for dead player.
     if ps.health() <= 0 {
         if !ps.pm_flags.contains(PmFlags::LIMBO) {
             pm_cool_weapons(ps, config, pml);
@@ -603,7 +594,6 @@ pub fn pm_weapon(
         }
     }
 
-    // Make weapon function.
     if ps.weapon_time > 0 {
         ps.weapon_time -= pml.msec;
         if !attack && ps.weapon_time < 0 {
@@ -644,7 +634,6 @@ pub fn pm_weapon(
         return;
     }
 
-    // Check for clip change.
     let current = ps.weapon;
     pm_check_for_reload(ps, cmd, config, pml, current);
 
@@ -688,12 +677,10 @@ pub fn pm_weapon(
         return;
     }
 
-    // Check for fire.
     if (!attack && !delayed_fire) || (ps.leanf != 0.0 && wd.grenade_time == 0) {
         ps.weapon_time = 0;
         ps.weapon_delay = 0;
         if ps.weaponstate == FIRING {
-            // You were just firing, time to relax.
             let idle = idle_anim_for_weapon(config.game, ps.weapon);
             continue_weapon_anim(ps, cmd, idle);
         }

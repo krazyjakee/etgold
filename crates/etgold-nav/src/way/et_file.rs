@@ -1,5 +1,8 @@
 //! ET waypoint files store edges alongside each node. Version 9 uses
 //! stop-bit integers and signed deltas relative to the source node.
+use etgold_bsp::EGW_HARD_COORD_BOUND;
+
+use super::codec::{WayReader, validate_way_vec3};
 use super::*;
 
 impl WayReader<'_> {

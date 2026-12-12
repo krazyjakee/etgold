@@ -375,47 +375,9 @@ struct LinkedEntityEntry {
     rect: EntityCellRect,
 }
 
-/// Thread-local generation-stamped dedup table for [`LinkedEntityIndex`] spatial queries.
-struct EntityQueryMarks {
-    marks: Vec<u32>,
-    stamp: u32,
-}
-
-impl EntityQueryMarks {
-    const fn new() -> Self {
-        Self {
-            marks: Vec::new(),
-            stamp: 0,
-        }
-    }
-
-    #[inline]
-    fn begin(&mut self, len: usize) -> u32 {
-        self.stamp = self.stamp.wrapping_add(1);
-        if self.stamp == 0 {
-            self.marks.fill(0);
-            self.stamp = 1;
-        }
-        if self.marks.len() < len {
-            self.marks.resize(len, 0);
-        }
-        self.stamp
-    }
-
-    #[inline]
-    fn mark(&mut self, idx: usize, stamp: u32) -> bool {
-        let slot = &mut self.marks[idx];
-        if *slot == stamp {
-            return false;
-        }
-        *slot = stamp;
-        true
-    }
-}
-
 thread_local! {
-    static ENTITY_QUERY_MARKS: RefCell<EntityQueryMarks> =
-        const { RefCell::new(EntityQueryMarks::new()) };
+    static ENTITY_QUERY_MARKS: RefCell<crate::spatial_util::QueryMarks> =
+        const { RefCell::new(crate::spatial_util::QueryMarks::new()) };
 }
 
 /// Dense `O(1)` linked-entity table paired with an incrementally maintained 2D loose spatial grid.

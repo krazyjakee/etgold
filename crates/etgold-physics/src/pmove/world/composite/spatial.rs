@@ -1,5 +1,6 @@
-//! Precomputed collider bounds, CSR 2D spatial grid cache, and prepared collider query helpers
-//! for [`super::CompositeWorld`].
+//! Precomputed collider bounds, CSR 2D spatial grid index ([`CompositeColliderIndex`]), and
+//! prepared collider query helpers for [`super::CompositeWorld`] and
+//! [`super::IndexedCompositeWorld`].
 
 use std::cell::RefCell;
 
@@ -7,29 +8,32 @@ use glam::Vec3;
 
 use super::super::DynamicEntityCollider;
 use crate::clipmap::{ClipMap, ModelWorldBounds, TraceResult};
+use crate::collision_world::dda_traverse_2d;
 use crate::contents::ENTITYNUM_NONE;
+use crate::spatial_util::{QueryMarks, grid_cell_range, sweep_center_and_extents};
 use crate::vehicle::OrientedBox;
 
-/// Minimum prepared collider count before building a 2D XY spatial grid in [`super::CompositeWorld`].
+/// Minimum prepared collider count before building a 2D XY spatial grid in
+/// [`CompositeColliderIndex`].
 const COMPOSITE_GRID_THRESHOLD: usize = 32;
 
-/// Maximum cells per axis for the [`super::CompositeWorld`] 2D spatial grid (`32 × 32 = 1024` max).
+/// Maximum cells per axis for the [`CompositeColliderIndex`] 2D spatial grid (`32 × 32 = 1024` max).
 const COMPOSITE_GRID_MAX_DIM: usize = 32;
 
-/// Minimum cell width (Quake units) for the [`super::CompositeWorld`] 2D spatial grid.
+/// Minimum cell width (Quake units) for the [`CompositeColliderIndex`] 2D spatial grid.
 const COMPOSITE_GRID_MIN_CELL_SIZE: f32 = 256.0;
 
 /// Colliders spanning more than this many cells are placed in the unbounded fallback list
 /// instead of replicating across many buckets.
 const COMPOSITE_GRID_MAX_CELL_SPAN: usize = 64;
 
-/// Conservative world-space sweep AABB for [`super::CompositeWorld`], tightened whenever
+/// Conservative world-space sweep AABB for [`CompositeColliderIndex`], tightened whenever
 /// `best.fraction` decreases.
-pub(super) struct CompositeSweepBounds {
-    pub(super) start_c: Vec3,
-    pub(super) delta_c: Vec3,
+struct CompositeSweepBounds {
+    start_c: Vec3,
+    delta_c: Vec3,
     pad_ext: Vec3,
-    pub(super) model_pad_ext: Vec3,
+    model_pad_ext: Vec3,
     trace_mins: Vec3,
     trace_maxs: Vec3,
     model_trace_mins: Vec3,
@@ -38,17 +42,8 @@ pub(super) struct CompositeSweepBounds {
 
 impl CompositeSweepBounds {
     #[inline]
-    pub(super) fn new(start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, initial_frac: f32) -> Self {
-        let offset = (mins + maxs) * 0.5;
-        let sym_maxs = maxs - offset;
-        let sym_mins = mins - offset;
-        let radius = sym_maxs.x.min(sym_maxs.z);
-        let half_ext = sym_mins
-            .abs()
-            .max(sym_maxs.abs())
-            .max(Vec3::new(radius, radius, sym_maxs.z));
-        let start_c = start + offset;
-        let end_c = end + offset;
+    fn new(start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3, initial_frac: f32) -> Self {
+        let (start_c, end_c, half_ext) = sweep_center_and_extents(start, end, mins, maxs);
         let delta_c = end_c - start_c;
         let pad_ext = half_ext + Vec3::splat(2.0);
         let model_pad_ext = pad_ext + Vec3::splat(2.0);
@@ -84,7 +79,7 @@ impl CompositeSweepBounds {
 }
 
 /// Precomputed collider variant with cached [`OrientedBox`] axes and world-space bounds.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum PreparedColliderKind {
     TempBox {
         entity_num: i32,
@@ -106,78 +101,55 @@ enum PreparedColliderKind {
     },
 }
 
-/// Precomputed [`DynamicEntityCollider`] entry stored in [`CompositeSpatialCache`].
-#[derive(Clone, Copy)]
-pub(super) struct PreparedCollider {
+/// Precomputed [`DynamicEntityCollider`] entry stored in [`CompositeColliderIndex`].
+#[derive(Debug, Clone, Copy)]
+struct PreparedCollider {
     wmin: Vec3,
     wmax: Vec3,
     has_bounds: bool,
     kind: PreparedColliderKind,
 }
 
-/// Generation-stamped dedup table for multi-cell [`CompositeSpatialCache`] grid queries.
-pub(super) struct CompositeQueryMarks {
-    marks: Vec<u32>,
-    stamp: u32,
-}
-
-impl CompositeQueryMarks {
-    const fn new() -> Self {
-        Self {
-            marks: Vec::new(),
-            stamp: 0,
-        }
-    }
-
-    #[inline]
-    pub(super) fn begin(&mut self, len: usize) -> u32 {
-        self.stamp = self.stamp.wrapping_add(1);
-        if self.stamp == 0 {
-            self.marks.fill(0);
-            self.stamp = 1;
-        }
-        if self.marks.len() < len {
-            self.marks.resize(len, 0);
-        }
-        self.stamp
-    }
-
-    #[inline]
-    pub(super) fn mark(&mut self, idx: usize, stamp: u32) -> bool {
-        let slot = &mut self.marks[idx];
-        if *slot == stamp {
-            return false;
-        }
-        *slot = stamp;
-        true
-    }
-}
-
-/// Thread-local cache holding precomputed world AABBs, [`OrientedBox`] bases, and an optional
-/// flat CSR 2D spatial grid for the active [`super::CompositeWorld`] collider slice.
-pub(super) struct CompositeSpatialCache {
+/// Reusable caller-owned spatial index holding precomputed world AABBs, [`OrientedBox`] bases,
+/// and an optional flat CSR 2D spatial grid for dynamic entity colliders.
+///
+/// Build or update once per frame/rebuild via [`Self::sync`] or [`Self::rebuild`], then pass by
+/// shared reference to [`super::CompositeWorld::with_collider_index`] /
+/// [`super::IndexedCompositeWorld::new`] to trace without per-trace `O(E)` collider slice
+/// comparisons or thread-local cache thrashing.
+#[derive(Debug, Clone)]
+pub struct CompositeColliderIndex {
     clipmap_id: u64,
+    snapshot_valid: bool,
     snapshot: Vec<DynamicEntityCollider>,
-    pub(super) prepared: Vec<PreparedCollider>,
-    pub(super) has_grid: bool,
-    pub(super) origin_x: f32,
-    pub(super) origin_y: f32,
+    prepared: Vec<PreparedCollider>,
+    has_grid: bool,
+    origin_x: f32,
+    origin_y: f32,
     max_x: f32,
     max_y: f32,
-    pub(super) inv_cell_size: f32,
-    pub(super) cols: usize,
-    pub(super) rows: usize,
-    pub(super) cell_offsets: Vec<u32>,
+    inv_cell_size: f32,
+    cols: usize,
+    rows: usize,
+    cell_offsets: Vec<u32>,
     cell_cursor: Vec<u32>,
-    pub(super) cell_entries: Vec<u32>,
-    pub(super) unbounded: Vec<u32>,
-    pub(super) marks: CompositeQueryMarks,
+    cell_entries: Vec<u32>,
+    unbounded: Vec<u32>,
 }
 
-impl CompositeSpatialCache {
-    const fn new() -> Self {
+impl Default for CompositeColliderIndex {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CompositeColliderIndex {
+    /// Create an empty spatial index with no heap allocation.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             clipmap_id: 0,
+            snapshot_valid: false,
             snapshot: Vec::new(),
             prepared: Vec::new(),
             has_grid: false,
@@ -192,19 +164,71 @@ impl CompositeSpatialCache {
             cell_cursor: Vec::new(),
             cell_entries: Vec::new(),
             unbounded: Vec::new(),
-            marks: CompositeQueryMarks::new(),
         }
     }
 
-    pub(super) fn sync(&mut self, clipmap: &ClipMap, entities: &[DynamicEntityCollider]) {
+    /// Build a new spatial index populated from `clipmap` and `entities`.
+    #[must_use]
+    pub fn from_colliders(clipmap: &ClipMap, entities: &[DynamicEntityCollider]) -> Self {
+        let mut index = Self::new();
+        index.sync(clipmap, entities);
+        index
+    }
+
+    /// Number of active prepared dynamic colliders in this index.
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.prepared.len()
+    }
+
+    /// `true` when the index contains no active dynamic colliders.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.prepared.is_empty()
+    }
+
+    /// Remove all indexed colliders while retaining allocated backing buffers for reuse.
+    pub fn clear(&mut self) {
+        self.snapshot_valid = false;
+        self.snapshot.clear();
+        self.prepared.clear();
+        self.unbounded.clear();
+        self.has_grid = false;
+    }
+
+    /// Synchronize the index with `(clipmap, entities)`, skipping the rebuild when the clipmap
+    /// identity and collider slice are bitwise identical to the previous [`Self::sync`].
+    pub fn sync(&mut self, clipmap: &ClipMap, entities: &[DynamicEntityCollider]) {
         let clipmap_id = clipmap.cache_id();
-        if self.clipmap_id == clipmap_id && colliders_slice_eq(&self.snapshot, entities) {
+        if self.snapshot_valid
+            && self.clipmap_id == clipmap_id
+            && colliders_slice_eq(&self.snapshot, entities)
+        {
             return;
         }
 
         self.clipmap_id = clipmap_id;
         self.snapshot.clear();
         self.snapshot.extend_from_slice(entities);
+        self.snapshot_valid = true;
+        self.prepare_and_build(clipmap, entities);
+    }
+
+    /// Unconditionally rebuild the prepared colliders and spatial grid from `(clipmap, entities)`
+    /// without storing or diffing a snapshot copy.
+    ///
+    /// Prefer this when the caller already tracks dirty state and calls rebuild once per
+    /// snapshot/frame.
+    pub fn rebuild(&mut self, clipmap: &ClipMap, entities: &[DynamicEntityCollider]) {
+        self.clipmap_id = clipmap.cache_id();
+        self.snapshot.clear();
+        self.snapshot_valid = false;
+        self.prepare_and_build(clipmap, entities);
+    }
+
+    fn prepare_and_build(&mut self, clipmap: &ClipMap, entities: &[DynamicEntityCollider]) {
         self.prepared.clear();
         self.unbounded.clear();
         self.has_grid = false;
@@ -415,54 +439,251 @@ impl CompositeSpatialCache {
     }
 
     #[inline]
-    pub(super) fn cell_range(
+    fn cell_range(
         &self,
         min_x: f32,
         min_y: f32,
         max_x: f32,
         max_y: f32,
     ) -> Option<(usize, usize, usize, usize)> {
-        if self.cols == 0
-            || self.rows == 0
-            || !min_x.is_finite()
-            || !min_y.is_finite()
-            || !max_x.is_finite()
-            || !max_y.is_finite()
-            || max_x < self.origin_x
-            || min_x > self.max_x
-            || max_y < self.origin_y
-            || min_y > self.max_y
-        {
-            return None;
+        grid_cell_range(
+            self.origin_x,
+            self.origin_y,
+            self.max_x,
+            self.max_y,
+            self.inv_cell_size,
+            self.cols,
+            self.rows,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        )
+    }
+
+    /// Sweep all indexed dynamic colliders against `[start -> end]` and merge into `best`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sweep_prepared(
+        &self,
+        clipmap: &ClipMap,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        pass_entity_num: i32,
+        content_mask: u32,
+        capsule: bool,
+        best: &mut TraceResult,
+    ) {
+        if self.prepared.is_empty() {
+            return;
         }
-        let max_c = (self.cols - 1) as f32;
-        let max_r = (self.rows - 1) as f32;
-        let c0 = ((min_x - self.origin_x) * self.inv_cell_size)
-            .floor()
-            .clamp(0.0, max_c) as usize;
-        let c1 = ((max_x - self.origin_x) * self.inv_cell_size)
-            .floor()
-            .clamp(0.0, max_c) as usize;
-        let r0 = ((min_y - self.origin_y) * self.inv_cell_size)
-            .floor()
-            .clamp(0.0, max_r) as usize;
-        let r1 = ((max_y - self.origin_y) * self.inv_cell_size)
-            .floor()
-            .clamp(0.0, max_r) as usize;
-        Some((c0, c1, r0, r1))
+        let mut bounds = CompositeSweepBounds::new(start, end, mins, maxs, best.fraction);
+        let finite_sweep = bounds.start_c.is_finite() && bounds.delta_c.is_finite();
+
+        if self.has_grid && finite_sweep {
+            let cols = self.cols;
+            let rows = self.rows;
+            let origin_x = self.origin_x;
+            let origin_y = self.origin_y;
+            let inv_cell_size = self.inv_cell_size;
+            let end_c = bounds.start_c + bounds.delta_c;
+            let prepared = &self.prepared;
+            let cell_offsets = &self.cell_offsets;
+            let cell_entries = &self.cell_entries;
+            let unbounded = &self.unbounded;
+
+            COMPOSITE_QUERY_MARKS.with_borrow_mut(|marks| {
+                let stamp = marks.begin(prepared.len());
+                dda_traverse_2d(
+                    origin_x,
+                    origin_y,
+                    inv_cell_size,
+                    inv_cell_size,
+                    cols,
+                    rows,
+                    bounds.start_c.x,
+                    bounds.start_c.y,
+                    end_c.x,
+                    end_c.y,
+                    bounds.model_pad_ext.x,
+                    bounds.model_pad_ext.y,
+                    best.fraction,
+                    |c, r| {
+                        let cell = r * cols + c;
+                        let lo = cell_offsets[cell] as usize;
+                        let hi = cell_offsets[cell + 1] as usize;
+                        for &raw_idx in &cell_entries[lo..hi] {
+                            let idx = raw_idx as usize;
+                            if !marks.mark(idx, stamp) {
+                                continue;
+                            }
+                            if test_prepared_collider(
+                                clipmap,
+                                &prepared[idx],
+                                start,
+                                end,
+                                mins,
+                                maxs,
+                                pass_entity_num,
+                                content_mask,
+                                capsule,
+                                &mut bounds,
+                                best,
+                            ) {
+                                return -1.0;
+                            }
+                        }
+                        best.fraction
+                    },
+                );
+            });
+
+            if !best.all_solid {
+                for &raw_idx in unbounded {
+                    if test_prepared_collider(
+                        clipmap,
+                        &prepared[raw_idx as usize],
+                        start,
+                        end,
+                        mins,
+                        maxs,
+                        pass_entity_num,
+                        content_mask,
+                        capsule,
+                        &mut bounds,
+                        best,
+                    ) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            for item in &self.prepared {
+                if test_prepared_collider(
+                    clipmap,
+                    item,
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    pass_entity_num,
+                    content_mask,
+                    capsule,
+                    &mut bounds,
+                    best,
+                ) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Evaluate combined `CONTENTS_*` flags across all indexed dynamic colliders at `point`.
+    pub(super) fn point_contents_prepared(
+        &self,
+        clipmap: &ClipMap,
+        point: Vec3,
+        pass_entity_num: i32,
+    ) -> u32 {
+        if self.prepared.is_empty() {
+            return 0;
+        }
+        let point_min = point - Vec3::splat(2.0);
+        let point_max = point + Vec3::splat(2.0);
+        let mut contents = 0u32;
+
+        if self.has_grid {
+            let cols = self.cols;
+            let range = self.cell_range(point_min.x, point_min.y, point_max.x, point_max.y);
+            let prepared = &self.prepared;
+            let cell_offsets = &self.cell_offsets;
+            let cell_entries = &self.cell_entries;
+            let unbounded = &self.unbounded;
+
+            if let Some((c0, c1, r0, r1)) = range {
+                if c0 == c1 && r0 == r1 {
+                    let cell = r0 * cols + c0;
+                    let lo = cell_offsets[cell] as usize;
+                    let hi = cell_offsets[cell + 1] as usize;
+                    for &raw_idx in &cell_entries[lo..hi] {
+                        contents |= point_contents_prepared_collider(
+                            clipmap,
+                            &prepared[raw_idx as usize],
+                            point,
+                            point_min,
+                            point_max,
+                            pass_entity_num,
+                        );
+                    }
+                } else {
+                    COMPOSITE_QUERY_MARKS.with_borrow_mut(|marks| {
+                        let stamp = marks.begin(prepared.len());
+                        for r in r0..=r1 {
+                            let row_base = r * cols;
+                            for c in c0..=c1 {
+                                let cell = row_base + c;
+                                let lo = cell_offsets[cell] as usize;
+                                let hi = cell_offsets[cell + 1] as usize;
+                                for &raw_idx in &cell_entries[lo..hi] {
+                                    let idx = raw_idx as usize;
+                                    if !marks.mark(idx, stamp) {
+                                        continue;
+                                    }
+                                    contents |= point_contents_prepared_collider(
+                                        clipmap,
+                                        &prepared[idx],
+                                        point,
+                                        point_min,
+                                        point_max,
+                                        pass_entity_num,
+                                    );
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+
+            for &raw_idx in unbounded {
+                contents |= point_contents_prepared_collider(
+                    clipmap,
+                    &prepared[raw_idx as usize],
+                    point,
+                    point_min,
+                    point_max,
+                    pass_entity_num,
+                );
+            }
+        } else {
+            for item in &self.prepared {
+                contents |= point_contents_prepared_collider(
+                    clipmap,
+                    item,
+                    point,
+                    point_min,
+                    point_max,
+                    pass_entity_num,
+                );
+            }
+        }
+
+        contents
     }
 }
 
 thread_local! {
-    pub(super) static COMPOSITE_SPATIAL_CACHE: RefCell<CompositeSpatialCache> =
-        const { RefCell::new(CompositeSpatialCache::new()) };
+    pub(super) static COMPOSITE_SPATIAL_CACHE: RefCell<CompositeColliderIndex> =
+        const { RefCell::new(CompositeColliderIndex::new()) };
+    static COMPOSITE_QUERY_MARKS: RefCell<QueryMarks> =
+        const { RefCell::new(QueryMarks::new()) };
 }
 
 /// Test a single precomputed dynamic collider against the current sweep, tightening `bounds`
 /// whenever `best.fraction` decreases. Returns `true` if `all_solid` aborts the sweep.
 #[allow(clippy::too_many_arguments)]
 #[inline]
-pub(super) fn test_prepared_collider(
+fn test_prepared_collider(
     clipmap: &ClipMap,
     item: &PreparedCollider,
     start: Vec3,
@@ -591,7 +812,7 @@ pub(super) fn test_prepared_collider(
 }
 
 #[inline]
-pub(super) fn point_contents_prepared_collider(
+fn point_contents_prepared_collider(
     clipmap: &ClipMap,
     item: &PreparedCollider,
     point: Vec3,

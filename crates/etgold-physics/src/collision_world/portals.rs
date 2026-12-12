@@ -185,17 +185,9 @@ pub(crate) fn trace_world_and_linked_entities<W: CollisionWorld + ?Sized>(
     };
 
     // Conservative world-space sweep AABB enclosing the traced box/capsule plus padding.
-    let offset = (mins + maxs) * 0.5;
-    let sym_mins = mins - offset;
-    let sym_maxs = maxs - offset;
-    let radius = sym_maxs.x.min(sym_maxs.z);
-    let half_ext = sym_mins
-        .abs()
-        .max(sym_maxs.abs())
-        .max(Vec3::new(radius, radius, sym_maxs.z))
-        + Vec3::splat(2.0);
-    let start_c = start + offset;
-    let end_c = end + offset;
+    let (start_c, end_c, base_ext) =
+        crate::spatial_util::sweep_center_and_extents(start, end, mins, maxs);
+    let half_ext = base_ext + Vec3::splat(2.0);
     let trace_mins = start_c.min(end_c) - half_ext;
     let trace_maxs = start_c.max(end_c) + half_ext;
 

@@ -139,6 +139,112 @@ impl EgwNavMesh {
         best
     }
 
+    /// Clears `out` and fills it with every polygon whose AABB overlaps `[bmins, bmaxs]`
+    /// (normalizing inverted min/max corners).
+    ///
+    /// Return the candidate tile-grid window covering the XY rectangle `[min_x..=max_x] ×
+    /// [min_y..=max_y]`, or [`NavTileWindow::Linear`] when tiles are sparse/non-grid-aligned.
+    #[must_use]
+    pub fn tile_window_for_xy(
+        &self,
+        min_x: f32,
+        max_x: f32,
+        min_y: f32,
+        max_y: f32,
+    ) -> NavTileWindow {
+        let cols = usize::from(self.grid_dims[0]);
+        let rows = usize::from(self.grid_dims[1]);
+        if cols > 0
+            && rows > 0
+            && cols.checked_mul(rows) == Some(self.tiles.len())
+            && self.tile_size.is_finite()
+            && self.tile_size > 0.0
+            && self.origin_xy[0].is_finite()
+            && self.origin_xy[1].is_finite()
+        {
+            match (
+                grid_tile_span_1d(min_x, max_x, self.origin_xy[0], self.tile_size, cols),
+                grid_tile_span_1d(min_y, max_y, self.origin_xy[1], self.tile_size, rows),
+            ) {
+                (TileSpan::Empty, _) | (_, TileSpan::Empty) => return NavTileWindow::Empty,
+                (TileSpan::Range(tx_lo, tx_hi), TileSpan::Range(ty_lo, ty_hi)) => {
+                    return NavTileWindow::Grid {
+                        cols,
+                        tx_lo,
+                        tx_hi,
+                        ty_lo,
+                        ty_hi,
+                    };
+                }
+                (TileSpan::Fallback, _) | (_, TileSpan::Fallback) => {}
+            }
+        }
+        NavTileWindow::Linear
+    }
+
+    /// Collect every polygon whose AABB overlaps `[bmins, bmaxs]` (normalizing inverted min/max
+    /// corners) into `out` (cleared first).
+    ///
+    /// Uses the tile grid (`origin_xy`, `tile_size`, `grid_dims`) for `O(overlapping_tiles)`
+    /// lookup when tiles are stored densely in row-major `(ty, tx)` order, falling back to a
+    /// linear scan over [`Self::tiles`] for sparse or non-row-major tile layouts.
+    pub fn query_polys_in_aabb_into(&self, bmins: Vec3, bmaxs: Vec3, out: &mut Vec<NavPolyRef>) {
+        out.clear();
+        if !bmins.is_finite() || !bmaxs.is_finite() || self.tiles.is_empty() {
+            return;
+        }
+        let mins = bmins.min(bmaxs);
+        let maxs = bmins.max(bmaxs);
+
+        match self.tile_window_for_xy(mins.x, maxs.x, mins.y, maxs.y) {
+            NavTileWindow::Empty => return,
+            NavTileWindow::Grid {
+                cols,
+                tx_lo,
+                tx_hi,
+                ty_lo,
+                ty_hi,
+            } => {
+                let mut dense_ok = true;
+                'grid: for ty in ty_lo..=ty_hi {
+                    for tx in tx_lo..=tx_hi {
+                        let direct_idx = ty * cols + tx;
+                        let Some(tile) = self.tiles.get(direct_idx) else {
+                            dense_ok = false;
+                            break 'grid;
+                        };
+                        if usize::from(tile.tx) != tx || usize::from(tile.ty) != ty {
+                            dense_ok = false;
+                            break 'grid;
+                        }
+                        push_overlapping_tile_polys(direct_idx, tile, mins, maxs, out);
+                    }
+                }
+                if dense_ok {
+                    return;
+                }
+                out.clear();
+            }
+            NavTileWindow::Linear => {}
+        }
+
+        for (tile_idx, tile) in self.tiles.iter().enumerate() {
+            push_overlapping_tile_polys(tile_idx, tile, mins, maxs, out);
+        }
+    }
+
+    /// Return every polygon whose AABB overlaps `[bmins, bmaxs]` (normalizing inverted min/max
+    /// corners).
+    ///
+    /// See [`Self::query_polys_in_aabb_into`] for the buffer-reusing variant and tile-grid lookup
+    /// details.
+    #[must_use]
+    pub fn query_polys_in_aabb(&self, bmins: Vec3, bmaxs: Vec3) -> Vec<NavPolyRef> {
+        let mut out = Vec::new();
+        self.query_polys_in_aabb_into(bmins, bmaxs, &mut out);
+        out
+    }
+
     /// Collect every polygon reference tagged with dynamic inline brush model gate ID `model_idx`
     /// (`*N`, `model_idx >= 1`).
     #[must_use]
@@ -229,4 +335,86 @@ pub fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, pos: Vec3) -> Vec3 
 pub fn aabb_distance_squared(point: Vec3, mins: Vec3, maxs: Vec3) -> f32 {
     let clamped = point.clamp(mins, maxs);
     point.distance_squared(clamped)
+}
+
+#[inline]
+fn aabb_overlaps(a_mins: Vec3, a_maxs: Vec3, b_mins: Vec3, b_maxs: Vec3) -> bool {
+    a_maxs.x >= b_mins.x
+        && a_mins.x <= b_maxs.x
+        && a_maxs.y >= b_mins.y
+        && a_mins.y <= b_maxs.y
+        && a_maxs.z >= b_mins.z
+        && a_mins.z <= b_maxs.z
+}
+
+fn push_overlapping_tile_polys(
+    tile_idx: usize,
+    tile: &NavTile,
+    mins: Vec3,
+    maxs: Vec3,
+    out: &mut Vec<NavPolyRef>,
+) {
+    if tile.polys.is_empty() || !aabb_overlaps(tile.mins, tile.maxs, mins, maxs) {
+        return;
+    }
+    let Ok(tile_u16) = u16::try_from(tile_idx) else {
+        return;
+    };
+    for (poly_idx, poly) in tile.polys.iter().enumerate() {
+        if aabb_overlaps(poly.mins, poly.maxs, mins, maxs)
+            && let Ok(poly_u16) = u16::try_from(poly_idx)
+        {
+            out.push(NavPolyRef::new(tile_u16, poly_u16));
+        }
+    }
+}
+
+/// Candidate tile-grid lookup plan returned by [`EgwNavMesh::tile_window_for_xy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavTileWindow {
+    /// Dense row-major tile range `[tx_lo..=tx_hi] × [ty_lo..=ty_hi]`.
+    Grid {
+        cols: usize,
+        tx_lo: usize,
+        tx_hi: usize,
+        ty_lo: usize,
+        ty_hi: usize,
+    },
+    /// Query XY bounds lie strictly outside the dense tile grid.
+    Empty,
+    /// Mesh is sparse or non-finite; callers must scan `nav.tiles` linearly.
+    Linear,
+}
+
+enum TileSpan {
+    Range(usize, usize),
+    Empty,
+    Fallback,
+}
+
+fn grid_tile_span_1d(qmin: f32, qmax: f32, origin: f32, tile_size: f32, dim: usize) -> TileSpan {
+    let fmin = ((qmin - origin) / tile_size).floor();
+    let fmax = ((qmax - origin) / tile_size).floor();
+    if !fmin.is_finite() || !fmax.is_finite() {
+        return TileSpan::Fallback;
+    }
+    let dim_f = dim as f32;
+    // Include adjacent tiles when query bounds land on or within float epsilon of a tile edge.
+    let mut lo = fmin;
+    if origin + lo * tile_size >= qmin - 1e-3 {
+        lo -= 1.0;
+    }
+    let mut hi = fmax;
+    if origin + (hi + 1.0) * tile_size <= qmax + 1e-3 {
+        hi += 1.0;
+    }
+    if hi < 0.0 || lo >= dim_f {
+        return TileSpan::Empty;
+    }
+    let lo_idx = (lo.max(0.0) as usize).min(dim - 1);
+    let hi_idx = (hi.min(dim_f - 1.0) as usize).min(dim - 1);
+    if lo_idx > hi_idx {
+        return TileSpan::Empty;
+    }
+    TileSpan::Range(lo_idx, hi_idx)
 }
