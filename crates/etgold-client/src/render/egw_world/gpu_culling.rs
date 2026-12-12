@@ -13,6 +13,8 @@
 
 use std::sync::OnceLock;
 
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::VisibilityRange;
 use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass};
 use bevy::prelude::*;
 use bevy::render::occlusion_culling::OcclusionCulling;
@@ -30,6 +32,19 @@ pub const EGW_GPU_OCCLUSION_ENV: &str = "ETGOLD_EGW_GPU_OCCLUSION";
 /// culling and indirect drawing. Small arenas (e.g. `tank_arena` with 0 props) render faster on
 /// the direct path without the extra depth prepass, Hi-Z pyramid, and indirect binning overhead.
 pub const EGW_GPU_OCCLUSION_MIN_INSTANCES: usize = 64;
+
+/// Reject a whole unscaled batch only when every vertex is outside its shader fade distances.
+/// Bevy tests the box centre per view. Round the radius up so similar chunks share range
+/// entries, and leave the actual cross-fade to the grass and impostor shaders.
+pub(super) fn chunk_visibility_range(aabb: &Aabb, near: f32, far: f32) -> VisibilityRange {
+    let radius = (aabb.half_extents.length() / 256.0).ceil() * 256.0;
+    let start = (near - radius).max(0.0);
+    let end = (far + radius).min(f32::MAX);
+    VisibilityRange {
+        use_aabb: true,
+        ..VisibilityRange::abrupt(start, end)
+    }
+}
 
 /// Marker on a GPU-culled, `VisibilityRange`-switched spatial chunk of merged static scattered
 /// props (trees, rocks, bushes), replacing dozens of per-prop ECS entities with one draw call
@@ -315,6 +330,18 @@ mod tests {
     use super::*;
     use crate::render::LoadedMapAssets;
     use crate::render::egw_world::EgwWorldAssets;
+
+    #[test]
+    fn chunk_culling_keeps_both_edges_of_the_shader_fade() {
+        let aabb = Aabb::from_min_max(Vec3::ZERO, Vec3::new(600.0, 800.0, 0.0));
+        let range = chunk_visibility_range(&aabb, 2000.0, 4000.0);
+        assert!(range.use_aabb && range.is_abrupt());
+        assert!(range.is_culled(1400.0));
+        assert!(range.is_visible_at_all(1501.0));
+        assert!(range.is_visible_at_all(4499.0));
+        assert!(range.is_culled(4600.0));
+        assert!(chunk_visibility_range(&aabb, 0.0, 4000.0).is_visible_at_all(0.0));
+    }
 
     fn dummy_egw_with_instances(instance_count: usize) -> Arc<EgwWorldAssets> {
         let instances = (0..instance_count)

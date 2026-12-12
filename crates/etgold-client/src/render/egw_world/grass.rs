@@ -28,7 +28,7 @@ pub use material::{
 };
 use mesh::{PreparedGrassLayer, SubcellSample, build_chunk_layer_mesh, sample_chunk_subcells};
 
-use super::{EgwWorldEntity, materials::load_egw_rgba_image};
+use super::{EgwWorldEntity, gpu_culling, materials::load_egw_rgba_image};
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::presets::{RenderSettings, VisualPreset};
@@ -63,7 +63,7 @@ struct GrassScratch {
     to_remove: Vec<(i32, i32)>,
     lru: Vec<((i32, i32), u64)>,
     subcells: Vec<Option<SubcellSample>>,
-    children: Vec<(Handle<Mesh>, Handle<EgwGrassMaterial>, Aabb)>,
+    children: Vec<(Handle<Mesh>, Handle<EgwGrassMaterial>, Aabb, f32)>,
 }
 
 impl GrassScratch {
@@ -89,9 +89,8 @@ pub struct EgwGrassState {
     tile_splats: Vec<Option<image::RgbaImage>>,
     /// Splat channels the terrain renderer blends per loaded tile (`1..=4`).
     tile_channels: Vec<usize>,
-    /// Optional `ECM1` terrain cutout masks per loaded tile (`EgwWorldAssets::tiles` order) so
-    /// grass tufts never spawn floating over punched tunnel/cavern cutouts.
-    tile_cutouts: Vec<Option<etgold_bsp::egw::EgwHeightfieldCutoutMask>>,
+    /// Only tiles with punched cells need a per-tuft overlap check.
+    tile_cutouts: Vec<(usize, etgold_bsp::egw::EgwHeightfieldCutoutMask)>,
     chunks: HashMap<(i32, i32), (Entity, u64)>,
     frame_counter: u64,
     last_sway: Vec2,
@@ -236,7 +235,10 @@ pub fn update_egw_grass_system(
         grass.tile_cutouts = egw
             .tiles
             .iter()
-            .map(|(tile, data)| super::load_tile_cutout_mask(vfs, map_name, tile, data))
+            .enumerate()
+            .filter_map(|(idx, (tile, data))| {
+                super::load_tile_cutout_mask(vfs, map_name, tile, data).map(|mask| (idx, mask))
+            })
             .collect();
 
         for layer in &egw.manifest.grass_layers {
@@ -435,10 +437,12 @@ pub fn update_egw_grass_system(
                 grass.grass_mask.as_ref(),
                 &grass.tile_cutouts,
             ) {
-                grass
-                    .scratch
-                    .children
-                    .push((meshes.add(mesh), layer.material.clone(), aabb));
+                grass.scratch.children.push((
+                    meshes.add(mesh),
+                    layer.material.clone(),
+                    aabb,
+                    layer.effective_max_dist,
+                ));
             }
         }
         let root = spawn_grass_chunk(&mut commands, origin_bevy, &mut grass.scratch.children);
@@ -454,7 +458,7 @@ pub fn update_egw_grass_system(
 fn spawn_grass_chunk(
     commands: &mut Commands,
     origin_bevy: Vec3,
-    children: &mut Vec<(Handle<Mesh>, Handle<EgwGrassMaterial>, Aabb)>,
+    children: &mut Vec<(Handle<Mesh>, Handle<EgwGrassMaterial>, Aabb, f32)>,
 ) -> Entity {
     let chunk_transform = Transform::from_translation(origin_bevy);
     let chunk_global_transform = GlobalTransform::from(chunk_transform);
@@ -468,12 +472,13 @@ fn spawn_grass_chunk(
             crate::render::lighting::MapEntity,
         ))
         .with_children(|parent| {
-            for (mesh, material, aabb) in children.drain(..) {
+            for (mesh, material, aabb, fade_end) in children.drain(..) {
                 parent.spawn((
                     Mesh3d(mesh),
                     MeshMaterial3d(material),
                     Transform::IDENTITY,
                     chunk_global_transform,
+                    gpu_culling::chunk_visibility_range(&aabb, 0.0, fade_end),
                     aabb,
                     bevy::camera::visibility::NoAutoAabb,
                     bevy::light::NotShadowCaster,

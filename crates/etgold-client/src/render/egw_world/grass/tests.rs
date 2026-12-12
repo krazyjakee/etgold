@@ -51,11 +51,13 @@ fn spawned_chunk_seeds_global_transform_before_propagation() {
             Handle::<Mesh>::default(),
             Handle::<EgwGrassMaterial>::default(),
             Aabb::default(),
+            3400.0,
         ),
         (
             Handle::<Mesh>::default(),
             Handle::<EgwGrassMaterial>::default(),
             Aabb::default(),
+            4200.0,
         ),
     ];
 
@@ -76,7 +78,11 @@ fn spawned_chunk_seeds_global_transform_before_propagation() {
         .iter()
         .collect();
     assert_eq!(children.len(), 2);
-    for child in children {
+    for (child, fade_end) in children.into_iter().zip([3400.0, 4200.0]) {
+        let range = world
+            .get::<bevy::camera::visibility::VisibilityRange>(child)
+            .expect("each grass layer has its own draw distance");
+        assert_eq!(range.end_margin.end, fade_end);
         let child_tf = world
             .get::<Transform>(child)
             .expect("chunk child should carry Transform");

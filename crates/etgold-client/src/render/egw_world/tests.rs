@@ -463,6 +463,12 @@ fn runtime_tile_streaming_rebuilds_cdlod_and_evicts_beyond_budget() {
         tiles_with_data.iter().map(|(t, _)| t.clone()).collect(),
         Vec::new(),
     );
+    let tree = terrain_quadtree::TerrainTileQuadtree::build(
+        0,
+        &tiles_with_data[0].0,
+        &tiles_with_data[0].1,
+        1,
+    );
     let egw_assets = std::sync::Arc::new(EgwWorldAssets {
         manifest: manifest.clone(),
         tiles: tiles_with_data,
@@ -516,9 +522,39 @@ fn runtime_tile_streaming_rebuilds_cdlod_and_evicts_beyond_budget() {
         tile_entities.push(ent);
     }
 
+    // Track a one-level GPU patch tree alongside the CPU tiles to exercise split and eviction.
+    let mut patches = Vec::new();
+    for node in &tree.nodes {
+        let entity = app
+            .world_mut()
+            .spawn((
+                terrain_quadtree::EgwTerrainPatchEntity {
+                    tile_index: 0,
+                    node_index: node.node_index,
+                },
+                Visibility::Hidden,
+            ))
+            .id();
+        patches.push((entity, false));
+    }
+    let root = patches[0].0;
+    let leaf = patches[1].0;
+    app.world_mut()
+        .resource_mut::<EgwWorldRenderState>()
+        .terrain_quadtrees
+        .push(SpawnedTerrainTile { tree, patches });
+
     // Camera near tile 0: tile 0 at LOD 0, tile 1 at coarser LOD 1, tile 2 evicted & hidden.
     app.update();
     drain_streaming_rebuilds(&mut app);
+    assert_eq!(
+        app.world().get::<Visibility>(root),
+        Some(&Visibility::Hidden)
+    );
+    assert_eq!(
+        app.world().get::<Visibility>(leaf),
+        Some(&Visibility::Inherited)
+    );
     let t0 = app
         .world()
         .get::<EgwTerrainTileEntity>(tile_entities[0])
@@ -549,6 +585,10 @@ fn runtime_tile_streaming_rebuilds_cdlod_and_evicts_beyond_budget() {
     );
     app.update();
     drain_streaming_rebuilds(&mut app);
+    assert_eq!(
+        app.world().get::<Visibility>(leaf),
+        Some(&Visibility::Hidden)
+    );
     assert_eq!(
         app.world()
             .get::<EgwTerrainTileEntity>(tile_entities[2])
@@ -926,6 +966,11 @@ fn spawn_egw_world_applies_manifest_sun_light_and_tier_budget() {
 
     let state = app.world().resource::<EgwWorldRenderState>();
     assert_eq!(state.budget, expected_budget);
+    for mut gate in [state.streaming_gate, state.instance_lod_gate] {
+        assert!(gate.should_update(Vec3::ZERO, Vec3::X));
+        assert!(!gate.should_update(Vec3::ZERO, Vec3::NEG_X));
+        assert!(gate.should_update(Vec3::X * 128.0, Vec3::NEG_X));
+    }
 
     let mut sun_q = app
         .world_mut()

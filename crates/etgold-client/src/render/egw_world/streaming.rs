@@ -179,8 +179,11 @@ pub fn update_egw_world_streaming_system(
         Without<terrain_quadtree::EgwTerrainPatchEntity>,
     >,
     mut patches: Query<
-        (&terrain_quadtree::EgwTerrainPatchEntity, &mut Visibility),
-        Without<EgwTerrainTileEntity>,
+        &mut Visibility,
+        (
+            With<terrain_quadtree::EgwTerrainPatchEntity>,
+            Without<EgwTerrainTileEntity>,
+        ),
     >,
 ) {
     let Some(egw) = loaded.egw.as_ref() else {
@@ -217,15 +220,19 @@ pub fn update_egw_world_streaming_system(
         state.manifest = Some(egw.manifest.clone());
     }
 
-    // Cache far plane per active budget so stationary frames avoid recomputing the world diagonal.
-    let far = match state.cached_world_far {
-        Some((cached_budget, cached_far)) if cached_budget == state.budget => cached_far,
+    let atmosphere = match state.cached_atmosphere {
+        Some((budget, cached)) if budget == state.budget => cached,
         _ => {
-            let computed = atmosphere::egw_camera_far(&egw.manifest, &state.budget);
-            state.cached_world_far = Some((state.budget, computed));
+            let computed = atmosphere::WorldAtmosphere::new(
+                &egw.manifest,
+                &state.budget,
+                loaded.bsp.as_deref(),
+            );
+            state.cached_atmosphere = Some((state.budget, computed));
             computed
         }
     };
+    let far = atmosphere.far;
     for mut projection in &mut projections {
         if perspective_far(&projection).is_some_and(|f| f != far) {
             set_perspective_far(&mut projection, far);
@@ -240,12 +247,7 @@ pub fn update_egw_world_streaming_system(
         None => (None, Vec3::X),
     };
     if let Some(fog) = fog_state.as_deref() {
-        let haze = atmosphere::egw_atmosphere_fog_for_world(
-            &egw.manifest,
-            &state.budget,
-            limits,
-            camera_et,
-        );
+        let haze = atmosphere.fog_at(limits, camera_et);
         match haze {
             Some(spec) => {
                 if fog.map != Some(spec)
@@ -391,27 +393,29 @@ pub fn update_egw_world_streaming_system(
         state.quadtree_camera = Some(camera_et);
         let split_scale = state.quadtree_split_scale;
         let min_cdlod_level = state.budget.min_cdlod_level;
-        for (&tile_idx, qt) in &state.terrain_quadtrees {
-            let active = state.quadtree_active.entry(tile_idx).or_default();
-            if state.resident_tiles.contains_key(&tile_idx) {
+        let active = &mut state.quadtree_active;
+        for tile in &mut state.terrain_quadtrees {
+            let qt = &tile.tree;
+            if state.resident_tiles.contains_key(&qt.tile_index) {
                 qt.select_visible(camera_et, split_scale, min_cdlod_level, active);
             } else {
                 active.clear();
                 active.resize(qt.nodes.len(), false);
             }
-        }
-        for (patch, mut vis) in &mut patches {
-            let on = state
-                .quadtree_active
-                .get(&patch.tile_index)
-                .and_then(|v| v.get(patch.node_index))
-                .copied()
-                .unwrap_or(false);
-            vis.set_if_neq(if on {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
+            // Most movement leaves the split boundaries unchanged. Only touch the ECS for
+            // patches crossing a boundary, including when their entire tile enters or leaves.
+            for ((entity, previous), &on) in tile.patches.iter_mut().zip(active.iter()) {
+                if *previous != on
+                    && let Ok(mut vis) = patches.get_mut(*entity)
+                {
+                    vis.set_if_neq(if on {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
+                    *previous = on;
+                }
+            }
         }
     }
 }

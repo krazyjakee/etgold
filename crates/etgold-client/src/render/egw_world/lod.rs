@@ -136,9 +136,10 @@ impl CameraStreamingGate {
             || self.last_camera_et.is_none_or(|prev| {
                 prev.distance_squared(camera_et) >= self.min_move_distance * self.min_move_distance
             })
-            || self
-                .last_forward
-                .is_none_or(|prev_fwd| prev_fwd.dot(fwd) < self.min_rot_cos)
+            || (self.min_rot_cos > -1.0
+                && self
+                    .last_forward
+                    .is_none_or(|prev_fwd| prev_fwd.dot(fwd) < self.min_rot_cos))
             || self.last_tile != Some(tile);
 
         if needs_update {
@@ -244,6 +245,8 @@ struct InstanceLodEntry {
 #[derive(Debug, Clone, Default)]
 pub struct EgwInstanceLodTable {
     entries: Vec<InstanceLodEntry>,
+    /// Valid cluster members in manifest order. Most outdoor props have no cluster.
+    cluster_members: Vec<(usize, u32)>,
     /// Dense cluster index -> HLOD cluster ID.
     cluster_ids: Vec<u32>,
     /// HLOD cluster ID -> dense cluster index.
@@ -398,9 +401,11 @@ impl EgwInstanceLodTable {
     pub fn build(instances: &[EgwInstance], model_radius: impl Fn(&str) -> Option<f32>) -> Self {
         let mut cluster_ids = Vec::new();
         let mut cluster_lookup: HashMap<u32, u32> = HashMap::new();
+        let mut cluster_members = Vec::new();
         let entries = instances
             .iter()
-            .map(|inst| {
+            .enumerate()
+            .map(|(idx, inst)| {
                 let origin = Vec3::from_array(inst.origin);
                 let scale = if inst.scale.is_finite() && inst.scale > 0.0 {
                     inst.scale
@@ -421,6 +426,11 @@ impl EgwInstanceLodTable {
                         (cluster_ids.len() - 1) as u32
                     })
                 });
+                if let Some(c) = cluster
+                    && origin.is_finite()
+                {
+                    cluster_members.push((idx, c));
+                }
                 InstanceLodEntry {
                     origin,
                     radius: (model_r * scale).min(1.0e6),
@@ -434,6 +444,7 @@ impl EgwInstanceLodTable {
             .collect();
         Self {
             entries,
+            cluster_members,
             cluster_ids,
             cluster_lookup,
         }
@@ -498,13 +509,12 @@ impl EgwInstanceLodTable {
 
         // Pass 1: nearest member per HLOD cluster, so a cluster only swaps to its proxy once all
         // of its members are far (no proxy hull overlapping a nearby full-detail member).
-        for entry in &self.entries[..n] {
-            if let Some(c) = entry.cluster
-                && entry.valid
-                && let Some(slot) = frame.cluster_min_dist.get_mut(c as usize)
-            {
-                *slot = slot.min(camera_et.distance(entry.origin));
+        for &(idx, cluster) in &self.cluster_members {
+            if idx >= n {
+                break;
             }
+            let slot = &mut frame.cluster_min_dist[cluster as usize];
+            *slot = slot.min(camera_et.distance(self.entries[idx].origin));
         }
 
         for (idx, entry) in self.entries[..n].iter().enumerate() {
@@ -785,18 +795,16 @@ mod tests {
     fn hlod_cluster_switches_only_when_every_member_is_far() {
         let mut instances = vec![
             inst("models/house_a.glb", 3000.0, true),
+            inst("models/tree.glb", 200.0, false),
             inst("models/house_b.glb", 5000.0, true),
         ];
-        for i in &mut instances {
-            i.hlod_cluster = Some(9);
-        }
+        // Unclustered props between the houses must not affect the nearest-member distance.
+        instances[0].hlod_cluster = Some(9);
+        instances[2].hlod_cluster = Some(9);
         let table = EgwInstanceLodTable::build(&instances, |_| None);
         let mut frame = EgwInstanceLodFrame::default();
         table.evaluate(&instances, Vec3::ZERO, None, None, &budget(), &mut frame);
-        assert_eq!(
-            frame.choices,
-            vec![InstanceLodChoice::Mesh(0), InstanceLodChoice::Mesh(0)]
-        );
+        assert_eq!(frame.choices, vec![InstanceLodChoice::Mesh(0); 3]);
         assert!(!table.is_cluster_active(&frame, 9));
 
         table.evaluate(
@@ -811,6 +819,7 @@ mod tests {
             frame.choices,
             vec![
                 InstanceLodChoice::HlodCluster(9),
+                InstanceLodChoice::Mesh(0),
                 InstanceLodChoice::HlodCluster(9)
             ]
         );

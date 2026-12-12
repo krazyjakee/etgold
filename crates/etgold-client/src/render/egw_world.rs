@@ -388,6 +388,13 @@ pub fn cull_and_batch_instances(
     out
 }
 
+/// Patch entities and their last selected visibility, indexed like `tree.nodes`.
+#[derive(Debug)]
+struct SpawnedTerrainTile {
+    tree: terrain_quadtree::TerrainTileQuadtree,
+    patches: Vec<(Entity, bool)>,
+}
+
 /// Bevy [`Resource`] managing the active ETGold World (`.egw`) streaming state, CDLOD tile cache,
 /// and GPU-occlusion / CPU portal-frustum culling mode.
 #[derive(Resource, Debug, Default)]
@@ -437,8 +444,8 @@ pub struct EgwWorldRenderState {
     tile_keep_scratch: HashSet<usize>,
     /// Reusable tile-streaming delta scratch list (zero per-frame allocations).
     tile_changed_scratch: Vec<(usize, u32)>,
-    /// Cached world camera far plane keyed on the active [`EgwRenderBudget`].
-    cached_world_far: Option<(EgwRenderBudget, f32)>,
+    /// Camera far plane and ground-level haze for the active [`EgwRenderBudget`].
+    cached_atmosphere: Option<(EgwRenderBudget, atmosphere::WorldAtmosphere)>,
     /// Static scatter chunk batching diagnostics for the active world.
     pub scatter_stats: EgwScatterStats,
     /// Revision-gated `CS_SYSTEMINFO` parse cache used when `GlobalFogState` is absent.
@@ -453,9 +460,9 @@ pub struct EgwWorldRenderState {
     /// `.egw` haze last written into [`crate::render::fog::GlobalFogState::map`].
     applied_haze: Option<crate::render::fog::FogSpec>,
     /// Static sub-tile CDLOD quadtrees for GPU-displaced terrain tiles.
-    terrain_quadtrees: HashMap<usize, terrain_quadtree::TerrainTileQuadtree>,
-    /// Reusable per-tile active patch visibility flags (avoids per-frame allocation).
-    quadtree_active: HashMap<usize, Vec<bool>>,
+    terrain_quadtrees: Vec<SpawnedTerrainTile>,
+    /// Selection scratch shared across all tiles.
+    quadtree_active: Vec<bool>,
     /// Camera position (id Tech 3 Z-up) at which terrain quadtree splits were last evaluated.
     quadtree_camera: Option<Vec3>,
     /// [`terrain_quadtree::quadtree_split_scale`] baked into this world's terrain materials at
@@ -477,7 +484,7 @@ impl EgwWorldRenderState {
         self.tile_scores_scratch.clear();
         self.tile_keep_scratch.clear();
         self.tile_changed_scratch.clear();
-        self.cached_world_far = None;
+        self.cached_atmosphere = None;
         self.scatter_stats = EgwScatterStats::default();
         self.instance_table = None;
         self.instance_frame = EgwInstanceLodFrame::default();
@@ -529,7 +536,6 @@ impl EgwWorldRenderState {
         if self.budget != prev_budget {
             self.streaming_gate.invalidate();
             self.instance_lod_gate.invalidate();
-            self.cached_world_far = None;
         }
     }
 

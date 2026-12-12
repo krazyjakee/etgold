@@ -16,8 +16,8 @@ use super::super::prefabs::load_glb_textured_parts;
 use super::super::terrain_mesh::{build_styled_terrain_tile_mesh, empty_placeholder_mesh};
 use super::super::{
     EgwTerrainTileEntity, EgwWorldAssets, EgwWorldEntity, EgwWorldRenderState, MAX_CDLOD_LEVEL,
-    PreparedEgwAssets, load_tile_cutout_mask, lod, props, stock, terrain_material,
-    terrain_quadtree, water,
+    PreparedEgwAssets, SpawnedTerrainTile, load_tile_cutout_mask, lod, props, stock,
+    terrain_material, terrain_quadtree, water,
 };
 use super::{EgwSpawnCompanionState, sanitize_linear_rgb};
 use crate::hardware_profile::HardwareTier;
@@ -578,14 +578,16 @@ pub(super) fn spawn_terrain_tiles(
                         data,
                         terrain_quadtree::QUADTREE_MAX_DEPTH,
                     );
+                    let mut patches = Vec::with_capacity(qt.nodes.len());
                     for node in &qt.nodes {
-                        commands.spawn((
+                        let visible = is_initial_resident && node.node_index == 0;
+                        let patch = commands.spawn((
                             Mesh3d(patch_mesh.clone()),
                             MeshMaterial3d(mat.clone()),
                             node.patch_transform(),
                             node.local_aabb(),
                             bevy::camera::visibility::NoAutoAabb,
-                            if is_initial_resident && node.node_index == 0 {
+                            if visible {
                                 Visibility::Inherited
                             } else {
                                 Visibility::Hidden
@@ -597,8 +599,11 @@ pub(super) fn spawn_terrain_tiles(
                             MapEntity,
                             EgwWorldEntity,
                         ));
+                        patches.push((patch.id(), visible));
                     }
-                    state.terrain_quadtrees.insert(idx, qt);
+                    state
+                        .terrain_quadtrees
+                        .push(SpawnedTerrainTile { tree: qt, patches });
                 }
             }
         }

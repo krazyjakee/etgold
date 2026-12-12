@@ -110,13 +110,13 @@ pub(super) fn splat_edge_signal(splat: [f32; 4], weights: [f32; 4]) -> f32 {
 /// punched `ECM1` heightfield cutout cell so grass never floats in mid-air inside tunnels.
 fn is_cutout_near_xy(
     tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
-    tile_cutouts: &[Option<EgwHeightfieldCutoutMask>],
+    tile_cutouts: &[(usize, EgwHeightfieldCutoutMask)],
     x: f32,
     y: f32,
     margin: f32,
 ) -> bool {
-    for (idx, (tile, _)) in tiles.iter().enumerate() {
-        let Some(Some(mask)) = tile_cutouts.get(idx) else {
+    for (idx, mask) in tile_cutouts {
+        let Some((tile, _)) = tiles.get(*idx) else {
             continue;
         };
         let size = tile.tile_size;
@@ -202,8 +202,8 @@ struct ChunkMeshAccum {
     uvs_b: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
-    min_y: f32,
-    max_y: f32,
+    min: Vec3,
+    max: Vec3,
 }
 
 impl ChunkMeshAccum {
@@ -215,8 +215,8 @@ impl ChunkMeshAccum {
             uvs_b: Vec::new(),
             colors: Vec::new(),
             indices: Vec::new(),
-            min_y: f32::INFINITY,
-            max_y: f32::NEG_INFINITY,
+            min: Vec3::splat(f32::INFINITY),
+            max: Vec3::splat(f32::NEG_INFINITY),
         }
     }
 
@@ -238,8 +238,9 @@ impl ChunkMeshAccum {
         let p2 = p1 + Vec3::Y * height;
         let p3 = p0 + Vec3::Y * height;
 
-        self.min_y = self.min_y.min(p0.y).min(p1.y);
-        self.max_y = self.max_y.max(p2.y).max(p3.y);
+        // Jitter and card width can put roots beyond the nominal chunk footprint.
+        self.min = self.min.min(p0).min(p1);
+        self.max = self.max.max(p2).max(p3);
 
         let n = normal_soft.to_array();
         self.positions.extend_from_slice(&[
@@ -273,7 +274,7 @@ impl ChunkMeshAccum {
         ]);
     }
 
-    fn into_mesh(self) -> Option<(Mesh, Aabb)> {
+    fn into_mesh(self, wind_strength: f32) -> Option<(Mesh, Aabb)> {
         if self.indices.is_empty() {
             return None;
         }
@@ -293,10 +294,10 @@ impl ChunkMeshAccum {
         } else {
             mesh.insert_indices(Indices::U32(self.indices));
         }
-        let aabb = Aabb::from_min_max(
-            Vec3::new(-48.0, self.min_y - 8.0, -GRASS_CHUNK_SIZE - 48.0),
-            Vec3::new(GRASS_CHUNK_SIZE + 48.0, self.max_y + 16.0, 48.0),
-        );
+        // foliage_sway_vector is capped at 3.8u before rounding. The shader scales that
+        // displacement by wind_strength and sinks the tips no further than their roots.
+        let pad = Vec3::splat(4.0 * wind_strength);
+        let aabb = Aabb::from_min_max(self.min - pad, self.max + pad);
         Some((mesh, aabb))
     }
 }
@@ -327,7 +328,7 @@ pub(super) fn sample_chunk_subcells(
     grass_mask: Option<&image::RgbaImage>,
     tile_splats: &[Option<image::RgbaImage>],
     tile_channels: &[usize],
-    tile_cutouts: &[Option<EgwHeightfieldCutoutMask>],
+    tile_cutouts: &[(usize, EgwHeightfieldCutoutMask)],
     samples: &mut Vec<Option<SubcellSample>>,
 ) {
     let chunk_origin_et = Vec2::new(cx as f32 * GRASS_CHUNK_SIZE, cy as f32 * GRASS_CHUNK_SIZE);
@@ -406,7 +407,7 @@ pub(super) fn build_chunk_layer_mesh(
     manifest: &EgwManifest,
     egw: &EgwWorldAssets,
     grass_mask: Option<&image::RgbaImage>,
-    tile_cutouts: &[Option<EgwHeightfieldCutoutMask>],
+    tile_cutouts: &[(usize, EgwHeightfieldCutoutMask)],
 ) -> Option<(Mesh, Aabb)> {
     let chunk_origin_et = Vec2::new(cx as f32 * GRASS_CHUNK_SIZE, cy as f32 * GRASS_CHUNK_SIZE);
     let chunk_origin_bevy = et_to_bevy_pos(chunk_origin_et.extend(0.0));
@@ -590,5 +591,31 @@ pub(super) fn build_chunk_layer_mesh(
         }
     }
 
-    accum.into_mesh()
+    accum.into_mesh(layer.wind_strength)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_grass_bounds_follow_jittered_cards_and_allow_wind() {
+        let mut batch = ChunkMeshAccum::new();
+        batch.push_quad(
+            Vec3::new(-64.0, 12.0, -80.0),
+            Vec3::new(1.0, 0.5, 0.0),
+            Vec3::Y,
+            20.0,
+            50.0,
+            0.0,
+            [1.0; 3],
+            [1.0; 3],
+        );
+        let (_, bounds) = batch.into_mesh(1.25).expect("one card");
+        // The card extends past the chunk edge. Both tips can sway by up to 5 units.
+        assert!(bounds.min().x <= -89.0 && bounds.max().x >= -39.0);
+        assert!(bounds.min().y <= 2.0 && bounds.max().y >= 72.0);
+        assert!(bounds.min().z <= -85.0 && bounds.max().z >= -75.0);
+        assert!(bounds.half_extents.length() < 64.0);
+    }
 }

@@ -170,11 +170,18 @@ pub fn egw_aerial_density(manifest: &EgwManifest) -> f32 {
 /// steps so a moving camera rewrites the fog only occasionally.
 #[must_use]
 pub fn egw_aerial_altitude_factor(manifest: &EgwManifest, camera_et: Option<Vec3>) -> f32 {
+    altitude_factor(aerial_ground(manifest), camera_et)
+}
+
+fn aerial_ground(manifest: &EgwManifest) -> f32 {
+    let (lo, hi) = egw_world_bounds(manifest);
+    lo.z + (hi.z - lo.z) * 0.25
+}
+
+fn altitude_factor(ground: f32, camera_et: Option<Vec3>) -> f32 {
     let Some(cam) = camera_et.filter(|c| c.is_finite()) else {
         return 1.0;
     };
-    let (lo, hi) = egw_world_bounds(manifest);
-    let ground = lo.z + (hi.z - lo.z) * 0.25;
     let above = (cam.z - ground).max(0.0);
     let factor = (-above / EGW_AERIAL_SCALE_HEIGHT).exp();
     let factor = (factor * 32.0).round() / 32.0;
@@ -186,13 +193,16 @@ pub fn egw_aerial_altitude_factor(manifest: &EgwManifest, camera_et: Option<Vec3
 }
 
 /// Whether the `.egw` world's `worldspawn` entity disables default atmospheric haze via
-/// `"egw_no_fog" "1"` (or `"true"` / `"yes"`), e.g. Iron Valley showcasing fog-free large-map
-/// visibility.
+/// `"egw_no_fog" "1"` (or `"true"` / `"yes"`).
 #[must_use]
 pub fn egw_worldspawn_no_fog(manifest: &EgwManifest) -> bool {
     let Ok(entities) = etgold_bsp::parse_entities(&manifest.entity_string) else {
         return false;
     };
+    worldspawn_no_fog(&entities)
+}
+
+fn worldspawn_no_fog(entities: &[etgold_bsp::BspEntity]) -> bool {
     entities
         .iter()
         .find(|e| {
@@ -206,6 +216,55 @@ pub fn egw_worldspawn_no_fog(manifest: &EgwManifest) -> bool {
         })
 }
 
+/// Static inputs for the current map and budget. Only altitude and the server override
+/// need to be evaluated on each frame.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct WorldAtmosphere {
+    pub(super) far: f32,
+    no_fog: bool,
+    ground: f32,
+    haze: FogSpec,
+}
+
+impl WorldAtmosphere {
+    pub(super) fn new(
+        manifest: &EgwManifest,
+        budget: &EgwRenderBudget,
+        bsp: Option<&etgold_bsp::BspMap>,
+    ) -> Self {
+        // The map loader already parsed the manifest entities into the companion BSP.
+        let no_fog = bsp.map_or_else(
+            || egw_worldspawn_no_fog(manifest),
+            |map| worldspawn_no_fog(&map.entities),
+        );
+        Self {
+            far: egw_camera_far(manifest, budget),
+            no_fog,
+            ground: aerial_ground(manifest),
+            haze: egw_atmosphere_fog(manifest, budget),
+        }
+    }
+
+    pub(super) fn fog_at(
+        &self,
+        limits: ServerViewLimits,
+        camera_et: Option<Vec3>,
+    ) -> Option<FogSpec> {
+        if self.no_fog && !server_enforces_fog(limits) {
+            return None;
+        }
+        let mut fog = self.haze;
+        if let FogMode::Exponential { density } = &mut fog.mode {
+            *density *= altitude_factor(self.ground, camera_et);
+        }
+        Some(fog)
+    }
+}
+
+fn server_enforces_fog(limits: ServerViewLimits) -> bool {
+    limits.fog_dist.is_some_and(|d| d.is_finite() && d > 0.0)
+}
+
 /// Atmospheric haze for an `.egw` world, returning `None` when the map opts out with
 /// `"egw_no_fog" "1"` unless the server enforces an explicit `sv_fogDist` cap (fairness
 /// rule §6.2).
@@ -216,8 +275,7 @@ pub fn egw_atmosphere_fog_for_world(
     limits: ServerViewLimits,
     camera_et: Option<Vec3>,
 ) -> Option<FogSpec> {
-    let server_enforces_fog = limits.fog_dist.is_some_and(|d| d.is_finite() && d > 0.0);
-    if !server_enforces_fog && egw_worldspawn_no_fog(manifest) {
+    if !server_enforces_fog(limits) && egw_worldspawn_no_fog(manifest) {
         return None;
     }
     Some(egw_atmosphere_fog_at(manifest, budget, camera_et))
@@ -315,6 +373,14 @@ mod tests {
         ] {
             let budget = EgwRenderBudget::for_tier(tier);
             let far = egw_camera_far(&manifest, &budget);
+            let cached = WorldAtmosphere::new(&manifest, &budget, None);
+            assert_eq!(cached.far, far);
+            for camera in [None, Some(Vec3::ZERO), Some(Vec3::Z * 6000.0)] {
+                assert_eq!(
+                    cached.fog_at(ServerViewLimits::default(), camera),
+                    Some(egw_atmosphere_fog_at(&manifest, &budget, camera))
+                );
+            }
             assert!(far > 49_152.0 * std::f32::consts::SQRT_2, "{tier:?}: {far}");
             let fog = egw_atmosphere_fog(&manifest, &budget);
             assert!(fog.color.cmpge(Vec3::ZERO).all() && fog.color.cmple(Vec3::ONE).all());
@@ -446,5 +512,11 @@ mod tests {
         let fog = egw_atmosphere_fog_for_world(&manifest, &clamped, limits, None)
             .expect("server fog overrides egw_no_fog");
         assert!(matches!(fog.mode, FogMode::Linear { end, .. } if end <= 8000.0));
+        let bsp = etgold_bsp::BspMap::from_egw_manifest(&manifest);
+        for companion in [Some(&bsp), None] {
+            let cached = WorldAtmosphere::new(&manifest, &clamped, companion);
+            assert_eq!(cached.fog_at(limits, None), Some(fog));
+            assert_eq!(cached.fog_at(ServerViewLimits::default(), None), None);
+        }
     }
 }

@@ -146,16 +146,11 @@ pub fn spawn_egw_world_system(
     state.reset_world_state();
 
     let gate_tile_size = egw.manifest.tiles.first().map_or(2048.0, |t| t.tile_size);
-    state.streaming_gate = lod::CameraStreamingGate::new(
-        lod::DEFAULT_STREAMING_MOVE_THRESHOLD,
-        lod::DEFAULT_STREAMING_ROT_COS_THRESHOLD,
-        gate_tile_size,
-    );
-    // The prop LOD pass is purely distance-based (it is evaluated without a frustum), so looking
-    // around never changes its result: `-1.0` disables the rotation trigger, which otherwise
-    // re-evaluated every instance of the world on each ~5 degrees of mouse look.
-    state.instance_lod_gate =
+    // Tile residency, patch splits and prop LOD all depend on position alone. Bevy handles
+    // per-view frustum culling, so neither scan needs to run on mouse look.
+    state.streaming_gate =
         lod::CameraStreamingGate::new(lod::DEFAULT_STREAMING_MOVE_THRESHOLD, -1.0, gate_tile_size);
+    state.instance_lod_gate = state.streaming_gate;
 
     let fingerprint = egw_manifest_fingerprint(&egw.manifest, egw.tiles.len());
     let mut prepared = take_prepared_egw_assets(fingerprint);

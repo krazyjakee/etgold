@@ -837,6 +837,12 @@ pub(super) fn spawn_instances_and_layers(
     };
 
     let mut impostor_chunk_entities = 0usize;
+    // Like the shader, leave the far end open if the fade-out band is disabled.
+    let impostor_far = if chunk_fade_range.w > chunk_fade_range.z {
+        chunk_fade_range.w
+    } else {
+        f32::MAX
+    };
     for ((model_path, (cx, cy)), builder) in impostor_chunks {
         let Some(Some(baked)) = baked_impostors.get(&model_path) else {
             continue;
@@ -849,6 +855,7 @@ pub(super) fn spawn_instances_and_layers(
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(baked.material.clone()),
             Transform::IDENTITY,
+            gpu_culling::chunk_visibility_range(&aabb, imp_fade_start, impostor_far),
             aabb,
             bevy::camera::visibility::NoAutoAabb,
             Visibility::Inherited,
