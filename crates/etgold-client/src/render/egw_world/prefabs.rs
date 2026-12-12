@@ -348,8 +348,7 @@ pub(super) fn load_glb_textured_parts(
         .materials
         .iter()
         .map(|m| {
-            let (std_mat, has_normal) =
-                build_glb_standard_material(m, |tex, role| decode_tex(tex, role));
+            let (std_mat, has_normal) = build_glb_standard_material(m, &mut decode_tex);
             (
                 materials.add(std_mat),
                 has_normal,
