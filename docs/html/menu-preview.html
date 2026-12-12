@@ -251,7 +251,7 @@
     pointer-events: none;
   }
 
-  /* Centered Classic W:ET Stone & Steel Emblem (no gold!) */
+  /* Centered ETGold emblem and wordmark */
   .backdrop-emblem {
     position: absolute;
     inset: 0;
@@ -269,10 +269,14 @@
   .backdrop-emblem.hidden {
     opacity: 0;
   }
-  .emblem-svg {
-    width: min(390px, 35vw);
+  .backdrop-emblem svg {
+    width: min(252px, 24vw);
     height: auto;
-    filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.48));
+    filter: drop-shadow(0 4px 9px rgba(0, 0, 0, 0.65));
+  }
+  .backdrop-emblem svg:first-child {
+    width: min(128px, 12vw);
+    margin-bottom: 14px;
   }
 
   /* Simulated In-Game Scene Backdrop (for Pause Menu) */
@@ -1600,40 +1604,73 @@
     <div class="backdrop-lightning"></div>
     <div class="backdrop-vignette"></div>
 
-    <!-- Classic W:ET Monochrome Steel & Crimson Center Emblem -->
-    <div class="backdrop-emblem" id="backdropEmblem">
-      <svg class="emblem-svg" viewBox="0 0 420 230" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <div class="backdrop-emblem" id="backdropEmblem" role="img" aria-label="ETGold">
+      <!-- BEGIN generated ETGold logo -->
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+           width="512" height="512" viewBox="0 0 256 256">
+        <title>ETGold</title>
         <defs>
-          <linearGradient id="gunmetal" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#606460"/>
-            <stop offset="48%" stop-color="#303431"/>
-            <stop offset="100%" stop-color="#171917"/>
+          <linearGradient id="brass" x1="0" y1="0" x2="0" y2="1">
+            <stop stop-color="#ffe198"/>
+            <stop offset=".45" stop-color="#deae4e"/>
+            <stop offset="1" stop-color="#ab7625"/>
           </linearGradient>
-          <linearGradient id="silver" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#ecece6"/>
-            <stop offset="55%" stop-color="#aeb2aa"/>
-            <stop offset="100%" stop-color="#686c66"/>
+          <linearGradient id="plate" x1="0" y1="0" x2=".3" y2="1">
+            <stop stop-color="#323b2e"/>
+            <stop offset=".6" stop-color="#191f19"/>
+            <stop offset="1" stop-color="#0e120f"/>
           </linearGradient>
+          <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+            <stop stop-color="#ffe693"/>
+            <stop offset=".46" stop-color="#fac653"/>
+            <stop offset="1" stop-color="#d39832"/>
+          </linearGradient>
+          <linearGradient id="red" x1="0" y1="0" x2="0" y2="1">
+            <stop stop-color="#ed5040"/>
+            <stop offset="1" stop-color="#b21f1b"/>
+          </linearGradient>
+          <path id="letters" d="M62 72H124L117 91H84V106H116L109 124H84V139H121V158H62Z
+                                M134 72H198V91H174V158H151V91H127Z"/>
         </defs>
-        <!-- Wing chevrons -->
-        <path d="M36 74 L148 74 L164 90 L70 90 Z" fill="url(#gunmetal)" stroke="#aeb2aa" stroke-opacity="0.45"/>
-        <path d="M58 98 L156 98 L168 112 L88 112 Z" fill="url(#gunmetal)" stroke="#aeb2aa" stroke-opacity="0.38"/>
-        <path d="M384 74 L272 74 L256 90 L350 90 Z" fill="url(#gunmetal)" stroke="#aeb2aa" stroke-opacity="0.45"/>
-        <path d="M362 98 L264 98 L252 112 L332 112 Z" fill="url(#gunmetal)" stroke="#aeb2aa" stroke-opacity="0.38"/>
 
-        <!-- Center W:ET Steel Shield + Crimson Core Accent -->
-        <polygon points="210,18 266,44 266,116 210,152 154,116 154,44" fill="url(#gunmetal)" stroke="url(#silver)" stroke-width="2.2"/>
-        <polygon points="210,28 256,50 256,110 210,141 164,110 164,50" fill="#181a18" stroke="#b8221e" stroke-opacity="0.72" stroke-width="1.3"/>
-        <line x1="210" y1="42" x2="210" y2="126" stroke="#c8ccc4" stroke-opacity="0.22" stroke-width="1"/>
-        <line x1="172" y1="84" x2="248" y2="84" stroke="#c8ccc4" stroke-opacity="0.22" stroke-width="1"/>
-        <text x="210" y="99" text-anchor="middle" font-family="Bahnschrift, Arial Narrow, sans-serif" font-weight="800" font-size="44" letter-spacing="4" fill="url(#silver)">ET</text>
+        <!-- Faceted brass rim and recessed olive face -->
+        <path fill="url(#brass)" stroke="#171910" stroke-width="3" d="M42 8H214L248 42V214L214 248H42L8 214V42Z"/>
+        <path fill="#fff2c6" opacity=".4" d="M42.6 9.5H213.4L211 17H45Z"/>
+        <path fill="#5a3912" opacity=".32" d="M9.5 213.4L17 211L45 239L42.6 246.5Z
+                                           M213.4 246.5L211 239L239 211L246.5 213.4Z"/>
+        <path fill="#10130f" d="M45 17H211L239 45V211L211 239H45L17 211V45Z"/>
+        <path fill="url(#plate)" stroke="#4c5038" stroke-width="2" d="M47 21H209L235 47V209L209 235H47L21 209V47Z"/>
 
-        <!-- Stenciled title plate -->
-        <rect x="78" y="160" width="264" height="40" fill="rgba(14,16,14,0.74)" stroke="rgba(182,186,180,0.65)" stroke-width="1.2"/>
-        <rect x="78" y="160" width="264" height="3" fill="#b8221e" opacity="0.88"/>
-        <text x="210" y="187" text-anchor="middle" font-family="Bahnschrift, Arial Narrow, sans-serif" font-weight="700" font-size="24" letter-spacing="8" fill="#ecece6">ETGOLD</text>
-        <text x="210" y="216" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" letter-spacing="3.5" fill="#1e1b16" font-weight="700">WOLFENSTEIN: ENEMY TERRITORY</text>
+        <!-- Dial and corner rivets -->
+        <circle cx="128" cy="128" r="93" fill="none" stroke="#d9b15a" stroke-width="2" opacity=".55"/>
+        <path fill="#d6b362" d="M126 28H130V48H126ZM126 208H130V228H126ZM28 126H48V130H28ZM208 126H228V130H208Z"/>
+        <g fill="url(#brass)" stroke="#13150f" stroke-width="2">
+          <circle cx="48" cy="48" r="5"/>
+          <circle cx="208" cy="48" r="5"/>
+          <circle cx="48" cy="208" r="5"/>
+          <circle cx="208" cy="208" r="5"/>
+        </g>
+
+        <!-- Raised lettering and inset crimson stripe -->
+        <use xlink:href="#letters" y="4" fill="#070a07"/>
+        <use xlink:href="#letters" fill="url(#gold)"/>
+        <path fill="#090e0a" d="M61 168H195L187 189H69Z"/>
+        <path fill="url(#red)" d="M65 171H191L185 186H71Z"/>
       </svg>
+      <svg xmlns="http://www.w3.org/2000/svg" width="800" height="200" viewBox="0 0 400 100">
+        <title>ETGold</title>
+        <g fill="#f6f3ea">
+          <path d="M0 0H60L52 21H23V39H53L45 60H23V79H56V100H0Z"/>
+          <path d="M69 0H124V21H104V100H81V21H61Z"/>
+        </g>
+        <g fill="#ffbd28" fill-rule="evenodd">
+          <path d="M145 0H182L195 13V33H172V21H155V79H172V62H162V43H195V87L182 100H145L132 87V13Z"/>
+          <path d="M218 0H255L268 13V87L255 100H218L205 87V13ZM228 21V79H245V21Z"/>
+          <path d="M278 0H301V79H328V100H278Z"/>
+          <path d="M337 0H386L400 14V86L386 100H337ZM360 21V79H377V21Z"/>
+        </g>
+      </svg>
+      <!-- END generated ETGold logo -->
     </div>
   </div>
 

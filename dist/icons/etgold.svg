@@ -1,56 +1,51 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="512" height="512" viewBox="0 0 256 256">
+  <title>ETGold</title>
   <defs>
-    <linearGradient id="goldRim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#f2d27a"/>
-      <stop offset="45%" stop-color="#d8ae48"/>
-      <stop offset="100%" stop-color="#8f6b1e"/>
+    <linearGradient id="brass" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffe198"/>
+      <stop offset=".45" stop-color="#deae4e"/>
+      <stop offset="1" stop-color="#ab7625"/>
     </linearGradient>
-    <linearGradient id="plateGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#252e22"/>
-      <stop offset="100%" stop-color="#131712"/>
+    <linearGradient id="plate" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#323b2e"/>
+      <stop offset=".6" stop-color="#191f19"/>
+      <stop offset="1" stop-color="#0e120f"/>
     </linearGradient>
-    <linearGradient id="textGold" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#f5dc8e"/>
-      <stop offset="48%" stop-color="#d8ae48"/>
-      <stop offset="100%" stop-color="#9b7422"/>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffe693"/>
+      <stop offset=".46" stop-color="#fac653"/>
+      <stop offset="1" stop-color="#d39832"/>
     </linearGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ed5040"/>
+      <stop offset="1" stop-color="#b21f1b"/>
+    </linearGradient>
+    <path id="letters" d="M62 72H124L117 91H84V106H116L109 124H84V139H121V158H62Z
+                          M134 72H198V91H174V158H151V91H127Z"/>
   </defs>
-  <!-- Chamfered gold outer badge -->
-  <polygon points="156,28 356,28 484,156 484,356 356,484 156,484 28,356 28,156"
-           fill="url(#goldRim)"/>
-  <!-- Gunmetal bevel -->
-  <polygon points="164,47 348,47 465,164 465,348 348,465 164,465 47,348 47,164"
-           fill="#3a4536"/>
-  <!-- Tactical olive-charcoal plate -->
-  <polygon points="169,57 343,57 455,169 455,343 343,455 169,455 57,343 57,169"
-           fill="url(#plateGrad)"/>
-  <!-- Crosshair reticle ring -->
-  <circle cx="256" cy="256" r="156" fill="none" stroke="#8f6b1e" stroke-opacity="0.45" stroke-width="5"/>
-  <g stroke="#d8ae48" stroke-opacity="0.58" stroke-width="6" stroke-linecap="round">
-    <line x1="256" y1="86" x2="256" y2="120"/>
-    <line x1="256" y1="392" x2="256" y2="426"/>
-    <line x1="86" y1="256" x2="120" y2="256"/>
-    <line x1="392" y1="256" x2="426" y2="256"/>
+
+  <!-- Faceted brass rim and recessed olive face -->
+  <path fill="url(#brass)" stroke="#171910" stroke-width="3" d="M42 8H214L248 42V214L214 248H42L8 214V42Z"/>
+  <path fill="#fff2c6" opacity=".4" d="M42.6 9.5H213.4L211 17H45Z"/>
+  <path fill="#5a3912" opacity=".32" d="M9.5 213.4L17 211L45 239L42.6 246.5Z
+                                     M213.4 246.5L211 239L239 211L246.5 213.4Z"/>
+  <path fill="#10130f" d="M45 17H211L239 45V211L211 239H45L17 211V45Z"/>
+  <path fill="url(#plate)" stroke="#4c5038" stroke-width="2" d="M47 21H209L235 47V209L209 235H47L21 209V47Z"/>
+
+  <!-- Dial and corner rivets -->
+  <circle cx="128" cy="128" r="93" fill="none" stroke="#d9b15a" stroke-width="2" opacity=".55"/>
+  <path fill="#d6b362" d="M126 28H130V48H126ZM126 208H130V228H126ZM28 126H48V130H28ZM208 126H228V130H208Z"/>
+  <g fill="url(#brass)" stroke="#13150f" stroke-width="2">
+    <circle cx="48" cy="48" r="5"/>
+    <circle cx="208" cy="48" r="5"/>
+    <circle cx="48" cy="208" r="5"/>
+    <circle cx="208" cy="208" r="5"/>
   </g>
-  <!-- Bold ET monogram -->
-  <text x="256" y="298" text-anchor="middle"
-        font-family="Noto Sans, DejaVu Sans, Liberation Sans, Arial, sans-serif"
-        font-weight="800" font-size="214" letter-spacing="-4"
-        fill="#000000" fill-opacity="0.72" dy="9">ET</text>
-  <text x="256" y="298" text-anchor="middle"
-        font-family="Noto Sans, DejaVu Sans, Liberation Sans, Arial, sans-serif"
-        font-weight="800" font-size="214" letter-spacing="-4"
-        fill="url(#textGold)" stroke="#f2d27a" stroke-opacity="0.5" stroke-width="2">ET</text>
-  <!-- Crimson tactical bar -->
-  <rect x="150" y="330" width="212" height="29" rx="6"
-        fill="#b8221e" stroke="#8f6b1e" stroke-width="4"/>
-  <rect x="158" y="335" width="196" height="5" rx="2" fill="#d9352e" fill-opacity="0.75"/>
-  <!-- Corner rivets -->
-  <g fill="#8f6b1e" stroke="#f2d27a" stroke-width="2">
-    <circle cx="112" cy="112" r="8"/>
-    <circle cx="400" cy="112" r="8"/>
-    <circle cx="112" cy="400" r="8"/>
-    <circle cx="400" cy="400" r="8"/>
-  </g>
+
+  <!-- Raised lettering and inset crimson stripe -->
+  <use xlink:href="#letters" y="4" fill="#070a07"/>
+  <use xlink:href="#letters" fill="url(#gold)"/>
+  <path fill="#090e0a" d="M61 168H195L187 189H69Z"/>
+  <path fill="url(#red)" d="M65 171H191L185 186H71Z"/>
 </svg>

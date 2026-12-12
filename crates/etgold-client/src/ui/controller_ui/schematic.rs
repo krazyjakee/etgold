@@ -607,17 +607,22 @@ pub(super) fn paint_visual_controller(
             ),
             StrokeKind::Inside,
         );
-        painter.text(
-            guide_pos,
-            egui::Align2::CENTER_CENTER,
-            "ET",
-            FontId::monospace(7.5 * s),
-            if sel || hov {
-                egui_colors::ACCENT_GOLD
-            } else {
-                egui_colors::ET_TEXT_HEADER
-            },
-        );
+        if let Some(id) = crate::ui::brand::small_emblem(ui.ctx()) {
+            painter.image(
+                id,
+                grect.shrink(1.5),
+                Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            painter.text(
+                guide_pos,
+                egui::Align2::CENTER_CENTER,
+                "ET",
+                FontId::monospace(7.5 * s),
+                egui_colors::ET_TEXT_HEADER,
+            );
+        }
     }
 
     // Face Buttons (restrained tactical discs with muted glyph ring)

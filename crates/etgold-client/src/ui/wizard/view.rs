@@ -81,14 +81,8 @@ pub fn render_first_launch_wizard_system(
             ui.horizontal(|ui| {
                 if let Some(tex_id) = emblem_id {
                     ui.image((tex_id, egui::vec2(40.0, 40.0)));
-                    ui.add_space(10.0);
                 }
-                ui.label(
-                    egui::RichText::new("ETGOLD")
-                        .size(22.0)
-                        .strong()
-                        .color(egui_colors::ACCENT_GOLD),
-                );
+                brand::wordmark(ui);
             });
             ui.add_space(8.0);
 

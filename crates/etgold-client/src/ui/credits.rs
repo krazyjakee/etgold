@@ -283,12 +283,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                 });
                 ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("ETGOLD")
-                            .size(24.0)
-                            .strong()
-                            .color(egui_colors::ET_TEXT_HOVER),
-                    );
+                    crate::ui::brand::wordmark(ui);
                     ui.label(
                         egui::RichText::new(crate::crash::version_string())
                             .color(egui_colors::TEXT_MUTED),

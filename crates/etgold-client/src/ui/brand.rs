@@ -12,6 +12,7 @@ use crate::ui::vfs_assets::UiVfsImages;
 pub const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/etgold-64.png");
 /// Embedded 256×256 RGBA PNG used for the onboarding emblem and pre-VFS branded backdrop.
 pub const EMBLEM_PNG: &[u8] = include_bytes!("../../assets/icons/etgold-256.png");
+const WORDMARK_PNG: &[u8] = include_bytes!("../../assets/icons/etgold-wordmark.png");
 
 /// Wayland `app_id` and X11 `WM_CLASS` matching `dist/linux/etgold.desktop`.
 pub const WINDOW_APP_ID: &str = "etgold";
@@ -44,19 +45,45 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     Some((img.into_raw(), w, h))
 }
 
+fn load_texture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<egui::TextureHandle> {
+    let (rgba, w, h) = decode_png_rgba(png)?;
+    let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+    Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
+}
+
 /// Loads (or reuses) the cached ETGold emblem texture inside an egui context.
 pub fn egui_emblem_texture<'a>(
     ctx: &egui::Context,
     cache: &'a mut Option<egui::TextureHandle>,
 ) -> Option<&'a egui::TextureHandle> {
-    if cache.is_none()
-        && let Some((rgba, w, h)) = decode_png_rgba(EMBLEM_PNG)
-    {
-        let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-        let handle = ctx.load_texture("etgold_brand_emblem", image, egui::TextureOptions::LINEAR);
-        *cache = Some(handle);
+    if cache.is_none() {
+        *cache = load_texture(ctx, "etgold_brand_emblem", EMBLEM_PNG);
     }
     cache.as_ref()
+}
+
+// Share small UI textures across panels in the same egui context.
+fn panel_texture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<egui::TextureId> {
+    let key = egui::Id::new(name);
+    if let Some(handle) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(key)) {
+        return Some(handle.id());
+    }
+    let handle = load_texture(ctx, name, png)?;
+    let id = handle.id();
+    ctx.data_mut(|data| data.insert_temp(key, handle));
+    Some(id)
+}
+
+pub(super) fn small_emblem(ctx: &egui::Context) -> Option<egui::TextureId> {
+    panel_texture(ctx, "etgold_small_emblem", WINDOW_ICON_PNG)
+}
+
+pub(super) fn wordmark(ui: &mut egui::Ui) {
+    if let Some(id) = panel_texture(ui.ctx(), "etgold_wordmark", WORDMARK_PNG) {
+        ui.add(egui::Image::new((id, egui::vec2(96.0, 24.0))).alt_text("ETGold"));
+    } else {
+        ui.strong("ETGOLD");
+    }
 }
 
 /// Applies the embedded ETGold icon to the live OS primary window once `winit` creates it.
@@ -258,6 +285,9 @@ mod tests {
         assert_eq!((ew, eh), (256, 256));
         assert_eq!(emblem_rgba.len(), 256 * 256 * 4);
         assert!(emblem_rgba.as_chunks::<4>().0.iter().any(|px| px[3] == 255));
+
+        let (_, width, height) = decode_png_rgba(WORDMARK_PNG).expect("wordmark decodes");
+        assert_eq!((width, height), (384, 96));
     }
 
     #[test]

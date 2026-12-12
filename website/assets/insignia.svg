@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="512" height="512" viewBox="0 0 256 256">
+  <title>ETGold</title>
+  <defs>
+    <linearGradient id="brass" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffe198"/>
+      <stop offset=".45" stop-color="#deae4e"/>
+      <stop offset="1" stop-color="#ab7625"/>
+    </linearGradient>
+    <linearGradient id="plate" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#323b2e"/>
+      <stop offset=".6" stop-color="#191f19"/>
+      <stop offset="1" stop-color="#0e120f"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffe693"/>
+      <stop offset=".46" stop-color="#fac653"/>
+      <stop offset="1" stop-color="#d39832"/>
+    </linearGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ed5040"/>
+      <stop offset="1" stop-color="#b21f1b"/>
+    </linearGradient>
+    <path id="letters" d="M62 72H124L117 91H84V106H116L109 124H84V139H121V158H62Z
+                          M134 72H198V91H174V158H151V91H127Z"/>
+  </defs>
+
+  <!-- Faceted brass rim and recessed olive face -->
+  <path fill="url(#brass)" stroke="#171910" stroke-width="3" d="M42 8H214L248 42V214L214 248H42L8 214V42Z"/>
+  <path fill="#fff2c6" opacity=".4" d="M42.6 9.5H213.4L211 17H45Z"/>
+  <path fill="#5a3912" opacity=".32" d="M9.5 213.4L17 211L45 239L42.6 246.5Z
+                                     M213.4 246.5L211 239L239 211L246.5 213.4Z"/>
+  <path fill="#10130f" d="M45 17H211L239 45V211L211 239H45L17 211V45Z"/>
+  <path fill="url(#plate)" stroke="#4c5038" stroke-width="2" d="M47 21H209L235 47V209L209 235H47L21 209V47Z"/>
+
+  <!-- Dial and corner rivets -->
+  <circle cx="128" cy="128" r="93" fill="none" stroke="#d9b15a" stroke-width="2" opacity=".55"/>
+  <path fill="#d6b362" d="M126 28H130V48H126ZM126 208H130V228H126ZM28 126H48V130H28ZM208 126H228V130H208Z"/>
+  <g fill="url(#brass)" stroke="#13150f" stroke-width="2">
+    <circle cx="48" cy="48" r="5"/>
+    <circle cx="208" cy="48" r="5"/>
+    <circle cx="48" cy="208" r="5"/>
+    <circle cx="208" cy="208" r="5"/>
+  </g>
+
+  <!-- Raised lettering and inset crimson stripe -->
+  <use xlink:href="#letters" y="4" fill="#070a07"/>
+  <use xlink:href="#letters" fill="url(#gold)"/>
+  <path fill="#090e0a" d="M61 168H195L187 189H69Z"/>
+  <path fill="url(#red)" d="M65 171H191L185 186H71Z"/>
+</svg>

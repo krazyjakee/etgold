@@ -85,28 +85,6 @@ a:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  color: var(--text-primary);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  font-size: 1.05rem;
-}
-
-.brand:hover {
-  text-decoration: none;
-  color: var(--accent-gold);
-}
-
-.brand-mark {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  background: var(--accent-gold);
-  color: var(--accent-gold-ink);
-  font-family: var(--font-mono);
-  font-size: 0.85rem;
-  font-weight: 800;
 }
 
 .site-nav {
