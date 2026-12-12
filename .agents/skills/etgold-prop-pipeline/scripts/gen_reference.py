@@ -23,14 +23,19 @@ def build_reference_prompt(
             f"Create a clean 3D game asset turnaround concept reference sheet for the prop '{prop_name}' for the map '{map_name}' in Wolfenstein: Enemy Territory (2003 WWII multiplayer FPS).",
             f"Subject: {desc}",
             size_line,
-            "Visual style & look-and-feel:",
-            "- Authentic 2003 WWII European / id Tech 3 aesthetic (like Splash Damage's original W:ET maps: Oasis, Goldrush, Radar, Railgun, Fueldump).",
-            "- Muted, weathered wartime palette: aged timber, worn olive-drab / feldgrau / rusted iron, rough plaster, chipped concrete, canvas, or masonry. No modern sci-fi greebles, no neon colors, no overly glossy plastic surfaces.",
-            "- Clear, readable silhouette suitable for a real-time low-to-mid-poly Blender mesh with crisp structural framing, bevels, and realistic proportions.",
-            "Layout requirements:",
-            "- Single clean 16:9 or square turnaround sheet on a plain neutral medium-gray studio backdrop.",
-            "- Show 3 views arranged neatly without overlapping: (1) Hero 3/4 perspective view, (2) Orthographic Front view, (3) Orthographic Side view.",
-            "- Neutral soft directional studio lighting (no dramatic dark shadows obscuring modeling details, no background scenery, no text watermarks).",
+            "Show a single buildable asset in three consistent views on a neutral grey sheet. "
+            "Use a large three-quarter view and aligned orthographic front and side elevations "
+            "at the same scale as each other, on a common baseline. Leave margin around every extremity.",
+            "Keep the same dimensions, handedness, part counts, openings, attachment points and "
+            "surface markings in every view. Show the base contact and the depth of recesses. "
+            "No labels, scenery, measurement text, watermarks or cropping.",
+            "Aim for a finished, crisp id Tech 3 asset. Preserve the broad silhouette and negative "
+            "spaces, then show distinctive secondary forms and how they connect. Keep fine surface "
+            "detail subordinate and realistic at player scale.",
+            "Use the specified biome and period palette, restrained diffuse textures, subtle edge "
+            "highlights and directional grain. Place wear where handling, exposure or ground contact "
+            "explains it. Avoid uniform grunge, featureless blocks, glossy plastic and neon.",
+            "Use neutral directional light with gentle fill. Keep structural detail legible in shade.",
             extra_line,
         ]
         if line

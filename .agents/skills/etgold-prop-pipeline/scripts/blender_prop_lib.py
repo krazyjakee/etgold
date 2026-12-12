@@ -103,6 +103,25 @@ def _ensure_gltf_ao_group(nt: bpy.types.NodeTree) -> bpy.types.Node:
     return node
 
 
+def _link_alpha(nt, alpha_out, bsdf, alpha_mode: str) -> None:
+    """Wire a texture's alpha into the BSDF.
+
+    MASK goes through a Math ROUND node: Blender 4.2+ ignores the CLIP blend method, and its
+    glTF exporter writes `alphaMode: MASK` (cutoff 0.5) only for that node pattern. A direct
+    link exports as BLEND, which draws leaf cards unsorted and without depth.
+    """
+    if alpha_mode == "MASK":
+        clip = nt.nodes.new("ShaderNodeMath")
+        clip.operation = "ROUND"
+        if alpha_out.node.get(PREVIEW_ONLY_PROP):
+            # Restore the unlinked fallback alpha when the VFS preview is stripped.
+            clip[PREVIEW_ONLY_PROP] = True
+        nt.links.new(alpha_out, clip.inputs[0])
+        nt.links.new(clip.outputs[0], bsdf.inputs["Alpha"])
+    else:
+        nt.links.new(alpha_out, bsdf.inputs["Alpha"])
+
+
 def make_vfs_material(
     vfs_path: str,
     fallback_srgb: Sequence[float] = (0.55, 0.55, 0.55),
@@ -159,7 +178,8 @@ def make_vfs_material(
         tex[PREVIEW_ONLY_PROP] = True
         nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
         if alpha_mode in ("MASK", "BLEND"):
-            nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+            tex.extension = "EXTEND"
+            _link_alpha(nt, tex.outputs["Alpha"], bsdf, alpha_mode)
 
     if alpha_mode == "MASK":
         if hasattr(mat, "blend_method"):
@@ -203,7 +223,7 @@ def make_original_material(
         tex_albedo.extension = "EXTEND"
     nt.links.new(tex_albedo.outputs["Color"], bsdf.inputs["Base Color"])
     if alpha_mode in ("MASK", "BLEND"):
-        nt.links.new(tex_albedo.outputs["Alpha"], bsdf.inputs["Alpha"])
+        _link_alpha(nt, tex_albedo.outputs["Alpha"], bsdf, alpha_mode)
 
     if orm_path and Path(orm_path).is_file():
         orm_img = bpy.data.images.load(str(Path(orm_path).resolve()), check_existing=True)
@@ -581,7 +601,7 @@ def render_preview_sheet(
     samples: int = 20,
     show_collision_panel: bool = True,
 ) -> Path:
-    """Render a 2x2 verification sheet (3/4 Hero, Front, Side, Top/Collision) headless with Cycles CPU."""
+    """Render a 3/4 view, matched -Y and +X elevations, and rear or collision view."""
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
@@ -603,10 +623,11 @@ def render_preview_sheet(
         bg.inputs["Color"].default_value = (0.26, 0.28, 0.31, 1.0)
         bg.inputs["Strength"].default_value = 1.15
 
+    bpy.context.view_layer.update()
     lo, hi = scene_render_bounds()
     center = (lo + hi) * 0.5
     size = hi - lo
-    radius = max(16.0, size.length * 0.5)
+    radius = max(1.0, size.length * 0.5)
     dist = radius * 2.55
 
     # Studio sun + fill light (slightly boosted to match W:ET overbright readability)
@@ -636,6 +657,8 @@ def render_preview_sheet(
 
     cam_data = bpy.data.cameras.new("PreviewCam")
     cam_data.lens = 42.0
+    # Equal-scale elevations expose proportion drift, including across LODs.
+    cam_data.ortho_scale = max(2.0, max(size) * 1.12)
     cam_data.clip_start = 1.0
     cam_data.clip_end = max(10000.0, dist * 10.0)
     cam_obj = bpy.data.objects.new("PreviewCam", cam_data)
@@ -644,8 +667,8 @@ def render_preview_sheet(
 
     views = [
         ("hero", center + Vector((dist * 0.72, -dist * 0.72, dist * 0.45)), False),
-        ("front", center + Vector((dist * 0.0, -dist * 1.05, dist * 0.12)), False),
-        ("side", center + Vector((dist * 1.05, 0.0, dist * 0.12)), False),
+        ("minus_y", center + Vector((0.0, -dist, 0.0)), False),
+        ("plus_x", center + Vector((dist, 0.0, 0.0)), False),
         (
             "top_or_col",
             center + Vector((-dist * 0.65, dist * 0.65, dist * 0.68)),
@@ -666,6 +689,9 @@ def render_preview_sheet(
     panels: list[np.ndarray] = []
     with tempfile.TemporaryDirectory(prefix="etgold_preview_") as td:
         for idx, (label, cam_pos, show_col) in enumerate(views):
+            elevation = label in ("minus_y", "plus_x")
+            cam_data.type = "ORTHO" if elevation else "PERSP"
+            ground_obj.hide_render = elevation
             for obj in scene.objects:
                 if obj.type != "MESH" or obj == ground_obj:
                     continue

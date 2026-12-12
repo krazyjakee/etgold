@@ -20,6 +20,7 @@ for candidate in [PROP_DIR, *PROP_DIR.parents, Path.cwd()]:
         break
 
 sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills" / "etgold-prop-pipeline" / "scripts"))
+from blender_mesh_kit import Acc  # noqa: E402
 import blender_prop_lib as prop_lib  # noqa: E402
 
 PROP_NAME = PROP_DIR.name
@@ -38,7 +39,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
 
     # Stock/HD VFS-referenced materials (zero copyrighted bytes exported into .glb)
     m_wood = prop_lib.make_vfs_material(
-        "textures/props/box_m01",
+        "textures/town_wood/wood_c01",
         fallback_srgb=(0.46, 0.36, 0.25),
         roughness=0.86,
         metallic=0.0,
@@ -52,71 +53,52 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         preview_manifest=preview_manifest,
     )
 
-    # Dimensions in id Tech 3 Z-up units (32 units = 1 m), ground origin at Z = 0
-    lx, ly, lz = 48.0, 32.0, 32.0
-
-    # Recessed main plank core
-    prop_lib.add_box(
-        "crate_core",
-        center=(0.0, 0.0, lz * 0.5),
-        size=(lx - 4.0, ly - 4.0, lz - 4.0),
-        material=m_wood,
-        units_per_tile=64.0,
-    )
-
-    if not lod1:
-        # Outer timber frame battens (reads crisply at W:ET gameplay distances)
-        batten = 4.0
-        for sx in (-1.0, 1.0):
-            for sy in (-1.0, 1.0):
-                prop_lib.add_box(
-                    f"corner_post_{int(sx)}_{int(sy)}",
-                    center=(sx * (lx * 0.5 - batten * 0.5), sy * (ly * 0.5 - batten * 0.5), lz * 0.5),
-                    size=(batten, batten, lz),
-                    material=m_wood,
-                    bevel_width=0.4,
-                    units_per_tile=64.0,
-                )
-        for sz in (batten * 0.5, lz - batten * 0.5):
-            for sy in (-1.0, 1.0):
-                prop_lib.add_box(
-                    f"rail_x_{int(sz)}_{int(sy)}",
-                    center=(0.0, sy * (ly * 0.5 - batten * 0.5), sz),
-                    size=(lx, batten, batten),
-                    material=m_wood,
-                    bevel_width=0.3,
-                    units_per_tile=64.0,
-                )
-            for sx in (-1.0, 1.0):
-                prop_lib.add_box(
-                    f"rail_y_{int(sz)}_{int(sx)}",
-                    center=(sx * (lx * 0.5 - batten * 0.5), 0.0, sz),
-                    size=(batten, ly, batten),
-                    material=m_wood,
-                    bevel_width=0.3,
-                    units_per_tile=64.0,
-                )
-        # Iron reinforcing straps
-        for x_off in (-lx * 0.28, lx * 0.28):
-            prop_lib.add_box(
-                f"metal_strap_{int(x_off)}",
-                center=(x_off, 0.0, lz * 0.5),
-                size=(2.5, ly + 0.8, lz + 0.8),
-                material=m_metal,
-                units_per_tile=32.0,
-            )
-
-        # Convex collision hull (LOD0 only; compiled by etgold-modkit)
-        prop_lib.add_col_box("body", center=(0.0, 0.0, lz * 0.5), size=(lx, ly, lz), surface="wood")
+    # Two primitives at both distances. Keep the same outer frame, footprint,
+    # grain scale and paired dark bands through the LOD transition.
+    wood = Acc("timber", m_wood, units_per_tile=64.0)
+    iron = Acc("bands", m_metal, units_per_tile=32.0)
+    if lod1:
+        wood.box((0, 0, 16), (40, 28, 28))
+        for x in (-22, 22):
+            wood.box((x, 0, 16), (4, 32, 32))
     else:
-        # Simplified LOD1 silhouette, zero col_* nodes
-        prop_lib.add_box(
-            "crate_shell_lod1",
-            center=(0.0, 0.0, lz * 0.5),
-            size=(lx, ly, lz),
-            material=m_wood,
-            units_per_tile=64.0,
-        )
+        # Recessed end panels sit between the four posts. The rails meet the
+        # posts at their inside edges, leaving no overlapping outer faces.
+        wood.box((0, 0, 15), (40, 26, 26))
+        for sign in (-1, 1):
+            for z in (6.25, 15, 23.75):
+                wood.box((0, sign * 13.5, z), (40, 1, 8.5))
+        for sign in (-1, 1):
+            x = sign * 22
+            wood.box((sign * 21, 0, 16), (2, 24, 24))
+            # Chamfer only the exposed vertical corner. The inside edges
+            # stay square against the rails and end panel.
+            for side in (-1, 1):
+                profile = [(20, 12), (24, 12), (24, 15.4), (23.4, 16), (20, 16)]
+                wood.hull(
+                    (sign * px, side * py, z)
+                    for px, py in profile
+                    for z in (0, 32)
+                )
+            for z in (2, 30):
+                wood.box((x, 0, z), (4, 24, 4))
+
+        # Three inset lid planks. Narrow seams reveal the backing below.
+        for y in (-9.4, 0, 9.4):
+            wood.box((0, y, 29), (40, 9.2, 2))
+
+        prop_lib.add_col_box("body", center=(0, 0, 16), size=(48, 32, 32), surface="wood")
+
+    # Folded straps sit against the lid and sides without filling the crate.
+    for x in (-13, 13):
+        iron.box((x, 0, 31), (2.5, 31.2, 2))
+        iron.box((x, 0, 1), (2.5, 31.2, 2))
+        for sign in (-1, 1):
+            iron.box((x, sign * 14.8, 16), (2.5, 1.6, 28))
+            if not lod1:
+                iron.cyl((x, sign * 15.6, 16), (x, sign * 16, 16), 0.8, seg=6)
+    wood.link()
+    iron.link()
 
 
 def main() -> None:
@@ -126,11 +108,15 @@ def main() -> None:
     # Build LOD0, render verification sheet with preview textures, then export stripped GLB
     build_geometry(preview_manifest, lod1=False)
     if not args.skip_preview:
-        prop_lib.render_preview_sheet(PROP_DIR / "preview.png", panel_size=384, samples=16)
+        prop_lib.render_preview_sheet(PROP_DIR / "preview.png", panel_size=512, samples=20)
     prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}.glb", include_collision=True)
 
     # Build and export LOD1 (no collision)
     build_geometry(preview_manifest, lod1=True)
+    if not args.skip_preview:
+        prop_lib.render_preview_sheet(
+            PROP_DIR / "preview_lod1.png", panel_size=512, samples=20, show_collision_panel=False
+        )
     prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}_lod1.glb", include_collision=False)
 
 

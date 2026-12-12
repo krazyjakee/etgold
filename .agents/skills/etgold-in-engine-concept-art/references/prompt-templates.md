@@ -1,65 +1,73 @@
-# In-Engine Spectator Concept Art Prompt Templates
+# Spectator concept prompts
 
-Fill in the `[BRACKETED]` placeholders from the map's documentation and world-compile source, keeping lighting direction and visual style identical across every shot in a batch.
+Combine the common block with one camera block. Replace bracketed fields with
+visible details in camera coordinates. Omit features absent from the map. Use
+the source layout or supplied view when available. Keep file paths and delivery
+instructions outside the image prompt.
 
----
-
-## Template A: Bird's-Eye Spectator View (Aerial Overview)
-
-```text
-Generate a 16:9 widescreen authentic 2003 PC video game in-engine spectator screenshot with filename stem `<FILE_STEM>`.
-
-CRITICAL STYLE REQUIREMENT — REAL 2003 WOLFENSTEIN: ENEMY TERRITORY (id Tech 3) FREE-FLY SPECTATOR SCREENSHOT:
-This must NOT look like modern AAA photorealism, NOT like Unreal Engine 5, and NOT like painterly concept art. It must look 100% like an actual raw in-engine free-fly spectator screenshot captured inside the 2003 PC game "Wolfenstein: Enemy Territory" (Splash Damage, id Tech 3 engine, matching stock maps like radar, goldrush, fueldump, and railgun) running the map "<MAP_NAME>".
-
-Pure Spectator Mode (cg_draw2D 0, cg_drawGun 0):
-- STRICTLY NO HUD, NO minimap, NO compass, NO text, NO numbers, NO floating icons, NO crosshair, NO first-person weapon viewmodel, NO player hands, NO borders, NO watermarks.
-
-2003 id Tech 3 Rendering Characteristics:
-- Raw crisp OpenGL 2003 game graphics: ZERO depth-of-field, ZERO bokeh, ZERO film grain, ZERO lens flare, ZERO modern PBR glossy wetness, ZERO painterly brushstrokes.
-- Low-poly BSP brush buildings with crisp 90-degree edges, simple recessed rectangular windows, pitched tiled roofs, and visibly faceted concrete bridges, bunkers, watchtowers, and sandbags.
-- Tiled matte 256x256–512x512 diffuse textures in a slightly desaturated 1944 European wartime palette; vertex-blended heightfield terrain (gravel/dirt roads, matte olive grass, grey rock slopes); classic simple tiled scrolling river water plane.
-- Authentic 2003 W:ET foliage: low-poly trunks with visibly intersecting flat alpha-cutout pine and broadleaf foliage cards (like W:ET radar/fueldump trees).
-
-Camera & Scene Layout (Bird's-Eye Spectator View):
-- Elevated noclip spectator camera (`<PITCH_DESC>`, wide 90-degree Quake 3 FOV) overlooking <SECTOR_OR_MAP_DESCRIPTION>.
-- <LANDMARK_AND_GEOGRAPHY_BULLETS>
-
-Lighting & Atmosphere:
-- Warm late-afternoon directional sunlight coming from the <SUN_DIRECTION> casting crisp, clean directional shadows toward the <SHADOW_DIRECTION> from ridges, buildings, bridges, vehicles, and alpha-card trees.
-- Cool grey-slate baked lightmap ambient fill in shadows.
-- Authentic 2003 id Tech 3 linear distance fog tinting the distant faceted pine-covered perimeter mountains into muted pale slate-blue beneath a classic painted 2003 European skybox.
-
-Reply with the saved file path.
-```
-
----
-
-## Template B: Notable Area / Landmark Spectator View (Objective Framing)
+## Common scene
 
 ```text
-Generate a 16:9 widescreen authentic 2003 PC video game in-engine spectator screenshot with filename stem `<FILE_STEM>`.
+Create a 16:9 original game environment concept for [map and place], as seen
+through a free spectator camera in a 2003 W:ET-style id Tech 3 level. Full
+frame, 90° field of view, crisp focus throughout. No overlay, HUD, minimap,
+hands, first-person model, weapon, crosshair, text, icons, borders or watermark.
 
-CRITICAL STYLE REQUIREMENT — REAL 2003 WOLFENSTEIN: ENEMY TERRITORY (id Tech 3) FREE-FLY SPECTATOR SCREENSHOT:
-This must NOT look like modern AAA photorealism, NOT like Unreal Engine 5, and NOT like painterly concept art. It must look 100% like an actual raw in-engine free-fly spectator screenshot captured inside the 2003 PC game "Wolfenstein: Enemy Territory" (Splash Damage, id Tech 3 engine, matching stock maps like radar, goldrush, fueldump, and railgun) running the map "<MAP_NAME>".
+The eye should go first to [landmark and defining silhouette], then follow
+[route from near edge through intermediate feature to destination]. Preserve
+[relative positions, counts, elevation changes and distinctive openings].
+[Scale cue] establishes the size of [adjacent feature]. Leave [quiet area] open.
 
-Pure Spectator Mode (cg_draw2D 0, cg_drawGun 0):
-- STRICTLY NO HUD, NO minimap, NO compass, NO text, NO numbers, NO floating icons, NO crosshair, NO first-person weapon viewmodel, NO player hands, NO borders, NO watermarks.
+Use faceted terrain, crisp brush edges, visible wall thickness and recessed
+openings. [Dominant building material] meets [secondary material] at [specific
+junction]. Show [one localized wear pattern and cause]. Matte mipmapped diffuse
+surfaces with consistent feature size. [Ground layer] gives way to [other layer]
+along [slope, path or wet edge]. Group [local plant forms] with angular trunks
+and cutout foliage in [sheltered area], leaving [travel surface] clear.
 
-2003 id Tech 3 Rendering Characteristics:
-- Raw crisp OpenGL 2003 game graphics: ZERO depth-of-field, ZERO bokeh, ZERO film grain, ZERO lens flare, ZERO modern PBR glossy wetness, ZERO painterly brushstrokes.
-- Crisp low-poly BSP brush architecture: sharp 90-degree edges on stone/concrete walls, thick enterable doorways, recessed dark window bays, chunky wooden rafters, faceted curves on sandbag stacks, crates, barrels, watchtowers, bunkers, and low-poly WW2 vehicles.
-- Tiled matte 256x256–512x512 diffuse textures in W:ET's desaturated European wartime palette; vertex-blended dirt/cobble/grass/rock terrain; classic simple tiled river water plane (where water is visible); intersecting alpha-cutout pine and oak foliage cards.
-
-Camera & Scene Framing (Notable Area Spectator View — Frame the Whole Special Area & Objectives):
-- Elevated three-quarter free-fly spectator camera (`15°–25°` downward pitch, wide 90-degree Quake 3 FOV) positioned on <VANTAGE_POINT> so the ENTIRE <LANDMARK_NAME> compound, its capture objectives, cover positions, and approach roads are clearly framed inside the shot.
-- <OBJECTIVE_AND_ARCHITECTURE_BULLETS>
-- <BACKGROUND_VISTA_DESCRIPTION>
-
-Lighting & Atmosphere:
-- Warm late-afternoon directional sunlight coming from the <SUN_DIRECTION> casting crisp, hard-to-medium directional shadows across the ground, walls, cover, and vehicles toward the <SHADOW_DIRECTION>.
-- Cool grey-slate baked lightmap ambient fill in shaded alcoves and interiors.
-- Classic 2003 id Tech 3 linear distance fog washing distant low-poly wooded ridges and mountains into pale slate-blue against a painted 2003 skybox.
-
-Reply with the saved file path.
+[Weather and time]. Light enters from [camera-relative source] and casts
+[direction and length] shadows. Show contact shade under supported objects,
+[ambient color] in recesses and [authored haze or clear distance] toward
+[horizon color and sky]. Keep shadow detail legible. No glossy PBR sheen, cinematic blur,
+bloom, lens artifacts, film grain, painterly strokes or photographic foliage.
 ```
+
+## A. Bird's-eye
+
+```text
+High free-flight view from [position] toward [heading], [35–55] degrees down.
+Compose [near territory] at [frame location], [crossing or saddle] in the
+middle and [distant territory] against [skyline]. Show [route branches and
+bridge count] continuously. Separate major landforms by profile and value.
+Use clustered canopy masses and interruptions in the tree line to explain
+the slope. Keep small dressing subordinate to the layout.
+```
+
+## B. Landmark
+
+```text
+Elevated three-quarter view from [approach], [10–25] degrees down. Fit [whole
+compound] with breathing room on both sides. [Foreground edge] frames a clear
+view of [entrance], [secondary approach] and [distinctive structure]. Show
+[structural detail] in profile against [contrasting backdrop]. Place [small
+group of props] beside [reason for placement], clear of the path.
+```
+
+## C. Player-height approach
+
+```text
+Free spectator camera 64 u above the standing surface on [specific route], looking
+toward [recognizable entrance or focal point]. Show [ground transition] in
+the lower third, [prop and scale cue] in the middle distance and [known
+landmark] beyond. Keep feet, bases and supports visible where they meet the
+surface. Show [material grain direction], [joint or recess] and [localized
+weathering]. Preserve the route width and a clear view through [opening].
+```
+
+## Example of changing the same brief with distance
+
+For a proposed island landing, an overview could show a basalt spur separating
+two coves and a road climbing inland through a break in the canopy. At the landing
+itself, keep that spur on the correct side. Show the road turning from compacted
+earth to coral grit at the ramp, with exposed roots on the cut bank and a
+worn strip between the posts. Use the map's actual species, materials and layout.

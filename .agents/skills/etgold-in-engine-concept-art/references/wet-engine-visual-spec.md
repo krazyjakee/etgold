@@ -13,19 +13,31 @@ Use this specification so generated concepts read unmistakably as raw in-engine 
 - **Vehicles & Characters:** Blocky 2003-era low-poly WW2 battle tanks (similar to the Churchill/Jaguar in `goldrush` and `fueldump`), canvas-topped military trucks, and simple low-poly soldier silhouettes when populating large battlefields.
 
 ## 3. Textures, Terrain & Water
+
+The temperate examples below suit Iron Valley. For Dublon Island use its
+[palette](../../../../maps/dublonisland/PALETTE.md), coral sand, basalt, layered
+tropical vegetation and lagoon continuing to the skybox horizon. Match each
+map's actual shorelines, architecture, tree silhouettes and surface materials.
+
 - **Diffuse-Driven Matte Palette:** Slightly gritty, desaturated wartime European colors — weathered grey limestone, chalky cream stucco with dark brown timber framing, matte terracotta clay and grey slate roof tiles, weathered dark planks, oxidized dark steel, dusty burlap sandbags. Avoid glossy modern PBR highlights or hyper-saturated colors.
-- **Texel Density:** Repeating `256×256`–`512×512` architectural tile feel (slight visible tiling across long walls and roof slopes is authentic).
-- **Terrain:** Heightfield hills with smooth vertex-blended transitions between cobblestone/gravel roads, packed brown dirt, matte olive-green grass, and angular grey rock outcrops on steep slopes.
+- **Texel density** should suggest repeating `256×256`–`512×512` architectural tiles. Keep masonry courses level, roof tiles aligned to the pitch and timber grain running along each beam. Break conspicuous repeats at corners, plinths and changes of use.
+- **Terrain** should show the shape of a ridge or valley before its surface detail. Blend local layers along slope, drainage and traffic. Show a cut bank and shoulder on a hillside road, silt where a stream slows, or a damp margin at the waterline. Keep the travelled core legible.
 - **Water:** Classic simple tiled rippling river water shader (flat plane with subtle scrolling ripple texture and modest sky reflection — never photorealistic ray-traced water).
 
 ## 4. Foliage
 - **Trees:** Faceted low-poly tapered bark trunks fitted with visibly intersecting flat alpha-cutout tiered pine bough cards or broadleaf foliage planes (classic W:ET `radar` / `fueldump` trees), never individual hyper-detailed leaves or lush photorealistic canopies.
-- **Bushes & Grass:** Sparse low-poly crossed alpha-card shrubs and patchy ground-texture grass — avoid dense next-gen 3D grass carpets.
+- **Understory and grass** should form patches between groups of trees. Vary crown outline, lean and age within groups. In a tropical grove use broken palm fans and understory pockets. On dry slopes let bare ground dominate.
 
 ## 5. Lighting, Directional Shadows & Atmosphere
-- **Directional Sunlight:** Match the map's `EgwSunLight` (for Iron Valley: warm late-afternoon ivory-gold sun from the upper-right / east-northeast casting clean, well-defined directional shadows toward the lower-left / west-southwest).
-- **Ambient Fill:** Flat-ish cool slate-blue/grey lightmap ambient fill in shaded walls, doorways, and hillside hollows.
-- **Atmosphere & Fog:** Classic id Tech 3 linear distance fog (`fogvars`) steadily desaturating distant pine ridges and faceted perimeter mountains into muted pale slate-blue/grey against a painted 2003 cloud skybox. Keep haze restrained and engine-authentic (no cinematic volumetric god-rays).
+- **Directional sunlight** follows the compiled map. Iron Valley (`7ebb31a8`)
+  uses `[0, 0.643, -0.766]`. The sun is due south at 50° elevation and
+  shadows point north across the east–west valley. Looking east places the
+  sun on the right. Looking west puts it on the left.
+- **Ambient fill** follows the authored ambient color. Keep shadowed interiors
+  readable without glowing walls, white foliage or glossy ground.
+- **Atmosphere** follows the sky shader, weather and any authored fog. Preserve
+  distant color and silhouette contrast. Keep horizon haze off nearby ground
+  and water. Avoid cinematic volumetric rays.
 
 ## 6. Hard Negative Checklist (Must Never Appear)
 - No HUD, health/ammo counters, minimap, compass, chat, or killfeed.

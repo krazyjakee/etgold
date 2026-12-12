@@ -61,12 +61,40 @@ foliage cards):
   - Small props / decals: `256 × 256` or `512 × 512`
   - Hero / architectural textures: `512 × 512` or `1024 × 1024`
   - Never exceed `4096 × 4096` or `16 MiB` per image.
-- Run `et_textures.py generate-pbr` to enforce power-of-two sizing and derive
-  OpenGL `_n.png` + packed `_orm.png` cleanly.
+- Prefer normals baked from actual shapes or authored height, plus roughness
+  and metallic masks based on material boundaries. `et_textures.py generate-pbr`
+  derives relief from luminance and uses one metal value across the whole image.
+  Treat its output as a draft. Use a separate output directory to protect the
+  source. Its `--size` forces a square and `--seamless` blends RGB separately
+  from alpha. Preserve the aspect and registration of decals and cutouts.
 - Wire with `make_original_material(...)` so Blender embeds the original PBR
   maps inside the exported `.glb`.
 - Declare every original material in `prop.toml` with `source = "original"` and
   document provenance (`license = "CC0-1.0"` or `"Original / ETGold"`).
+
+### Inspect the material on the mesh
+
+- Start with unlit albedo. Separate the dominant substrate, smaller structural
+  material and occasional accent by value. Check against the palette and a
+  neighboring prop. Avoid baked sun shadows and white highlights that stay
+  fixed as the object rotates.
+- Lay out UVs to match construction. Run grain along each beam, plank and
+  handle. Keep masonry courses level across corners. Unwrap barrels and trunks
+  around their axes, hide the seam and map the caps separately. Use custom UVs
+  for directional surfaces where box projection stretches or rotates the motif.
+  Keep texel density continuous across adjoining pieces. Offset repeated boards
+  within the tile so the same knot does not appear in a row.
+- Localize wear. Show rubbed edges around a latch, dark moisture near the soil
+  line, or streaks running down from a fitting. Keep broad areas quiet. Check
+  tiled originals in a 3×3 repeat and unique atlases with mip padding.
+- Inspect in grazing light. A painted stripe should stay flat. Correct inflated
+  lettering, inverted seams, plastic stone or crushed shadows at the source.
+  Keep rust, paint and dirt dielectric even over a metal substrate. Use a flat
+  normal or simple roughness factor where the inferred detail is misleading.
+- For alpha cutouts, extend leaf colors into transparent pixels while preserving
+  the clear alpha margin. Compare against light sky and dark terrain at reduced
+  sizes. Repair bright fringes, disappearing stems and opaque rectangles before
+  multiplying a plant across the map.
 
 ## 3. Collision Material Keywords (`col_*`)
 

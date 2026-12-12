@@ -33,35 +33,24 @@ Preferred stock W:ET texture families for Iron Valley:
 - Foliage & temperate wood/bark: `textures/temperate_sd/`, `textures/forest_sd/`,
   `textures/assault_rock/`
 
-## Existing 19 Procedural Archetypes (Footprints & Conventions)
+## Match the loader and plot
 
-Source of truth: `crates/etgold-modkit/src/showcase/props.rs`.
-When replacing one of these existing archetypes with a Blender-authored prop,
-keep the **same stem, footprint, doorway placement, and orientation** so scatter
-and village plot placement stay collision-free.
+Read [PropKind](../../../../crates/etgold-modkit/src/showcase/props.rs) for the
+current roster. Use `stem()` for filenames and `half_footprint()` for plot
+reservation in local X/Y. Check the exported bounds separately. A reservation
+can be larger than the physical foundation. Preserve the entrance location,
+orientation and offsets when replacing a model. If the envelope changes, update
+the reservation, pad, scatter clearance and neighboring placements together.
 
-| Stem | Category | Half-Footprint `(X, Y)` id units | Notes / Orientation |
-| :--- | :--- | :--- | :--- |
-| `pine_tall` | Tree | `(64, 64)` | ~300u trunk, 5 canopy tiers, solid trunk `col_wood_*`, LOD1 |
-| `pine_wide` | Tree | `(64, 64)` | ~220u trunk, 4 wide tiers, solid trunk `col_wood_*`, LOD1 |
-| `oak_round` | Tree | `(64, 64)` | Broadleaf trunk + canopy, solid trunk `col_wood_*`, LOD1 |
-| `oak_spread` | Tree | `(64, 64)` | Wide spreading oak, solid trunk `col_wood_*`, LOD1 |
-| `birch` | Tree | `(64, 64)` | Slender pale-bark trunk + airy canopy, solid trunk, LOD1 |
-| `bush_round` | Foliage | `(64, 64)` | Non-solid (`solid = false` in `prop.toml`), LOD1 |
-| `bush_low` | Foliage | `(64, 64)` | Non-solid (`solid = false` in `prop.toml`), LOD1 |
-| `rock_boulder` | Rock | `(96, 80)` × `64` tall | Solid convex `col_rubble_*` / `col_*` hull, LOD1 |
-| `rock_slab` | Rock | `(150, 96)` × `46` tall | Low cover slab, solid convex hull, LOD1 |
-| `rock_mossy` | Rock | `(112, 104)` × `72` tall | Moss-capped forest boulder, solid convex hull, LOD1 |
-| `house` | Building | `(248, 200)` | 2-storey enterable village house, front door `-Y`, ridge `X`, stairs, LOD1 |
-| `cottage` | Building | `(216, 184)` | 1-storey enterable cottage, front door `-Y`, ridge `X`, LOD1 |
-| `farmhouse` | Building | `(312, 216)` | 2-storey farmhouse, front door `-Y`, ridge `X`, stairs, LOD1 |
-| `barn` | Building | `(344, 248)` | Timber barn (`col_wood_*`), wide double-bay openings on `±X`, LOD1 |
-| `warehouse` | Building | `(472, 280)` | Brick/industrial rail depot warehouse, large bays, LOD1 |
-| `church` | Building | `(500, 232)` | Nave + bell tower at `-X` (`x = -496`), front entry, LOD1 |
-| `bunker` | Fortification | `(208, 272)` | Concrete bunker, firing slits `-Y`, rear blast wall `+Y` (`+264`), LOD1 |
-| `watchtower` | Fortification | `(96, 96)` | Raised guard platform + climbable `col_ladder_*` + hatch (no LOD1 required) |
-| `watermill` | Building | `(328, 240)` | Millford hero mill: 2 storeys, front door `-Y`, ridge `X`, water wheel + mill race on local `+X` (river side), LOD1 |
-| `sandbags` | Cover | `(136, 32)` | Waist-high stacked sandbag wall (~44u tall, no LOD1 required) |
+| Asset | Placement details worth checking |
+| --- | --- |
+| Trees | Current stems include `tree_tall`, `tree_wide`, `tree_round`, `tree_large`, `tree_slim`. Keep crown profile and trunk contact consistent across LODs. |
+| Church | Half-extents 512 × 232 u include the tower reaching local X = −508. |
+| Bunker | Half-extents 212 × 272 u include the chamfered walls and rear projection. |
+| Watermill | Half-extents 328 × 240 u include eaves, race and wheel pier. Keep the wheel on the river side (+X locally). |
+| Watchtower | Half-extents 100 × 100 u. Exterior ladder on −Y exits through a parapet opening. Ship both LODs. |
+| Hedgerow | Segments tile at 512 u along X. The gap variant needs room for the gate and a clear passage. |
+| Sandbags | `stock_model()` references the stock model by VFS path. Its collision proxy lives in `showcase/stock.rs`. |
 
 ## Village Palette & Shared Original Textures
 
@@ -76,7 +65,12 @@ albedo only on LOD1.
 
 ## Adding Brand-New Iron Valley Props
 
-New props (e.g. `ammo_crate`, `fuel_barrel`, `timber_bridge_post`, `road_sign`,
-`farm_cart`, `radio_mast`, `rail_buffer`, `well_stone`, `field_tent`) go in
-`maps/ironvalley/props/<prop_name>/` with their own `prop.toml`, `reference.png`,
-`build.py`, `preview.png`, `<prop_name>.glb`, and optional `<prop_name>_lod1.glb`.
+- For a regular archetype update `PropKind`, `ALL`, stem, footprint and
+  applicable building/tree classification. Supply both GLBs under the stem
+  directory and add a placement in compounds, scatter or the relevant layout.
+  Registration loads bytes. Placement makes the model appear.
+- For story dressing follow [decor.rs](../../../../crates/etgold-modkit/src/showcase/compounds/decor.rs)
+  and the [interior placement rules](./buildings-and-interiors.md). Add the
+  stem, dimensions, mount and a room placement. These models are optional
+  and missing files are skipped. The front faces local −Y. Ceiling props
+  hang down from their top attachment, other decor uses bottom center.
