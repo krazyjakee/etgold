@@ -76,23 +76,16 @@ impl Vfs {
         let norm_dir = normalize_vfs_dir(dir)?;
         let mut results = BTreeSet::new();
 
-        if self.is_pure {
-            for &idx in &self.pure_pk3_indices {
-                let pk3 = &self.pk3_layers[idx];
-                results.extend(pk3.matching_subdirs(&norm_dir).map(str::to_owned));
+        self.visit_active_layers(|layer| match layer {
+            LayerIndex::Dir(idx) => {
+                collect_loose_subdirs(&self.dir_layers[idx], &norm_dir, &mut results)
             }
-            return Ok(results.into_iter().collect());
-        }
-
-        for dir_layer in &self.dir_layers {
-            collect_loose_subdirs(dir_layer, &norm_dir, &mut results);
-        }
-
-        for &idx in &self.active_pk3_indices {
-            let pk3 = &self.pk3_layers[idx];
-            results.extend(pk3.matching_subdirs(&norm_dir).map(str::to_owned));
-        }
-
+            LayerIndex::Pk3(idx) => results.extend(
+                self.pk3_layers[idx]
+                    .matching_subdirs(&norm_dir)
+                    .map(str::to_owned),
+            ),
+        });
         Ok(results.into_iter().collect())
     }
 
@@ -216,54 +209,52 @@ impl Vfs {
         let norm_ext = normalize_extension(ext);
         let mut seen = HashSet::new();
         let mut out = Vec::new();
+        self.visit_active_layers(|layer| match layer {
+            LayerIndex::Dir(idx) => {
+                let mut files = BTreeSet::new();
+                collect_loose_dir_files(
+                    &self.dir_layers[idx],
+                    &norm_dir,
+                    norm_ext.as_deref(),
+                    false,
+                    &mut files,
+                );
+                for path in files {
+                    if !seen.contains(&path) {
+                        seen.insert(path.clone());
+                        out.push(path);
+                    }
+                }
+            }
+            LayerIndex::Pk3(idx) => {
+                for path in
+                    self.pk3_layers[idx].entries_in_archive_order(&norm_dir, norm_ext.as_deref())
+                {
+                    if !seen.contains(path) {
+                        seen.insert(path.to_owned());
+                        out.push(path.to_owned());
+                    }
+                }
+            }
+        });
+        Ok(out)
+    }
+
+    fn visit_active_layers(&self, mut visit: impl FnMut(LayerIndex)) {
         if self.is_pure {
             for &idx in &self.pure_pk3_indices {
-                let pk3 = &self.pk3_layers[idx];
-                for path in pk3.entries_in_archive_order(&norm_dir, norm_ext.as_deref()) {
-                    if !seen.contains(path) {
-                        let owned = path.to_owned();
-                        seen.insert(owned.clone());
-                        out.push(owned);
-                    }
-                }
+                visit(LayerIndex::Pk3(idx));
             }
-            return Ok(out);
-        }
-
-        for &layer in &self.ordered_layers {
-            match layer {
-                LayerIndex::Dir(idx) => {
-                    let mut files = BTreeSet::new();
-                    collect_loose_dir_files(
-                        &self.dir_layers[idx],
-                        &norm_dir,
-                        norm_ext.as_deref(),
-                        false,
-                        &mut files,
-                    );
-                    for path in files {
-                        if !seen.contains(&path) {
-                            seen.insert(path.clone());
-                            out.push(path);
-                        }
-                    }
+        } else {
+            for &layer in &self.ordered_layers {
+                if let LayerIndex::Pk3(idx) = layer
+                    && !self.active_pk3_mask.get(idx).copied().unwrap_or(false)
+                {
+                    continue;
                 }
-                LayerIndex::Pk3(idx) => {
-                    if !self.active_pk3_mask.get(idx).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    let pk3 = &self.pk3_layers[idx];
-                    for path in pk3.entries_in_archive_order(&norm_dir, norm_ext.as_deref()) {
-                        if !seen.contains(path) {
-                            let owned = path.to_owned();
-                            seen.insert(owned.clone());
-                            out.push(owned);
-                        }
-                    }
-                }
+                visit(layer);
             }
         }
-        Ok(out)
     }
 
     fn list_files_inner(
@@ -277,29 +268,20 @@ impl Vfs {
         let ext = norm_ext.as_deref();
         let mut results = BTreeSet::new();
 
-        if self.is_pure {
-            for &idx in &self.pure_pk3_indices {
-                let pk3 = &self.pk3_layers[idx];
-                results.extend(
-                    pk3.matching_entries(&norm_dir, ext, recursive)
-                        .map(str::to_owned),
-                );
-            }
-            return Ok(results.into_iter().collect());
-        }
-
-        for dir_layer in &self.dir_layers {
-            collect_loose_dir_files(dir_layer, &norm_dir, ext, recursive, &mut results);
-        }
-
-        for &idx in &self.active_pk3_indices {
-            let pk3 = &self.pk3_layers[idx];
-            results.extend(
-                pk3.matching_entries(&norm_dir, ext, recursive)
+        self.visit_active_layers(|layer| match layer {
+            LayerIndex::Dir(idx) => collect_loose_dir_files(
+                &self.dir_layers[idx],
+                &norm_dir,
+                ext,
+                recursive,
+                &mut results,
+            ),
+            LayerIndex::Pk3(idx) => results.extend(
+                self.pk3_layers[idx]
+                    .matching_entries(&norm_dir, ext, recursive)
                     .map(str::to_owned),
-            );
-        }
-
+            ),
+        });
         Ok(results.into_iter().collect())
     }
 }
@@ -336,7 +318,7 @@ impl Pk3Layer {
     }
 
     /// Entries directly inside `dir` (with extension `ext`) in central-directory order.
-    fn entries_in_archive_order(&self, dir: &str, ext: Option<&str>) -> Vec<&str> {
+    fn entries_in_archive_order(&self, dir: &str, ext: Option<&str>) -> impl Iterator<Item = &str> {
         let mut entries: Vec<(&str, usize)> = self
             .entries
             .iter()
@@ -344,7 +326,7 @@ impl Pk3Layer {
             .map(|(path, &zip_index)| (path.as_ref(), zip_index))
             .collect();
         entries.sort_by_key(|&(_, zip_index)| zip_index);
-        entries.into_iter().map(|(path, _)| path).collect()
+        entries.into_iter().map(|(path, _)| path)
     }
 }
 

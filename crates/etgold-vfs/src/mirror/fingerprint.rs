@@ -10,7 +10,7 @@ use zip::ZipArchive;
 use crate::checksum::com_block_checksum;
 use crate::download::hex_lower;
 use crate::error::VfsError;
-use crate::vfs::{MAX_PK3_ENTRIES, MAX_PK3_ENTRY_BYTES};
+use crate::vfs::{MAX_PK3_ENTRIES, MAX_PK3_ENTRY_BYTES, collect_central_dir_crc_bytes};
 
 /// Maximum cumulative uncompressed bytes decompressed across all entries of a single `.pk3`
 /// during [`inspect_pk3`] (2 GiB), bounding multi-entry / overlapping-entry ZIP bombs.
@@ -166,7 +166,8 @@ pub fn inspect_pk3(path: &Path) -> Result<Pk3Fingerprint, VfsError> {
 
     let (mut inner, sha256) = archive.into_inner().finish_hash()?;
     if has_duplicate_names {
-        crc_bytes = collect_central_dir_crc_bytes(&mut inner, cd_start)?;
+        // Mirror inspection limits unique names above, preserving all duplicate CRCs.
+        crc_bytes = collect_central_dir_crc_bytes(&mut inner, cd_start, None)?;
     }
     let checksum = com_block_checksum(&crc_bytes) as i32;
     Ok(Pk3Fingerprint {
@@ -273,91 +274,6 @@ impl<R: Read + Seek> Seek for HashingSeekReader<R> {
         self.pos = new_pos;
         Ok(new_pos)
     }
-}
-
-/// Central Directory File Header signature (`PK\x01\x02`, APPNOTE §4.3.12).
-const ZIP_CDFH_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
-
-/// Walks raw central-directory records starting at `cd_start` so archives with duplicate entry
-/// names preserve every raw entry CRC32 in id Tech 3 `FS_LoadZipFile` order.
-fn collect_central_dir_crc_bytes<R: Read + Seek>(
-    reader: &mut R,
-    cd_start: u64,
-) -> Result<Vec<u8>, VfsError> {
-    reader.seek(SeekFrom::Start(cd_start))?;
-    let mut crc_bytes = Vec::new();
-    let mut sig = [0u8; 4];
-    let mut fixed = [0u8; 42];
-    let mut scratch = Vec::new();
-
-    loop {
-        match reader.read_exact(&mut sig) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(err) => return Err(err.into()),
-        }
-        if sig != ZIP_CDFH_SIGNATURE {
-            break;
-        }
-        reader.read_exact(&mut fixed)?;
-
-        let crc32 = u32::from_le_bytes([fixed[12], fixed[13], fixed[14], fixed[15]]);
-        let uncompressed_32 = u32::from_le_bytes([fixed[20], fixed[21], fixed[22], fixed[23]]);
-        let name_len = usize::from(u16::from_le_bytes([fixed[24], fixed[25]]));
-        let extra_len = usize::from(u16::from_le_bytes([fixed[26], fixed[27]]));
-        let comment_len = u64::from(u16::from_le_bytes([fixed[28], fixed[29]]));
-
-        scratch.resize(name_len, 0);
-        reader.read_exact(&mut scratch)?;
-        let is_dir = matches!(scratch.last(), Some(b'/') | Some(b'\\'));
-
-        let uncompressed_size = if uncompressed_32 == u32::MAX && extra_len > 0 {
-            scratch.resize(extra_len, 0);
-            reader.read_exact(&mut scratch)?;
-            zip64_uncompressed_size(&scratch).unwrap_or(u64::from(uncompressed_32))
-        } else {
-            if extra_len > 0 {
-                reader.seek(SeekFrom::Current(extra_len as i64))?;
-            }
-            u64::from(uncompressed_32)
-        };
-
-        if comment_len > 0 {
-            reader.seek(SeekFrom::Current(comment_len as i64))?;
-        }
-
-        if !is_dir && uncompressed_size > 0 {
-            crc_bytes.extend_from_slice(&crc32.to_le_bytes());
-        }
-    }
-
-    Ok(crc_bytes)
-}
-
-fn zip64_uncompressed_size(extra: &[u8]) -> Option<u64> {
-    let mut pos = 0;
-    while pos + 4 <= extra.len() {
-        let header_id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
-        let data_len = usize::from(u16::from_le_bytes([extra[pos + 2], extra[pos + 3]]));
-        pos += 4;
-        if pos + data_len > extra.len() {
-            break;
-        }
-        if header_id == 0x0001 && data_len >= 8 {
-            return Some(u64::from_le_bytes([
-                extra[pos],
-                extra[pos + 1],
-                extra[pos + 2],
-                extra[pos + 3],
-                extra[pos + 4],
-                extra[pos + 5],
-                extra[pos + 6],
-                extra[pos + 7],
-            ]));
-        }
-        pos += data_len;
-    }
-    None
 }
 
 #[cfg(test)]

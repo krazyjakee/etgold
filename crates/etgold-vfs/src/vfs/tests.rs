@@ -204,6 +204,35 @@ fn priority_override_lower_pk3_glb_does_not_shadow_higher_pk3_md3_or_mdc() {
 }
 
 #[test]
+fn pure_order_keeps_each_matching_layer_once_and_survives_reference_reset() {
+    let dir = TempVfsDir::new("pure-duplicates");
+    let a = dir.write_pk3("etmain/a.pk3", &[("textures/a.tga", b"shared")]);
+    let b = dir.write_pk3("etmain/b.pk3", &[("textures/b.tga", b"other")]);
+    let c = dir.write_pk3("etmain/c.pk3", &[("textures/c.tga", b"shared")]);
+    assert_eq!(a, c);
+    let mut vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+    vfs.set_pure_server(123, &[b, a, b, c], &[]);
+    assert_eq!(vfs.pure_all_pk3_indices, vfs.pure_pk3_indices);
+    let paths = vfs.list_files_in_search_order("textures", None).unwrap();
+    assert_eq!(
+        paths,
+        ["textures/b.tga", "textures/c.tga", "textures/a.tga"]
+    );
+
+    vfs.read_bytes("textures/c.tga").unwrap();
+    assert_eq!(vfs.referenced_paks(), [c]);
+    vfs.clear_referenced_paks();
+    assert!(vfs.referenced_paks().is_empty());
+    assert_eq!(vfs.build_cp_command(1), "cp 1 @ 123");
+    assert_eq!(
+        vfs.list_files_in_search_order("textures", None).unwrap(),
+        paths
+    );
+    vfs.read_bytes("textures/c.tga").unwrap();
+    assert_eq!(vfs.referenced_paks(), [c]);
+}
+
+#[test]
 fn priority_override_respects_sv_pure_list_and_order() {
     let dir = TempVfsDir::new("pure-glb");
     let stock_crc = dir.write_pk3(

@@ -18,6 +18,7 @@ mod read;
 mod scope;
 
 pub use fingerprint::disk_pak_fingerprint;
+pub(crate) use pk3::collect_central_dir_crc_bytes;
 use pk3::{ArchivePool, Pk3Layer};
 pub use pk3::{MAX_PK3_ENTRIES, MAX_PK3_ENTRY_BYTES, pk3_file_checksum, read_pk3_archive_entry};
 pub use read::LayerPriority;
@@ -170,9 +171,6 @@ pub struct Vfs {
     /// Bounded LRU pool of open `.pk3` archive handles (keeps quarantined `dlcache` archives
     /// closed until read and caps open OS file descriptors), shared across [`Vfs::rescoped`].
     archive_pool: Arc<ArchivePool>,
-    /// Precomputed indices into `pk3_layers` that are active in unpure mode (excludes quarantined
-    /// `dlcache` archives and unrelated custom map paks when a map/server scope is active).
-    active_pk3_indices: Vec<usize>,
     /// Per-layer active mask in unpure mode (parallel to `pk3_layers`).
     active_pk3_mask: Vec<bool>,
     /// Merged overlay index mapping interned normalized VFS path -> winning `(pk3_idx, zip_index)`
