@@ -184,6 +184,7 @@ impl NativeVehicleGameHost {
             0
         };
         set_weapon_bit(&mut p.pm_ps.weapons, weapon, false);
+        p.stats.info_dirty |= self.loadout_limits.is_some();
         let alt = linked_alt(weapon);
         if let Some(alt) = alt {
             set_weapon_bit(&mut p.pm_ps.weapons, alt, false);
@@ -347,6 +348,7 @@ impl NativeVehicleGameHost {
             if now.saturating_sub(p.drop_weapon_ms) < WEAPON_SWAP_COOLDOWN_MS
                 || weapon_has_type(p.pm_ps.weapon, WEAPON_TYPE_SET)
                 || !can_pickup_weapon(p, drop.weapon)
+                || self.weapon_refusal(client, p.team, drop.weapon).is_some()
             {
                 return false;
             }
@@ -359,6 +361,7 @@ impl NativeVehicleGameHost {
             };
             p.drop_weapon_ms = now;
             set_weapon_bit(&mut p.pm_ps.weapons, drop.weapon, true);
+            p.stats.info_dirty |= self.loadout_limits.is_some();
             if let Some(alt) = linked_alt(drop.weapon) {
                 set_weapon_bit(&mut p.pm_ps.weapons, alt, true);
             }

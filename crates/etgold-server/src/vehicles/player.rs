@@ -147,12 +147,18 @@ pub(in crate::vehicles) fn publish_player_info(
         return;
     };
     let name = sanitized_player_name(engine, client_num);
-    let value = player_info_string(&name, player);
+    let mut weapon = player.wire_ps.weapon;
+    if engine.egw_max_clients() == Some(crate::config::NATIVE_MAX_CLIENTS)
+        && let Some(primary) = super::host::restricted_primary(player.pm_ps.weapons)
+    {
+        weapon = primary;
+    }
+    let value = player_info_string(&name, player, weapon);
     engine.set_configstring(cs_idx, &value);
 }
 
 /// `CS_PLAYERS` infostring body for `player` (`n\..\t\..\c\..\lc\..[\lw\..]\r\..\m\..\s\..\w\..`).
-pub(in crate::vehicles) fn player_info_string(name: &str, player: &NativePlayer) -> String {
+fn player_info_string(name: &str, player: &NativePlayer, cur_weapon: i32) -> String {
     let (team, class, latched) = (
         player.wire_team(),
         player.player_class,
@@ -165,7 +171,6 @@ pub(in crate::vehicles) fn player_info_string(name: &str, player: &NativePlayer)
     let rank = player.stats.rank;
     let medals = player.stats.medals_configstring();
     let skills = player.stats.skills_configstring();
-    let cur_weapon = player.wire_ps.weapon;
     format!(
         "n\\{name}\\t\\{team}\\c\\{class}\\lc\\{latched}{latched_weapon}\\r\\{rank}\\m\\{medals}\\s\\{skills}\\w\\{cur_weapon}"
     )

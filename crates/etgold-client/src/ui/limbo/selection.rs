@@ -191,23 +191,24 @@ impl LimboAvailability {
             let count = others()
                 .filter(|p| p.team == team && (p.class == cg || p.latched_class == cg))
                 .count();
-            let max =
-                TeamRestrictions::max_count(&limits.max_classes[class_index(class)], team_size);
+            let max = limit_count(&limits.max_classes[class_index(class)], team_size);
             let own = state
                 .local_player()
                 .is_some_and(|p| p.team == team && p.class == cg);
             out.classes[class_index(class)] = LimboLimit {
                 count,
-                max: (max < UNLIMITED).then_some(max),
-                disabled: !own && i32::try_from(count).unwrap_or(i32::MAX) >= max,
+                max,
+                disabled: !own && max.is_some_and(|m| count as i32 >= m),
             };
         }
         out
     }
 }
 
-/// `MAX_CLIENTS`: the `-1` (unlimited) restriction value.
-const UNLIMITED: i32 = 64;
+/// Native teams can exceed the Classic `MAX_CLIENTS` sentinel of 64.
+fn limit_count(limit: &str, team_size: i32) -> Option<i32> {
+    (limit.trim() != "-1").then(|| TeamRestrictions::max_count(limit, team_size))
+}
 
 /// `CG_LimboPanel_RealWeaponIsDisabled`: other players on `limbo`'s team carrying a heavy or
 /// rifle-grenade `label` weapon against its `CS_TEAMRESTRICTIONS` `w0..w4` limit; `None` for
@@ -230,13 +231,19 @@ pub fn weapon_limit(state: &CGameState, limbo: &LimboViewModel, label: &str) -> 
     }
     let weapon = weapon_number_in_game(limbo, label)?;
     let limits = &state.team_restrictions;
-    let (limit, alt) = match weapon {
-        WeaponId::Panzerfaust | WeaponId::Bazooka => (&limits.max_rockets, None),
-        WeaponId::Mortar | WeaponId::Mortar2 => (&limits.max_mortars, None),
-        WeaponId::MobileMg42 | WeaponId::MobileBrowning => (&limits.max_machineguns, None),
-        WeaponId::Flamethrower => (&limits.max_flamers, None),
-        WeaponId::Kar98 => (&limits.max_rifle_grenades, Some(WeaponId::Gpg40)),
-        WeaponId::Carbine => (&limits.max_rifle_grenades, Some(WeaponId::M7)),
+    // A picked-up enemy primary counts against the same team quota.
+    use WeaponId as W;
+    let (limit, group): (&str, &[WeaponId]) = match weapon {
+        W::Panzerfaust | W::Bazooka => (&limits.max_rockets, &[W::Panzerfaust, W::Bazooka]),
+        W::Mortar | W::Mortar2 => (&limits.max_mortars, &[W::Mortar, W::Mortar2]),
+        W::MobileMg42 | W::MobileBrowning => {
+            (&limits.max_machineguns, &[W::MobileMg42, W::MobileBrowning])
+        }
+        W::Flamethrower => (&limits.max_flamers, &[W::Flamethrower]),
+        W::Kar98 | W::Carbine => (
+            &limits.max_rifle_grenades,
+            &[W::Kar98, W::Carbine, W::Gpg40, W::M7],
+        ),
         _ => return None,
     };
     let team = cg_team(limbo.selected_team);
@@ -260,15 +267,15 @@ pub fn weapon_limit(state: &CGameState, limbo: &LimboViewModel, label: &str) -> 
             [internal(p.weapon), internal(p.latched_weapon)]
                 .into_iter()
                 .flatten()
-                .any(|w| w == weapon || Some(w) == alt)
+                .any(|w| group.contains(&w))
         })
         .count();
     let team_size = i32::try_from(1 + others.len()).unwrap_or(0);
-    let max = TeamRestrictions::max_count(limit, team_size);
+    let max = limit_count(limit, team_size);
     Some(LimboLimit {
         count,
-        max: (max < UNLIMITED).then_some(max),
-        disabled: i32::try_from(count).unwrap_or(i32::MAX) >= max,
+        max,
+        disabled: max.is_some_and(|m| count as i32 >= m),
     })
 }
 

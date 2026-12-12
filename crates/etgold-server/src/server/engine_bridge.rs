@@ -154,6 +154,7 @@ pub(super) struct ServerState {
     pub(super) cvars: CvarRegistry,
     pub(super) vfs: Vfs,
     pub(super) world: ServerWorld,
+    pub(super) egw_max_clients: Option<usize>,
     pub(super) clients: Vec<Option<ServerClient>>,
     /// `O(1)` lookup from `(client_addr, qport)` to client slot index.
     pub(super) client_index: HashMap<(SocketAddr, u16), usize>,
@@ -1125,6 +1126,10 @@ impl GameEngineBridge for ServerState {
             }
         }
         true
+    }
+
+    fn egw_max_clients(&self) -> Option<usize> {
+        self.egw_max_clients
     }
 
     fn collision_world(&self) -> &dyn CollisionWorld {

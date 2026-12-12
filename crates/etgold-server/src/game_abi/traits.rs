@@ -231,6 +231,10 @@ pub trait GameEngineBridge {
     ) -> bool {
         false
     }
+    /// Effective slot count of the loaded ETGold World, or `None` for BSP maps.
+    fn egw_max_clients(&self) -> Option<usize> {
+        None
+    }
     /// Direct immutable access to the active [`CollisionWorld`] for pure-Rust hosts.
     fn collision_world(&self) -> &dyn CollisionWorld;
     /// Return any fatal error raised via [`Self::error`].

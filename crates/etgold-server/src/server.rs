@@ -415,6 +415,7 @@ impl DedicatedServer {
             bot_cvar_overrides,
             pure_manifest,
             mode: initial_mode,
+            egw_max_clients: None,
             effective_etgold_message,
             startup_warnings,
             server_id: 1,

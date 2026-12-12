@@ -42,6 +42,7 @@ mod custom_vehicles_flow;
 mod engineer_flow;
 mod follow_flow;
 mod join_chat_flow;
+mod loadout_limits;
 mod ordnance_flow;
 mod projectile_flow;
 mod reinforce_flow;
@@ -51,6 +52,8 @@ mod world_effects;
 
 struct TestBridge {
     world: Box<dyn CollisionWorld>,
+    egw_max_clients: Option<usize>,
+    cvars: HashMap<String, String>,
     now_ms: i32,
     cmds: HashMap<i32, UserCmd>,
     argv: Vec<String>,
@@ -68,6 +71,8 @@ impl TestBridge {
     fn new(world: EgwCollisionWorld) -> Self {
         Self {
             world: Box::new(world),
+            egw_max_clients: None,
+            cvars: HashMap::new(),
             now_ms: 0,
             cmds: HashMap::new(),
             argv: Vec::new(),
@@ -101,8 +106,11 @@ impl GameEngineBridge for TestBridge {
     fn cvar_integer(&self, _name: &str) -> i32 {
         0
     }
-    fn cvar_string(&self, _name: &str) -> String {
-        String::new()
+    fn egw_max_clients(&self) -> Option<usize> {
+        self.egw_max_clients
+    }
+    fn cvar_string(&self, name: &str) -> String {
+        self.cvars.get(name).cloned().unwrap_or_default()
     }
     fn argc(&self) -> usize {
         self.argv.len()

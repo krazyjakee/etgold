@@ -260,6 +260,51 @@ impl NativeVehicleGameHost {
         }
     }
 
+    fn checked_loadout(
+        &self,
+        client_num: i32,
+        team: EntityTeam,
+        class: Option<i32>,
+        weapons: (i32, i32),
+        engine: &mut dyn GameEngineBridge,
+    ) -> Option<(i32, i32, i32)> {
+        let p = self.players.get(&client_num)?;
+        let class = class.map_or(p.latched_class, bg_classes::sanitize_class);
+        let (primary, secondary) = latched_weapons(p, team, class, weapons.0, weapons.1);
+        if self.loadout_limits.is_none() {
+            return Some((class, primary, secondary));
+        }
+        // Reserve the actual spawn primary, even for a malformed or off-class request.
+        let primary = bg_classes::class_primary_weapon(
+            i32::from(team.wire_id()),
+            class,
+            primary,
+            &p.stats.skill_levels,
+        )
+        .weapon;
+        let Some(limit) = self.loadout_refusal(client_num, team, class, primary) else {
+            return Some((class, primary, secondary));
+        };
+        if self.votes.is_bot_client(client_num) {
+            // A bot must still join its assigned side when a specialist slot is taken.
+            let class = if limit.is_class {
+                bg_classes::PC_SOLDIER
+            } else {
+                class
+            };
+            let default = bg_classes::player_class_def(i32::from(team.wire_id()), class);
+            let (primary, secondary) =
+                latched_weapons(p, team, class, default.primary[0].weapon, 0);
+            return Some((class, primary, secondary));
+        }
+        let msg = format!(
+            "cp \"{} limit reached ({} per team). Choose another loadout.\"",
+            limit.label, limit.max
+        );
+        engine.send_server_command(client_num, &msg);
+        None
+    }
+
     fn select_class(
         &mut self,
         client_num: i32,
@@ -268,14 +313,17 @@ impl NativeVehicleGameHost {
         weapon2: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
+        let Some(p) = self.players.get(&client_num).filter(|p| !p.spectator) else {
+            return;
+        };
+        let Some((class, primary, secondary)) =
+            self.checked_loadout(client_num, p.team, class, (weapon1, weapon2), engine)
+        else {
+            return;
+        };
         let Some(p) = self.players.get_mut(&client_num) else {
             return;
         };
-        if p.spectator {
-            return;
-        }
-        let class = class.map_or(p.latched_class, bg_classes::sanitize_class);
-        let (primary, secondary) = latched_weapons(p, p.team, class, weapon1, weapon2);
         p.latched_class = class;
         p.primary_weapon = primary;
         p.secondary_weapon = secondary;
@@ -348,6 +396,16 @@ impl NativeVehicleGameHost {
             return;
         }
 
+        // Refuse before leaving the old team, killing the player or removing their equipment.
+        let Some((class, primary, secondary)) = self.checked_loadout(
+            client_num,
+            new_team,
+            requested_class,
+            (weapon1, weapon2),
+            engine,
+        ) else {
+            return;
+        };
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
         if alive {
@@ -371,8 +429,6 @@ impl NativeVehicleGameHost {
         let target_angles = Vec3::new(0.0, yaw, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
         if let Some(p) = self.players.get_mut(&client_num) {
-            let class = requested_class.map_or(p.latched_class, bg_classes::sanitize_class);
-            let (primary, secondary) = latched_weapons(p, new_team, class, weapon1, weapon2);
             p.team = new_team;
             p.latched_class = class;
             p.primary_weapon = primary;

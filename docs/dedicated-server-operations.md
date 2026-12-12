@@ -235,6 +235,38 @@ For HTTP, mirror your `<fs_game>/*.pk3` files under `<sv_wwwBaseURL>/<fs_game>/`
 
 UDP block downloads send 1 KiB blocks with up to 48 unacknowledged blocks per client (ET:Legacy's window). One client can reach about 1 MiB/s at low ping (48 KiB per server frame); higher pings get less, because acknowledgements are read once per frame.
 
+### 3.5 Class and weapon limits on 128-slot worlds
+
+An `.egw` world with `sv_maxclients 128` applies these limits as soon as the map loads.
+Each team has its own pool of slots shared by humans and bots. Smaller servers and BSP maps
+keep their existing rules.
+
+| Class or primary weapon | Slots per team | Server setting |
+| --- | ---: | --- |
+| Field Ops | 6 | `team_maxFieldops` |
+| Covert Ops | 8 | `team_maxCovertops` |
+| Medic | 16 | `team_maxMedics` |
+| Engineer | 16 | `team_maxEngineers` |
+| Mortar or Granatwerfer | 3 | `team_maxMortars` |
+| Flamethrower | 3 | `team_maxFlamers` |
+| Panzerfaust or Bazooka | 4 | `team_maxPanzers` |
+| Mobile MG42 or Mobile Browning | 8 | `team_maxMg42s` |
+| Engineer rifle grenades | 8 | `team_maxRiflegrenades` |
+
+Soldier with the standard SMG is always available. With the defaults, at least 18 players
+on a full 64-player side will be Soldiers. The Field Ops limit reduces how many players
+can call in fire support at once.
+
+Set an integer before loading or restarting the map, for example `set team_maxFieldops 4`.
+Use `0` to disable a choice or `-1` to remove its limit. Values outside `-1..128`
+and non-integer values use the defaults above.
+
+The join and limbo menus show how many other teammates have each choice. A player
+reserves both their current and next-spawn choices, counting once when they match.
+An enemy weapon picked up from the ground uses the same slot as its friendly equivalent.
+Spectators hold no slots. If a teammate takes the last slot before a request arrives,
+the server keeps the player's previous team and loadout.
+
 ---
 
 ## 4. Server-Side Anti-Cheat & Replay Review Workflow

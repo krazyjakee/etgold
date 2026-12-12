@@ -8,6 +8,7 @@ mod follow;
 mod game_host;
 mod infantry;
 mod interaction;
+mod loadout_limits;
 mod player_solid;
 /// ET reinforcement waves (`g_redlimbotime` / `g_bluelimbotime`, `CS_REINFSEEDS`).
 mod reinforce;
@@ -23,6 +24,7 @@ mod world_ents;
 /// XP, skill levels, ranks, combat stats and debriefing feeds (`g_stats.c`).
 pub(in crate::vehicles) mod xp_stats;
 
+pub(in crate::vehicles) use loadout_limits::restricted_primary;
 pub(in crate::vehicles) use world_effects::UNDERWATER_DAMAGE;
 #[cfg(test)]
 pub(in crate::vehicles) use world_effects::{MOD_FALLING, MOD_WATER, fall_damage};
@@ -94,6 +96,7 @@ fn charge_times_configstring() -> String {
 #[derive(Debug)]
 pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) players: HashMap<i32, NativePlayer>,
+    loadout_limits: Option<loadout_limits::LoadoutLimits>,
     pub(in crate::vehicles) vehicles: Vec<ServerVehicle>,
     pub(in crate::vehicles) vehicle_defs: LoadedVehicleDefs,
     player_spawns: Vec<PlayerSpawnDef>,
@@ -166,6 +169,7 @@ impl NativeVehicleGameHost {
     pub fn new() -> Self {
         Self {
             players: HashMap::new(),
+            loadout_limits: None,
             vehicles: Vec::new(),
             vehicle_defs: LoadedVehicleDefs::with_builtins(),
             player_spawns: Vec::new(),
@@ -267,10 +271,15 @@ impl NativeVehicleGameHost {
     }
 
     pub fn set_player_class(&mut self, client_num: i32, player_class: i32) {
-        if let Some(p) = self.players.get_mut(&client_num)
+        let class = bg_classes::sanitize_class(player_class);
+        if let Some(p) = self.players.get(&client_num)
             && !p.spectator
+            && self
+                .loadout_refusal(client_num, p.team, class, p.primary_weapon)
+                .is_none()
+            && let Some(p) = self.players.get_mut(&client_num)
         {
-            p.latched_class = bg_classes::sanitize_class(player_class);
+            p.latched_class = class;
             p.apply_spawn_loadout();
         }
     }

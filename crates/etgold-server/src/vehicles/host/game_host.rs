@@ -39,6 +39,7 @@ impl GameHost for NativeVehicleGameHost {
         // xorshift32 must never be seeded with zero.
         self.rng_state = (random_seed as u32) | 1;
         self.players.clear();
+        self.loadout_limits = super::loadout_limits::LoadoutLimits::init(engine);
         self.preferred_spawns.clear();
         self.classic_spawn_choices.clear();
         self.supplied_clients.clear();
@@ -212,6 +213,19 @@ impl GameHost for NativeVehicleGameHost {
             publish_player_info(engine, client_num, &player);
             self.players.insert(client_num, player);
             return Ok(());
+        }
+        // A restart can restore a session under tighter caps.
+        if let Some(limit) = self.loadout_refusal(
+            client_num,
+            team,
+            player.latched_class,
+            player.primary_weapon,
+        ) {
+            if limit.is_class {
+                player.latched_class = etgold_physics::bg_classes::PC_SOLDIER;
+            }
+            player.primary_weapon = 0;
+            player.secondary_weapon = 0;
         }
         player.spawn_at(spawn_origin, target_angles, delta_wire, delta_deg);
         publish_player_info(engine, client_num, &player);

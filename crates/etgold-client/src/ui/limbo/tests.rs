@@ -103,6 +103,37 @@ fn limbo_counts_teams_and_applies_cs_teamrestrictions() {
 }
 
 #[test]
+fn native_limbo_counts_enemy_pickups_and_keeps_soldier_open_above_64() {
+    let mut state = state_with(
+        &[(127, r"\n\me\t\3"), (64, r"\n\axis\t\1\c\0\w\53\lw\5")],
+        127,
+        r"\c0\-1\w3\1",
+    );
+    for cid in 0..64 {
+        let player =
+            etgold_cgame::PlayerInfo::parse_configstring(cid, r"\n\bot\t\1\c\0").expect("player");
+        state.players.insert(cid, player);
+    }
+    let limbo = LimboViewModel {
+        selected_team: Team::Axis,
+        server_game: ServerGame::Legacy,
+        ..LimboViewModel::default()
+    };
+    let soldier = LimboAvailability::compute(&state, &limbo).classes[0];
+    assert_eq!(soldier.count, 65);
+    assert!(!soldier.disabled);
+    let rockets = weapon_limit(&state, &limbo, "Panzerfaust").expect("rockets");
+    assert_eq!(rockets.count, 1);
+    assert!(rockets.disabled);
+    state.players.get_mut(&64).expect("axis").latched_weapon = WeaponId::Mp40;
+    assert!(
+        weapon_limit(&state, &limbo, "Panzerfaust")
+            .expect("rockets")
+            .disabled
+    );
+}
+
+#[test]
 fn ensure_valid_weapon_resets_incompatible_weapon() {
     let mut limbo = LimboViewModel {
         selected_team: Team::Allies,
