@@ -166,11 +166,11 @@ pub(super) fn paint_tank_orientation_schematic(
     );
 }
 
-/// Render one W:ET field-dossier crew seat row with square seat badge, status LED, label, and
-/// exposed/weapons pill.
+/// Render the seat number, status, role, occupant and exposure on one line.
 pub(super) fn render_crew_seat_row(
     ui: &mut egui::Ui,
     seat: &VehicleHudSeat,
+    occupant: Option<&str>,
     row_idx: usize,
     ts: f32,
 ) {
@@ -266,10 +266,17 @@ pub(super) fn render_crew_seat_row(
                 if seat.is_local_player {
                     label_text = label_text.strong();
                 }
-                ui.label(label_text);
+                // Leave room for the occupant even with long custom seat labels.
+                ui.scope(|ui| {
+                    if occupant.is_some() {
+                        let fraction = if seat.exposed { 0.44 } else { 0.5 };
+                        ui.set_max_width(ui.available_width() * fraction);
+                    }
+                    ui.add(egui::Label::new(label_text).truncate());
+                });
 
-                if seat.exposed {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if seat.exposed {
                         egui::Frame::new()
                             .fill(egui::Color32::from_rgba_unmultiplied(0xb8, 0x22, 0x1e, 48))
                             .stroke(egui::Stroke::new(
@@ -286,8 +293,17 @@ pub(super) fn render_crew_seat_row(
                                         .color(egui::Color32::from_rgb(0xe8, 0x7c, 0x74)),
                                 );
                             });
-                    });
-                }
+                    }
+                    if let Some(name) = occupant {
+                        let color = if seat.is_local_player {
+                            egui_colors::ACCENT_GOLD
+                        } else {
+                            egui_colors::ET_TEXT_HOVER
+                        };
+                        let text = egui::RichText::new(name).size(11.0 * ts).color(color);
+                        ui.add(egui::Label::new(text).truncate());
+                    }
+                });
             });
         });
 }

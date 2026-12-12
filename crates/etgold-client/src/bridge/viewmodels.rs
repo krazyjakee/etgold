@@ -592,6 +592,7 @@ fn hud_signature(
         (
             t.client_num,
             &t.name,
+            &t.vehicle_crew,
             t.health,
             t.max_health,
             t.rank,

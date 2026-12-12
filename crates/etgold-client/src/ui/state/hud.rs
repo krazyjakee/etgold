@@ -98,6 +98,8 @@ pub struct CrosshairTarget {
     pub client_num: i32,
     /// Name (Quake colour codes allowed).
     pub name: String,
+    /// Friendly vehicle crew in seat order, as plain (seat label, player name) pairs.
+    pub vehicle_crew: Vec<(String, String)>,
     /// Health (`identifyClientHealth` / `tinfo` for players, `dl_intensity` for tanks).
     pub health: i32,
     /// Maximum health for the bar (`0` hides the bar, e.g. constructible markers).
