@@ -11,7 +11,8 @@
   <link rel="icon" href="assets/insignia.svg" type="image/svg+xml" />
   <link rel="preload" href="assets/fonts/anton.woff2" as="font" type="font/woff2" crossorigin />
   <script defer src="navigation.js"></script>
-  <link rel="stylesheet" href="style.css" />
+  <script defer src="downloads.js"></script>
+  <link rel="stylesheet" href="style.css?v=2" />
   <!-- Google tag (gtag.js) -->
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-JQMY9D3QWN"></script>
   <script>
@@ -72,8 +73,7 @@
           Play on Classic ET and ET:Legacy servers or join 128-player battles in ETGold Native.
         </p>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="https://github.com/krazyjakee/etgold/releases/latest"
-             aria-label="Download ETGold from the latest GitHub release">
+          <a class="btn btn-primary" href="#download">
             <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
               <path d="M12 2v13m-6-6 6 6 6-6M3 14v6h18v-6"/>
             </svg>
@@ -127,6 +127,7 @@
               <li>Exact <code>f32</code> <code>bg_pmove</code> movement physics, weapons, classes, voice quick-chat, and <code>.dm_84</code> demos.</li>
               <li>Full <code>sv_pure 1</code> checksum verification, <code>et://</code> join links, and safe FastDL + HTTPS mirror fallback.</li>
               <li>Optional AI-upscaled HD textures &amp; cosmetic PBR sidecars remain strictly <code>sv_pure 1</code> safe.</li>
+              <li>Railgun screenshot from <a href="https://store.steampowered.com/app/1873030/Wolfenstein_Enemy_Territory/">Wolfenstein: Enemy Territory on Steam</a>.</li>
             </ul>
           </details>
           <details class="mode native">
@@ -145,9 +146,10 @@
           </details>
         </div>
         <p class="compatibility">
-          <strong>Compatibility</strong> &nbsp; One client supports vanilla <code>etmain</code>,
-          ET:Legacy (<code>legacy</code>) and ETGold Native. It does not support PunkBuster or closed-source binary mods
-          such as <code>etpro</code>, <code>jaymod</code>, <code>silent</code> and <code>nitmod</code>.
+          <strong>Compatibility</strong> &nbsp; Play on vanilla ET, ET:Legacy and ETGold Native servers.
+          ETGold also has built-in profiles for ETPro, Jaymod, silEnT, N!tmod, ETJump and No Quarter.
+          These profiles work without running the original 32-bit mod binaries.
+          Servers that require PunkBuster may refuse your connection.
         </p>
       </div>
     </section>
@@ -157,10 +159,10 @@
         <div class="section-header">
           <h2>Download ETGold</h2>
           <p>
-            If a large-battle server sent you here, choose the free native client for your system.
-            The <a href="https://github.com/krazyjakee/etgold/releases/latest">latest GitHub release</a>
-            includes signed installers, portable archives, <code>SHA256SUMS.txt</code> and
-            GPG signatures (<code>checksums.asc</code>).
+            Choose your platform to download the latest stable client.
+            <a href="https://github.com/krazyjakee/etgold/releases/latest/download/SHA256SUMS.txt">SHA-256 checksums</a>
+            and <a href="https://github.com/krazyjakee/etgold/releases/latest">release notes</a>
+            are also available.
           </p>
         </div>
 
@@ -169,47 +171,66 @@
             <h3>Windows</h3>
             <p>64-bit Windows 10 or newer with Vulkan or DirectX 12.</p>
             <ul>
-              <li><code>etgold-windows-x86_64-setup.exe</code> Signed installer</li>
-              <li><code>etgold-windows-x86_64.zip</code> Portable archive</li>
+              <li data-arch="x86_64">
+                <strong>Signed installer</strong>
+                <a class="btn" href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-windows-x86_64-setup.exe">Setup .exe</a>
+              </li>
+              <li>
+                <strong>Portable archive</strong>
+                <a class="btn" href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-windows-x86_64.zip">Portable .zip</a>
+              </li>
             </ul>
-            <div class="card-actions">
-              <a
-                class="btn btn-secondary"
-                href="https://github.com/krazyjakee/etgold/releases/latest"
-              >Windows builds ↗</a>
-            </div>
           </article>
 
           <article class="card" id="macos">
             <h3>macOS</h3>
-            <p>Signed &amp; notarized <code>.dmg</code> for Metal-capable Macs (2012+).</p>
+            <p>Choose the chip listed under Apple menu &rarr; About This Mac.</p>
             <ul>
-              <li><code>etgold-macos-aarch64.dmg</code> Apple Silicon (M1&ndash;M4)</li>
-              <li><code>etgold-macos-x86_64.dmg</code> Intel 64-bit</li>
+              <li data-arch="aarch64">
+                <strong>Apple silicon</strong>
+                <a class="btn" href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-macos-aarch64.dmg">Apple silicon .dmg</a>
+              </li>
+              <li data-arch="x86_64">
+                <strong>Intel</strong>
+                <a class="btn" href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-macos-x86_64.dmg">Intel .dmg</a>
+              </li>
             </ul>
-            <div class="card-actions">
-              <a
-                class="btn btn-secondary"
-                href="https://github.com/krazyjakee/etgold/releases/latest"
-              >macOS builds ↗</a>
-            </div>
           </article>
 
           <article class="card" id="linux">
             <h3>Linux</h3>
-            <p>Native X11 and Wayland support with Vulkan. Extract and run <code>./install.sh</code>.</p>
+            <p>Debian or Ubuntu (.deb), Fedora (.rpm) or a portable archive (.tgz).</p>
             <ul>
-              <li><code>etgold-linux-x86_64.tgz</code> 64-bit PC</li>
-              <li><code>etgold-linux-aarch64.tgz</code> 64-bit ARM</li>
+              <li data-arch="x86_64">
+                <strong>64-bit PC (x86_64)</strong>
+                <div class="formats">
+                  <a class="btn" aria-label="Linux 64-bit PC (x86_64) .deb"
+                     href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-x86_64.deb">.deb</a>
+                  <a class="btn" aria-label="Linux 64-bit PC (x86_64) .rpm"
+                     href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-x86_64.rpm">.rpm</a>
+                  <a class="btn" aria-label="Linux 64-bit PC (x86_64) .tgz"
+                     href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-x86_64.tgz">.tgz</a>
+                </div>
+              </li>
+              <li data-arch="aarch64">
+                <strong>ARM64 (aarch64)</strong>
+                <div class="formats">
+                  <a class="btn" aria-label="Linux ARM64 (aarch64) .deb"
+                     href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-aarch64.deb">.deb</a>
+                  <a class="btn" aria-label="Linux ARM64 (aarch64) .rpm"
+                     href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-aarch64.rpm">.rpm</a>
+                  <a class="btn" aria-label="Linux ARM64 (aarch64) .tgz"
+                     href="https://github.com/krazyjakee/etgold/releases/latest/download/etgold-linux-aarch64.tgz">.tgz</a>
+                </div>
+              </li>
             </ul>
-            <div class="card-actions">
-              <a
-                class="btn btn-secondary"
-                href="https://github.com/krazyjakee/etgold/releases/latest"
-              >Linux builds ↗</a>
-            </div>
           </article>
         </div>
+
+        <p class="linux-note">
+          <strong>Linux</strong> &nbsp; Version 0.3.0 requires glibc 2.43 or newer on x86_64 and
+          2.39 or newer on ARM64. For a per-user install, extract the .tgz and run <code>./install.sh</code>.
+        </p>
 
         <div class="callout">
           <h3>First launch</h3>
@@ -538,7 +559,7 @@
         <a href="server.html">Server Guide</a>
         <a href="#community">Community</a>
         <a href="#featured">Featured On</a>
-        <a href="https://github.com/krazyjakee/etgold/releases/latest">Downloads</a>
+        <a href="#download">Downloads</a>
         <a href="https://github.com/krazyjakee/etgold/issues">Issues</a>
         <a href="https://github.com/krazyjakee/etgold/blob/main/LICENSE">License</a>
         <span class="footer-social">

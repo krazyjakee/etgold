@@ -233,7 +233,7 @@ h1 img { display: block; width: min(3.05em, 100%); height: auto; }
 .platforms li { position: relative; display: flex; align-items: center; gap: 8px; margin: 0; }
 .platforms a { color: inherit; }
 .platforms a::before { content: ""; position: absolute; inset: -6px 0; }
-.platforms li:hover, .platforms li:focus-within { color: var(--gold); }
+.platforms li:hover, .platforms li:focus-within, .platforms a.recommended { color: var(--gold); }
 .platforms svg { width: 17px; height: 17px; }
 .hero-compact {
   min-height: 420px;
@@ -307,14 +307,23 @@ h3 {
 }
 
 #download h3 { font-size: 2rem; }
+#download .card h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 #download .card { scroll-margin-top: 20px; }
-#download .card:target { border-color: var(--gold); }
+#download .card:target, #download .card.recommended { border-color: var(--gold); }
+#download .card.recommended {
+  background: linear-gradient(#ffbd2812, transparent 60%), var(--panel);
+  box-shadow: inset 0 3px var(--gold);
+}
 #download .callout h3 { font-size: 1.35rem; }
 #download .callout p { margin-top: 8px; }
-#download ul { padding: 0; list-style: none; }
-#download li { padding-block: 10px; border-top: 1px solid var(--line); }
-#download li code { display: block; padding: 0; background: none; }
-#download .btn { width: 100%; }
+#download ul { padding: 0; list-style: none; margin-top: auto; }
+#download li { padding-top: 12px; border-top: 1px solid var(--line); }
+#download li + li { margin-top: 16px; }
+#download strong { display: block; margin-bottom: 8px; }
+#download .formats { display: flex; flex-wrap: wrap; gap: 8px; }
+#download .btn { width: 100%; flex: 1 0 58px; padding-inline: 8px; }
+#download li.recommended .btn { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+#download li.recommended .btn:hover { background: #ffcf5c; }
 .card-actions { padding-top: 10px; margin-top: auto; }
 .tag-row, .title-with-icon { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .title-icon { width: 24px; height: 24px; color: var(--gold); }
@@ -325,7 +334,10 @@ h3 {
 /* Mode artwork stays in place when the technical details open. */
 .hero + #modes { padding-top: 42px; }
 .mode-grid { align-items: start; }
-.classic { --scene: url("assets/classic.webp"); }
+/* Original Railgun gameplay screenshot from the publisher's Steam gallery. */
+.classic {
+  --scene: url("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1873030/ss_ec40b0eb9c4a3cf45de6dc9585cea4bf77f15bc5.1920x1080.jpg?t=1666295006");
+}
 .native { --scene: url("assets/native.webp"); }
 .mode { transition: border-color .16s; }
 .mode:hover, .mode[open] { border-color: #b38a3e; }
@@ -374,7 +386,7 @@ h3 {
 
 .mode[open] .mode-action::after { transform: translateY(2px) rotate(225deg); }
 .mode ul { margin: 24px 28px; font-size: 1rem; }
-.compatibility { margin-top: 22px; font-size: .95rem; }
+.compatibility, .linux-note { margin-top: 22px; font-size: .95rem; }
 .featured-card { flex-flow: row wrap; align-items: center; justify-content: space-between; gap: 30px; }
 .featured-body { flex: 1 1 360px; }
 .featured-body > * + * { margin-top: 8px; }
