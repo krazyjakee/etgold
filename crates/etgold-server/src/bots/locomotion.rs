@@ -612,6 +612,8 @@ pub struct BotLocomotionState {
     sprinting: bool,
     door_pulse_toggle: bool,
     stuck: BotStuckDetector,
+    /// Replanning or shuffling sideways at the same obstacle must not rearm a recovery hop.
+    recovery_jump_origin: Option<Vec2>,
     traversal: BotTraversalState,
     /// Level time (ms) of the last partial-path continuation request (rate limit).
     last_partial_continue_ms: Option<i32>,
@@ -635,6 +637,7 @@ impl BotLocomotionState {
             sprinting: false,
             door_pulse_toggle: false,
             stuck: BotStuckDetector::new(),
+            recovery_jump_origin: None,
             traversal: BotTraversalState::new(),
             last_partial_continue_ms: None,
         }
@@ -692,6 +695,7 @@ impl BotLocomotionState {
         self.waypoint_index = 0;
         self.sprinting = false;
         self.stuck.reset();
+        self.recovery_jump_origin = None;
         self.traversal.reset();
     }
 
@@ -1347,11 +1351,25 @@ impl BotLocomotionState {
             cmd.wbuttons |= buttons::WBUTTON_RELOAD;
         }
 
-        // Apply Tier-1 jump + strafe stuck unblock recovery.
+        // The repath tick releases jump, so holding it on every other recovery tick
+        // would trigger another hop on the same spot. Keep strafing and probing for
+        // detours, but wait until we have left the obstacle before jumping again.
+        let xy = obs.origin.truncate();
+        if self.recovery_jump_origin.is_some_and(|start| {
+            start.distance_squared(xy) >= (2.0 * WAYPOINT_REACH_RADIUS).powi(2)
+        }) {
+            self.recovery_jump_origin = None;
+        }
         if let StuckRecoveryAction::JumpAndStrafe { strafe_sign } = stuck_action {
             cmd.right_move = strafe_sign.saturating_mul(127);
-            if !crouch_area && !prone_area && !on_ladder_mode {
+            if !crouch_area
+                && !prone_area
+                && !on_ladder_mode
+                && !in_water_mode
+                && self.recovery_jump_origin.is_none()
+            {
                 cmd.up_move = 127;
+                self.recovery_jump_origin = Some(xy);
             }
             cmd.buttons &= !buttons::BUTTON_SPRINT;
         }

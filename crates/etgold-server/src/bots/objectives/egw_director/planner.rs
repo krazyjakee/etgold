@@ -14,7 +14,9 @@ use crate::bots::classes::DYNAMITE_SAFE_DISTANCE;
 use crate::bots::classic_modes::{ArmedDynamite, BotHintSpot, BotHintSpotKind};
 use crate::bots::lifecycle::BotClass;
 use crate::bots::path::BotTeam;
-use crate::objectives::{BotMapObjective, ObjectiveEffect, ObjectiveKind};
+use crate::objectives::{
+    BotCaptureFlag, BotCarryableTask, BotMapObjective, ObjectiveEffect, ObjectiveKind,
+};
 
 /// Golden angle in radians (~137.5°) for uniform low-discrepancy angular distribution around an
 /// objective assault or defensive perimeter ring.
@@ -77,6 +79,33 @@ impl EgwObjectiveDirector {
         armed_dynamite: &[ArmedDynamite],
         enemy_positions: &[Vec3],
     ) -> Vec<EgwObjectiveAssignment> {
+        self.plan_team_with_world(
+            map,
+            team,
+            bots,
+            live_objectives,
+            armed_dynamite,
+            enemy_positions,
+            &[],
+            &[],
+        )
+    }
+
+    /// Full `.egw` objective strategic planner incorporating unlocked forward capture flags
+    /// (`egw_capture_flag`) and carryable/dropoff objectives (`egw_carryable` -> `egw_dropoff_zone`).
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn plan_team_with_world(
+        &self,
+        map: &EgwObjectiveMap,
+        team: BotTeam,
+        bots: &[BotStrategicProfile],
+        live_objectives: &[BotMapObjective],
+        armed_dynamite: &[ArmedDynamite],
+        enemy_positions: &[Vec3],
+        capture_flags: &[BotCaptureFlag],
+        carryable_tasks: &[BotCarryableTask],
+    ) -> Vec<EgwObjectiveAssignment> {
         let Some(enemy_bot_team) = team.opposite() else {
             return Vec::new();
         };
@@ -88,7 +117,9 @@ impl EgwObjectiveDirector {
 
         let mut team_bots: Vec<&BotStrategicProfile> =
             bots.iter().filter(|b| b.team == team).collect();
-        if team_bots.is_empty() || !map.has_objectives() {
+        if team_bots.is_empty()
+            || (!map.has_objectives() && capture_flags.is_empty() && carryable_tasks.is_empty())
+        {
             return Vec::new();
         }
         team_bots.sort_by_key(|b| b.client_num);
@@ -102,7 +133,11 @@ impl EgwObjectiveDirector {
             armed_dynamite,
             enemy_positions,
         );
-        if active.is_empty() && armed_dynamite.iter().all(|d| d.planter_team == team) {
+        if active.is_empty()
+            && capture_flags.is_empty()
+            && carryable_tasks.is_empty()
+            && armed_dynamite.iter().all(|d| d.planter_team == team)
+        {
             return Vec::new();
         }
 
@@ -110,7 +145,7 @@ impl EgwObjectiveDirector {
         let defend_indices = sorted_defend_indices(&active);
         let win_defense_threatened = defend_indices.iter().any(|&i| {
             let a = &active[i];
-            a.spec.is_win_objective && (a.has_enemy_dynamite || a.enemy_count_near > 0)
+            a.spec.is_primary() && (a.has_enemy_dynamite || a.enemy_count_near > 0)
         });
 
         let mut state = TeamPlanState {
@@ -127,8 +162,11 @@ impl EgwObjectiveDirector {
         };
 
         state.assign_defuse_interrupts(armed_dynamite);
+        state.assign_carryable_carriers_and_returns(carryable_tasks);
         state.assign_engineer_tasks();
         state.assign_covert_satchels();
+        state.assign_carryable_pickups(carryable_tasks);
+        state.assign_capture_flags(capture_flags);
         state.assign_fire_support();
         state.assign_hint_spots();
         state.assign_escort_assault_defense();
@@ -189,9 +227,15 @@ fn evaluate_active_objectives<'a>(
         let enemy_cluster_center = (enemy_count_near >= FIRE_SUPPORT_MIN_CLUSTER)
             .then(|| enemy_sum / (enemy_count_near as f32));
 
-        let order_penalty = (spec.order.min(32) as f32) * 8.0;
+        let order_penalty = if spec.is_win_objective {
+            (spec.order.min(32) as f32) * 8.0
+        } else if spec.is_stage_prerequisite {
+            (spec.order.saturating_sub(100).min(16) as f32) * 2.0
+        } else {
+            (spec.order.min(32) as f32) * 8.0
+        };
         let attack_score = if team_can_build || team_can_destroy {
-            let mut base = if spec.is_win_objective {
+            let mut base = if spec.is_primary() {
                 let is_primary_completion = (spec.kind == ObjectiveKind::Constructible
                     && team_can_build)
                     || (spec.kind == ObjectiveKind::Destructible && team_can_destroy);
@@ -214,7 +258,7 @@ fn evaluate_active_objectives<'a>(
         };
 
         let defend_score = if enemy_can_destroy || enemy_can_build {
-            let mut base = if spec.is_win_objective { 160.0 } else { 65.0 };
+            let mut base = if spec.is_primary() { 160.0 } else { 65.0 };
             if has_enemy_dynamite {
                 base += 65.0;
             }
@@ -330,19 +374,18 @@ impl TeamPlanState<'_> {
         };
         let work_pos = eval.live.closest_point(bot.origin);
         let (role, directive) = if eval.team_can_build {
-            let role =
-                if eval.spec.is_win_objective && eval.spec.kind == ObjectiveKind::Constructible {
-                    TacticalRole::Attack
-                } else {
-                    TacticalRole::EngineerSupport
-                };
+            let role = if eval.spec.is_primary() && eval.spec.kind == ObjectiveKind::Constructible {
+                TacticalRole::Attack
+            } else {
+                TacticalRole::EngineerSupport
+            };
             (
                 role,
                 EgwObjectiveDirective::BuildObjective {
                     objective_id: eval.spec.id.clone(),
                     objective_index: eval.spec.index,
                     work_pos,
-                    is_win_objective: eval.spec.is_win_objective,
+                    is_win_objective: eval.spec.is_primary(),
                 },
             )
         } else {
@@ -352,7 +395,7 @@ impl TeamPlanState<'_> {
                     objective_id: eval.spec.id.clone(),
                     objective_index: eval.spec.index,
                     work_pos,
-                    is_win_objective: eval.spec.is_win_objective,
+                    is_win_objective: eval.spec.is_primary(),
                     satchel_ok: eval.spec.satchel,
                 },
             )
@@ -374,10 +417,154 @@ impl TeamPlanState<'_> {
             objective_id: eval.spec.id.clone(),
             objective_origin: eval.spec.origin,
             perimeter_radius: eval.spec.perimeter_radius,
-            is_win_objective: eval.spec.is_win_objective,
+            is_win_objective: eval.spec.is_primary(),
             escort_count: 0,
         });
         true
+    }
+
+    /// Assign active friendly carryable holders to deliver immediately, and nearby defenders to
+    /// return dropped or stolen enemy carryables.
+    fn assign_carryable_carriers_and_returns(&mut self, carryable_tasks: &[BotCarryableTask]) {
+        let my_entity_team = self.team.to_entity_team();
+        for task in carryable_tasks {
+            let is_win = self.map.is_win_id(&task.dropoff_id) || self.map.is_win_id(&task.id);
+            if let Some(carrier_cid) = task.carrier_client_num
+                && task.carrier_team == Some(my_entity_team)
+                && self.team_bots.iter().any(|b| b.client_num == carrier_cid)
+            {
+                self.assigned.insert(
+                    carrier_cid,
+                    EgwObjectiveAssignment {
+                        client_num: carrier_cid,
+                        role: TacticalRole::Attack,
+                        posture: self.posture,
+                        priority: 215.0,
+                        directive: EgwObjectiveDirective::DeliverCarryable {
+                            carryable_id: task.id.clone(),
+                            dropoff_id: task.dropoff_id.clone(),
+                            dropoff_pos: task.dropoff_pos,
+                            is_win_objective: is_win,
+                        },
+                    },
+                );
+                continue;
+            }
+            let enemy_carrying = task.carrier_team.is_some_and(|t| t != my_entity_team);
+            let defend_dropped =
+                task.dropped && task.allowed_team.is_some_and(|t| t != my_entity_team);
+            if enemy_carrying || defend_dropped {
+                let mut candidates: Vec<&BotStrategicProfile> = self
+                    .team_bots
+                    .iter()
+                    .copied()
+                    .filter(|b| !self.assigned.contains_key(&b.client_num))
+                    .collect();
+                candidates.sort_by(|a, b| {
+                    a.origin
+                        .distance_squared(task.pos)
+                        .total_cmp(&b.origin.distance_squared(task.pos))
+                });
+                for bot in candidates.into_iter().take(2) {
+                    self.assigned.insert(
+                        bot.client_num,
+                        EgwObjectiveAssignment {
+                            client_num: bot.client_num,
+                            role: TacticalRole::Defend,
+                            posture: self.posture,
+                            priority: if defend_dropped { 195.0 } else { 180.0 },
+                            directive: EgwObjectiveDirective::ReturnCarryable {
+                                carryable_id: task.id.clone(),
+                                item_pos: task.pos,
+                                is_win_objective: is_win,
+                            },
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Assign unassigned attackers to pick up unlocked, uncarried `egw_carryable` items.
+    fn assign_carryable_pickups(&mut self, carryable_tasks: &[BotCarryableTask]) {
+        let my_entity_team = self.team.to_entity_team();
+        for task in carryable_tasks {
+            if task.carrier_client_num.is_some() {
+                continue;
+            }
+            if task.allowed_team.is_some_and(|t| t != my_entity_team) {
+                continue;
+            }
+            let is_win = self.map.is_win_id(&task.dropoff_id) || self.map.is_win_id(&task.id);
+            let mut candidates: Vec<&BotStrategicProfile> = self
+                .team_bots
+                .iter()
+                .copied()
+                .filter(|b| !self.assigned.contains_key(&b.client_num))
+                .collect();
+            candidates.sort_by(|a, b| {
+                a.origin
+                    .distance_squared(task.pos)
+                    .total_cmp(&b.origin.distance_squared(task.pos))
+            });
+            for bot in candidates.into_iter().take(2) {
+                self.assigned.insert(
+                    bot.client_num,
+                    EgwObjectiveAssignment {
+                        client_num: bot.client_num,
+                        role: TacticalRole::Attack,
+                        posture: self.posture,
+                        priority: if is_win { 158.0 } else { 115.0 },
+                        directive: EgwObjectiveDirective::CollectCarryable {
+                            carryable_id: task.id.clone(),
+                            pickup_pos: task.pos,
+                            is_win_objective: is_win,
+                        },
+                    },
+                );
+            }
+        }
+    }
+
+    /// Assign 1–2 unassigned bots to contest unlocked `egw_capture_flag` forward spawns not owned
+    /// by this team.
+    fn assign_capture_flags(&mut self, capture_flags: &[BotCaptureFlag]) {
+        let my_entity_team = self.team.to_entity_team();
+        for flag in capture_flags {
+            if flag.owner == my_entity_team {
+                continue;
+            }
+            let mut candidates: Vec<&BotStrategicProfile> = self
+                .team_bots
+                .iter()
+                .copied()
+                .filter(|b| !self.assigned.contains_key(&b.client_num))
+                .collect();
+            if candidates.is_empty() {
+                break;
+            }
+            candidates.sort_by(|a, b| {
+                a.origin
+                    .distance_squared(flag.pos)
+                    .total_cmp(&b.origin.distance_squared(flag.pos))
+            });
+            let count = if candidates.len() >= 4 { 2 } else { 1 };
+            for bot in candidates.into_iter().take(count) {
+                self.assigned.insert(
+                    bot.client_num,
+                    EgwObjectiveAssignment {
+                        client_num: bot.client_num,
+                        role: TacticalRole::Attack,
+                        posture: self.posture,
+                        priority: 122.0,
+                        directive: EgwObjectiveDirective::CaptureFlag {
+                            flag_id: flag.id.clone(),
+                            position: flag.pos,
+                        },
+                    },
+                );
+            }
+        }
     }
 
     /// Assign Engineers to active build/destroy objectives (cross-map, no 6000u blind spot).
@@ -388,7 +575,7 @@ impl TeamPlanState<'_> {
             .copied()
             .filter(|&i| {
                 let a = &self.active[i];
-                a.spec.is_win_objective && !(a.team_can_destroy && a.friendly_dynamite.is_some())
+                a.spec.is_primary() && !(a.team_can_destroy && a.friendly_dynamite.is_some())
             })
             .collect();
         let support_eng_targets: Vec<usize> = self
@@ -397,7 +584,7 @@ impl TeamPlanState<'_> {
             .copied()
             .filter(|&i| {
                 let a = &self.active[i];
-                !a.spec.is_win_objective && !(a.team_can_destroy && a.friendly_dynamite.is_some())
+                !a.spec.is_primary() && !(a.team_can_destroy && a.friendly_dynamite.is_some())
             })
             .collect();
 
@@ -525,7 +712,7 @@ impl TeamPlanState<'_> {
                             objective_id: eval.spec.id.clone(),
                             objective_index: eval.spec.index,
                             work_pos,
-                            is_win_objective: eval.spec.is_win_objective,
+                            is_win_objective: eval.spec.is_primary(),
                             satchel_ok: true,
                         },
                     },
@@ -713,7 +900,7 @@ impl TeamPlanState<'_> {
             .attack_indices
             .iter()
             .copied()
-            .filter(|&i| self.active[i].spec.is_win_objective)
+            .filter(|&i| self.active[i].spec.is_primary())
             .collect();
         let assault_pool = if !win_attack_indices.is_empty() {
             &win_attack_indices
@@ -725,7 +912,7 @@ impl TeamPlanState<'_> {
             .defend_indices
             .iter()
             .copied()
-            .filter(|&i| self.active[i].spec.is_win_objective)
+            .filter(|&i| self.active[i].spec.is_primary())
             .collect();
 
         let mut attackers_assigned = 0usize;
@@ -800,7 +987,7 @@ impl TeamPlanState<'_> {
                                 objective_index: eval.spec.index,
                                 stand_pos,
                                 objective_pos: eval.spec.origin,
-                                is_win_objective: eval.spec.is_win_objective,
+                                is_win_objective: eval.spec.is_primary(),
                             },
                         },
                     );
@@ -839,7 +1026,7 @@ impl TeamPlanState<'_> {
                             objective_index: eval.spec.index,
                             position,
                             watch_pos: eval.spec.origin,
-                            is_win_objective: eval.spec.is_win_objective,
+                            is_win_objective: eval.spec.is_primary(),
                         },
                     },
                 );

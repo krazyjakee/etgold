@@ -38,16 +38,20 @@ impl EgwHeightfieldCollider {
                 let v11 = self.vertex(cx + 1, cy + 1);
 
                 let quad_max_z = v00.z.max(v10.z).max(v01.z).max(v11.z);
-                if tw.bounds_mins.z > quad_max_z {
+                let quad_min_z = v00.z.min(v10.z).min(v01.z).min(v11.z);
+                if tw.bounds_mins.z > quad_max_z
+                    || tw.bounds_maxs.z < quad_min_z - super::TERRAIN_THICKNESS
+                {
                     continue;
                 }
 
+                let tri_a_bottom_z = v00.z.min(v10.z).min(v11.z) - super::TERRAIN_THICKNESS;
                 let mut xy_planes = self.quad_xy_planes_a(v00, v11);
                 trace_through_heightfield_triangle(
                     v00,
                     v10,
                     v11,
-                    self.bottom_z,
+                    tri_a_bottom_z,
                     self.surface_flags,
                     &xy_planes,
                     tw,
@@ -56,12 +60,13 @@ impl EgwHeightfieldCollider {
                 if trace.fraction == 0.0 {
                     break;
                 }
+                let tri_b_bottom_z = v00.z.min(v11.z).min(v01.z) - super::TERRAIN_THICKNESS;
                 xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
                 trace_through_heightfield_triangle(
                     v00,
                     v11,
                     v01,
-                    self.bottom_z,
+                    tri_b_bottom_z,
                     self.surface_flags,
                     &xy_planes,
                     tw,

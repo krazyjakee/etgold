@@ -249,6 +249,9 @@ impl BotRuntime {
                     prev.directive,
                     EgwObjectiveDirective::AssaultObjective { .. }
                         | EgwObjectiveDirective::DefendObjective { .. }
+                        | EgwObjectiveDirective::CaptureFlag { .. }
+                        | EgwObjectiveDirective::CollectCarryable { .. }
+                        | EgwObjectiveDirective::DeliverCarryable { .. }
                 )
             {
                 prev_driver_assigns.insert(slot, prev);
@@ -267,13 +270,15 @@ impl BotRuntime {
                 .filter(|p| p.alive && p.team == enemy_team)
                 .map(|p| p.origin)
                 .collect();
-            let assignments = self.egw_objective_director.plan_team(
+            let assignments = self.egw_objective_director.plan_team_with_world(
                 obj_map,
                 team,
                 &profiles,
                 ctx.map_objectives,
                 ctx.armed_dynamite,
                 &enemy_positions,
+                ctx.capture_flags,
+                ctx.carryable_tasks,
             );
             let active_labels: HashSet<String> = assignments
                 .iter()

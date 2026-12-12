@@ -550,7 +550,7 @@ pub(crate) fn assemble_world_pack(
         manifest_dirty = true;
     }
 
-    package_pack_cutouts(
+    let tile_cutouts = package_pack_cutouts(
         pack_dir,
         world,
         &parsed_entities,
@@ -571,12 +571,14 @@ pub(crate) fn assemble_world_pack(
         } else {
             None
         };
-        let (nav_path, nav_bytes) = crate::navmesh::bake_nav_for_compiled_world_with_road_mask(
-            &mut compiled.manifest,
-            &compiled.heightfield_files,
-            &crate::navmesh::NavBakeConfig::default(),
-            road_mask_img.as_ref(),
-        )?;
+        let (nav_path, nav_bytes) =
+            crate::navmesh::bake_nav_for_compiled_world_with_cutouts_and_road_mask(
+                &mut compiled.manifest,
+                &compiled.heightfield_files,
+                (!tile_cutouts.is_empty()).then_some(tile_cutouts.as_slice()),
+                &crate::navmesh::NavBakeConfig::default(),
+                road_mask_img.as_ref(),
+            )?;
         manifest_dirty = true;
         contents.add(nav_path, nav_bytes, "baked navmesh")?;
     }

@@ -12,7 +12,10 @@ use std::fs;
 use std::path::Path;
 
 use etgold_bsp::navmesh::EgwNavMesh;
-use etgold_bsp::{EgwHeightfieldTileData, EgwManifest, MAX_EGW_MANIFEST_BYTES, MAX_EGWBIN_BYTES};
+use etgold_bsp::{
+    EgwHeightfieldCutoutMask, EgwHeightfieldTileData, EgwManifest, MAX_EGW_MANIFEST_BYTES,
+    MAX_EGWBIN_BYTES,
+};
 pub use etgold_nav::{
     DEFAULT_AGENT_CROUCH_HEIGHT, DEFAULT_AGENT_HEIGHT, DEFAULT_AGENT_PRONE_HEIGHT,
     DEFAULT_AGENT_RADIUS, DEFAULT_BSP_CELL_SIZE, DEFAULT_CELL_SIZE, DEFAULT_MAX_AUTO_TILE_SIZE,
@@ -20,7 +23,7 @@ pub use etgold_nav::{
     DEFAULT_MIN_WALK_NORMAL, DEFAULT_NAV_TILE_SIZE, DEFAULT_STEP_HEIGHT, DEFAULT_VEHICLE_CLEARANCE,
     DEFAULT_VEHICLE_MIN_NORMAL, NavBakeBudget, NavBakeConfig, NavBakeError, NavBakeReport,
     NavMeshStats, bake_bsp_navmesh, bake_bsp_navmesh_bytes, bake_egw_navmesh,
-    bake_egw_navmesh_with_road_surface,
+    bake_egw_navmesh_with_cutouts_and_road_surface, bake_egw_navmesh_with_road_surface,
 };
 
 use crate::{EntrySource, MANIFEST_FILE, ModkitError, io_err};
@@ -49,6 +52,21 @@ pub fn bake_navmesh(
 pub fn bake_navmesh_with_road_mask(
     manifest: &EgwManifest,
     heightfields: &[EgwHeightfieldTileData],
+    config: &NavBakeConfig,
+    road_mask: Option<&image::GrayImage>,
+) -> Result<EgwNavMesh, String> {
+    bake_navmesh_with_cutouts_and_road_mask(manifest, heightfields, None, config, road_mask)
+}
+
+/// Same as [`bake_navmesh_with_road_mask`] with optional per-tile `ECM1` terrain cutout masks so
+/// subterranean tunnel portals stay open during navmesh baking.
+///
+/// # Errors
+/// Returns an error string if the configuration or inputs are invalid or fail navmesh validation.
+pub fn bake_navmesh_with_cutouts_and_road_mask(
+    manifest: &EgwManifest,
+    heightfields: &[EgwHeightfieldTileData],
+    cutouts: Option<&[Option<EgwHeightfieldCutoutMask>]>,
     config: &NavBakeConfig,
     road_mask: Option<&image::GrayImage>,
 ) -> Result<EgwNavMesh, String> {
@@ -89,7 +107,13 @@ pub fn bake_navmesh_with_road_mask(
         None
     };
 
-    bake_egw_navmesh_with_road_surface(manifest, heightfields, config, road_surface)
+    bake_egw_navmesh_with_cutouts_and_road_surface(
+        manifest,
+        heightfields,
+        cutouts,
+        config,
+        road_surface,
+    )
 }
 
 /// Bakes and encodes the `.egwnav` binary for a compiled world, updating `manifest.navmesh_path`
@@ -115,6 +139,27 @@ pub fn bake_nav_for_compiled_world_with_road_mask(
     config: &NavBakeConfig,
     road_mask: Option<&image::GrayImage>,
 ) -> Result<(String, Vec<u8>), ModkitError> {
+    bake_nav_for_compiled_world_with_cutouts_and_road_mask(
+        manifest,
+        heightfield_files,
+        None,
+        config,
+        road_mask,
+    )
+}
+
+/// Same as [`bake_nav_for_compiled_world_with_road_mask`] with optional per-tile `ECM1` terrain
+/// cutout masks so tunnel portals stay open during navmesh baking.
+///
+/// # Errors
+/// Returns [`ModkitError::Content`] if heightfield decoding, baking, or encoding fails.
+pub fn bake_nav_for_compiled_world_with_cutouts_and_road_mask(
+    manifest: &mut EgwManifest,
+    heightfield_files: &[(String, Vec<u8>)],
+    cutouts: Option<&[Option<EgwHeightfieldCutoutMask>]>,
+    config: &NavBakeConfig,
+    road_mask: Option<&image::GrayImage>,
+) -> Result<(String, Vec<u8>), ModkitError> {
     let mut heightfields = Vec::with_capacity(manifest.tiles.len());
     for tile in &manifest.tiles {
         let target_lower = tile.height_path.to_ascii_lowercase();
@@ -133,8 +178,14 @@ pub fn bake_nav_for_compiled_world_with_road_mask(
         heightfields.push(decoded);
     }
 
-    let mesh = bake_navmesh_with_road_mask(manifest, &heightfields, config, road_mask)
-        .map_err(ModkitError::Content)?;
+    let mesh = bake_navmesh_with_cutouts_and_road_mask(
+        manifest,
+        &heightfields,
+        cutouts,
+        config,
+        road_mask,
+    )
+    .map_err(ModkitError::Content)?;
     let bytes = mesh
         .encode()
         .map_err(|e| ModkitError::Content(format!("encode navmesh: {e}")))?;

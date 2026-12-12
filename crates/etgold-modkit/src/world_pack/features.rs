@@ -325,15 +325,16 @@ pub(super) fn package_pack_cutouts(
     parsed_entities: &[BspEntity],
     tiles: &[EgwHeightfieldTile],
     contents: &mut Contents,
-) -> Result<(), ModkitError> {
+) -> Result<Vec<Option<EgwHeightfieldCutoutMask>>, ModkitError> {
     if tiles.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let tb_cutouts = crate::cutout::extract_cutout_volumes(parsed_entities);
     let has_tile_cutouts = world.tiles.iter().any(|t| t.cutout_mask.is_some());
     if tb_cutouts.is_empty() && world.cutout_mask.is_none() && !has_tile_cutouts {
-        return Ok(());
+        return Ok(vec![None; tiles.len()]);
     }
+    let mut tile_cutouts = Vec::with_capacity(tiles.len());
 
     let world_gray = if let Some(rel) = &world.cutout_mask {
         let full = pack_dir.join(rel);
@@ -402,8 +403,11 @@ pub(super) fn package_pack_cutouts(
             })?;
             let vfs_path = EgwHeightfieldCutoutMask::vfs_path_for_tile(&tile.height_path);
             contents.add(vfs_path, ecm_bytes, "heightfield ECM1 cutout mask")?;
+            tile_cutouts.push(Some(mask));
+        } else {
+            tile_cutouts.push(None);
         }
     }
 
-    Ok(())
+    Ok(tile_cutouts)
 }

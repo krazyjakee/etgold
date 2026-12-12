@@ -540,6 +540,8 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
         armed_dynamite: &[],
         team_landmines: (0, 0),
         map_objectives: &live_objs,
+        capture_flags: &[],
+        carryable_tasks: &[],
         mg42_emplacements: &[],
     };
     let batch = runtime.step_tick(&ctx, None, None);

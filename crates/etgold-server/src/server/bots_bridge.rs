@@ -384,6 +384,8 @@ impl super::DedicatedServer {
         let pickups = self.hosts.active().bot_world_pickups();
         let armed_dynamite = self.hosts.active().bot_armed_dynamite();
         let map_objectives = self.hosts.active().bot_map_objectives();
+        let capture_flags = self.hosts.active().bot_capture_flags();
+        let carryable_tasks = self.hosts.active().bot_carryable_tasks();
         let dynamic_bridges = self.hosts.active().bot_dynamic_bridges();
         if let Some(nav) = self.state.world.navmesh() {
             self.bot_runtime.sync_dynamic_bridges(nav, &dynamic_bridges);
@@ -429,6 +431,8 @@ impl super::DedicatedServer {
                 armed_dynamite: &armed_dynamite,
                 team_landmines,
                 map_objectives: &map_objectives,
+                capture_flags: &capture_flags,
+                carryable_tasks: &carryable_tasks,
                 mg42_emplacements: &mg42_emplacements,
             };
             let use_standalone_ft =

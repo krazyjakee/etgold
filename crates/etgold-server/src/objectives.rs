@@ -851,6 +851,90 @@ impl MapObjectives {
             })
             .collect()
     }
+
+    /// Unlocked, non-locked `egw_capture_flag` forward spawns bots can contest or defend.
+    #[must_use]
+    pub fn bot_capture_flags(&self) -> Vec<BotCaptureFlag> {
+        self.capture_flags
+            .iter()
+            .enumerate()
+            .filter(|&(i, f)| !f.locked && self.capture_flag_unlocked(i))
+            .map(|(_, f)| BotCaptureFlag {
+                id: f.def.id.clone(),
+                pos: f.def.origin,
+                radius: f.def.radius,
+                owner: f.owner,
+            })
+            .collect()
+    }
+
+    /// Unlocked, uncaptured `egw_carryable` items paired with an unlocked, incomplete matching
+    /// `egw_dropoff_zone` for carry/deliver/return bot AI.
+    #[must_use]
+    pub fn bot_carryable_tasks(&self) -> Vec<BotCarryableTask> {
+        self.carryables
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| !c.is_captured() && self.carryable_unlocked(i))
+            .filter_map(|(_, c)| {
+                let team_for_match = c
+                    .carrier()
+                    .map(|(_, t)| t)
+                    .or(c.def.team)
+                    .unwrap_or(EntityTeam::Allies);
+                let zone = self
+                    .dropoff_zones
+                    .iter()
+                    .enumerate()
+                    .filter(|&(zi, z)| !z.is_complete() && self.dropoff_unlocked(zi))
+                    .map(|(_, z)| z)
+                    .find(|z| {
+                        z.accepts(&c.def, team_for_match)
+                            || (c.def.team.is_none()
+                                && (z.accepts(&c.def, EntityTeam::Axis)
+                                    || z.accepts(&c.def, EntityTeam::Allies)))
+                    })?;
+                let (carrier_client_num, carrier_team) = match c.carrier() {
+                    Some((cid, team)) => (Some(cid), Some(team)),
+                    None => (None, None),
+                };
+                Some(BotCarryableTask {
+                    id: c.def.id.clone(),
+                    carryable_id: c.def.carryable_id.clone(),
+                    pos: c.world_origin(),
+                    carrier_client_num,
+                    carrier_team,
+                    dropped: matches!(c.state, CarryableState::Dropped { .. }),
+                    allowed_team: c.def.team.or(zone.def.team),
+                    dropoff_id: zone.def.id.clone(),
+                    dropoff_pos: zone.def.origin,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Live bot-visible snapshot of one unlocked `egw_capture_flag` forward spawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BotCaptureFlag {
+    pub id: String,
+    pub pos: Vec3,
+    pub radius: f32,
+    pub owner: EntityTeam,
+}
+
+/// Live bot-visible snapshot of one active `egw_carryable` and its target `egw_dropoff_zone`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BotCarryableTask {
+    pub id: String,
+    pub carryable_id: String,
+    pub pos: Vec3,
+    pub carrier_client_num: Option<i32>,
+    pub carrier_team: Option<EntityTeam>,
+    pub dropped: bool,
+    pub allowed_team: Option<EntityTeam>,
+    pub dropoff_id: String,
+    pub dropoff_pos: Vec3,
 }
 
 /// Live state of one constructible/destructible bridge objective used to toggle baked navmesh

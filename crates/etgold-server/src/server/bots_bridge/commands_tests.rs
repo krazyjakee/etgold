@@ -220,6 +220,8 @@ fn admin_commands_cover_moveskill_maxbotsperteam_balanceteams_kickbots_sleepbots
             armed_dynamite: &[],
             team_landmines: (0, 0),
             map_objectives: &[],
+            capture_flags: &[],
+            carryable_tasks: &[],
             mg42_emplacements: &[],
         };
         let batch = server.bot_runtime.step_tick(&ctx, None, None);

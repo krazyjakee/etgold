@@ -16,9 +16,10 @@ use crate::clipmap::{ClipPlane, TraceResult};
 use crate::collision_world::dda_traverse_2d;
 use crate::contents::{CONTENTS_SOLID, SURFACE_CLIP_EPSILON};
 
-/// Solid depth below a heightfield tile's `min_z` treated as solid ground for `point_contents`
-/// and start-in-solid checks.
-const TERRAIN_THICKNESS: f32 = 128.0;
+/// Solid crust thickness below each heightfield triangle's lowest vertex (`tri_min_z`).
+/// Thick enough to stop fast footsteps and traces cleanly while leaving subterranean tunnels and
+/// caverns excavated beneath mountain overburden open air.
+const TERRAIN_THICKNESS: f32 = 48.0;
 
 /// Reduction factor per axis for each level of the heightfield coarse `max_z` mip-pyramid (`4×4`).
 const HF_MIP_FACTOR: usize = 4;
@@ -547,8 +548,9 @@ impl EgwHeightfieldCollider {
         }
     }
 
-    /// Exact triangulated surface height at world `(px, py)` matching the `v00 -> v11` quad split.
-    fn triangle_height_at(&self, px: f32, py: f32) -> Option<f32> {
+    /// Exact triangulated `(surface_z, tri_min_z)` at world `(px, py)` matching the `v00 -> v11`
+    /// quad split, or `None` outside the tile or inside a punched cutout cell.
+    fn triangle_height_and_min_at(&self, px: f32, py: f32) -> Option<(f32, f32)> {
         if !(self.min_x..=self.max_x).contains(&px) || !(self.min_y..=self.max_y).contains(&py) {
             return None;
         }
@@ -570,22 +572,29 @@ impl EgwHeightfieldCollider {
         let z01 = self.data.grid_height(cx, cy + 1);
         let z11 = self.data.grid_height(cx + 1, cy + 1);
 
-        let z = if fx >= fy {
+        let (z, tri_min_z) = if fx >= fy {
             // Triangle A: (v00, v10, v11)
-            z00 + fx * (z10 - z00) + fy * (z11 - z10)
+            (
+                z00 + fx * (z10 - z00) + fy * (z11 - z10),
+                z00.min(z10).min(z11),
+            )
         } else {
             // Triangle B: (v00, v11, v01)
-            z00 + fy * (z01 - z00) + fx * (z11 - z01)
+            (
+                z00 + fy * (z01 - z00) + fx * (z11 - z01),
+                z00.min(z11).min(z01),
+            )
         };
-        Some(z)
+        Some((z, tri_min_z))
     }
 
     pub(super) fn point_contents(&self, point: Vec3) -> u32 {
         if point.z > self.max_z || point.z < self.bottom_z {
             return 0;
         }
-        if let Some(surface_z) = self.triangle_height_at(point.x, point.y)
+        if let Some((surface_z, tri_min_z)) = self.triangle_height_and_min_at(point.x, point.y)
             && point.z <= surface_z
+            && point.z >= tri_min_z - TERRAIN_THICKNESS
         {
             return CONTENTS_SOLID;
         }
@@ -855,17 +864,23 @@ impl EgwHeightfieldCollider {
                     }
                 }
 
+                let quad_min_z = z00.min(z10).min(z01).min(z11);
+                if tw.bounds_maxs.z < quad_min_z - TERRAIN_THICKNESS {
+                    return trace.fraction;
+                }
+
                 let v00 = Vec3::new(x0, y0, z00);
                 let v10 = Vec3::new(x1, y0, z10);
                 let v01 = Vec3::new(x0, y1, z01);
                 let v11 = Vec3::new(x1, y1, z11);
 
+                let tri_a_bottom_z = z00.min(z10).min(z11) - TERRAIN_THICKNESS;
                 let mut xy_planes = self.quad_xy_planes_a(v00, v11);
                 trace_through_heightfield_triangle(
                     v00,
                     v10,
                     v11,
-                    self.bottom_z,
+                    tri_a_bottom_z,
                     self.surface_flags,
                     &xy_planes,
                     tw,
@@ -879,12 +894,13 @@ impl EgwHeightfieldCollider {
                 {
                     return -1.0;
                 }
+                let tri_b_bottom_z = z00.min(z11).min(z01) - TERRAIN_THICKNESS;
                 xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
                 trace_through_heightfield_triangle(
                     v00,
                     v11,
                     v01,
-                    self.bottom_z,
+                    tri_b_bottom_z,
                     self.surface_flags,
                     &xy_planes,
                     tw,
@@ -925,16 +941,20 @@ impl EgwHeightfieldCollider {
                 let v11 = self.vertex(cx + 1, cy + 1);
 
                 let quad_max_z = v00.z.max(v10.z).max(v01.z).max(v11.z);
-                if tw.bounds_mins.z > quad_max_z {
+                let quad_min_z = v00.z.min(v10.z).min(v01.z).min(v11.z);
+                if tw.bounds_mins.z > quad_max_z
+                    || tw.bounds_maxs.z < quad_min_z - TERRAIN_THICKNESS
+                {
                     continue;
                 }
 
+                let tri_a_bottom_z = v00.z.min(v10.z).min(v11.z) - TERRAIN_THICKNESS;
                 let mut xy_planes = self.quad_xy_planes_a(v00, v11);
                 position_test_heightfield_triangle(
                     v00,
                     v10,
                     v11,
-                    self.bottom_z,
+                    tri_a_bottom_z,
                     &xy_planes,
                     tw,
                     trace,
@@ -942,12 +962,13 @@ impl EgwHeightfieldCollider {
                 if trace.all_solid {
                     return;
                 }
+                let tri_b_bottom_z = v00.z.min(v11.z).min(v01.z) - TERRAIN_THICKNESS;
                 xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
                 position_test_heightfield_triangle(
                     v00,
                     v11,
                     v01,
-                    self.bottom_z,
+                    tri_b_bottom_z,
                     &xy_planes,
                     tw,
                     trace,

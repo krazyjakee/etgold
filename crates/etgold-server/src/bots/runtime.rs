@@ -897,6 +897,14 @@ impl BotRuntime {
         if veh.has_human_crew() {
             return surf_dist <= HUMAN_VEHICLE_BOARD_DIST;
         }
+        // Only board pure watercraft when the objective is genuinely far enough away to warrant an
+        // amphibious transit rather than a short inland walk.
+        if veh.spec.class.is_watercraft_only()
+            && decision.role != etgold_physics::SeatRole::Gunner
+            && travel_goal.is_some_and(|goal| origin.distance(goal) < 1_800.0)
+        {
+            return false;
+        }
         match decision.role {
             etgold_physics::SeatRole::Driver | etgold_physics::SeatRole::DriverGunner => {
                 surf_dist <= UNMANNED_VEHICLE_BOARD_DIST

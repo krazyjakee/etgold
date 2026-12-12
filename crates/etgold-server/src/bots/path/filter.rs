@@ -389,6 +389,47 @@ impl PathFilter {
         }
     }
 
+    /// Pure watercraft filter (buoyant vessels restricted to `NAV_AREA_WATER` with wide goal snap
+    /// so inland objectives resolve to the nearest navigable shoreline landing point).
+    #[must_use]
+    pub fn watercraft(team: BotTeam, clearance_radius: f32) -> Self {
+        Self {
+            include_areas: NAV_AREA_WATER,
+            exclude_areas: NAV_AREA_CROUCH | NAV_AREA_LADDER | NAV_AREA_DROP | NAV_AREA_DOORWAY,
+            min_clearance: clearance_radius.clamp(DEFAULT_INFANTRY_CLEARANCE, 64.0),
+            min_normal_z: 0.0,
+            team,
+            disguised_covert: false,
+            costs: AreaCostWeights {
+                water: 1.0,
+                ..AreaCostWeights::default()
+            },
+            max_expansions: DEFAULT_MAX_PATH_EXPANSIONS,
+            max_snap_distance: 4_096.0,
+        }
+    }
+
+    /// Amphibious vehicle filter (traverses roads, open terrain, and navigable water).
+    #[must_use]
+    pub fn amphibious(team: BotTeam, clearance_radius: f32) -> Self {
+        Self {
+            include_areas: NAV_AREA_ROAD_VEHICLE | NAV_AREA_WALKABLE | NAV_AREA_WATER,
+            exclude_areas: NAV_AREA_CROUCH | NAV_AREA_LADDER | NAV_AREA_DROP | NAV_AREA_DOORWAY,
+            min_clearance: clearance_radius.max(DEFAULT_VEHICLE_CLEARANCE),
+            min_normal_z: 0.80,
+            team,
+            disguised_covert: false,
+            costs: AreaCostWeights {
+                road_vehicle: 1.0,
+                walkable: 2.2,
+                water: 1.35,
+                ..AreaCostWeights::default()
+            },
+            max_expansions: DEFAULT_MAX_PATH_EXPANSIONS,
+            max_snap_distance: DEFAULT_NAV_SNAP_DISTANCE,
+        }
+    }
+
     /// Returns `true` if `poly` passes area, clearance, and dynamic-gate checks.
     #[inline]
     #[must_use]
@@ -407,7 +448,9 @@ impl PathFilter {
         if !poly.clearance_radius.is_finite() || poly.clearance_radius < self.min_clearance {
             return false;
         }
-        if self.min_normal_z > 0.0
+        // Buoyant hulls float on the water plane rather than climbing the submerged seabed slope.
+        if (poly.area_flags & NAV_AREA_WATER) == 0
+            && self.min_normal_z > 0.0
             && poly.normal.z.is_finite()
             && poly.normal.length_squared() > 0.01
             && poly.normal.z < self.min_normal_z

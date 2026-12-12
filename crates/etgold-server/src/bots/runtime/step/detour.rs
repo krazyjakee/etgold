@@ -10,11 +10,15 @@
 //! them and neither the navmesh nor the wall-follow probe knows a parked tank is there.
 //! [`find_vehicle_detour`] routes around their oriented hull footprints instead.
 
-use etgold_bsp::{NAV_AREA_LADDER, NAV_AREA_PRONE, NAV_AREA_WATER};
+use etgold_bsp::{
+    NAV_AREA_LADDER, NAV_AREA_MINEABLE, NAV_AREA_OUTDOOR, NAV_AREA_PRONE, NAV_AREA_ROAD_VEHICLE,
+    NAV_AREA_STAIR, NAV_AREA_WALKABLE, NAV_AREA_WATER,
+};
 use etgold_physics::{CollisionWorld, MASK_PLAYERSOLID, MASK_WATER};
 use glam::{Vec2, Vec3};
 
 use crate::bots::classic_modes::BspInlineEntityKind;
+use crate::bots::path::NavWaypoint;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
 use crate::bots::runtime::{BotRuntime, PROACTIVE_WALL_PROBE_INTERVAL_MS, WALL_DETOUR_INTERVAL_MS};
 use crate::bots::traversal::segment_intersects_aabb_3d;
@@ -33,6 +37,16 @@ const MAX_FOLLOW: f32 = 1_024.0;
 const CLEAR_AHEAD: f32 = 96.0;
 /// Largest drop accepted per probe step (anything deeper is treated as a ledge).
 const MAX_DROP: f32 = 64.0;
+
+/// Only skip ordinary ground corners. A door, gate or traversal link may require an action.
+fn plain_ground(wp: NavWaypoint) -> bool {
+    const GROUND: u32 = NAV_AREA_WALKABLE
+        | NAV_AREA_ROAD_VEHICLE
+        | NAV_AREA_STAIR
+        | NAV_AREA_OUTDOOR
+        | NAV_AREA_MINEABLE;
+    wp.offmesh_link.is_none() && !wp.is_offmesh_exit && wp.area_flags & !GROUND == 0
+}
 
 /// Sweep the probe hull `dist` units from grounded `from` along unit XY `dir`, then settle it back
 /// onto the ground. `None` if blocked or the step would walk off a ledge.
@@ -649,17 +663,33 @@ impl BotRuntime {
             return false;
         }
         brain.last_detour_ms = ctx.level_time_ms;
-        let wp = {
+        let (wp, next) = {
             let Some(agent) = self.manager.agent(slot) else {
                 return false;
             };
             let Some(wp) = agent.locomotion.current_waypoint() else {
                 return false;
             };
-            wp
+            (wp, agent.locomotion.next_waypoint())
         };
         if self.segment_blocked_by_classic_breakable(obs.origin, wp.pos) {
             return false;
+        }
+        // A coarse polygon corner can be inside a prop. Detouring back to that
+        // same corner just repeats the stall. Probe the following leg instead.
+        if obs.water_level < 2
+            && !obs.on_ladder
+            && plain_ground(wp)
+            && let Some(next) = next.filter(|p| plain_ground(*p))
+            && obs.origin.distance(wp.pos) <= WALL_LOOKAHEAD
+            && obs.origin.distance(next.pos) <= WALL_LOOKAHEAD * 2.0
+            && !self.segment_blocked_by_classic_breakable(obs.origin, next.pos)
+            && !direct_walk_clear(ctx.world, obs.origin, wp.pos)
+            && direct_walk_clear(ctx.world, obs.origin, next.pos)
+            && let Some(agent) = self.manager.agent_mut(slot)
+        {
+            agent.locomotion.skip_waypoints_while(|p| *p == wp);
+            return true;
         }
         let points = match obs.water_level {
             2 if wp.area_flags & (NAV_AREA_WATER | NAV_AREA_LADDER) == 0 => {

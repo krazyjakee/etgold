@@ -53,6 +53,9 @@ pub struct EgwObjectiveSpec {
     pub solid_boxes: Vec<(Vec3, Vec3)>,
     /// `true` when listed in `egw_win_objectives` or promoted via `.bot.toml`.
     pub is_win_objective: bool,
+    /// `true` when transitively listed in `requires_objectives` of a win objective (e.g. Stage 1/2
+    /// breach objectives that unlock Stage 3 win objectives).
+    pub is_stage_prerequisite: bool,
     /// Priority ordering index (lower numbers are prioritized first).
     pub order: usize,
     /// Priority weight multiplier from `.bot.toml` (default `1.0`).
@@ -61,6 +64,15 @@ pub struct EgwObjectiveSpec {
     pub perimeter_radius: f32,
     /// `false` when explicitly disabled via `.bot.toml`.
     pub enabled: bool,
+}
+
+impl EgwObjectiveSpec {
+    /// `true` for direct win objectives and mandatory earlier-stage prerequisites that unlock them.
+    #[inline]
+    #[must_use]
+    pub const fn is_primary(&self) -> bool {
+        self.is_win_objective || self.is_stage_prerequisite
+    }
 }
 
 /// Concrete tactical directive emitted by [`EgwObjectiveDirector`] for one bot on a non-territory
@@ -128,6 +140,27 @@ pub enum EgwObjectiveDirective {
         target_pos: Vec3,
         weapon: i32,
     },
+    /// Bot pushes to capture a contested `egw_capture_flag` forward spawn.
+    CaptureFlag { flag_id: String, position: Vec3 },
+    /// Bot retrieves an unlocked `egw_carryable` (e.g. cipher books / documents / radar parts).
+    CollectCarryable {
+        carryable_id: String,
+        pickup_pos: Vec3,
+        is_win_objective: bool,
+    },
+    /// Bot carrying an `egw_carryable` delivers it to the matching `egw_dropoff_zone`.
+    DeliverCarryable {
+        carryable_id: String,
+        dropoff_id: String,
+        dropoff_pos: Vec3,
+        is_win_objective: bool,
+    },
+    /// Defender intercepts an enemy carrier or touches a dropped `egw_carryable` to return it.
+    ReturnCarryable {
+        carryable_id: String,
+        item_pos: Vec3,
+        is_win_objective: bool,
+    },
 }
 
 impl EgwObjectiveDirective {
@@ -143,9 +176,12 @@ impl EgwObjectiveDirective {
             Self::EscortEngineer { target_pos, .. }
             | Self::FireSupportObjective { target_pos, .. } => *target_pos,
             Self::AssaultObjective { stand_pos, .. } => *stand_pos,
-            Self::DefendObjective { position, .. } | Self::HoldHintSpot { position, .. } => {
-                *position
-            }
+            Self::DefendObjective { position, .. }
+            | Self::HoldHintSpot { position, .. }
+            | Self::CaptureFlag { position, .. } => *position,
+            Self::CollectCarryable { pickup_pos, .. } => *pickup_pos,
+            Self::DeliverCarryable { dropoff_pos, .. } => *dropoff_pos,
+            Self::ReturnCarryable { item_pos, .. } => *item_pos,
         }
     }
 
@@ -162,6 +198,10 @@ impl EgwObjectiveDirective {
             Self::DefendObjective { .. } => "ObjDefend",
             Self::HoldHintSpot { .. } => "ObjSpot",
             Self::FireSupportObjective { .. } => "ObjFireSup",
+            Self::CaptureFlag { .. } => "ObjFlag",
+            Self::CollectCarryable { .. } => "ObjSteal",
+            Self::DeliverCarryable { .. } => "ObjDeliver",
+            Self::ReturnCarryable { .. } => "ObjReturn",
         }
     }
 
@@ -178,6 +218,10 @@ impl EgwObjectiveDirective {
             | Self::FireSupportObjective { objective_id, .. } => objective_id.as_str(),
             Self::DefuseDynamite { .. } => "dynamite",
             Self::HoldHintSpot { spot_name, .. } => spot_name.as_str(),
+            Self::CaptureFlag { flag_id, .. } => flag_id.as_str(),
+            Self::CollectCarryable { carryable_id, .. }
+            | Self::ReturnCarryable { carryable_id, .. } => carryable_id.as_str(),
+            Self::DeliverCarryable { dropoff_id, .. } => dropoff_id.as_str(),
         }
     }
 
@@ -200,9 +244,20 @@ impl EgwObjectiveDirective {
             }
             | Self::DefendObjective {
                 is_win_objective, ..
+            }
+            | Self::CollectCarryable {
+                is_win_objective, ..
+            }
+            | Self::DeliverCarryable {
+                is_win_objective, ..
+            }
+            | Self::ReturnCarryable {
+                is_win_objective, ..
             } => *is_win_objective,
             Self::DefuseDynamite { .. } => true,
-            Self::HoldHintSpot { .. } | Self::FireSupportObjective { .. } => false,
+            Self::HoldHintSpot { .. }
+            | Self::FireSupportObjective { .. }
+            | Self::CaptureFlag { .. } => false,
         }
     }
 }

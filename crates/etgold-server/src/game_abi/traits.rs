@@ -495,6 +495,14 @@ pub trait GameHost {
     fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
         Vec::new()
     }
+    /// Export unlocked `egw_capture_flag` forward spawns bots can contest or defend.
+    fn bot_capture_flags(&self) -> Vec<crate::objectives::BotCaptureFlag> {
+        Vec::new()
+    }
+    /// Export unlocked `egw_carryable` / `egw_dropoff_zone` tasks for bot carry/deliver/return AI.
+    fn bot_carryable_tasks(&self) -> Vec<crate::objectives::BotCarryableTask> {
+        Vec::new()
+    }
     /// Export live `effect "bridge"` objectives so bot dynamic navmesh gating toggles spans as
     /// they are built or destroyed.
     fn bot_dynamic_bridges(&self) -> Vec<crate::objectives::BotDynamicBridge> {

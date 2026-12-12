@@ -926,6 +926,57 @@ fn stuck_detector_tiered_recovery_and_warmup_or_revive_pause() {
 }
 
 #[test]
+fn recovery_jump_requires_leaving_the_obstacle_even_after_replanning() {
+    let mut loco = BotLocomotionState::new();
+    let path = NavPath {
+        waypoints: vec![NavWaypoint {
+            pos: Vec3::X * 512.0,
+            area_flags: NAV_AREA_WALKABLE,
+            poly: None,
+            offmesh_link: None,
+            is_offmesh_exit: false,
+        }],
+        corridor: Vec::new(),
+        total_cost: 512.0,
+        partial: false,
+        expansions: 1,
+        nav_generation: 0,
+    };
+    loco.set_path(path.clone());
+    let mut obs = BotLocomotionObservation {
+        dt_ms: 100,
+        ..Default::default()
+    };
+    let mut hops = 0;
+    let mut repaths = 0;
+    for tick in 0..45 {
+        obs.server_time_ms = tick * 100;
+        // Hopping and lateral shuffling against the same wall.
+        obs.origin.z = if (8..12).contains(&tick) { 40.0 } else { 0.0 };
+        if tick == 22 {
+            obs.origin.y = 16.0;
+            loco.set_path(path.clone());
+        }
+        let step = loco.step(&obs, BotDifficulty::Normal, &[], false);
+        hops += i32::from(step.cmd.up_move > 0);
+        if step.repath_requested {
+            repaths += 1;
+            loco.set_path_keeping_stuck(path.clone());
+        }
+    }
+    assert_eq!((hops, repaths), (1, 2));
+
+    // A new obstacle farther along the route can still trigger recovery.
+    obs.origin = Vec3::X * 128.0;
+    for _ in 0..8 {
+        obs.server_time_ms += 100;
+        let step = loco.step(&obs, BotDifficulty::Normal, &[], false);
+        hops += i32::from(step.cmd.up_move > 0);
+    }
+    assert_eq!(hops, 2);
+}
+
+#[test]
 fn stuck_detector_ignores_tier1_jump_height_but_counts_ladder_climbs() {
     let mut stuck = BotStuckDetector::new();
     let _ = stuck.update(Vec3::ZERO, 50, true, false, true, false);

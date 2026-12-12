@@ -30,7 +30,10 @@ pub use config::{
     SERVER_AUTOBAKE_MAX_COLUMNS, SERVER_AUTOBAKE_MAX_POLYS, SERVER_AUTOBAKE_MAX_SPANS,
     SERVER_AUTOBAKE_MAX_TIME_MS,
 };
-pub use egw::{bake_egw_navmesh, bake_egw_navmesh_with_road_surface};
+pub use egw::{
+    bake_egw_navmesh, bake_egw_navmesh_with_cutouts_and_road_surface,
+    bake_egw_navmesh_with_road_surface,
+};
 pub use poly_builder::NavMeshStats;
 pub use way::{
     DEFAULT_WAY_ASTAR_EXPANSIONS, MAX_CONNECTIONS_PER_WAYPOINT, MAX_PROPERTIES_PER_WAYPOINT,

@@ -160,7 +160,7 @@ impl BotRuntime {
                 let lookahead = (fwd_speed.abs() * 0.55).clamp(reach * 1.15, 380.0);
                 let preview = (fwd_speed.abs() * 1.1).clamp(360.0, 720.0);
 
-                let (next_wp, upcoming_corner, awaiting_path, continue_partial) =
+                let (next_wp, upcoming_corner, awaiting_path, continue_partial, shoreline_landed) =
                     if let Some(agent) = self.manager.agent_mut(slot) {
                         if let Some(is_partial) = agent.locomotion.path().map(|p| p.partial) {
                             let need_cont = agent
@@ -172,28 +172,72 @@ impl BotRuntime {
                             {
                                 // Reached the end of a partial path before the real goal: request
                                 // the next leg instead of parking forever at a riverbank/stub.
+                                // Pure watercraft cannot climb onto dry land, so completing a
+                                // non-partial water route (snapped to the closest shoreline poly)
+                                // triggers an amphibious beaching dismount.
                                 let far_from_goal =
                                     veh_origin.truncate().distance(final_goal.truncate()) > reach;
-                                let wait = is_partial && far_from_goal && ctx.navmesh.is_some();
-                                (veh_origin, None, wait, wait || need_cont)
+                                let landed = spec.class.is_watercraft_only() && !is_partial;
+                                let wait =
+                                    !landed && is_partial && far_from_goal && ctx.navmesh.is_some();
+                                (veh_origin, None, wait, wait || need_cont, landed)
                             } else if let Some((pt, corner)) = agent
                                 .locomotion
                                 .vehicle_lookahead_and_corner(veh_origin, lookahead, preview)
                             {
-                                (pt, corner, false, need_cont)
+                                (pt, corner, false, need_cont, false)
                             } else {
-                                (veh_origin, None, ctx.navmesh.is_some(), need_cont)
+                                (veh_origin, None, ctx.navmesh.is_some(), need_cont, false)
                             }
                         } else if ctx.navmesh.is_some() {
-                            (veh_origin, None, true, false)
+                            (veh_origin, None, true, false, false)
                         } else {
-                            (final_goal, None, false, false)
+                            (final_goal, None, false, false, false)
                         }
                     } else if ctx.navmesh.is_some() {
-                        (veh_origin, None, true, false)
+                        (veh_origin, None, true, false, false)
                     } else {
-                        (final_goal, None, false, false)
+                        (final_goal, None, false, false, false)
                     };
+
+                // Pure watercraft completed its coastal route to the landing beach nearest the
+                // inland objective: signal passengers to disembark and exit to advance on foot.
+                if shoreline_landed {
+                    self.vehicle_dismount_until_ms.insert(
+                        vehicle.entity_num,
+                        ctx.level_time_ms
+                            .saturating_add(PASSENGER_DISMOUNT_SIGNAL_MS),
+                    );
+                    if let Some(agent) = self.manager.agent_mut(slot) {
+                        agent.locomotion.clear_path();
+                    }
+                    let mut cmd = UserCmd {
+                        server_time: ctx.level_time_ms,
+                        weapon: obs.weapon,
+                        up_move: -127,
+                        ..UserCmd::default()
+                    };
+                    if (ctx.level_time_ms / 100) & 1 == 0 {
+                        cmd.buttons |= buttons::BUTTON_ACTIVATE;
+                    }
+                    if let Some(brain) = self.brains.get_mut(&slot) {
+                        brain.bailed_vehicle = Some((
+                            vehicle.entity_num,
+                            ctx.level_time_ms
+                                .saturating_add(BAILED_VEHICLE_REBOARD_COOLDOWN_MS),
+                        ));
+                    }
+                    cmd.set_view_angles(
+                        obs.view_angles.x - obs.delta_angles.x,
+                        obs.view_angles.y - obs.delta_angles.y,
+                        -obs.delta_angles.z,
+                    );
+                    return BotStepAction {
+                        slot_idx: slot,
+                        cmd,
+                        client_commands: Vec::new(),
+                    };
+                }
 
                 // When awaiting a vehicle route (or approaching the end of a partial leg) on a
                 // navmesh map, immediately enqueue a path query from the hull's exact origin

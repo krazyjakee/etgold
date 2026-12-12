@@ -1,7 +1,7 @@
 //! Static `.egw` objective-map metadata, `worldspawn` rule parsing, `.bot.toml` hint application,
 //! and live objective matching.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::{EgwObjectiveSpec, ObjectiveTeamPosture};
 use crate::bots::classic_modes::{BotHintSpot, ClassicBotHints, DefendingTeamOverride};
@@ -14,6 +14,10 @@ const MAX_WIN_OBJECTIVES: usize = 64;
 
 /// Maximum `.bot.toml` tactical spots retained on an [`EgwObjectiveMap`].
 const MAX_STORED_HINT_SPOTS: usize = 256;
+
+/// Order base for transitive `requires_objectives` prerequisites of win objectives so earlier-stage
+/// breach objectives always sort ahead of optional side objectives (`NON_WIN_ORDER_BASE`).
+const STAGE_PREREQ_ORDER_BASE: usize = 100;
 
 /// Default sentinel `order` base for non-win objectives so win objectives always sort first unless
 /// overridden via `.bot.toml`.
@@ -46,6 +50,7 @@ impl EgwObjectiveMap {
     pub fn from_entity_string(entity_string: &str) -> Self {
         let (defending_team, win_objectives) = parse_worldspawn_objective_rules(entity_string);
         let parsed = MapObjectives::from_entity_string(entity_string);
+        let stage_prereqs = collect_win_prerequisites(&parsed, &win_objectives);
         let objectives = parsed
             .objectives()
             .iter()
@@ -54,7 +59,16 @@ impl EgwObjectiveMap {
                 let win_pos = win_objectives
                     .iter()
                     .position(|w| w.eq_ignore_ascii_case(&obj.def.id));
+                let is_stage_prerequisite =
+                    win_pos.is_none() && stage_prereqs.contains(&obj.def.id.to_ascii_lowercase());
                 let perimeter_radius = (obj.def.radius + 200.0).clamp(240.0, 560.0);
+                let order = if let Some(pos) = win_pos {
+                    pos
+                } else if is_stage_prerequisite {
+                    STAGE_PREREQ_ORDER_BASE + index
+                } else {
+                    NON_WIN_ORDER_BASE + index
+                };
                 EgwObjectiveSpec {
                     index,
                     id: obj.def.id.clone(),
@@ -69,7 +83,8 @@ impl EgwObjectiveMap {
                     effect: obj.def.effect,
                     solid_boxes: obj.def.solid_boxes.clone(),
                     is_win_objective: win_pos.is_some(),
-                    order: win_pos.unwrap_or(NON_WIN_ORDER_BASE + index),
+                    is_stage_prerequisite,
+                    order,
                     priority_weight: 1.0,
                     perimeter_radius,
                     enabled: true,
@@ -308,13 +323,97 @@ impl EgwObjectiveMap {
             .flatten()
     }
 
-    /// Returns `true` if `live` corresponds to an enabled win objective on this map.
+    /// Returns `true` if `id` is listed in `egw_win_objectives` (case-insensitive).
+    #[must_use]
+    pub fn is_win_id(&self, id: &str) -> bool {
+        self.win_objectives
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(id))
+    }
+
+    /// Returns `true` if `live` corresponds to an enabled win objective or mandatory earlier-stage
+    /// prerequisite on this map.
     #[must_use]
     pub fn is_live_win_objective(&self, live: &BotMapObjective) -> bool {
         self.objectives.iter().any(|spec| {
-            spec.enabled && spec.is_win_objective && live.pos.distance_squared(spec.origin) <= 16.0
+            spec.enabled && spec.is_primary() && live.pos.distance_squared(spec.origin) <= 16.0
         })
     }
+}
+
+/// Transitively collect lowercase `requires_objectives` IDs needed to unlock any entry in
+/// `win_objectives` (walking `egw_objective`, `egw_dropoff_zone`, and `egw_carryable` chains).
+fn collect_win_prerequisites(parsed: &MapObjectives, win_objectives: &[String]) -> HashSet<String> {
+    let mut deps_by_id: HashMap<String, Vec<String>> = HashMap::new();
+    for obj in parsed.objectives() {
+        deps_by_id
+            .entry(obj.def.id.to_ascii_lowercase())
+            .or_default()
+            .extend(
+                obj.def
+                    .requires_objectives
+                    .iter()
+                    .map(|r| r.to_ascii_lowercase()),
+            );
+    }
+    for zone in parsed.dropoff_zones() {
+        let entry = deps_by_id
+            .entry(zone.def.id.to_ascii_lowercase())
+            .or_default();
+        entry.extend(
+            zone.def
+                .requires_objectives
+                .iter()
+                .map(|r| r.to_ascii_lowercase()),
+        );
+        // Any carryable feeding a win dropoff zone also contributes its prerequisites.
+        for carry in parsed.carryables() {
+            if carry
+                .def
+                .carryable_id
+                .eq_ignore_ascii_case(&zone.def.carryable_id)
+                || carry.def.id.eq_ignore_ascii_case(&zone.def.carryable_id)
+            {
+                entry.extend(
+                    carry
+                        .def
+                        .requires_objectives
+                        .iter()
+                        .map(|r| r.to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+    for carry in parsed.carryables() {
+        deps_by_id
+            .entry(carry.def.id.to_ascii_lowercase())
+            .or_default()
+            .extend(
+                carry
+                    .def
+                    .requires_objectives
+                    .iter()
+                    .map(|r| r.to_ascii_lowercase()),
+            );
+    }
+
+    let mut prereqs = HashSet::new();
+    let mut queue: VecDeque<String> = win_objectives
+        .iter()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    let mut visited: HashSet<String> = queue.iter().cloned().collect();
+    while let Some(id) = queue.pop_front() {
+        if let Some(reqs) = deps_by_id.get(&id) {
+            for req in reqs {
+                prereqs.insert(req.clone());
+                if visited.insert(req.clone()) {
+                    queue.push_back(req.clone());
+                }
+            }
+        }
+    }
+    prereqs
 }
 
 fn parse_worldspawn_objective_rules(entity_string: &str) -> (Option<BotTeam>, Vec<String>) {

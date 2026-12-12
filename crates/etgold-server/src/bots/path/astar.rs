@@ -323,14 +323,16 @@ pub fn find_nearest_passable_poly(
         return None;
     }
 
-    let mut best_dist_sq = max_dist * max_dist;
+    let max_dist_sq = max_dist * max_dist;
+    let mut best_score = f32::INFINITY;
     let mut best: Option<(NavPolyRef, Vec3, f32)> = None;
 
     for (tile_idx, tile) in nav.tiles.iter().enumerate() {
         if tile.polys.is_empty() {
             continue;
         }
-        if aabb_distance_squared(pos, tile.mins, tile.maxs) > best_dist_sq {
+        let tile_dist_sq = aabb_distance_squared(pos, tile.mins, tile.maxs);
+        if tile_dist_sq > max_dist_sq || tile_dist_sq > best_score {
             continue;
         }
         let Ok(tile_u16) = u16::try_from(tile_idx) else {
@@ -344,16 +346,24 @@ pub fn find_nearest_passable_poly(
             if !filter.allows_poly(poly, poly_ref, dynamic) {
                 continue;
             }
-            if aabb_distance_squared(pos, poly.mins, poly.maxs) > best_dist_sq {
+            let poly_dist_sq = aabb_distance_squared(pos, poly.mins, poly.maxs);
+            if poly_dist_sq > max_dist_sq || poly_dist_sq > best_score {
                 continue;
             }
             let closest = closest_point_on_poly(tile, poly, pos);
             if !closest.is_finite() {
                 continue;
             }
-            let dist_sq = pos.distance_squared(closest);
-            if dist_sq <= best_dist_sq && (best.is_none() || dist_sq < best_dist_sq) {
-                best_dist_sq = dist_sq;
+            let d = closest - pos;
+            let dist_sq = d.length_squared();
+            if dist_sq > max_dist_sq {
+                continue;
+            }
+            // Prefer same-floor polygons over overhead roofs/hillsides in tunnels and multi-story
+            // interiors while keeping the hard radius check in true Euclidean distance.
+            let weighted_score = d.x * d.x + d.y * d.y + (d.z * 2.5) * (d.z * 2.5);
+            if best.is_none() || weighted_score < best_score {
+                best_score = weighted_score;
                 best = Some((poly_ref, closest, dist_sq.sqrt()));
             }
         }
@@ -382,14 +392,15 @@ fn find_nearest_goal_poly(
 
     const TIE_EPS_SQ: f32 = 1e-4;
     let max_dist_sq = max_dist * max_dist;
-    let mut best_dist_sq = max_dist_sq;
-    let mut best: Option<(NavPolyRef, Vec3, bool)> = None;
+    let mut best_score = f32::INFINITY;
+    let mut best: Option<(NavPolyRef, Vec3, f32, bool)> = None;
 
     for (tile_idx, tile) in nav.tiles.iter().enumerate() {
         if tile.polys.is_empty() {
             continue;
         }
-        if aabb_distance_squared(pos, tile.mins, tile.maxs) > best_dist_sq + TIE_EPS_SQ {
+        let tile_dist_sq = aabb_distance_squared(pos, tile.mins, tile.maxs);
+        if tile_dist_sq > max_dist_sq || tile_dist_sq > best_score + TIE_EPS_SQ {
             continue;
         }
         let Ok(tile_u16) = u16::try_from(tile_idx) else {
@@ -399,31 +410,34 @@ fn find_nearest_goal_poly(
             let Ok(poly_u16) = u16::try_from(poly_idx) else {
                 break;
             };
-            if aabb_distance_squared(pos, poly.mins, poly.maxs) > best_dist_sq + TIE_EPS_SQ {
+            let poly_dist_sq = aabb_distance_squared(pos, poly.mins, poly.maxs);
+            if poly_dist_sq > max_dist_sq || poly_dist_sq > best_score + TIE_EPS_SQ {
                 continue;
             }
             let closest = closest_point_on_poly(tile, poly, pos);
             if !closest.is_finite() {
                 continue;
             }
-            let dist_sq = pos.distance_squared(closest);
+            let d = closest - pos;
+            let dist_sq = d.length_squared();
             if dist_sq > max_dist_sq {
                 continue;
             }
+            let weighted_score = d.x * d.x + d.y * d.y + (d.z * 2.5) * (d.z * 2.5);
             let poly_ref = NavPolyRef::new(tile_u16, poly_u16);
             let passable = filter.allows_poly(poly, poly_ref, dynamic);
-            let closer = dist_sq + TIE_EPS_SQ < best_dist_sq;
-            let tied = (dist_sq - best_dist_sq).abs() <= TIE_EPS_SQ;
-            let better = best.is_none_or(|(_, _, bp)| closer || (tied && passable && !bp));
+            let closer = weighted_score + TIE_EPS_SQ < best_score;
+            let tied = (weighted_score - best_score).abs() <= TIE_EPS_SQ;
+            let better = best.is_none_or(|(_, _, _, bp)| closer || (tied && passable && !bp));
             if better {
-                best_dist_sq = dist_sq;
-                best = Some((poly_ref, closest, passable));
+                best_score = weighted_score;
+                best = Some((poly_ref, closest, dist_sq.sqrt(), passable));
             }
         }
     }
 
-    best.and_then(|(poly_ref, closest, passable)| {
-        passable.then_some((poly_ref, closest, best_dist_sq.sqrt()))
+    best.and_then(|(poly_ref, closest, dist, passable)| {
+        passable.then_some((poly_ref, closest, dist))
     })
 }
 
@@ -483,7 +497,14 @@ fn find_path_with_options(
 
     let (start_ref, start_pos, _) =
         find_nearest_passable_poly(nav, start, filter.max_snap_distance, filter, dynamic)?;
-    let goal_hit = find_nearest_goal_poly(nav, goal, filter.max_snap_distance, filter, dynamic);
+    // Pure watercraft (`include_areas == NAV_AREA_WATER`) intentionally snap inland objectives
+    // onto the nearest navigable shoreline water polygon so boats sail to the closest landing
+    // beach instead of failing on the land polygon under the objective.
+    let goal_hit = if filter.include_areas == NAV_AREA_WATER {
+        find_nearest_passable_poly(nav, goal, filter.max_snap_distance, filter, dynamic)
+    } else {
+        find_nearest_goal_poly(nav, goal, filter.max_snap_distance, filter, dynamic)
+    };
     let (goal_ref, goal_pos) = match goal_hit {
         Some((gref, gpos, _)) => (Some(gref), gpos),
         None if allow_partial => (None, goal),

@@ -548,13 +548,19 @@ def build_map() -> str:
     # Tunnel 2: Seaplane Underground Aircraft Storage Cavern — tucked strictly UNDER the 422..686u cliff
     # (Y = -13880..-12960) with 3 wide exits (South main doors, East Diesel Vault exit, SW Apron flank)
     # so Allies HQ can NEVER be spawn-camped and ZERO concrete sticks out of the hillside!
-    z_cav = portals["t2_cavern_mouth"].floor
+    mouth = portals["t2_cavern_mouth"]
+    z_cav = mouth.floor
+    # The large arch ends at its bulkhead's rear face. Recess that face 24 u
+    # into the 32 u wall so the steel surround and concrete never share a plane.
+    _, socket_y = mouth.xy(mouth.socket_depth, mouth.center)
+    south_wall_y = socket_y + 24
+    door_left, door_right = mouth.center - 128, mouth.center + 128
     z_t2_exit = portals["t2_exit"].floor
     world_brushes.extend(
         tunnel_room_with_doors(
-            -9640, -13880, -8760, -12960, z_cav, clear_h=200, wall_t=32,
+            -9640, south_wall_y, -8760, -12960, z_cav, clear_h=200, wall_t=32,
             doors=[
-                ("south", -9328, -9072, 168),   # Leave room around the 240 x 160 door frame
+                ("south", door_left, door_right, 168),  # 8 u reveal around the 240 x 160 frame
                 ("east", -13320, -13120, 144),  # East Diesel Vault Flank Exit
                 ("west", -13800, -13600, 144),  # SW Apron Flank Exit
             ],
@@ -768,10 +774,10 @@ def build_map() -> str:
     world_brushes.append(box_brush(15254, 17728, z_pb + 16, 15272, 17854, z_pb + 88, TEX_CONCRETE))  # East face
 
     # ------------------------------------------------------------------
-    # 5. Door sills between bare brush passages. Room slabs stop at the inner wall,
-    # while gallery slabs and the top stair treads stop at its outer face. GLB-lined
-    # openings already have floor slabs extending to the room and need no sill.
+    # 5. Bridge the gap between each passage floor and the room's inner wall.
+    # The aircraft portal slab ends at the recessed bulkhead.
     for x0, y0, x1, y1, z, tex in (
+        (door_left, socket_y, door_right, south_wall_y, z_cav, TEX_CONCRETE_ALT),
         (-8760, -13320, -8728, -13120, z_cav, TEX_CONCRETE_ALT),
         (-9696, -13800, -9640, -13600, z_cav, TEX_CONCRETE_ALT),
         (-13480, 5312, -13320, 5360, z_roro, TEX_STONE),

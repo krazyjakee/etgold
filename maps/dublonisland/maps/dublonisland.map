@@ -1123,44 +1123,44 @@
 ( -3472 -17274 64 ) ( -3472 -17226 64 ) ( -3462 -17274 64 ) textures/common/ladder 0 0 0 1 1
 }
 {
-( -9640 -13880 42 ) ( -9640 -12960 42 ) ( -9640 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -8760 -13880 42 ) ( -8760 -13880 74 ) ( -8760 -12960 42 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9640 -13880 42 ) ( -9640 -13880 74 ) ( -8760 -13880 42 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9640 -13856 42 ) ( -9640 -12960 42 ) ( -9640 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13856 42 ) ( -8760 -13856 74 ) ( -8760 -12960 42 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9640 -13856 42 ) ( -9640 -13856 74 ) ( -8760 -13856 42 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -9640 -12960 42 ) ( -8760 -12960 42 ) ( -9640 -12960 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9640 -13880 42 ) ( -8760 -13880 42 ) ( -9640 -12960 42 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9640 -13880 74 ) ( -9640 -12960 74 ) ( -8760 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9640 -13856 42 ) ( -8760 -13856 42 ) ( -9640 -12960 42 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9640 -13856 74 ) ( -9640 -12960 74 ) ( -8760 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -9672 -13912 274 ) ( -9672 -12928 274 ) ( -9672 -13912 306 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -8728 -13912 274 ) ( -8728 -13912 306 ) ( -8728 -12928 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 274 ) ( -9672 -13912 306 ) ( -8728 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13888 274 ) ( -9672 -12928 274 ) ( -9672 -13888 306 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8728 -13888 274 ) ( -8728 -13888 306 ) ( -8728 -12928 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13888 274 ) ( -9672 -13888 306 ) ( -8728 -13888 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -9672 -12928 274 ) ( -8728 -12928 274 ) ( -9672 -12928 306 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 274 ) ( -8728 -13912 274 ) ( -9672 -12928 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 306 ) ( -9672 -12928 306 ) ( -8728 -13912 306 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13888 274 ) ( -8728 -13888 274 ) ( -9672 -12928 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13888 306 ) ( -9672 -12928 306 ) ( -8728 -13888 306 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -9672 -13912 74 ) ( -9672 -13880 74 ) ( -9672 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9328 -13912 74 ) ( -9328 -13912 274 ) ( -9328 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 74 ) ( -9672 -13912 274 ) ( -9328 -13912 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13880 74 ) ( -9328 -13880 74 ) ( -9672 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 74 ) ( -9328 -13912 74 ) ( -9672 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13912 274 ) ( -9672 -13880 274 ) ( -9328 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13888 74 ) ( -9672 -13856 74 ) ( -9672 -13888 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13888 74 ) ( -9328 -13888 274 ) ( -9328 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13888 74 ) ( -9672 -13888 274 ) ( -9328 -13888 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13856 74 ) ( -9328 -13856 74 ) ( -9672 -13856 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13888 74 ) ( -9328 -13888 74 ) ( -9672 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13888 274 ) ( -9672 -13856 274 ) ( -9328 -13888 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -9328 -13912 242 ) ( -9328 -13880 242 ) ( -9328 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9072 -13912 242 ) ( -9072 -13912 274 ) ( -9072 -13880 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9328 -13912 242 ) ( -9328 -13912 274 ) ( -9072 -13912 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9328 -13880 242 ) ( -9072 -13880 242 ) ( -9328 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9328 -13912 242 ) ( -9072 -13912 242 ) ( -9328 -13880 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9328 -13912 274 ) ( -9328 -13880 274 ) ( -9072 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13888 242 ) ( -9328 -13856 242 ) ( -9328 -13888 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13888 242 ) ( -9072 -13888 274 ) ( -9072 -13856 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13888 242 ) ( -9328 -13888 274 ) ( -9072 -13888 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13856 242 ) ( -9072 -13856 242 ) ( -9328 -13856 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13888 242 ) ( -9072 -13888 242 ) ( -9328 -13856 242 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13888 274 ) ( -9328 -13856 274 ) ( -9072 -13888 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -9072 -13912 74 ) ( -9072 -13880 74 ) ( -9072 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -8728 -13912 74 ) ( -8728 -13912 274 ) ( -8728 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9072 -13912 74 ) ( -9072 -13912 274 ) ( -8728 -13912 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9072 -13880 74 ) ( -8728 -13880 74 ) ( -9072 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9072 -13912 74 ) ( -8728 -13912 74 ) ( -9072 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9072 -13912 274 ) ( -9072 -13880 274 ) ( -8728 -13912 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13888 74 ) ( -9072 -13856 74 ) ( -9072 -13888 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8728 -13888 74 ) ( -8728 -13888 274 ) ( -8728 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13888 74 ) ( -9072 -13888 274 ) ( -8728 -13888 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13856 74 ) ( -8728 -13856 74 ) ( -9072 -13856 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13888 74 ) ( -8728 -13888 74 ) ( -9072 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13888 274 ) ( -9072 -13856 274 ) ( -8728 -13888 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -9672 -12960 74 ) ( -9672 -12928 74 ) ( -9672 -12960 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -1171,12 +1171,12 @@
 ( -9672 -12960 274 ) ( -9672 -12928 274 ) ( -8728 -12960 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -9672 -13880 74 ) ( -9672 -13800 74 ) ( -9672 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9640 -13880 74 ) ( -9640 -13880 274 ) ( -9640 -13800 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13880 74 ) ( -9672 -13880 274 ) ( -9640 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13856 74 ) ( -9672 -13800 74 ) ( -9672 -13856 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9640 -13856 74 ) ( -9640 -13856 274 ) ( -9640 -13800 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13856 74 ) ( -9672 -13856 274 ) ( -9640 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -9672 -13800 74 ) ( -9640 -13800 74 ) ( -9672 -13800 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13880 74 ) ( -9640 -13880 74 ) ( -9672 -13800 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -9672 -13880 274 ) ( -9672 -13800 274 ) ( -9640 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13856 74 ) ( -9640 -13856 74 ) ( -9672 -13800 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9672 -13856 274 ) ( -9672 -13800 274 ) ( -9640 -13856 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -9672 -13800 218 ) ( -9672 -13600 218 ) ( -9672 -13800 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -1195,12 +1195,12 @@
 ( -9672 -13600 274 ) ( -9672 -12960 274 ) ( -9640 -13600 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -8760 -13880 74 ) ( -8760 -13320 74 ) ( -8760 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -8728 -13880 74 ) ( -8728 -13880 274 ) ( -8728 -13320 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -8760 -13880 74 ) ( -8760 -13880 274 ) ( -8728 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13856 74 ) ( -8760 -13320 74 ) ( -8760 -13856 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8728 -13856 74 ) ( -8728 -13856 274 ) ( -8728 -13320 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13856 74 ) ( -8760 -13856 274 ) ( -8728 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -8760 -13320 74 ) ( -8728 -13320 74 ) ( -8760 -13320 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -8760 -13880 74 ) ( -8728 -13880 74 ) ( -8760 -13320 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -8760 -13880 274 ) ( -8760 -13320 274 ) ( -8728 -13880 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13856 74 ) ( -8728 -13856 74 ) ( -8760 -13320 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -8760 -13856 274 ) ( -8760 -13320 274 ) ( -8728 -13856 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -8760 -13320 218 ) ( -8760 -13120 218 ) ( -8760 -13320 274 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -4433,6 +4433,14 @@
 ( 15254 17854 112.01 ) ( 15272 17854 112.01 ) ( 15254 17854 184.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
 ( 15254 17728 112.01 ) ( 15272 17728 112.01 ) ( 15254 17854 112.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
 ( 15254 17728 184.01 ) ( 15254 17854 184.01 ) ( 15272 17728 184.01 ) textures/miltary_wall/concrete_m01 0 0 0 1 1
+}
+{
+( -9328 -13880 50 ) ( -9328 -13856 50 ) ( -9328 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9072 -13880 50 ) ( -9072 -13880 74 ) ( -9072 -13856 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13880 50 ) ( -9328 -13880 74 ) ( -9072 -13880 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13856 50 ) ( -9072 -13856 50 ) ( -9328 -13856 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13880 50 ) ( -9072 -13880 50 ) ( -9328 -13856 50 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -9328 -13880 74 ) ( -9328 -13856 74 ) ( -9072 -13880 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -8760 -13320 50 ) ( -8760 -13120 50 ) ( -8760 -13320 74 ) textures/assault_rock/concrete_m02 0 0 0 1 1

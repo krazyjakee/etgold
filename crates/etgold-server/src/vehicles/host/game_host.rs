@@ -801,6 +801,14 @@ impl GameHost for NativeVehicleGameHost {
         self.objectives.bot_targets()
     }
 
+    fn bot_capture_flags(&self) -> Vec<crate::objectives::BotCaptureFlag> {
+        self.objectives.bot_capture_flags()
+    }
+
+    fn bot_carryable_tasks(&self) -> Vec<crate::objectives::BotCarryableTask> {
+        self.objectives.bot_carryable_tasks()
+    }
+
     fn bot_dynamic_bridges(&self) -> Vec<crate::objectives::BotDynamicBridge> {
         self.objectives.bot_dynamic_bridges()
     }

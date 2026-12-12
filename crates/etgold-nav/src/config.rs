@@ -42,12 +42,13 @@ pub const DEFAULT_MAX_DROP_HEIGHT: f32 = 192.0;
 /// Default maximum jump/stair step emitted as a bidirectional `NAV_AREA_STAIR` off-mesh link.
 pub const DEFAULT_MAX_STAIR_LINK_HEIGHT: f32 = 42.0;
 
-/// Default hard cap on rasterized XY columns for offline baking (`512 * 512`).
-pub const DEFAULT_MAX_TOTAL_COLUMNS: usize = 262_144;
+/// Default hard cap on rasterized XY columns for offline baking (`1024 * 1024`, enabling 64u
+/// cells across 65,536×65,536 ETGold worlds).
+pub const DEFAULT_MAX_TOTAL_COLUMNS: usize = 1_048_576;
 /// Default hard cap on total walkable cell spans across all columns.
-pub const DEFAULT_MAX_TOTAL_SPANS: usize = 524_288;
+pub const DEFAULT_MAX_TOTAL_SPANS: usize = 2_097_152;
 /// Default hard cap on total emitted polygons across all tiles.
-pub const DEFAULT_MAX_TOTAL_POLYS: usize = 131_072;
+pub const DEFAULT_MAX_TOTAL_POLYS: usize = 262_144;
 
 /// Server on-demand auto-bake hard cap on rasterized XY columns.
 pub const SERVER_AUTOBAKE_MAX_COLUMNS: usize = 131_072;

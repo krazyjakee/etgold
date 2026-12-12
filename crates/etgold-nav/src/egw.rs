@@ -5,7 +5,8 @@ use etgold_bsp::navmesh::{
     NAV_AREA_DOORWAY, NAV_AREA_PRONE, NAV_AREA_WALKABLE, NAV_AREA_WATER,
 };
 use etgold_bsp::{
-    EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTileData, EgwManifest, parse_entities,
+    EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldCutoutMask, EgwHeightfieldTileData,
+    EgwManifest, parse_entities,
 };
 use etgold_physics::{
     CONTENTS_DONOTENTER, CONTENTS_SOLID, CONTENTS_WATER, CollisionWorld, EgwCollisionWorld,
@@ -47,6 +48,27 @@ pub fn bake_egw_navmesh_with_road_surface(
     config: &NavBakeConfig,
     road_surface: Option<&dyn Fn(f32, f32, f32) -> bool>,
 ) -> Result<EgwNavMesh, String> {
+    bake_egw_navmesh_with_cutouts_and_road_surface(
+        manifest,
+        heightfields,
+        None,
+        config,
+        road_surface,
+    )
+}
+
+/// Same as [`bake_egw_navmesh_with_road_surface`] with optional per-tile `ECM1` terrain cutout
+/// masks so subterranean tunnel portals stay open during navmesh rasterization and linking.
+///
+/// # Errors
+/// Returns an error string if the configuration or inputs are invalid or fail navmesh validation.
+pub fn bake_egw_navmesh_with_cutouts_and_road_surface(
+    manifest: &EgwManifest,
+    heightfields: &[EgwHeightfieldTileData],
+    cutouts: Option<&[Option<EgwHeightfieldCutoutMask>]>,
+    config: &NavBakeConfig,
+    road_surface: Option<&dyn Fn(f32, f32, f32) -> bool>,
+) -> Result<EgwNavMesh, String> {
     config.validate().map_err(|e| e.to_string())?;
     let deadline = BakeDeadline::start(config.budget.max_bake_time_ms);
 
@@ -73,7 +95,15 @@ pub fn bake_egw_navmesh_with_road_surface(
         .iter()
         .cloned()
         .zip(heightfields.iter().cloned())
-        .map(|(tile, data)| EgwHeightfieldData::new(tile, data))
+        .enumerate()
+        .map(|(idx, (tile, data))| {
+            let entry = EgwHeightfieldData::new(tile, data);
+            if let Some(mask) = cutouts.and_then(|c| c.get(idx)).and_then(Option::as_ref) {
+                entry.with_cutout_mask(mask.clone())
+            } else {
+                entry
+            }
+        })
         .collect();
     let world = EgwCollisionWorld::from_manifest(bake_manifest, paired_tiles);
 
@@ -251,14 +281,20 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
         }
     }
 
+    let has_tiles = !manifest.tiles.is_empty();
     for brush in &manifest.collision_brushes {
         if (brush.contents & MASK_WALKABLE_SOLID) == 0 {
             continue;
         }
-        min_x = min_x.min(brush.mins[0].min(brush.maxs[0]));
-        min_y = min_y.min(brush.mins[1].min(brush.maxs[1]));
-        max_x = max_x.max(brush.mins[0].max(brush.maxs[0]));
-        max_y = max_y.max(brush.mins[1].max(brush.maxs[1]));
+        // Keep XY aligned with the heightfield grid when terrain tiles are present so outer
+        // world-boundary clip walls extending slightly past ±32,768 do not force an extra ring of
+        // nav tiles that doubles `tile_size` and halves cell resolution.
+        if !has_tiles {
+            min_x = min_x.min(brush.mins[0].min(brush.maxs[0]));
+            min_y = min_y.min(brush.mins[1].min(brush.maxs[1]));
+            max_x = max_x.max(brush.mins[0].max(brush.maxs[0]));
+            max_y = max_y.max(brush.mins[1].max(brush.maxs[1]));
+        }
         min_z = min_z.min(brush.mins[2].min(brush.maxs[2]));
         max_z = max_z.max(brush.mins[2].max(brush.maxs[2]));
     }
@@ -608,7 +644,9 @@ fn sample_column(
         if wx >= bx0 - 1.0 && wx <= bx1 + 1.0 && wy >= by0 - 1.0 && wy <= by1 + 1.0 {
             has_column_brush = true;
             let bz0 = b.mins[2].min(b.maxs[2]);
+            let bz1 = b.mins[2].max(b.maxs[2]);
             resume_zs.push(bz0 - 1.0);
+            resume_zs.push(bz1 + config.agent_crouch_height + 2.0);
         }
     }
 

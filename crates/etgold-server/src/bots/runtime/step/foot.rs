@@ -558,6 +558,12 @@ impl BotRuntime {
             StuckRecoveryAction::Repath if !stationary_work => {
                 self.scheduler
                     .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 2);
+                tracing::debug!(
+                    bot = slot,
+                    origin = ?obs.origin,
+                    waypoint = ?self.manager.agent(slot).and_then(|a| a.locomotion.current_waypoint()),
+                    "bot stalled, replanning"
+                );
                 if self.try_wall_detour(slot, obs, ctx, ignore_vehicle) {
                     // Walking around the obstacle; a re-run of A* would return the same path.
                 } else if ctx.navmesh.is_some()
@@ -607,6 +613,7 @@ impl BotRuntime {
             return Some(mg42_action);
         }
 
+        let was_moving = tick_out.cmd.forward_move != 0 || tick_out.cmd.right_move != 0;
         self.apply_foot_combat_and_voice(
             slot,
             obs,
@@ -622,6 +629,18 @@ impl BotRuntime {
             ctx,
             &mut tick_out,
         );
+
+        // A stationary action can cancel both movement axes after locomotion
+        // requested a jump. Holding position should also cancel the takeoff.
+        if was_moving
+            && obs.water_level < 2
+            && !obs.on_ladder
+            && tick_out.cmd.forward_move == 0
+            && tick_out.cmd.right_move == 0
+            && tick_out.cmd.up_move > 0
+        {
+            tick_out.cmd.up_move = 0;
+        }
 
         Some(BotStepAction {
             slot_idx: slot,

@@ -103,9 +103,13 @@ const VEHICLE_CONSECUTIVE_STALL_ABANDON: u8 = 4;
 const VEHICLE_STALL_CLEAR_DIST: f32 = 192.0;
 
 /// Road-preferred [`PathFilter`] derived from any data-driven [`DynamicVehicleSpec`]'s hull width,
-/// maximum climb angle, and tracked/wheeled class.
+/// maximum climb angle, and tracked/wheeled/amphibious/watercraft class.
 #[must_use]
 pub fn vehicle_path_filter_for_spec(team: BotTeam, spec: &DynamicVehicleSpec) -> PathFilter {
+    if spec.class.is_watercraft_only() {
+        let half_width = spec.hull_mins.y.abs().max(spec.hull_maxs.y.abs());
+        return PathFilter::watercraft(team, (half_width + 12.0).clamp(18.0, 64.0));
+    }
     let clearance = match spec.legacy_vehicle_type {
         Some(VehicleType::Tank) => TANK_NAV_CLEARANCE,
         Some(VehicleType::TransportTruck) => TRUCK_NAV_CLEARANCE,
@@ -119,7 +123,11 @@ pub fn vehicle_path_filter_for_spec(team: BotTeam, spec: &DynamicVehicleSpec) ->
             (half_width + 18.0).clamp(48.0, class_floor.max(half_width + 18.0))
         }
     };
-    let mut filter = vehicle_path_filter_with_clearance(team, clearance);
+    let mut filter = if spec.class.is_amphibious() {
+        PathFilter::amphibious(team, clearance)
+    } else {
+        vehicle_path_filter_with_clearance(team, clearance)
+    };
     let safe_climb_deg = (spec.max_climb_deg.clamp(10.0, 60.0) - 2.0).max(8.0);
     filter.min_normal_z = safe_climb_deg.to_radians().cos();
     filter

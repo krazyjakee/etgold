@@ -380,6 +380,10 @@ pub struct BotWorldContext<'a> {
     pub team_landmines: (usize, usize),
     /// `.egw` map objectives engineers can build or destroy (S2).
     pub map_objectives: &'a [crate::objectives::BotMapObjective],
+    /// Unlocked `.egw` forward capture flags (`egw_capture_flag`) bots can contest.
+    pub capture_flags: &'a [crate::objectives::BotCaptureFlag],
+    /// Unlocked `.egw` carryable/dropoff tasks (`egw_carryable` -> `egw_dropoff_zone`).
+    pub carryable_tasks: &'a [crate::objectives::BotCarryableTask],
     /// Native `misc_mg42` emplacements bots can man (R4).
     pub mg42_emplacements: &'a [BotMg42Emplacement],
 }
