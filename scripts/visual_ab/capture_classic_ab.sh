@@ -158,5 +158,5 @@ done <"$ETL_VP"
 
 DIFF_ARGS=(diff "$OUT/manifest.tsv" --out "$OUT/report" --label-rows)
 [[ -n "$MAX_MAE" ]] && DIFF_ARGS+=(--max-mae "$MAX_MAE")
-(cd "$ROOT_DIR" && cargo run -q $CARGO_PROFILE -p etgold-client --example ab_diff -- "${DIFF_ARGS[@]}")
+(cd "$ROOT_DIR" && cargo run -q $CARGO_PROFILE -p etgold-client-lib --example ab_diff -- "${DIFF_ARGS[@]}")
 echo "Contact sheet: $OUT/report/contact_sheet.png"

@@ -485,16 +485,16 @@ if [[ -n "$BIN_OVERRIDE" ]]; then
       AB_DIFF_BIN="$bin_sibling"
     elif [[ ! -x "$AB_DIFF_BIN" ]]; then
       echo "==> Building ab_diff ($PROFILE_DIR) in $TARGET_DIR"
-      (cd "$ROOT_DIR" && cargo build ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} -p etgold-client --example ab_diff)
+      (cd "$ROOT_DIR" && cargo build ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} -p etgold-client-lib --example ab_diff)
     fi
   fi
 else
-  BUILD_TARGETS=(--bin etgold-client)
-  if (( NEED_AB_DIFF == 1 )); then
-    BUILD_TARGETS+=(--example ab_diff)
-  fi
   echo "==> Building etgold-client ($PROFILE_DIR) in $TARGET_DIR"
-  (cd "$ROOT_DIR" && cargo build ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} -p etgold-client "${BUILD_TARGETS[@]}")
+  (cd "$ROOT_DIR" && cargo build ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} -p etgold-client --bin etgold-client)
+  if (( NEED_AB_DIFF == 1 )); then
+    echo "==> Building ab_diff ($PROFILE_DIR) in $TARGET_DIR"
+    (cd "$ROOT_DIR" && cargo build ${CARGO_PROFILE_ARGS[@]+"${CARGO_PROFILE_ARGS[@]}"} -p etgold-client-lib --example ab_diff)
+  fi
   ETGOLD_BIN="$TARGET_DIR/$PROFILE_DIR/etgold-client"
   [[ -x "$ETGOLD_BIN" ]] || die "etgold-client binary not found after build at: $ETGOLD_BIN"
   ETGOLD_BIN="$(canonical_path "$ETGOLD_BIN")"

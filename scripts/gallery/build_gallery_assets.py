@@ -29,19 +29,17 @@ try:
 except ImportError as exc:
     sys.exit(f"ERROR: Pillow (PIL) is required to build WebP gallery assets: {exc}")
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from viewpoints import load_viewpoints, parse_vec3  # noqa: E402
+
 
 # Thresholds for automated visual regression warnings (Issue #8).
 STD_RATIO_MIN_WARN = 0.70
 STD_RATIO_MAX_WARN = 1.45
 SKY_DELTA_WARN = 18.0
 SHADOW_P10_DELTA_WARN = 18.0
-
-
-def parse_vec3(raw: str) -> list[float]:
-    parts = [float(p.strip()) for p in raw.split(",")]
-    if len(parts) != 3:
-        raise ValueError(f"expected 3 comma-separated floats, got {raw!r}")
-    return [round(v, 1) for v in parts]
 
 
 def find_image(directory: Path | None, stem: str) -> Path | None:
@@ -52,39 +50,6 @@ def find_image(directory: Path | None, stem: str) -> Path | None:
         if candidate.is_file() and candidate.stat().st_size > 0:
             return candidate
     return None
-
-
-def load_viewpoints(path: Path, only: set[str] | None) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        cols = raw_line.split("\t")
-        if len(cols) < 9:
-            raise ValueError(
-                f"{path}:{lineno}: expected 9 tab-separated columns "
-                f"(id, map, title, caption, source, cam_pos, cam_look, pitch, yaw), got {len(cols)}"
-            )
-        shot_id, map_name, title, caption, source, cam_pos, cam_look, pitch, yaw = [
-            c.strip() for c in cols[:9]
-        ]
-        if only is not None and shot_id not in only:
-            continue
-        rows.append(
-            {
-                "id": shot_id,
-                "map": map_name,
-                "title": title,
-                "caption": caption,
-                "source": source,
-                "cam_pos": parse_vec3(cam_pos),
-                "cam_look": cam_look,
-                "pitch": round(float(pitch), 1),
-                "yaw": round(float(yaw), 1),
-            }
-        )
-    return rows
 
 
 def resize_cover(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
