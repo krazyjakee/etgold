@@ -307,7 +307,7 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         let raw_p = proj.world_to_screen(icon.world);
         let mut p = raw_p;
         let highlighted = icon.priority >= MapIconPriority::Primary;
-        let mut size = icon_px * icon.kind.size_factor();
+        let mut size = icon.display_size(icon_px);
         if highlighted {
             size *= 1.15;
         }
@@ -446,7 +446,8 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                 | MapIconKind::FireteamMate
                 | MapIconKind::Disguised
                 | MapIconKind::SpottedEnemy
-        ) && icon.yaw.is_some();
+        ) && icon.yaw.is_some()
+            && !icon.medic;
 
         if let Some(img_asset) = vfs_art {
             let is_mortar = matches!(
@@ -536,6 +537,14 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             };
             if let Ok(mut node) = ui.nodes.get_mut(slot.glyph_bg) {
                 set_centered_box(&mut node, 0.0, 0.0, diameter, diameter);
+                let radius = if icon.medic {
+                    BorderRadius::ZERO
+                } else {
+                    BorderRadius::MAX
+                };
+                if node.border_radius != radius {
+                    node.border_radius = radius;
+                }
             }
             if let Ok(mut bg) = ui.bgs.get_mut(slot.glyph_bg)
                 && bg.0 != fill
@@ -543,12 +552,13 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                 bg.0 = fill;
             }
             if let Ok((mut txt, mut font, _)) = ui.texts.get_mut(slot.glyph_text) {
-                let glyph = icon.kind.glyph();
+                let glyph = if icon.medic { "+" } else { icon.kind.glyph() };
                 if txt.0 != glyph {
                     txt.0.clear();
                     txt.0.push_str(glyph);
                 }
-                let font_size = FontSize::Px((size * 0.55).max(7.0) * inv);
+                let scale = if icon.medic { 1.0 } else { 0.55 };
+                let font_size = FontSize::Px((size * scale).max(7.0) * inv);
                 if font.font_size != font_size {
                     font.font_size = font_size;
                 }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameModule, CGameState, MapEntityInfo, ObjectiveState, Team as CgTeam, WeaponId,
+    CGameModule, CGameState, MapEntityInfo, ObjectiveState, PlayerClass, Team as CgTeam, WeaponId,
     map_entity_type,
 };
 use glam::{Vec2, Vec3};
@@ -153,6 +153,8 @@ pub struct MapIcon {
     pub world: Vec2,
     /// Icon kind.
     pub kind: MapIconKind,
+    /// Active medic on an ordinary teammate or fireteam marker.
+    pub medic: bool,
     /// Owning team.
     pub team: CgTeam,
     /// Label (spawn names, objective names), empty for none.
@@ -171,6 +173,15 @@ pub struct MapIcon {
 }
 
 impl MapIcon {
+    /// Leave enough space to read the cross even at small HUD scales.
+    pub(crate) fn display_size(&self, base: f32) -> f32 {
+        if self.medic {
+            (base * 1.5).max(12.0)
+        } else {
+            base * self.kind.size_factor()
+        }
+    }
+
     /// `CG_DrawMortarMarker` icon for `marker` (rotated by the fire yaw).
     #[must_use]
     pub fn mortar_impact(marker: &crate::ui::hud_extras::MortarImpactMarker, team: CgTeam) -> Self {
@@ -188,6 +199,7 @@ impl MapIcon {
         Self {
             world,
             kind,
+            medic: false,
             team,
             label: String::new(),
             yaw: None,
@@ -326,6 +338,7 @@ fn next_icon<'a>(
         let icon = &mut out[*n];
         icon.world = world;
         icon.kind = kind;
+        icon.medic = false;
         icon.team = team;
         icon.label.clear();
         icon.yaw = None;
@@ -378,7 +391,7 @@ pub fn collect_map_icons_into(
     }
 
     for e in &state.map_entities {
-        let Some(mut kind) = classify_map_entity(e, live.team, live.local_client) else {
+        let Some(kind) = classify_map_entity(e, live.team, live.local_client) else {
             continue;
         };
         let icon = next_icon(out, &mut n, e.origin.truncate(), kind, e.team);
@@ -392,9 +405,14 @@ pub fn collect_map_icons_into(
                     icon.world = origin.truncate();
                     icon.yaw = yaw.or(icon.yaw);
                 }
-                if kind == MapIconKind::Teammate && fireteam.contains(&e.data) {
-                    kind = MapIconKind::FireteamMate;
-                    icon.kind = kind;
+                if kind == MapIconKind::Teammate {
+                    icon.medic = state
+                        .players
+                        .get(&e.data)
+                        .is_some_and(|p| p.team == e.team && p.class == PlayerClass::Medic);
+                    if fireteam.contains(&e.data) {
+                        icon.kind = MapIconKind::FireteamMate;
+                    }
                 } else if kind == MapIconKind::ObjectiveCarrier {
                     icon.priority = MapIconPriority::Urgent;
                     if let Some(p) = state.players.get(&e.data) {

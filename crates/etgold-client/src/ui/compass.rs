@@ -7,7 +7,7 @@
 //! [`CompassMapMaterial`]), requiring zero `bevy_egui` work during pure gameplay.
 //!
 //! `MapZoomIn` / `MapZoomOut` change `cg_automapZoom`, `ToggleAutoMap` hides it, and holding
-//! `+mapexpand` slides in the north-up expanded automap (drawn on demand in
+//! `+mapexpand` opens a centred north-up map with temporary wheel zoom and drag panning (drawn in
 //! `EguiPrimaryContextPass`). Without a levelshot the map falls back to a dark disc with icons
 //! only; without mapcoords it uses a spawn / objective bounding box.
 

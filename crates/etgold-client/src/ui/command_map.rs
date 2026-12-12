@@ -310,13 +310,54 @@ pub fn load_command_map_system(
     );
 }
 
+/// The expanded map has its own temporary view, independent of cg_automapZoom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ExpandedView {
+    pub zoom: f32,
+    // Displacement of the view centre in fractions of the full map.
+    offset: Vec2,
+    pub dragging: bool,
+}
+
+impl Default for ExpandedView {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            offset: Vec2::ZERO,
+            dragging: false,
+        }
+    }
+}
+
+impl ExpandedView {
+    /// Anchor and drag are in viewport units relative to its centre.
+    pub fn navigate(&mut self, steps: f32, anchor: Vec2, drag: Vec2) {
+        if !steps.is_finite() || !anchor.is_finite() || !drag.is_finite() {
+            return;
+        }
+        let old = self.zoom;
+        self.zoom = (old * 1.2_f32.powf(steps)).clamp(1.0, 16.0);
+        self.offset += anchor * (old.recip() - self.zoom.recip()) - drag / self.zoom;
+        let limit = Vec2::splat(0.5 * (1.0 - self.zoom.recip()));
+        self.offset = self.offset.clamp(-limit, limit);
+    }
+
+    pub fn projection(&self, coords: &MapCoords, min: Vec2, size: Vec2) -> MapProjection {
+        let mut proj = MapProjection::full_map(coords, min, size);
+        proj.center_world += self.offset * (coords.maxs - coords.mins);
+        proj.scale *= self.zoom;
+        proj
+    }
+}
+
 /// Compass / automap toggles (`ToggleAutoMap`, `+mapexpand`).
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct AutomapState {
     /// `ToggleAutoMap`: compass minimap shown.
     pub visible: bool,
     /// `+mapexpand` held: expanded automap shown.
     pub expanded: bool,
+    pub(super) view: ExpandedView,
 }
 
 impl Default for AutomapState {
@@ -324,6 +365,7 @@ impl Default for AutomapState {
         Self {
             visible: true,
             expanded: false,
+            view: ExpandedView::default(),
         }
     }
 }
@@ -384,7 +426,14 @@ pub fn handle_automap_commands_system(
         match ev.name().as_str() {
             "toggleautomap" => automap.visible = !automap.visible,
             "+mapexpand" => automap.expanded = true,
-            "-mapexpand" => automap.expanded = false,
+            "-mapexpand" => {
+                automap.expanded = false;
+                automap.view = ExpandedView::default();
+            }
+            name @ ("mapzoomin" | "mapzoomout") if automap.expanded => {
+                let steps = if name == "mapzoomin" { 1.0 } else { -1.0 };
+                automap.view.navigate(steps, Vec2::ZERO, Vec2::ZERO);
+            }
             name @ ("mapzoomin" | "mapzoomout") => {
                 let z = cvars
                     .0

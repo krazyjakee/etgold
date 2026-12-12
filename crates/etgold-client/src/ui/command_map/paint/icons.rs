@@ -114,7 +114,7 @@ pub fn paint_map_icons(
         let raw_p = pos(proj.world_to_screen(icon.world));
         let mut p = raw_p;
         let highlighted = icon.priority >= MapIconPriority::Primary;
-        let mut size = icon_px * icon.kind.size_factor();
+        let mut size = icon.display_size(icon_px);
         if highlighted {
             size *= 1.15;
         }
@@ -349,6 +349,24 @@ fn paint_icon(
         MapIconKind::LocalPlayer => egui::Color32::WHITE,
         _ => team_color(icon.team),
     };
+    if icon.medic {
+        let badge = egui::Rect::from_center_size(p, egui::Vec2::splat(size));
+        painter.rect_filled(badge, 1.0, color.gamma_multiply(0.85));
+        painter.rect_stroke(
+            badge,
+            1.0,
+            egui::Stroke::new(1.0, egui::Color32::BLACK),
+            egui::StrokeKind::Inside,
+        );
+        for axis in [egui::vec2(0.66, 0.22), egui::vec2(0.22, 0.66)] {
+            painter.rect_filled(
+                egui::Rect::from_center_size(p, axis * size),
+                0.0,
+                egui::Color32::WHITE,
+            );
+        }
+        return;
+    }
     if icon.selected {
         painter.circle_stroke(
             p,
