@@ -4,7 +4,7 @@
 // Drawn back-to-front per frame by camera view-Z so overlapping high-contrast volumetric flipbook
 // puffs never suffer `bevy_hanabi`'s per-frame `atomicAdd` draw-order flicker. Uses a static
 // GPU-only quad mesh encoding `(particle_idx, corner_x, corner_y)` in `vertex.position` and pulls
-// compact 48-byte per-particle records from a read-only storage buffer (`smoke_buffer`), avoiding
+// compact 64-byte per-particle records from a read-only storage buffer (`smoke_buffer`), avoiding
 // per-frame full-mesh CPU rebuilds and re-interleaving (#95). Supports:
 //   - view-aligned rotated billboard expansion per camera (`view.world_from_view`),
 //   - smooth inter-frame flipbook cross-fading (`frame_and_soft.x` continuous frame position),
@@ -31,6 +31,8 @@ struct SortedSmokeParticle {
     anim: vec4<f32>,
     // linear RGBA particle tint * lighting * lifetime alpha (HDR RGB > 1.0 allowed for fire)
     color: vec4<f32>,
+    // World normal and signed distance at the puff centre. (0,0,0,1) disables clipping.
+    wall: vec4<f32>,
 };
 
 struct SortedSmokeParticleBuffer {
@@ -44,6 +46,7 @@ struct SmokeVertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) frame_and_soft: vec2<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) wall_distance: f32,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0)
@@ -78,6 +81,7 @@ fn vertex(vertex_in: Vertex) -> SmokeVertexOutput {
         out.uv = vec2<f32>(0.0);
         out.frame_and_soft = vec2<f32>(0.0);
         out.color = vec4<f32>(0.0);
+        out.wall_distance = 1.0;
         return out;
     }
 
@@ -92,7 +96,9 @@ fn vertex(vertex_in: Vertex) -> SmokeVertexOutput {
     let s = sin(p.anim.x);
     let rx = offset.x * c - offset.y * s;
     let ry = offset.x * s + offset.y * c;
-    let world_pos = p.pos_half.xyz + cam_right * rx + cam_up * ry;
+    let world_offset = cam_right * rx + cam_up * ry;
+    let world_pos = p.pos_half.xyz + world_offset;
+    out.wall_distance = dot(p.wall.xyz, world_offset) + p.wall.w;
 
     out.position = position_world_to_clip(world_pos);
     out.uv = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
@@ -144,6 +150,7 @@ fn fragment(in: SmokeVertexOutput) -> @location(0) vec4<f32> {
     let tex = mix(tex_a, tex_b, frac);
 
     var color = in.color * tex;
+    color.a *= smoothstep(0.0, 1.0, in.wall_distance);
     if color.a < 0.004 {
         discard;
     }

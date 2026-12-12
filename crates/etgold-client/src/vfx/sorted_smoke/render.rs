@@ -16,7 +16,9 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
 use super::pool::{MAX_SORTED_SMOKE_PARTICLES, SortedSmokePool};
-use super::presets::SmokeAtlas;
+use super::presets::{SmokeAtlas, SortedSmokeEmitterKind};
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
+use crate::render::fog::MapCollision;
 use crate::render::multiview::MultiviewCamera;
 use crate::render::sky::SkyPortalCamera;
 use crate::vfx::particles::VfxEffectPresets;
@@ -34,15 +36,15 @@ pub const SORTED_SMOKE_SHADER_SOURCE: &str =
 /// [`MAX_SORTED_SMOKE_PARTICLES`], so steady frames never touch `Assets<Mesh>`).
 pub(super) const INITIAL_SMOKE_QUAD_CAPACITY: usize = 64;
 
-/// Number of `vec4<f32>` words per packed [`super::SmokeParticle`] record (`48` bytes).
-pub(super) const SORTED_SMOKE_PARTICLE_VEC4S: usize = 3;
+/// Number of `vec4<f32>` words per packed [`super::SmokeParticle`] record (`64` bytes).
+pub(super) const SORTED_SMOKE_PARTICLE_VEC4S: usize = 4;
 
 /// Header byte size (`meta: vec4<f32>`) preceding the particle array in
 /// `SortedSmokeParticleBuffer`.
 const SORTED_SMOKE_HEADER_BYTES: u64 = 16;
 
-/// Stride in bytes of one packed `SortedSmokeParticle` record (`3 * 16 = 48` bytes).
-const SORTED_SMOKE_PARTICLE_STRIDE_BYTES: u64 = 48;
+/// Stride in bytes of one packed `SortedSmokeParticle` record in the storage buffer.
+const SORTED_SMOKE_PARTICLE_STRIDE_BYTES: u64 = SORTED_SMOKE_PARTICLE_VEC4S as u64 * 16;
 
 #[inline]
 pub(super) const fn smoke_buffer_capacity_bytes(quad_capacity: usize) -> u64 {
@@ -148,7 +150,7 @@ pub struct SortedSmokeRenderer {
 /// Builds a static GPU-only quad mesh for up to `quad_capacity` depth-sorted smoke billboards.
 /// Each vertex packs `(particle_idx, corner_x, corner_y)` in `ATTRIBUTE_POSITION` with static
 /// `Indices::U16` (`MAX_SORTED_SMOKE_PARTICLES * 4 = 16384 <= 65535`), so `sorted_smoke.wgsl`
-/// pulls compact 48-byte per-particle records from `SortedSmokeMaterial::particles` and steady
+/// pulls compact 64-byte per-particle records from `SortedSmokeMaterial::particles` and steady
 /// frames never touch `Assets<Mesh>`.
 pub(super) fn build_static_quad_mesh(quad_capacity: usize) -> Mesh {
     let cap = quad_capacity.clamp(1, MAX_SORTED_SMOKE_PARTICLES);
@@ -263,9 +265,43 @@ pub fn init_sorted_smoke_renderer_system(
     }
 }
 
+/// Even with a collision-free centre, a rotated billboard can extend through thin geometry.
+/// Probe its four corners and clip against the most deeply intersected face. The plane is
+/// relative to the puff centre, keeping the shader calculation precise far from map origin.
+pub(super) fn marker_clip_plane(
+    clip: &etgold_physics::ClipMap,
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+) -> Vec4 {
+    let start = bevy_to_et_pos(center);
+    let mut plane = Vec4::W;
+    let mut deepest = 0.0;
+    for corner in [right + up, right - up, -right + up, -right - up] {
+        let hit = clip.box_trace(
+            start,
+            start + bevy_to_et_pos(corner),
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            etgold_physics::CONTENTS_SOLID,
+        );
+        if hit.fraction < 1.0 {
+            let normal = et_to_bevy_pos(hit.plane_normal);
+            let distance = hit.plane_normal.dot(start - hit.end_pos).max(0.0);
+            let penetration = -normal.dot(corner) - distance;
+            if penetration > deepest {
+                deepest = penetration;
+                plane = normal.extend(distance);
+            }
+        }
+    }
+    plane
+}
+
 /// `PostUpdate` (after camera transform propagation and `sync_soft_particle_depth_system`):
 /// sorts all active smoke particles back-to-front along the main camera's view-Z axis, uploads
-/// compact 48-byte particle records into each atlas's GPU storage buffer without touching the
+/// compact 64-byte particle records into each atlas's GPU storage buffer without touching the
 /// static quad mesh on steady frames, and synchronizes `SoftParticleDepth::image`.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn build_sorted_smoke_meshes_system(
@@ -275,6 +311,7 @@ pub fn build_sorted_smoke_meshes_system(
     mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut materials: Option<ResMut<Assets<SortedSmokeMaterial>>>,
     soft_depth: Option<Res<SoftParticleDepth>>,
+    collision: Option<Res<MapCollision>>,
     cameras: Query<
         &GlobalTransform,
         (
@@ -317,6 +354,7 @@ pub fn build_sorted_smoke_meshes_system(
             (gtf.translation(), *gtf.forward(), *gtf.right(), *gtf.up())
         });
 
+    let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
     let depth_img = soft_depth.as_deref().and_then(|d| d.image.clone());
     let soft_enabled = if depth_img.is_some() { 1.0 } else { 0.0 };
 
@@ -427,6 +465,17 @@ pub fn build_sorted_smoke_meshes_system(
                 eff_stretch.clamp(0.25, 4.0),
             ]);
             pool.gpu_particles.push(color);
+            let plane = if matches!(p.kind, SortedSmokeEmitterKind::PyroSmoke)
+                && let Some(clip) = clip
+            {
+                let (s, c) = roll.sin_cos();
+                let right = (cam_right * c + cam_up * s) * half;
+                let up = (cam_up * c - cam_right * s) * (half * eff_stretch);
+                marker_clip_plane(clip, p.pos, right, up)
+            } else {
+                Vec4::W
+            };
+            pool.gpu_particles.push(plane.to_array());
             active_count += 1;
         }
 

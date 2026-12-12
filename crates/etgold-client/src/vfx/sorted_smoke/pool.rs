@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use etgold_physics::contents::CONTENTS_SOLID;
+use etgold_physics::{CONTENTS_SOLID, ClipMap};
 
 use super::presets::{
     SmokeAtlas, SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleSpec,
@@ -26,6 +26,36 @@ pub const MAX_SORTED_SMOKE_PARTICLES: usize = 6144;
 
 /// Maximum particles a single continuous emitter can emit in one frame (guards dt spikes).
 const MAX_EMIT_PER_FRAME: u32 = 32;
+
+/// Trace both the initial jitter/streak and subsequent wind drift. Keep the tangential
+/// velocity so smoke can continue rising along a wall and spread above its top.
+pub(super) fn move_marker(
+    clip: &ClipMap,
+    from: Vec3,
+    to: Vec3,
+    velocity: &mut Vec3,
+) -> Option<Vec3> {
+    if !from.is_finite() || !to.is_finite() {
+        return None;
+    }
+    let hit = clip.box_trace(
+        bevy_to_et_pos(from),
+        bevy_to_et_pos(to),
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        CONTENTS_SOLID,
+    );
+    if hit.start_solid || hit.all_solid {
+        return None;
+    }
+    if hit.fraction >= 1.0 {
+        return Some(to);
+    }
+    let normal = et_to_bevy_pos(hit.plane_normal);
+    *velocity -= normal * velocity.dot(normal).min(0.0);
+    Some(et_to_bevy_pos(hit.end_pos))
+}
 
 /// Fast deterministic SplitMix64 PRNG (zero external crate dependency, reproducible under
 /// `--seed`).
@@ -241,7 +271,7 @@ pub struct SortedSmokePool {
     reset: VfxResetWatch,
     /// Scratch sort indices per atlas bucket (reused every frame to avoid allocations).
     pub(super) sort_scratch: [Vec<(f32, u64, usize)>; 4],
-    /// Scratch GPU particle buffer (`1` header `vec4<f32>` + `3` `vec4<f32>` per active puff).
+    /// Scratch GPU particle buffer (`1` header `vec4<f32>` + `4` `vec4<f32>` per active puff).
     pub(super) gpu_particles: Vec<[f32; 4]>,
     /// Last observed per-emitter `light_rgb` so steady frames skip per-particle light sync.
     emitter_light_cache: HashMap<Entity, Vec3>,
@@ -424,6 +454,7 @@ impl SortedSmokePool {
         entity: Entity,
         emitter: &SortedSmokeEmitter,
         gtf: &GlobalTransform,
+        clip: Option<&ClipMap>,
     ) {
         let origin = gtf.translation();
         let (scale_vec, rot, _) = gtf.to_scale_rotation_translation();
@@ -433,7 +464,7 @@ impl SortedSmokePool {
         let spawn_id = self.next_spawn_id;
         self.next_spawn_id = self.next_spawn_id.wrapping_add(1);
 
-        let particle = match emitter.kind {
+        let mut particle = match emitter.kind {
             SortedSmokeEmitterKind::PyroSmoke => {
                 let jitter = self
                     .rng
@@ -735,6 +766,14 @@ impl SortedSmokePool {
             }
             SortedSmokeEmitterKind::StagedBurst => return,
         };
+        if matches!(particle.kind, SortedSmokeEmitterKind::PyroSmoke)
+            && let Some(clip) = clip
+        {
+            let Some(pos) = move_marker(clip, origin, particle.pos, &mut particle.vel) else {
+                return;
+            };
+            particle.pos = pos;
+        }
         self.push_particle(particle);
     }
 
@@ -955,7 +994,17 @@ pub fn simulate_sorted_smoke_system(
                                 p.vel *= (1.0 - p.drag * dt).max(0.0);
                             }
                         }
-                        p.pos += p.vel * dt;
+                        let next_pos = p.pos + p.vel * dt;
+                        if matches!(p.kind, SortedSmokeEmitterKind::PyroSmoke)
+                            && let Some(clip) = clip
+                        {
+                            match move_marker(clip, p.pos, next_pos, &mut p.vel) {
+                                Some(pos) => p.pos = pos,
+                                None => killed_by_solid = true,
+                            }
+                        } else {
+                            p.pos = next_pos;
+                        }
                     }
                 }
                 if !killed_by_solid
@@ -1058,7 +1107,7 @@ pub fn simulate_sorted_smoke_system(
             pool.emitter_light_cache
                 .insert(entity, em_snapshot.light_rgb);
             for _ in 0..count {
-                pool.spawn_from_emitter(entity, &em_snapshot, &world_gtf);
+                pool.spawn_from_emitter(entity, &em_snapshot, &world_gtf, clip);
             }
         }
     }

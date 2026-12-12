@@ -6,9 +6,56 @@ use super::pool::*;
 use super::presets::*;
 use super::render::*;
 use crate::render::PresentationClock;
+use crate::test_collision::box_clip;
 use crate::vfx::particles::{SmokeKind, VfxQuality};
 use crate::vfx::smoke::smoke_fairness_spec;
 use crate::vfx::soft_particles::SOFT_DEPTH_SCALE;
+
+#[test]
+fn marker_streak_and_drift_stay_on_the_near_side_of_a_thin_wall() {
+    let clip = box_clip(
+        glam::Vec3::new(3.0, -32.0, -32.0),
+        glam::Vec3::new(4.0, 32.0, 32.0),
+        etgold_physics::CONTENTS_SOLID,
+    );
+    let mut pool = SortedSmokePool::default();
+    let mut emitter = SortedSmokeEmitter::pyro_smoke(33.0, Vec4::ONE, 1.0, Vec3::Y, 1.0);
+    emitter.streak = Vec3::X * 20.0;
+    for _ in 0..32 {
+        pool.spawn_from_emitter(
+            Entity::PLACEHOLDER,
+            &emitter,
+            &GlobalTransform::IDENTITY,
+            Some(&clip),
+        );
+    }
+    assert_eq!(pool.len(), 32);
+    assert!(pool.particles().iter().all(|p| p.pos.x < 3.0));
+
+    let mut velocity = Vec3::new(12.0, 8.0, 0.0);
+    let pos = move_marker(&clip, Vec3::ZERO, velocity, &mut velocity).unwrap();
+    assert!(pos.x > 2.0 && pos.x < 3.0);
+    assert_eq!(velocity, Vec3::Y * 8.0);
+    let above = Vec3::Y * 40.0;
+    let end = above + Vec3::X * 12.0;
+    assert_eq!(move_marker(&clip, above, end, &mut velocity), Some(end));
+}
+
+#[test]
+fn marker_billboard_clips_only_the_part_beyond_the_wall() {
+    let clip = box_clip(
+        glam::Vec3::new(-32.0, 3.0, -32.0),
+        glam::Vec3::new(32.0, 4.0, 32.0),
+        etgold_physics::CONTENTS_SOLID,
+    );
+    let right = Vec3::NEG_Z * 8.0;
+    let up = Vec3::Y * 8.0;
+    let plane = marker_clip_plane(&clip, Vec3::ZERO, right, up);
+    assert!(plane.w > 0.0);
+    assert!(plane.dot(right.extend(1.0)) < 0.0);
+    assert!(plane.dot((-right).extend(1.0)) > 0.0);
+    assert_eq!(marker_clip_plane(&clip, up * 6.0, right, up), Vec4::W);
+}
 
 #[test]
 fn back_to_front_sort_orders_farther_puffs_first_and_breaks_ties_deterministically() {
@@ -70,11 +117,11 @@ fn tactical_covert_smoke_is_never_starved_at_global_particle_cap() {
     ));
     let gtf = GlobalTransform::IDENTITY;
     for _ in 0..(MAX_SORTED_SMOKE_PARTICLES + 128) {
-        pool.spawn_from_emitter(Entity::PLACEHOLDER, &deco, &gtf);
+        pool.spawn_from_emitter(Entity::PLACEHOLDER, &deco, &gtf, None);
     }
     assert_eq!(pool.len(), MAX_SORTED_SMOKE_PARTICLES);
     for _ in 0..32 {
-        pool.spawn_from_emitter(Entity::PLACEHOLDER, &covert, &gtf);
+        pool.spawn_from_emitter(Entity::PLACEHOLDER, &covert, &gtf, None);
     }
     assert_eq!(pool.len(), MAX_SORTED_SMOKE_PARTICLES);
     let tactical_count = pool
@@ -321,12 +368,12 @@ fn static_quad_mesh_and_storage_buffer_avoid_per_frame_mesh_reuploads() {
         .expect("storage buffer");
     assert_eq!(buf.buffer_size(), initial_bytes);
     let packed = buf.cast_slice::<[f32; 4]>().expect("packed vec4 slice");
-    // Header + 2 particles * 3 vec4s = 7 vec4s (112 bytes uploaded, not full capacity).
+    // Header + 2 particles * 4 vec4s = 9 vec4s (144 bytes uploaded, not full capacity).
     assert_eq!(packed.len(), 1 + 2 * SORTED_SMOKE_PARTICLE_VEC4S);
     assert_eq!(packed[0][0], 2.0);
     // Back-to-front order: z = -250 (farther) precedes z = -50 (nearer).
     assert_eq!(packed[1][2], -250.0);
-    assert_eq!(packed[4][2], -50.0);
+    assert_eq!(packed[1 + SORTED_SMOKE_PARTICLE_VEC4S][2], -50.0);
 
     // Static mesh uses compact U16 indices.
     let mesh = app
@@ -515,8 +562,8 @@ fn fixed_align_dir_never_flips_on_velocity_reversal_and_foreshortens_overhead() 
     // Particle 0 in buffer is id 2 (farther, head-on): foreshortened to stretch == 1.0.
     assert!((packed[2][3] - 1.0).abs() < 1e-4);
     // Particle 1 in buffer is id 1 (closer, vertical): upright roll == 0.0, full stretch == 3.0.
-    assert!(packed[5][0].abs() < 1e-4);
-    assert!((packed[5][3] - 3.0).abs() < 1e-4);
+    assert!(packed[2 + SORTED_SMOKE_PARTICLE_VEC4S][0].abs() < 1e-4);
+    assert!((packed[2 + SORTED_SMOKE_PARTICLE_VEC4S][3] - 3.0).abs() < 1e-4);
 }
 
 #[test]

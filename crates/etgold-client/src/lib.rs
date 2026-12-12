@@ -23,5 +23,7 @@ pub mod profile;
 pub mod render;
 pub mod roq;
 pub mod screenshot;
+#[cfg(test)]
+mod test_collision;
 pub mod ui;
 pub mod vfx;
