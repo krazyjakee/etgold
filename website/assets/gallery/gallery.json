@@ -1,0 +1,425 @@
+{
+  "preset": "etgold",
+  "presetLabel": "ET Gold",
+  "width": 1920,
+  "height": 1080,
+  "items": [
+    {
+      "id": "oasis",
+      "map": "oasis",
+      "title": "Siwa Oasis",
+      "caption": "Default spectator overlook of the Old City courtyard.",
+      "source": "spectator",
+      "etgold": "assets/gallery/oasis-etgold.webp",
+      "etgoldThumb": "assets/gallery/oasis-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          2656.0,
+          7841.0,
+          -214.0
+        ],
+        "pitch": 11.9,
+        "yaw": -73.9
+      },
+      "metrics": {
+        "etgold": {
+          "mean": 101.28,
+          "std": 41.85,
+          "p10": 50.0,
+          "p50": 105.0,
+          "p90": 157.0,
+          "shadowMean": 40.4,
+          "shadowFrac": 0.0188,
+          "skyMean": 104.39,
+          "skyP90": 148.0
+        },
+        "etlegacy": {
+          "mean": 112.43,
+          "std": 46.69,
+          "p10": 59.0,
+          "p50": 107.0,
+          "p90": 174.0,
+          "shadowMean": 49.32,
+          "shadowFrac": 0.0115,
+          "skyMean": 121.63,
+          "skyP90": 170.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": -11.15,
+          "deltaStd": -4.84,
+          "stdRatio": 0.896,
+          "deltaP10": -9.0,
+          "deltaP50": -2.0,
+          "deltaP90": -17.0,
+          "deltaSkyMean": -17.24,
+          "deltaSkyP90": -22.0,
+          "deltaShadowMean": -8.92,
+          "warnings": []
+        }
+      },
+      "etlegacy": "assets/gallery/oasis-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/oasis-etlegacy-thumb.webp",
+      "video": "assets/gallery/oasis-compare.mp4",
+      "videoLayout": "stacked-vertical"
+    },
+    {
+      "id": "goldrush",
+      "map": "goldrush",
+      "title": "Gold Rush",
+      "caption": "Default spectator camera facing the Axis bank courtyard.",
+      "source": "spectator",
+      "etgold": "assets/gallery/goldrush-etgold.webp",
+      "etgoldThumb": "assets/gallery/goldrush-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          2000.0,
+          -664.0,
+          -288.0
+        ],
+        "pitch": 2.9,
+        "yaw": -120.8
+      },
+      "metrics": {
+        "etgold": {
+          "mean": 45.21,
+          "std": 18.17,
+          "p10": 24.0,
+          "p50": 43.0,
+          "p90": 69.0,
+          "shadowMean": 19.93,
+          "shadowFrac": 0.2516,
+          "skyMean": 47.03,
+          "skyP90": 75.0
+        },
+        "etlegacy": {
+          "mean": 46.24,
+          "std": 17.15,
+          "p10": 28.0,
+          "p50": 43.0,
+          "p90": 69.0,
+          "shadowMean": 23.31,
+          "shadowFrac": 0.189,
+          "skyMean": 44.29,
+          "skyP90": 71.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": -1.03,
+          "deltaStd": 1.02,
+          "stdRatio": 1.059,
+          "deltaP10": -4.0,
+          "deltaP50": 0.0,
+          "deltaP90": 0.0,
+          "deltaSkyMean": 2.74,
+          "deltaSkyP90": 4.0,
+          "deltaShadowMean": -3.38,
+          "warnings": []
+        }
+      },
+      "etlegacy": "assets/gallery/goldrush-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/goldrush-etlegacy-thumb.webp",
+      "video": "assets/gallery/goldrush-compare.mp4",
+      "videoLayout": "stacked-vertical"
+    },
+    {
+      "id": "radar",
+      "map": "radar",
+      "title": "W\u00fcrzburg Radar",
+      "caption": "Default spectator overlook above the rain-soaked radar compound.",
+      "source": "spectator",
+      "etgold": "assets/gallery/radar-etgold.webp",
+      "etgoldThumb": "assets/gallery/radar-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          -1008.0,
+          -1424.0,
+          1800.0
+        ],
+        "pitch": 6.8,
+        "yaw": -94.5
+      },
+      "metrics": {
+        "etgold": {
+          "mean": 44.07,
+          "std": 10.59,
+          "p10": 32.0,
+          "p50": 44.0,
+          "p90": 57.0,
+          "shadowMean": 24.55,
+          "shadowFrac": 0.0907,
+          "skyMean": 43.23,
+          "skyP90": 46.0
+        },
+        "etlegacy": {
+          "mean": 41.58,
+          "std": 8.17,
+          "p10": 34.0,
+          "p50": 40.0,
+          "p90": 51.0,
+          "shadowMean": 28.3,
+          "shadowFrac": 0.0631,
+          "skyMean": 40.22,
+          "skyP90": 42.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": 2.49,
+          "deltaStd": 2.42,
+          "stdRatio": 1.296,
+          "deltaP10": -2.0,
+          "deltaP50": 4.0,
+          "deltaP90": 6.0,
+          "deltaSkyMean": 3.01,
+          "deltaSkyP90": 4.0,
+          "deltaShadowMean": -3.75,
+          "warnings": []
+        }
+      },
+      "etlegacy": "assets/gallery/radar-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/radar-etlegacy-thumb.webp",
+      "video": "assets/gallery/radar-compare.mp4",
+      "videoLayout": "stacked-vertical"
+    },
+    {
+      "id": "fueldump",
+      "map": "fueldump",
+      "title": "Fuel Dump",
+      "caption": "Default spectator overlook toward the snowy fuel depot valley.",
+      "source": "spectator",
+      "etgold": "assets/gallery/fueldump-etgold.webp",
+      "etgoldThumb": "assets/gallery/fueldump-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          -8960.0,
+          -4608.0,
+          352.0
+        ],
+        "pitch": 0.0,
+        "yaw": 225.0
+      },
+      "metrics": {
+        "etgold": {
+          "mean": 101.89,
+          "std": 49.57,
+          "p10": 36.0,
+          "p50": 104.0,
+          "p90": 178.0,
+          "shadowMean": 26.92,
+          "shadowFrac": 0.0742,
+          "skyMean": 100.73,
+          "skyP90": 139.0
+        },
+        "etlegacy": {
+          "mean": 94.01,
+          "std": 48.15,
+          "p10": 36.0,
+          "p50": 98.0,
+          "p90": 169.0,
+          "shadowMean": 26.93,
+          "shadowFrac": 0.0745,
+          "skyMean": 86.71,
+          "skyP90": 120.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": 7.88,
+          "deltaStd": 1.42,
+          "stdRatio": 1.029,
+          "deltaP10": 0.0,
+          "deltaP50": 6.0,
+          "deltaP90": 9.0,
+          "deltaSkyMean": 14.02,
+          "deltaSkyP90": 19.0,
+          "deltaShadowMean": -0.01,
+          "warnings": []
+        }
+      },
+      "etlegacy": "assets/gallery/fueldump-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/fueldump-etlegacy-thumb.webp",
+      "video": "assets/gallery/fueldump-compare.mp4",
+      "videoLayout": "stacked-vertical"
+    },
+    {
+      "id": "battery",
+      "map": "battery",
+      "title": "Seawall Battery",
+      "caption": "Default spectator view from the beach looking up at the coastal bunker.",
+      "source": "spectator",
+      "etgold": "assets/gallery/battery-etgold.webp",
+      "etgoldThumb": "assets/gallery/battery-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          2392.0,
+          648.0,
+          208.0
+        ],
+        "pitch": -18.7,
+        "yaw": -73.1
+      },
+      "metrics": {
+        "etgold": {
+          "mean": 107.06,
+          "std": 25.93,
+          "p10": 68.0,
+          "p50": 112.0,
+          "p90": 136.0,
+          "shadowMean": 54.94,
+          "shadowFrac": 0.0061,
+          "skyMean": 130.55,
+          "skyP90": 139.0
+        },
+        "etlegacy": {
+          "mean": 115.6,
+          "std": 30.81,
+          "p10": 78.0,
+          "p50": 111.0,
+          "p90": 155.0,
+          "shadowMean": 63.37,
+          "shadowFrac": 0.0049,
+          "skyMean": 148.11,
+          "skyP90": 158.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": -8.54,
+          "deltaStd": -4.88,
+          "stdRatio": 0.842,
+          "deltaP10": -10.0,
+          "deltaP50": 1.0,
+          "deltaP90": -19.0,
+          "deltaSkyMean": -17.56,
+          "deltaSkyP90": -19.0,
+          "deltaShadowMean": -8.43,
+          "warnings": []
+        }
+      },
+      "etlegacy": "assets/gallery/battery-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/battery-etlegacy-thumb.webp",
+      "video": "assets/gallery/battery-compare.mp4",
+      "videoLayout": "stacked-vertical"
+    },
+    {
+      "id": "railgun",
+      "map": "railgun",
+      "title": "Rail Gun",
+      "caption": "Default spectator overlook of the alpine railway gun yard.",
+      "source": "spectator",
+      "etgold": "assets/gallery/railgun-etgold.webp",
+      "etgoldThumb": "assets/gallery/railgun-etgold-thumb.webp",
+      "width": 1920,
+      "height": 1080,
+      "camera": {
+        "pos": [
+          683.0,
+          5813.0,
+          629.0
+        ],
+        "pitch": 12.9,
+        "yaw": -44.0
+      },
+      "metrics": {
+        "etgold": {
+          "mean": 116.01,
+          "std": 40.32,
+          "p10": 50.0,
+          "p50": 132.0,
+          "p90": 150.0,
+          "shadowMean": 35.7,
+          "shadowFrac": 0.0341,
+          "skyMean": 141.15,
+          "skyP90": 150.0
+        },
+        "etlegacy": {
+          "mean": 133.78,
+          "std": 44.73,
+          "p10": 61.0,
+          "p50": 155.0,
+          "p90": 172.0,
+          "shadowMean": 51.05,
+          "shadowFrac": 0.0002,
+          "skyMean": 161.81,
+          "skyP90": 170.0
+        },
+        "etgoldVsEtlegacy": {
+          "deltaMean": -17.77,
+          "deltaStd": -4.41,
+          "stdRatio": 0.901,
+          "deltaP10": -11.0,
+          "deltaP50": -23.0,
+          "deltaP90": -22.0,
+          "deltaSkyMean": -20.66,
+          "deltaSkyP90": -20.0,
+          "deltaShadowMean": -15.35,
+          "warnings": [
+            "sky_shift(dSky=-20.7)"
+          ]
+        }
+      },
+      "etlegacy": "assets/gallery/railgun-etlegacy.webp",
+      "etlegacyThumb": "assets/gallery/railgun-etlegacy-thumb.webp",
+      "video": "assets/gallery/railgun-compare.mp4",
+      "videoLayout": "stacked-vertical"
+    }
+  ],
+  "metricsSummary": {
+    "thresholds": {
+      "stdRatioMin": 0.7,
+      "stdRatioMax": 1.45,
+      "skyDeltaMax": 18.0,
+      "shadowP10DeltaMax": 18.0
+    },
+    "warningCount": 1,
+    "warnings": [
+      {
+        "id": "railgun",
+        "column": "ETGold ET Gold",
+        "warnings": [
+          "sky_shift(dSky=-20.7)"
+        ]
+      }
+    ]
+  },
+  "captureConfig": {
+    "captureMode": "server",
+    "primaryPreset": "etgold",
+    "presets": [
+      "etgold"
+    ],
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "loopDurationSecs": 6.0,
+    "loopCrossfadeSecs": 0.8,
+    "videoLayout": "stacked-vertical",
+    "fov": 90.0,
+    "etlegacyMod": "legacy",
+    "settleSecs": 5.5,
+    "weatherSettleSecs": 6.0,
+    "weatherMaps": [
+      "fueldump",
+      "radar",
+      "railgun"
+    ],
+    "hdPack": {
+      "enabled": true,
+      "name": "z_etgold_hd_v1.pk3",
+      "bytes": 345765728,
+      "mountedStatus": "Active"
+    },
+    "pbrSidecars": {
+      "enabled": false,
+      "files": 0
+    },
+    "visualLab": {
+      "enabled": false,
+      "flags": {}
+    },
+    "extraCvars": {}
+  }
+}

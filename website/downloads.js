@@ -7,19 +7,16 @@ async function highlightDownload() {
   // iPadOS can request a desktop site and report itself as a Mac.
   if (/Mac/i.test(platform) && navigator.maxTouchPoints > 1) return;
 
-  const os = /Win/i.test(platform) ? 'windows'
-    : /Mac/i.test(platform) ? 'macos'
+  const os = /Windows|^Win(32|64)/i.test(platform) ? 'windows'
+    : /Mac|Darwin/i.test(platform) ? 'macos'
     : /Linux/i.test(platform) ? 'linux' : null;
   if (!os) return;
 
   const card = document.getElementById(os);
-  const badge = document.createElement('span');
-  badge.className = 'tag';
-  badge.textContent = 'Your platform';
-  card.querySelector('h3').append(badge);
-  card.classList.add('recommended');
-  document.querySelector(`.platforms a[href="#${os}"]`).classList.add('recommended');
-  if (window.matchMedia('(max-width: 54rem)').matches) card.parentElement.prepend(card);
+  const badge = card.querySelector('.detected-badge');
+  badge.hidden = false;
+  card.classList.add('is-detected');
+  if (window.matchMedia('(max-width: 780px)').matches) card.parentElement.prepend(card);
 
   // Reduced user agents can report Intel even on Apple silicon or ARM Linux.
   let arch;
@@ -40,7 +37,7 @@ async function highlightDownload() {
   const build = arch && card.querySelector(`[data-arch="${arch}"]`);
   if (build) {
     build.classList.add('recommended');
-    badge.textContent = arch === 'aarch64' ? 'Your platform · ARM64' : 'Your platform · x64';
+    badge.textContent = arch === 'aarch64' ? 'Your OS · ARM64' : 'Your OS · x64';
   }
 }
 

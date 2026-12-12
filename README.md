@@ -139,6 +139,7 @@ Switch live at any time under **Options &rarr; SYSTEM &rarr; Graphics**, and opt
 
 - **[Quick Start Guide](docs/QUICKSTART.md)** — Installation, controls, graphics modes, and troubleshooting
 - **[Dedicated Server Operations](docs/dedicated-server-operations.md)** — Running `etgold-ded`, Docker/GHCR images, QUIC downloads, bots, XP save, and 128-player Native servers
+- **[Release blog](https://etgold.app/blog.html)** — Highlights from major and minor releases and notable patch roundups
 - **[Changelog](CHANGELOG.md)** — What's new in each release
 - **[Visual Lab](docs/visual-lab.md)** — Graduated `ET Gold` enhancements and opt-in experimental visual effects
 
@@ -174,6 +175,10 @@ Technical documentation:
 - [Security Policy](SECURITY.md)
 
 </details>
+
+## Support ETGold
+
+If you enjoy ETGold, you can [donate on Ko-fi](https://ko-fi.com/krazyjakee) to support development.
 
 ---
 
