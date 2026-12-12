@@ -5,7 +5,7 @@ use crate::render::gamemodels::ModelLodSettings;
 use crate::render::lighting::LightgridLit;
 use crate::render::material::{
     Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT, Q3_FLAG_FULLBRIGHT, Q3_FLAG_VERTEX_LIGHT,
-    Q3_META_ALLOW_POM, Q3_META_IS_DYNAMIC_MODEL, Q3EnhancedMaterial,
+    Q3_META_ALLOW_POM, Q3_META_CHARACTER, Q3_META_IS_DYNAMIC_MODEL, Q3EnhancedMaterial,
 };
 use crate::render::models::{ModelMaterial, Q3ModelAssetCtx};
 use etgold_cgame::bg_public::EF_CROUCHING;
@@ -429,6 +429,7 @@ fn character_surface_materials_are_lit_and_carry_lightgrid_templates() {
             0
         );
         assert_eq!(asset.extension.params.exp_info.z & Q3_META_ALLOW_POM, 0);
+        assert_ne!(asset.extension.params.exp_info.z & Q3_META_CHARACTER, 0);
         assert!(asset.base.reflectance <= 0.14 + 1e-5);
     }
     assert!(

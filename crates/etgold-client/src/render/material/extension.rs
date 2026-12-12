@@ -200,6 +200,8 @@ pub const Q3_EXP_MATERIAL_REALISM: u32 = 1 << 13;
 pub const Q3_EXP_AERIAL_PERSPECTIVE: u32 = 1 << 14;
 /// Visual Lab experimental uniform flag: in-shader water screen-space reflections (`r_expSsr`).
 pub const Q3_EXP_WATER_SSR: u32 = 1 << 15;
+/// Filter directional lightgrid shading on small projected characters.
+pub const Q3_EXP_CHARACTER_LIGHTING: u32 = 1 << 16;
 
 /// Deluxemap flag in [`Q3EnhancedUniform::exp_info`] `.w`: `deluxemap_texture` holds a
 /// valid directional baked-light atlas page matching this surface's lightmap UVs.
@@ -220,6 +222,8 @@ pub const Q3_META_BAKED_METAL: u32 = 1 << 5;
 /// Eligibility metadata: architectural stone/brick/concrete/wood surface that receives
 /// calibrated subtle close-range tiled micro-detail (preserving authored mortar and plank seams).
 pub const Q3_META_SUBTLE_MICRO_DETAIL: u32 = 1 << 6;
+/// Character skins and attachments use filtered directional lighting at small projected sizes.
+pub const Q3_META_CHARACTER: u32 = 1 << 7;
 
 /// `exp_lg_ambient.w` of a flat-tinted lightgrid variant: `exp_lg_ambient.rgb` holds the linear
 /// flat tint as the local-brightness hint of the Visual Lab IBL weight. Directional

@@ -8,7 +8,7 @@ use etgold_models::{AccessoryKind, AnimConditions, BodyPart, LoadedCharacter};
 use crate::render::lighting::LightgridLit;
 use crate::render::material::{
     Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT, Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE,
-    Q3_FLAG_IS_GLASS, Q3_FLAG_IS_WATER, Q3_FLAG_VERTEX_LIGHT, Q3_META_ALLOW_POM,
+    Q3_FLAG_IS_GLASS, Q3_FLAG_IS_WATER, Q3_FLAG_VERTEX_LIGHT, Q3_META_ALLOW_POM, Q3_META_CHARACTER,
     Q3_META_IS_DYNAMIC_MODEL, Q3EnhancedMaterial,
 };
 use crate::render::models::{
@@ -164,7 +164,8 @@ pub(super) fn ensure_character_material_lit(
                 let needs_lit_fix =
                     !additive_or_emissive && (mat.base.unlit || (flags & non_lit_flags) != 0);
                 let meta = mat.extension.params.exp_info.z;
-                let missing_dyn = (meta & Q3_META_IS_DYNAMIC_MODEL) == 0;
+                let character_flags = Q3_META_IS_DYNAMIC_MODEL | Q3_META_CHARACTER;
+                let missing_dyn = meta & character_flags != character_flags;
                 let has_pom = (meta & Q3_META_ALLOW_POM) != 0;
                 let is_glass_or_water = (flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) != 0;
                 let target_reflectance = if classic {
@@ -178,7 +179,7 @@ pub(super) fn ensure_character_material_lit(
                 if (needs_lit_fix || missing_dyn || has_pom || needs_reflectance_fix)
                     && let Some(mut mat) = q3_mats.get_mut(h)
                 {
-                    mat.extension.params.exp_info.z |= Q3_META_IS_DYNAMIC_MODEL;
+                    mat.extension.params.exp_info.z |= character_flags;
                     mat.extension.params.exp_info.z &= !Q3_META_ALLOW_POM;
                     if needs_lit_fix {
                         mat.base.unlit = false;

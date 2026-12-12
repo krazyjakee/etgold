@@ -386,6 +386,51 @@ fn pom_never_runs_on_neutral_height_and_generates_heights_lazily_on_toggle() {
 }
 
 #[test]
+fn skinned_bodies_share_world_haze_and_clear_it_on_preset_change() {
+    let mut app = headless_app();
+    app.init_resource::<MdmBonePaletteAtlas>()
+        .insert_resource(VisualLabConfig::default());
+    let wall = add(&mut app, material_with_meta(0, 0));
+    let head = add(&mut app, material_with_meta(Q3_META_CHARACTER, 0));
+    {
+        let mut runtime = app.world_mut().resource_mut::<VisualLabRuntimeAssets>();
+        runtime.has_sun = true;
+        runtime.sun_intensity = 150.0;
+    }
+    app.update();
+
+    let params = get(&app, &wall).extension.params;
+    assert_ne!(params.exp_info.x & Q3_EXP_AERIAL_PERSPECTIVE, 0);
+    assert_eq!(params.exp_info.x & Q3_EXP_CHARACTER_LIGHTING, 0);
+    assert_ne!(exp_bits(&app, &head) & Q3_EXP_CHARACTER_LIGHTING, 0);
+    let sky = params
+        .exp_sky_tint
+        .truncate()
+        .extend(params.base_tc_offset.w);
+    assert!(sky.w > 0.0);
+    let atlas = app.world().resource::<MdmBonePaletteAtlas>();
+    assert_eq!(atlas.read_texel(0, 388), sky);
+    let sun = atlas.read_texel(0, 389);
+    assert_eq!(sun.truncate(), params.exp_sun_dir.truncate());
+    assert_eq!(sun.w, 1.0);
+
+    // The directional-light filter can be disabled independently of atmospheric haze.
+    config(&mut app, |c| c.dir_lightgrid = false);
+    app.update();
+    assert_eq!(exp_bits(&app, &head) & Q3_EXP_CHARACTER_LIGHTING, 0);
+    let atlas = app.world().resource::<MdmBonePaletteAtlas>();
+    assert_eq!(atlas.read_texel(0, 388), sky);
+    assert_eq!(atlas.read_texel(0, 389).w, 0.0);
+
+    app.insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
+    app.update();
+    assert_eq!(exp_bits(&app, &wall) & Q3_EXP_AERIAL_PERSPECTIVE, 0);
+    let atlas = app.world().resource::<MdmBonePaletteAtlas>();
+    assert_eq!(atlas.read_texel(0, 388), Vec4::ZERO);
+    assert_eq!(atlas.read_texel(0, 389), Vec4::ZERO);
+}
+
+#[test]
 fn water_waves_flag_toggles_only_on_water_and_respects_water_quality_and_classic() {
     let mut app = headless_app();
     let water = add(&mut app, material_with_meta(0, Q3_FLAG_IS_WATER));

@@ -48,6 +48,8 @@ import bevy_pbr::render::mesh_view_bindings::fog;
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var mdm_bone_palette: texture_2d<f32>;
 
+//#CHARACTER_SHADING
+
 const MDM_MAX_BONES: u32 = 128u;
 const MDM_LIGHT_TEXEL_BASE: i32 = 384;
 
@@ -289,13 +291,19 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // Row zero stores the scene sun direction and the character lighting toggle in w.
+    let sun = textureLoad(mdm_bone_palette, vec2<i32>(MDM_LIGHT_TEXEL_BASE + 5, 0), 0);
     var use_lg_irradiance = false;
+@if(!PREPASS_PIPELINE)
+    var world_body = false;
     var lg_irradiance = vec3<f32>(0.0);
     var et_unit_light = 1.0;
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX) {
     let row = mdm_rig_row(in.instance_index);
     let lg_ambient = textureLoad(mdm_bone_palette, vec2<i32>(MDM_LIGHT_TEXEL_BASE, row), 0);
+@if(!PREPASS_PIPELINE)
+    world_body = lg_ambient.a > 0.1;
     let lg_shelter_raw = textureLoad(mdm_bone_palette, vec2<i32>(MDM_LIGHT_TEXEL_BASE + 3, row), 0);
     let has_shelter = lg_shelter_raw.a > 0.5;
     let shelter = select(1.0, clamp(lg_shelter_raw.x, 0.0, 1.0), has_shelter);
@@ -311,7 +319,10 @@ fn fragment(
             dir_len_sq > 1e-8,
         );
         let lg_amb = max(lg_ambient.rgb, vec3<f32>(0.038));
-        let ndl = clamp(dot(pbr_input.N, lg_dir), 0.0, 1.0);
+        var ndl = clamp(dot(pbr_input.N, lg_dir), 0.0, 1.0);
+        if sun.w > 0.5 {
+            ndl = q3_character_ndl(ndl, in.position.w);
+        }
         let hemi_bounce = mix(0.88, 1.08, clamp(pbr_input.N.y * 0.5 + 0.5, 0.0, 1.0));
         pbr_input.diffuse_occlusion = vec3<f32>(0.0);
         // Attenuate outdoor HDR Sky IBL specular in shadowed / indoor lightgrid cells (matching
@@ -371,78 +382,31 @@ fn fragment(
     } else {
         out.color = pbr_input.material.base_color;
     }
+    // Match the map and attached head before distance fog. Row zero holds
+    // scene-wide haze, independent of animation cadence and mesh LOD.
+    if world_body {
+        let sky = textureLoad(mdm_bone_palette, vec2<i32>(MDM_LIGHT_TEXEL_BASE + 4, 0), 0);
+        if sky.w > 0.0 {
+            // Haze is enabled only on maps with a sun.
+            let to_frag = in.world_position.xyz - view.world_position;
+            out.color = q3_aerial_perspective(
+                out.color, to_frag, length(to_frag), sky.w, sky.rgb, vec4<f32>(sun.xyz, 1.0),
+            );
+        }
+    }
 @if(DISTANCE_FOG) {
     let wants_fog = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u;
     pbr_input.material.flags = pbr_input.material.flags & (~STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT);
-    out.color = mdm_apply_display_fog(in.world_position.xyz, out.color, wants_fog);
+    if wants_fog {
+        let fog_alpha = q3_global_fog_alpha(in.world_position.xyz, 0.0, false);
+        if any(fog_alpha > vec3<f32>(0.0)) {
+            let lit_g = q3_srgb_encode_fast(out.color.rgb);
+            let fog_g = q3_srgb_encode_fast(fog.base_color.rgb);
+            out.color = vec4<f32>(q3_srgb_decode_fast(mix(lit_g, fog_g, fog_alpha)), out.color.a);
+        }
+    }
 }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
-}
-
-@if(!PREPASS_PIPELINE && DISTANCE_FOG)
-fn mdm_srgb_encode_fast(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3<f32>(0.0));
-    let s1 = sqrt(x);
-    let s2 = sqrt(s1);
-    let s3 = sqrt(s2);
-    let mid = 0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * x;
-    let hi = vec3<f32>(1.0) + (s1 - vec3<f32>(1.0)) * (1.055 / 1.2);
-    let curve = select(mid, hi, x > vec3<f32>(1.0));
-    return select(curve, x * 12.92, x <= vec3<f32>(0.0031308));
-}
-
-@if(!PREPASS_PIPELINE && DISTANCE_FOG)
-fn mdm_srgb_decode_fast(c: vec3<f32>) -> vec3<f32> {
-    let y = max(c, vec3<f32>(0.0));
-    let mid = y * (y * (y * 0.305306011 + vec3<f32>(0.682171111)) + vec3<f32>(0.012522878));
-    let u = vec3<f32>(1.0) + (y - vec3<f32>(1.0)) * (1.2 / 1.055);
-    let hi = u * u;
-    let curve = select(mid, hi, y > vec3<f32>(1.0));
-    return select(curve, y / 12.92, y <= vec3<f32>(0.04045));
-}
-
-// Display-space view-forward-Z distance fog matching `q3_enhanced.wgsl` and `egw_terrain.wgsl`.
-// Blending fog in sRGB display space prevents sky haze from washing out dark shadowed character
-// uniforms into pale milky silhouettes at medium range.
-@if(!PREPASS_PIPELINE && DISTANCE_FOG)
-fn mdm_apply_display_fog(
-    world_pos: vec3<f32>,
-    color: vec4<f32>,
-    fog_enabled: bool,
-) -> vec4<f32> {
-    if !fog_enabled || fog.mode == 0u || fog.base_color.a <= 0.0 {
-        return color;
-    }
-    let fwd_raw = view.world_from_view[2].xyz;
-    let fwd_len_sq = dot(fwd_raw, fwd_raw);
-    let view_forward = select(
-        vec3<f32>(0.0, 0.0, -1.0),
-        -fwd_raw * inverseSqrt(max(fwd_len_sq, 1e-12)),
-        fwd_len_sq > 1e-12,
-    );
-    let forward_z = max(dot(world_pos - view.world_position, view_forward), 0.0);
-    var fog_alpha = vec3<f32>(0.0);
-    if fog.mode == 1u {
-        let span = max(fog.be.y - fog.be.x, 1e-4);
-        let raw = clamp((forward_z - fog.be.x) / span, 0.0, 1.0);
-        fog_alpha = vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
-    } else if fog.mode == 2u {
-        let raw = 1.0 - exp(-forward_z * max(fog.be.x, 0.0));
-        fog_alpha = vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
-    } else if fog.mode == 3u {
-        let d = forward_z * max(fog.be.x, 0.0);
-        let raw = 1.0 - exp(-(d * d));
-        fog_alpha = vec3<f32>(clamp(fog.base_color.a * raw, 0.0, 1.0));
-    } else if fog.mode == 4u {
-        let ext = vec3<f32>(1.0) - exp(-forward_z * max(fog.be, vec3<f32>(0.0)));
-        fog_alpha = clamp(ext * fog.base_color.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    if any(fog_alpha > vec3<f32>(0.0)) {
-        let lit_g = mdm_srgb_encode_fast(color.rgb);
-        let fog_g = mdm_srgb_encode_fast(fog.base_color.rgb);
-        return vec4<f32>(mdm_srgb_decode_fast(mix(lit_g, fog_g, fog_alpha)), color.a);
-    }
-    return color;
 }
