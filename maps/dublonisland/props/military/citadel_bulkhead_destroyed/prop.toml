@@ -1,0 +1,53 @@
+# Dublon Island military prop. Built by ../build_military.py (Blender) into
+# src/models/dublonisland/props/citadel_bulkhead_destroyed.glb (+ _lod1.glb). See the script docstring for alignment.
+
+[prop]
+map = "dublonisland"
+name = "citadel_bulkhead_destroyed"
+category = "military"
+solid = false
+has_lod1 = true
+wind_sway = false
+dimensions_et = [152.0, 184.0, 24.0]
+forward_axis = "+X"
+description = "Bunker doors knocked flat amid fragments of the vault."
+
+[[material]]
+slot = "concrete"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "concrete_board"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+
+[[material]]
+slot = "rusty_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "painted_steel"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "dark_steel_scorch"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "rubble"
+source = "vfs"
+vfs_path = "textures/stone/mxrock1aa"
+
+[[material]]
+slot = "burnt_floor"
+source = "vfs"
+vfs_path = "textures/rubble/burn_flr_m01"
+
+[[material]]
+slot = "cinders"
+source = "factor"
+name = "dublon_soot"

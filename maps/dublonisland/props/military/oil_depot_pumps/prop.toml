@@ -48,8 +48,11 @@ source = "vfs"
 vfs_path = "textures/rubble/burn_flr_m01"
 
 [[material]]
-slot = "algae_concrete"
-name = "dublon_concrete_algae"
-source = "original"
-albedo = "../../textures/concrete_algae_albedo.jpg"
-license = "Original / ETGold"
+slot = "sign_plate"
+source = "factor"
+name = "dublon_charcoal"
+
+[[material]]
+slot = "demolition_cross"
+source = "factor"
+name = "dublon_signal_yellow"

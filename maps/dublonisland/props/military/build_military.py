@@ -9,7 +9,9 @@ kit's original algae-stained concrete. id Tech 3 Z-up, 32 u = 1 m, origin on the
                                     56 u wide helical stair (13 x 15.2 u risers, 64 u pad, 80 u roof landing), 36 u rails; damaged:
                                     buckled scorched shell, collapsed roof, two walk-through
                                     breaches on the X axis (138 u wide x ~120 u high).
-  harbor_seawall_gate               solid floodgate and piers, broad faces along +/-Y.
+  harbor_seawall_gate (+ _wreck) solid floodgate and piers, broad faces along +/-Y.
+  comms_sluice_valve, causeway_gatehouse, roro_hq_pillars, citadel_bulkhead, hospital_rail_depot
+                                    paired intact and destroyed models in objective_props.py.
   oil_depot_pumps (+ _destroyed)    pump house core exactly inside solid_boxes
                                     "-96 -64 0 96 64 96", pipe manifold, valves, pumps.
   kuchua_bridge_span (+ _destroyed) X -512..512, Y -168..168, deck top z = 0 (slab -24..0),
@@ -31,6 +33,7 @@ Usage:
 
 from __future__ import annotations
 
+from functools import partial
 import math
 import random
 import sys
@@ -39,6 +42,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import dublon_kit as K  # noqa: E402
 from dublon_kit import Acc, Vector, prop_lib  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import objective_props as objectives  # noqa: E402
 
 import bpy  # noqa: E402
 from mathutils import Matrix  # noqa: E402
@@ -593,7 +599,7 @@ def build_pumps(c: MM, collide):
 
 def build_pumps_destroyed(c: MM, collide):
     rnd = random.Random(77)
-    walls = Acc("walls", c.board, units_per_tile=128.0)
+    walls = Acc("walls", c.burnt, units_per_tile=96.0)
     scorch = Acc("scorched", c.dark, units_per_tile=96.0)
     rub = Acc("rubble", c.rubble, units_per_tile=96.0)
     cols = []
@@ -605,7 +611,7 @@ def build_pumps_destroyed(c: MM, collide):
         L = abs((p1[0] - p0[0]) if ax == "x" else (p1[1] - p0[1]))
         ns = int(L // 16)
         for k in range(ns):
-            h = 88 * keep * rnd.uniform(0.55, 1.15)
+            h = 58 * keep * rnd.uniform(0.55, 1.15)
             if wi == 0 and 4 <= k <= 7:
                 h = rnd.uniform(0, 14)  # blast hole
             h = min(88.0, max(6.0, h))
@@ -616,13 +622,13 @@ def build_pumps_destroyed(c: MM, collide):
                 y0 = p0[1] + k * L / ns
                 lo, hi = (p0[0] - t / 2, y0, 0), (p0[0] + t / 2, y0 + L / ns, h)
             obox(walls, lo, hi)
-            if h > 40:
-                obox(scorch, (lo[0] - 0.4, lo[1] - 0.4, h - 18), (hi[0] + 0.4, hi[1] + 0.4, h - 0.5))
+            if h > 28:
+                obox(scorch, (lo[0] - 1.5, lo[1] - 1.5, h - 12), (hi[0] + 1.5, hi[1] + 1.5, h - 2))
             cols.append((lo, hi))
     fl = Acc("floor", c.burnt, units_per_tile=96.0)
     obox(fl, (-84, -52, 0), (84, 52, 1))
     # roof: one slab dropped and leaning on the back wall, one cracked piece on the ground
-    m1 = Matrix.Translation((-30, 10, 40)) @ Matrix.Rotation(math.radians(-24), 4, "X") @ Matrix.Rotation(math.radians(8), 4, "Y")
+    m1 = Matrix.Translation((-30, 10, 26)) @ Matrix.Rotation(math.radians(15), 4, "X") @ Matrix.Rotation(math.radians(8), 4, "Y")
     mbox(scorch, (-62, -50, -4), (62, 50, 4), m1)
     m2 = Matrix.Translation((64, -86, 10)) @ Matrix.Rotation(math.radians(14), 4, "Y") @ Matrix.Rotation(math.radians(20), 4, "Z")
     mbox(walls, (-34, -14, -4), (34, 14, 4), m2)
@@ -958,17 +964,22 @@ def fc_side(k, frac0=0.0, frac1=1.0, h0=FC_H, h1=FC_H):
 
 def build_fire_control(c: MM, collide, destroyed=False):
     rnd = random.Random(61)
-    wall = Acc("pit_walls", c.algae, units_per_tile=128.0)
+    wall = Acc("pit_walls", c.burnt if destroyed else c.algae, units_per_tile=128.0)
     scorch = Acc("scorched", c.dark, units_per_tile=96.0)
     rub = Acc("rubble", c.rubble, units_per_tile=96.0)
     sides = []
     for k in range(8):
+        if destroyed:
+            # Break the silhouette on every approach, including the rear of the pit.
+            count = 2 if c.lod1 else 4
+            for j in range(count):
+                h = 38 if k in (2, 4, 6) else 24
+                sides.append(fc_side(k, j / count, (j + 1) / count,
+                                     rnd.uniform(8, h), rnd.uniform(8, h)))
+            continue
         mid_a = 22.5 + 45 * k + 22.5
         if abs(((mid_a + 180) % 360) - 360) < 1 or abs(mid_a - 180) < 1:  # rear (-X) side: entry gap
             sides += [fc_side(k, 0.0, 0.32), fc_side(k, 0.68, 1.0)]
-        elif destroyed and k in (0, 1):  # blown-out front walls
-            for j in range(4):
-                sides.append(fc_side(k, j / 4, (j + 1) / 4, rnd.uniform(8, 22), rnd.uniform(8, 22)))
         else:
             sides.append(fc_side(k))
     for pts in sides:
@@ -1023,7 +1034,7 @@ def build_fire_control(c: MM, collide, destroyed=False):
         # snapped mast: stub + fallen upper section across the pit
         dk.cyl(MAST - Vector((0, 0, 2)), MAST + Vector((0, 0, 70)), 3.0, seg=8)
         top = MAST + Vector((0, 0, 70))
-        far = Vector((52, -64, FC_H + 4))
+        far = Vector((52, -64, 6))
         dk.cyl(top, far, 2.6, seg=8)
         extra_cols.append(("mast_stub", [(MAST.x + math.cos(a) * 3, MAST.y + math.sin(a) * 3, z) for a in (j * math.pi / 3 for j in range(6)) for z in (0, 70)], "metal"))
         d = (far - top).normalized()
@@ -1032,7 +1043,7 @@ def build_fire_control(c: MM, collide, destroyed=False):
         extra_cols.append(("mast_fallen", [p + (nrm * math.cos(a) + b * math.sin(a)) * 2.6 for p in (top, far)
                                            for a in (j * math.pi / 3 for j in range(6))], "metal"))
         for k in range(12 if not c.lod1 else 6):
-            a = math.radians(rnd.uniform(-10, 95))
+            a = rnd.uniform(0, math.tau)
             r = rnd.uniform(70, 130)
             s = rnd.uniform(8, 16)
             extra_cols.append((f"rubble_{k}", chunk(rub, (math.cos(a) * r, math.sin(a) * r, s * 0.4), (s, s, s * 0.6), 700 + k), "rubble"))
@@ -1117,7 +1128,7 @@ def build_pillbox(c: MM, collide):
 
 
 def build_seawall_gate(c: MM, collide):
-    """The entire assembly disappears with the live seawall_breach collider."""
+    """The pier stumps and torn gate replace this assembly after the breach."""
     piers = Acc("piers", c.algae, units_per_tile=128)
     coping = Acc("coping", c.board, units_per_tile=96)
     leaves = Acc("leaves", c.dark, units_per_tile=96)
@@ -1145,13 +1156,43 @@ def build_seawall_gate(c: MM, collide):
                         hardware.cyl((side * x, face * 25, z),
                                      (side * x, face * 27.5, z), 1.7, seg=6)
             straps.prism((side * 10, face * 27, 23), (side * 70, face * 27, 107), 6)
+    for face in (-1, 1):
+        leaves.box((0, face * 25, 65), (38, 7, 42))  # stand-off behind the centre sign
     link_all(piers, coping, leaves, straps, hardware)
     if collide:
         col_box("gate", (-128, -32, 0), (128, 32, 128))
 
 
 # =============================================================================================
+# These wrecks dress traversable floors. The other two keep their existing
+# server-side rubble boxes, just as they did before the target markings.
+DEBRIS = {
+    "harbor_seawall_gate_wreck": (partial(objectives.broken_gate, harbor=True),
+        (284, 96, 40), "Broken seawall piers and twisted steel leaves flanking a clear breach."),
+    "causeway_gatehouse_destroyed": (partial(objectives.broken_gate, harbor=False),
+        (316, 96, 36), "Shattered gatehouse footings with the roadway open between them."),
+    "comms_sluice_valve_destroyed": (objectives.broken_sluice, (132, 96, 24),
+        "Severed pipe ends and the fallen handwheel of the flooded gallery."),
+    "roro_hq_pillars_destroyed": (partial(objectives.broken_concrete, bunker=False),
+        (152, 152, 24), "Shattered pillar bases with exposed bent steel."),
+    "citadel_bulkhead_destroyed": (partial(objectives.broken_concrete, bunker=True),
+        (152, 184, 24), "Bunker doors knocked flat amid fragments of the vault."),
+    "hospital_rail_depot_wreck": (objectives.broken_depot, (228, 160, 24),
+        "Blackened boards, buckled straps and scattered rails."),
+}
+
 PROPS = {
+    **DEBRIS,
+    "comms_sluice_valve": (objectives.sluice, (98, 64, 96),
+        "Tunnel sluice housing with a red handwheel and paired return pipes."),
+    "causeway_gatehouse": (objectives.gatehouse, (288, 64, 134),
+        "Stone gatehouse with battered jambs and a banded steel gate across the road."),
+    "roro_hq_pillars": (objectives.pillars, (132, 132, 120),
+        "Four tapered War Room supports bound together by steel hoops."),
+    "citadel_bulkhead": (objectives.bulkhead, (132, 160, 114),
+        "Armoured double doors set in the concrete vault of the Citadel gallery."),
+    "hospital_rail_depot": (objectives.rail_depot, (196, 126, 101),
+        "Two tiers of banded timber freight cases on a short length of track."),
     "harbor_seawall_gate": (build_seawall_gate, (256, 64, 128),
         "Dublon Harbor floodgate with tapered concrete piers, paired steel leaves and diagonal braces. Broad faces along +/-Y."),
     "oil_tank_10000t": (build_oil_tank, (768, 768, 256),
@@ -1173,7 +1214,7 @@ PROPS = {
     "aa_fire_control": (lambda c, collide: build_fire_control(c, collide, False), (224, 224, 200),
         "Octagonal concrete fire-control lookout pit with a twin-arm stereoscopic rangefinder on a pedestal, comms mast with yard and guys, telephone box and plotting table."),
     "aa_fire_control_destroyed": (lambda c, collide: build_fire_control(c, collide, True), (224, 224, 90),
-        "Wrecked fire-control pit: blown front walls, broken pedestal, rangefinder wreckage on the burnt floor, snapped mast lying across the pit, rubble."),
+        "Wrecked fire-control pit: shattered scorched walls, broken pedestal, rangefinder wreckage on the burnt floor, snapped mast lying across the pit, rubble."),
     "ijn_pillbox": (build_pillbox, (144, 144, 88),
         "Shoreline concrete MG casemate: 18 u algae-stained walls, chamfered roof slab, two 64 x 18 firing slits (z 48..66) with splayed frames on +X and +Y, MG shelves, rear door behind an internal blast baffle."),
 }
@@ -1185,7 +1226,7 @@ PROP_TOML = """# Dublon Island military prop. Built by ../build_military.py (Ble
 map = "dublonisland"
 name = "{name}"
 category = "military"
-solid = true
+solid = {solid}
 has_lod1 = true
 wind_sway = false
 dimensions_et = [{dx:.1f}, {dy:.1f}, {dz:.1f}]
@@ -1246,7 +1287,8 @@ def main() -> None:
         pdir = HERE / name
         pdir.mkdir(parents=True, exist_ok=True)
         manifest = PROP_TOML.format(
-            name=name, dx=dims[0], dy=dims[1], dz=dims[2], desc=desc, conc=K.TEX_CONCRETE,
+            name=name, solid="false" if name in DEBRIS else "true",
+            dx=dims[0], dy=dims[1], dz=dims[2], desc=desc, conc=K.TEX_CONCRETE,
             board=K.TEX_CONCRETE_BOARD, rust=K.TEX_RUST, steel=K.TEX_STEEL, dark=K.TEX_DARK,
             rubble=TEX_RUBBLE, burnt=TEX_BURNT)
         if name == "kuchua_bridge_span_destroyed":
@@ -1261,17 +1303,65 @@ slot = "chevron"
 source = "factor"
 name = "dublon_ochre"
 """
-        else:
+        elif (name not in DEBRIS and name not in objectives.MARKS
+              or name.startswith(("harbor_seawall_gate", "aa_fire_control"))):
             manifest += ALGAE_MATERIAL
+        if name in DEBRIS:
+            manifest += """
+[[material]]
+slot = "cinders"
+source = "factor"
+name = "dublon_soot"
+"""
+        if name in objectives.MARKS:
+            manifest += """
+[[material]]
+slot = "sign_plate"
+source = "factor"
+name = "dublon_charcoal"
+
+[[material]]
+slot = "demolition_cross"
+source = "factor"
+name = "dublon_signal_yellow"
+"""
+        if name.startswith("comms_sluice_valve"):
+            manifest += """
+[[material]]
+slot = "handwheel"
+source = "factor"
+name = "dublon_oxide_red"
+"""
+        if name.startswith("hospital_rail_depot"):
+            manifest += f"""
+[[material]]
+slot = "cases"
+source = "vfs"
+vfs_path = "{K.TEX_PLANKS}"
+
+[[material]]
+slot = "sleepers"
+source = "vfs"
+vfs_path = "{K.TEX_TIMBER}"
+"""
+        if name.startswith("causeway_gatehouse"):
+            manifest += f"""
+[[material]]
+slot = "ashlar"
+source = "vfs"
+vfs_path = "{objectives.ASHLAR}"
+"""
         (pdir / "prop.toml").write_text(manifest)
         for lod1 in (False, True):
             prop_lib.reset_scene()
             c = MM(lod1)
             fn(c, collide=not lod1)
+            if name in objectives.MARKS:
+                objectives.target_plates(c, objectives.MARKS[name])
             print(f"[{name}] {'LOD1' if lod1 else 'LOD0'} triangles: {K.tri_count()}")
             if "--no-preview" not in flags:
                 sheet = "preview_lod1.png" if lod1 else "preview.png"
-                K.render_preview(pdir / sheet, samples=8, collision_panel=not lod1)
+                K.render_preview(pdir / sheet, samples=8, collision_panel=not lod1 and name not in DEBRIS)
             out = OUT_DIR / (f"{name}_lod1.glb" if lod1 else f"{name}.glb")
             K.export_prop_glb(out, include_collision=not lod1)
 

@@ -20,6 +20,14 @@ During World War II, **Dublon Island** (Japanese wartime name *Natsushima*, "Sum
 - **Nenengua Hilltop 12.7 cm Type 89 AA Battery & Truk Shinto Shrine**—four circular concrete gun revetments with twin-barrel 12.7 cm naval dual-purpose cannons, stereoscopic fire-control lookout, searchlight, generator house, barracks, and seven roadside hillside shelter caves
 - **4th Fleet Naval Hospital (Kuchua Peninsula)**—the largest Japanese naval hospital in Micronesia (29 buildings, 5 veranda-ringed ward pavilions, narrow-gauge railway to a rock-crushing platform, air-raid bunkers, and coastal pillboxes)
 
+### Demolition objectives
+
+Look for a **yellow X on a dark plate** on each intact demolition target. The X
+identifies the structure even before its stage unlocks. When the target goes down,
+the plate disappears with it. At the two gates, look for a clear gap between the
+broken piers. At the fuel farm, the marked pump house is the target. The damaged
+storage tank nearby is part of the scenery.
+
 ### Crossing Mwanon Bay
 
 Allied engineers can build any of the three crossings from either bank. Look for a timber case marked with yellow chevrons at the broken end of the span. The construction icon on the Allied command map tracks availability. Completing a span removes both cases and its construction icon. They return when the span goes down.

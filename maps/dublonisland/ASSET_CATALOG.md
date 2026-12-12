@@ -65,12 +65,17 @@ Unlike Iron Valley's 4 temperate layers, Dublon Island requires a **4-channel Pa
 | `truk_shinto_shrine` | Landmark Building | `358 × 308 × 262` | Timber sanctuary on a stone plinth with a swept shingle roof, lattice doors and a paired `truk_torii_gate` (`184 × 30 × 198 u`) |
 | `oil_tank_10000t` | Landmark Structure | `896 dia × 288` | Massive riveted cylindrical steel fuel oil tank with exterior spiral stairway (`col_ladder_*` / ramp) to roof deck |
 | `oil_tank_10000t_damaged` | Landmark Structure | `896 dia × 264` | Bomb-buckled, scorched oil tank with torn hull breach players can walk through + dark smoke particle emitter (`28_10000ton_oil_tank_damaged.jpg`) |
-| `oil_depot_pumps` (+ `_destroyed`) | Objective Prop | `320 × 192 × 128` | Concrete fuel manifold pump house & valve pipes (`egw_objective` `vehicle_depot`) |
-| `harbor_seawall_gate` | Objective Prop | `256 × 64 × 128` | Concrete piers and steel floodgate removed on `seawall_breach` |
+| `oil_depot_pumps` (+ `_destroyed`) | Objective Prop | `320 × 192 × 128` | Pump house with manifold pipes, then scorched walls and a collapsed roof |
+| `harbor_seawall_gate` (+ `_wreck`) | Objective Prop | `256 × 64 × 128` | Floodgate with concrete piers, then twisted steel on either side of the breach |
+| `comms_sluice_valve` (+ `_destroyed`) | Objective Prop | `98 × 64 × 96` | Sluice housing with red handwheel, then severed pipes and a fallen wheel |
+| `causeway_gatehouse` (+ `_destroyed`) | Objective Prop | `288 × 64 × 134` | Steel gate between stone jambs, then broken masonry along the road edges |
+| `roro_hq_pillars` (+ `_destroyed`) | Objective Prop | `132 × 132 × 120` | Four banded pillars, then exposed rebar and footings before the cave-in |
+| `citadel_bulkhead` (+ `_destroyed`) | Objective Prop | `132 × 160 × 114` | Vaulted bunker entrance, then flattened doors before the gallery collapses |
+| `hospital_rail_depot` (+ `_wreck`) | Objective Prop | `196 × 126 × 101` | Stacked freight cases, then charred planks and bent rail fittings |
 | `kuchua_bridge_span` (+ `_destroyed`) | Objective Structure | `1,024 × 224 × 96` | Destructible center concrete/stone bridge span of the 400 m Kuchua Causeway (`egw_objective` `bridge`) |
 | `aa_gun_revetment` | Fortification | `320 dia × 64` | Circular concrete AA pit with 6 recessed shell niches & rear entry ramp (`35_127mm_aa_gun_revetment.jpg`) |
 | `gun_type89_127mm` | Centerpiece Prop | `224 × 128 × 128` | Twin-barrel 12.7 cm/40 Type 89 naval dual-purpose gun mount with curved steel shield (`36_127mm_type89_aa_gun_1.jpg`) |
-| `aa_fire_control` (+ `_destroyed`) | Objective Prop | `224 dia × 256` | Octagonal concrete rangefinder pit + stereoscopic optical rangefinder + comms mast (`egw_objective` `radar_intel`) |
+| `aa_fire_control` (+ `_destroyed`) | Objective Prop | `224 dia × 200` | Octagonal lookout pit and comms mast, then shattered walls and a toppled mast |
 | `ijn_pillbox` | Fortification | `144 × 144 × 88` | Shoreline concrete MG casemate with twin low firing slits & rear baffled entrance (sized for `misc_mg42`) |
 | `wharf_crane_10t` | Maritime Landmark | `192 × 192 × 320` | Kokuso Dock 10-ton rotating steel wharf crane (`col_clip_metal_*` lattice boom + solid cab/pedestal) |
 

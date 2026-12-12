@@ -10,7 +10,7 @@ has_lod1 = true
 wind_sway = false
 dimensions_et = [224.0, 224.0, 90.0]
 forward_axis = "+X"
-description = "Wrecked fire-control pit: blown front walls, broken pedestal, rangefinder wreckage on the burnt floor, snapped mast lying across the pit, rubble."
+description = "Wrecked fire-control pit: shattered scorched walls, broken pedestal, rangefinder wreckage on the burnt floor, snapped mast lying across the pit, rubble."
 
 [[material]]
 slot = "concrete"
