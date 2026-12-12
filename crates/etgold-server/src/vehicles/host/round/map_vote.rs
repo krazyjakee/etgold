@@ -28,31 +28,10 @@ pub(in crate::vehicles) struct IntermissionMapVote {
     pub last_tally: Option<(usize, usize, Vec<usize>)>,
 }
 
-/// Validate and normalize a map stem for `immaplist` / `map <winner>`, rejecting path traversal,
-/// whitespace, quotes, or command separators.
-pub(super) fn sanitize_map_candidate(raw: &str) -> Option<String> {
-    let normalized = raw.trim().replace('\\', "/").to_ascii_lowercase();
-    let stripped = normalized.strip_prefix("maps/").unwrap_or(&normalized);
-    let stem = stripped
-        .strip_suffix(".egw")
-        .or_else(|| stripped.strip_suffix(".bsp"))
-        .unwrap_or(stripped);
-    if stem.is_empty()
-        || stem.len() > 64
-        || stem.contains("..")
-        || !stem
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    {
-        return None;
-    }
-    Some(stem.to_owned())
-}
-
 /// Parse ET:Legacy `g_excludedMaps` (`:map1:map2:` or space/comma/semicolon separated).
 fn parse_excluded_maps(raw: &str) -> HashSet<String> {
     raw.split([':', ' ', ',', ';', '\t', '\r', '\n'])
-        .filter_map(sanitize_map_candidate)
+        .filter_map(etgold_vfs::sanitize_map_stem)
         .collect()
 }
 
@@ -69,7 +48,7 @@ pub(super) fn collect_map_vote_candidates(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for token in rotation_cvar.split([' ', ',', ';', '\t', '\r', '\n']) {
-        if let Some(stem) = sanitize_map_candidate(token)
+        if let Some(stem) = etgold_vfs::sanitize_map_stem(token)
             && !excluded.contains(&stem)
             && seen.insert(stem.clone())
         {
@@ -83,7 +62,7 @@ pub(super) fn collect_map_vote_candidates(
         return out;
     }
     for file in egw_files.iter().chain(bsp_files.iter()) {
-        if let Some(stem) = sanitize_map_candidate(file)
+        if let Some(stem) = etgold_vfs::sanitize_map_stem(file)
             && !excluded.contains(&stem)
             && seen.insert(stem.clone())
         {

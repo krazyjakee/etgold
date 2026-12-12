@@ -421,7 +421,7 @@ impl NativeVehicleGameHost {
 
             let act_team = act.and_then(|cid| self.players.get(&cid).map(|p| p.team));
 
-            // 1. Doors (`func_door`, `func_door_rotating`): bypass locks when fired via target.
+            // Bypass door locks when fired via target.
             let door_indices: Vec<usize> = self
                 .world_ents
                 .doors
@@ -434,7 +434,6 @@ impl NativeVehicleGameHost {
                 self.trigger_door_group(idx, now, act);
             }
 
-            // 2. Explosives (`func_explosive`): reveal if START_INVIS, else detonate.
             let exp_indices: Vec<usize> = self
                 .world_ents
                 .explosives
@@ -454,7 +453,6 @@ impl NativeVehicleGameHost {
                 }
             }
 
-            // 3. Static brushes (`func_static`): toggle visibility / solidity.
             for sb in &mut self.world_ents.statics {
                 if sb.def.targetname.eq_ignore_ascii_case(&target_name) {
                     sb.visible = !sb.visible;
@@ -462,7 +460,6 @@ impl NativeVehicleGameHost {
                 }
             }
 
-            // 4. Speakers (`target_speaker`): toggle looped or emit one-shot sound.
             let mut speaker_oneshots: Vec<(Vec3, i32, bool)> = Vec::new();
             for s in &mut self.world_ents.speakers {
                 if !s.def.targetname.eq_ignore_ascii_case(&target_name) {
@@ -487,7 +484,6 @@ impl NativeVehicleGameHost {
                 }
             }
 
-            // 5. Hurt triggers (`trigger_hurt`): toggle active (unless ONCE already spent).
             for hurt in &mut self.world_ents.hurts {
                 if hurt.def.targetname.eq_ignore_ascii_case(&target_name) {
                     if hurt.def.spawnflags & HURT_ONCE != 0 && !hurt.active && hurt.timestamp > 0 {
@@ -497,7 +493,6 @@ impl NativeVehicleGameHost {
                 }
             }
 
-            // 6. Trigger volumes (`trigger_multiple` / `trigger_once`) targeted directly.
             let trig_targets: Vec<String> = {
                 let mut fired = Vec::new();
                 for trig in &mut self.world_ents.triggers {
@@ -520,7 +515,6 @@ impl NativeVehicleGameHost {
                 queue.push_back((t, act));
             }
 
-            // 7. Relays (`target_relay`).
             let matching_relays: Vec<(String, i32)> = self
                 .world_ents
                 .relays
@@ -551,7 +545,6 @@ impl NativeVehicleGameHost {
                 }
             }
 
-            // 8. Delays (`target_delay`): enqueue timed firing.
             let matching_delays: Vec<(String, f32, f32)> = self
                 .world_ents
                 .delays
@@ -572,14 +565,12 @@ impl NativeVehicleGameHost {
                 });
             }
 
-            // 9. Push triggers (`trigger_push`): toggle active when targeted.
             for pusher in &mut self.world_ents.pushers {
                 if pusher.def.targetname.eq_ignore_ascii_case(&target_name) {
                     pusher.active = !pusher.active;
                 }
             }
 
-            // 10. Command-map markers (`misc_commandmap_marker`): toggle active & mark dirty.
             for marker in &mut self.world_ents.markers {
                 if marker.def.targetname.eq_ignore_ascii_case(&target_name) {
                     marker.active = !marker.active;
@@ -838,73 +829,80 @@ impl NativeVehicleGameHost {
 
     /// Per-frame step for `trigger_multiple`, `trigger_once`, `trigger_push`, and due
     /// `target_delay` queue entries.
-    pub(super) fn step_triggers_and_delays(&mut self, now: i32, world: &dyn CollisionWorld) {
-        let mut clients: Vec<i32> = self.players.keys().copied().collect();
-        clients.sort_unstable();
-
-        // 1. Drain due `target_delay` entries.
-        let mut due: Vec<(String, Option<i32>)> = Vec::new();
-        let mut remaining: Vec<PendingDelay> = Vec::new();
-        for entry in std::mem::take(&mut self.world_ents.pending_delays) {
-            if entry.fire_at_ms <= now {
-                due.push((entry.target, entry.activator));
-            } else {
-                remaining.push(entry);
+    pub(super) fn step_triggers_and_delays(
+        &mut self,
+        now: i32,
+        clients: &[i32],
+        world: &dyn CollisionWorld,
+    ) {
+        if !self.world_ents.pending_delays.is_empty() {
+            let mut due: Vec<(String, Option<i32>)> = Vec::new();
+            let mut remaining: Vec<PendingDelay> = Vec::new();
+            for entry in std::mem::take(&mut self.world_ents.pending_delays) {
+                if entry.fire_at_ms <= now {
+                    due.push((entry.target, entry.activator));
+                } else {
+                    remaining.push(entry);
+                }
+            }
+            self.world_ents.pending_delays = remaining;
+            for (target, act) in due {
+                self.fire_target(&target, act, now, world);
             }
         }
-        self.world_ents.pending_delays = remaining;
-        for (target, act) in due {
-            self.fire_target(&target, act, now, world);
+
+        if clients.is_empty() {
+            return;
         }
 
-        // 2. Touch checks for `trigger_multiple` / `trigger_once`.
-        let mut fired_volumes: Vec<(String, i32)> = Vec::new();
-        for idx in 0..self.world_ents.triggers.len() {
-            let (spent, next_fire_ms, mins, maxs, model, spawnflags) = {
-                let t = &self.world_ents.triggers[idx];
-                (
-                    t.spent,
-                    t.next_fire_ms,
-                    t.mins,
-                    t.maxs,
-                    t.def.model,
-                    t.def.spawnflags,
-                )
-            };
-            if spent || next_fire_ms > now {
-                continue;
-            }
-            let activator = clients.iter().copied().find(|&cid| {
-                self.player_touches_brush_volume(cid, mins, maxs, model, spawnflags, world)
-            });
-            if let Some(cid) = activator {
-                let (wait_s, random_s, once, target) = {
+        if !self.world_ents.triggers.is_empty() {
+            let mut fired_volumes: Vec<(String, i32)> = Vec::new();
+            for idx in 0..self.world_ents.triggers.len() {
+                let (spent, next_fire_ms, mins, maxs, model, spawnflags) = {
                     let t = &self.world_ents.triggers[idx];
                     (
-                        t.def.wait_s,
-                        t.def.random_s,
-                        t.def.once,
-                        t.def.target.clone(),
+                        t.spent,
+                        t.next_fire_ms,
+                        t.mins,
+                        t.maxs,
+                        t.def.model,
+                        t.def.spawnflags,
                     )
                 };
-                let cooldown = self.random_wait_ms(wait_s, random_s).max(FRAMETIME_MS);
-                if let Some(t) = self.world_ents.triggers.get_mut(idx) {
-                    if once || wait_s < 0.0 {
-                        t.spent = true;
-                    } else {
-                        t.next_fire_ms = now.saturating_add(cooldown);
+                if spent || next_fire_ms > now {
+                    continue;
+                }
+                let activator = clients.iter().copied().find(|&cid| {
+                    self.player_touches_brush_volume(cid, mins, maxs, model, spawnflags, world)
+                });
+                if let Some(cid) = activator {
+                    let (wait_s, random_s, once, target) = {
+                        let t = &self.world_ents.triggers[idx];
+                        (
+                            t.def.wait_s,
+                            t.def.random_s,
+                            t.def.once,
+                            t.def.target.clone(),
+                        )
+                    };
+                    let cooldown = self.random_wait_ms(wait_s, random_s).max(FRAMETIME_MS);
+                    if let Some(t) = self.world_ents.triggers.get_mut(idx) {
+                        if once || wait_s < 0.0 {
+                            t.spent = true;
+                        } else {
+                            t.next_fire_ms = now.saturating_add(cooldown);
+                        }
+                    }
+                    if !target.is_empty() {
+                        fired_volumes.push((target, cid));
                     }
                 }
-                if !target.is_empty() {
-                    fired_volumes.push((target, cid));
-                }
+            }
+            for (target, cid) in fired_volumes {
+                self.fire_target(&target, Some(cid), now, world);
             }
         }
-        for (target, cid) in fired_volumes {
-            self.fire_target(&target, Some(cid), now, world);
-        }
 
-        // 3. Touch checks for `trigger_push`.
         for idx in 0..self.world_ents.pushers.len() {
             let (active, mins, maxs, model, spawnflags, vel, last_push_ms) = {
                 let p = &self.world_ents.pushers[idx];
@@ -922,7 +920,7 @@ impl NativeVehicleGameHost {
                 continue;
             }
             let mut pushed_any = false;
-            for &cid in &clients {
+            for &cid in clients {
                 if !self.player_touches_brush_volume(cid, mins, maxs, model, spawnflags, world) {
                     continue;
                 }

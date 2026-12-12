@@ -659,7 +659,7 @@ impl LiveOrdnance {
 
 /// Player hit volume for impact-fused projectiles.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::vehicles) struct PlayerBody {
+pub(in crate::vehicles) struct ProjectileHitBody {
     pub client: i32,
     pub mins: Vec3,
     pub maxs: Vec3,
@@ -695,7 +695,7 @@ pub(in crate::vehicles) fn step_body(
     (mins, maxs): (Vec3, Vec3),
     bounce: Option<BounceProfile>,
     world: &dyn CollisionWorld,
-    bodies: &[PlayerBody],
+    bodies: &[ProjectileHitBody],
     ignore_client: i32,
     pass_entity: i32,
 ) -> Motion {

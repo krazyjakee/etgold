@@ -351,76 +351,112 @@ impl NativeVehicleGameHost {
                     means_of_death: mod_id,
                 };
 
-                let clear_end = muzzle + dir * 16.0;
-                let clear_tr = world.trace_world_and_entities(
-                    muzzle,
-                    clear_end,
-                    Vec3::ZERO,
-                    Vec3::ZERO,
+                self.launch_vehicle_projectile(
+                    vehicle_idx,
                     vehicle_ent,
-                    ordnance::MASK_MISSILESHOT,
-                    false,
-                );
-                if clear_tr.start_solid || clear_tr.all_solid || clear_tr.fraction < 1.0 {
-                    let normal = if clear_tr.plane_normal.length_squared() > 1e-4 {
-                        clear_tr.plane_normal
-                    } else {
-                        -dir
-                    };
-                    self.detonate_with_hit(
-                        shell_spec,
-                        shooter_client,
-                        shooter_team,
-                        clear_tr.end_pos,
-                        normal,
-                        clear_tr.entity_num,
-                        level_time,
-                        world,
-                    );
-                    return true;
-                }
-
-                let Some(entity_num) = self.ordnance.pool.alloc(level_time) else {
-                    tracing::warn!(
-                        shooter_client,
-                        vehicle_ent,
-                        slot = %weapon.slot,
-                        "ordnance entity pool exhausted; custom vehicle projectile discarded"
-                    );
-                    return false;
-                };
-                let mut delta = dir * weapon.projectile_speed.max(100.0);
-                snap_vector(&mut delta);
-                let g_scale = weapon.gravity_scale.clamp(0.0, 4.0);
-                let path = if g_scale <= 1e-4 {
-                    Path::linear(muzzle, delta, level_time)
-                } else if (g_scale - 1.0).abs() <= 1e-4 {
-                    Path::gravity(muzzle, delta, level_time)
-                } else {
-                    self.vehicles[vehicle_idx]
-                        .custom_projectile_gravity
-                        .push((entity_num, g_scale));
-                    Path::linear(muzzle, delta, level_time)
-                };
-                let launch = Launch {
-                    start: muzzle,
-                    path,
-                };
-                let mut shell = LiveOrdnance::new(
-                    entity_num,
-                    shell_spec,
                     shooter_client,
                     shooter_team,
-                    launch,
+                    muzzle,
+                    dir,
+                    weapon.projectile_speed.max(100.0),
+                    weapon.gravity_scale,
+                    shell_spec,
+                    &weapon.slot,
                     level_time,
-                );
-                shell.pass_entity = vehicle_ent;
-                shell.fuse_at_ms = Some(level_time.saturating_add(12_000));
-                shell.expire_at_ms = level_time.saturating_add(13_000);
-                self.ordnance.live.push(shell);
-                true
+                    world,
+                )
             }
         }
+    }
+
+    /// Launch a vehicle cannon or custom projectile from `muzzle` along `dir`, handling immediate
+    /// 16-unit muzzle clearance detonation, ordnance slot allocation, velocity snapping, gravity
+    /// mode selection, and `LiveOrdnance` registration.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::vehicles) fn launch_vehicle_projectile(
+        &mut self,
+        vehicle_idx: usize,
+        vehicle_ent: i32,
+        shooter_client: i32,
+        shooter_team: EntityTeam,
+        muzzle: Vec3,
+        dir: Vec3,
+        speed: f32,
+        gravity_scale: f32,
+        shell_spec: OrdnanceSpec,
+        weapon_label: &str,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) -> bool {
+        // Check immediate muzzle clearance so point-blank shots detonate cleanly at the wall.
+        let clear_end = muzzle + dir * 16.0;
+        let clear_tr = world.trace_world_and_entities(
+            muzzle,
+            clear_end,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            vehicle_ent,
+            ordnance::MASK_MISSILESHOT,
+            false,
+        );
+        if clear_tr.start_solid || clear_tr.all_solid || clear_tr.fraction < 1.0 {
+            let normal = if clear_tr.plane_normal.length_squared() > 1e-4 {
+                clear_tr.plane_normal
+            } else {
+                -dir
+            };
+            self.detonate_with_hit(
+                shell_spec,
+                shooter_client,
+                shooter_team,
+                clear_tr.end_pos,
+                normal,
+                clear_tr.entity_num,
+                level_time,
+                world,
+            );
+            return true;
+        }
+
+        let Some(entity_num) = self.ordnance.pool.alloc(level_time) else {
+            tracing::warn!(
+                shooter_client,
+                vehicle_ent,
+                slot = weapon_label,
+                "ordnance entity pool exhausted; vehicle projectile discarded"
+            );
+            return false;
+        };
+        let mut delta = dir * speed;
+        snap_vector(&mut delta);
+        let g_scale = gravity_scale.clamp(0.0, 4.0);
+        let path = if g_scale <= 1e-4 {
+            Path::linear(muzzle, delta, level_time)
+        } else if (g_scale - 1.0).abs() <= 1e-4 {
+            Path::gravity(muzzle, delta, level_time)
+        } else {
+            self.vehicles[vehicle_idx]
+                .custom_projectile_gravity
+                .push((entity_num, g_scale));
+            Path::linear(muzzle, delta, level_time)
+        };
+        let launch = Launch {
+            start: muzzle,
+            path,
+        };
+        let mut shell = LiveOrdnance::new(
+            entity_num,
+            shell_spec,
+            shooter_client,
+            shooter_team,
+            launch,
+            level_time,
+        );
+        shell.pass_entity = vehicle_ent;
+        shell.fuse_at_ms = Some(level_time.saturating_add(12_000));
+        shell.expire_at_ms = level_time.saturating_add(13_000);
+        self.ordnance.live.push(shell);
+        true
     }
 }
 

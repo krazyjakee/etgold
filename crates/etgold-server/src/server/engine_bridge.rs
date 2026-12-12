@@ -13,11 +13,11 @@ use glam::Vec3;
 pub(super) use cvars::{register_server_cvars, sync_server_config_cvar};
 pub(super) use state::{GameHostPair, OobReplyCache, ServerState};
 
-use super::{MAX_RCON_REDIRECT_BYTES, TERRITORY_CLIENT_SYNC_PREFIX, TERRITORY_HOST_EVENT_KEY};
+use super::MAX_RCON_REDIRECT_BYTES;
 use super::io_helpers::split_console_commands;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::game_abi::GameEngineBridge;
-use crate::territory::TerritoryClientSync;
+use crate::territory::{TerritoryClientSync, TerritoryHostEvent};
 
 impl GameEngineBridge for ServerState {
     fn print(&mut self, text: &str) {
@@ -611,22 +611,8 @@ impl GameEngineBridge for ServerState {
         self.get_sound_length_asset(sfx_handle)
     }
 
-    fn cvar_set_description(&mut self, name: &str, description: &str) {
-        if name == TERRITORY_HOST_EVENT_KEY {
-            self.pending_territory_host_events
-                .push(description.to_owned());
-        }
-    }
-
-    fn vm_ext_get_value(&self, key: &str) -> Option<String> {
-        if let Some(cid_str) = key.strip_prefix(TERRITORY_CLIENT_SYNC_PREFIX) {
-            return cid_str
-                .parse::<i32>()
-                .ok()
-                .and_then(|cid| self.territory_client_sync.get(&cid))
-                .map(|sync| sync.encode());
-        }
-        <dyn GameEngineBridge>::default_vm_ext_get_value(key)
+    fn push_territory_host_event(&mut self, event: TerritoryHostEvent) {
+        self.pending_territory_host_events.push(event);
     }
 
     fn territory_client_sync(&self, client_num: i32) -> Option<TerritoryClientSync> {

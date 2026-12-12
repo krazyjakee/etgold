@@ -116,6 +116,8 @@ pub(in crate::vehicles) struct WorldEntState {
     markers: Vec<CommandMapMarker>,
     /// `level.gameManager` entity slot.
     game_manager: Option<i32>,
+    /// Reusable sorted client snapshot shared across door/trigger/hurt passes per frame.
+    clients_scratch: Vec<i32>,
 }
 
 /// `G_SoundIndex`: the `CS_SOUNDS` slot holding `path` (registering it in the first free slot),
@@ -477,9 +479,30 @@ impl NativeVehicleGameHost {
         now: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
-        self.step_doors_and_push(now, engine);
-        self.step_triggers_and_delays(now, engine.collision_world());
-        self.step_hurt_triggers(now, engine.collision_world());
+        let needs_clients = !self.world_ents.doors.is_empty()
+            || !self.world_ents.triggers.is_empty()
+            || !self.world_ents.pushers.is_empty()
+            || !self.world_ents.hurts.is_empty();
+        let mut clients = std::mem::take(&mut self.world_ents.clients_scratch);
+        clients.clear();
+        if needs_clients && !self.players.is_empty() {
+            clients.extend(self.players.keys().copied());
+            clients.sort_unstable();
+        }
+        if !self.world_ents.doors.is_empty() {
+            self.step_doors_and_push(now, &clients, engine);
+        }
+        if !self.world_ents.pending_delays.is_empty()
+            || !self.world_ents.triggers.is_empty()
+            || !self.world_ents.pushers.is_empty()
+        {
+            self.step_triggers_and_delays(now, &clients, engine.collision_world());
+        }
+        if !self.world_ents.hurts.is_empty() && !clients.is_empty() {
+            self.step_hurt_triggers(now, &clients, engine.collision_world());
+        }
+        clients.clear();
+        self.world_ents.clients_scratch = clients;
         self.sync_world_ent_links_and_markers(engine);
     }
 
@@ -501,14 +524,12 @@ impl NativeVehicleGameHost {
         self.sync_world_ent_links_and_markers(engine);
     }
 
-    fn step_hurt_triggers(&mut self, now: i32, world: &dyn CollisionWorld) {
-        if self.world_ents.hurts.is_empty() {
+    fn step_hurt_triggers(&mut self, now: i32, clients: &[i32], world: &dyn CollisionWorld) {
+        if self.world_ents.hurts.is_empty() || clients.is_empty() {
             return;
         }
-        let mut clients: Vec<i32> = self.players.keys().copied().collect();
-        clients.sort_unstable();
         for idx in 0..self.world_ents.hurts.len() {
-            for &client in &clients {
+            for &client in clients {
                 let Some(hurt) = self.world_ents.hurts.get(idx) else {
                     break;
                 };

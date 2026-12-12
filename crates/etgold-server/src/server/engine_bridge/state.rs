@@ -20,7 +20,7 @@ use crate::pure::PureManifest;
 use crate::server::io_helpers::{
     AsyncAppendLogWriter, LoadedTagFile, OpenGameFile, RegisteredSound,
 };
-use crate::territory::TerritoryClientSync;
+use crate::territory::{TerritoryClientSync, TerritoryHostEvent};
 use crate::vehicles::LoadedVehicleDefs;
 use crate::world::ServerWorld;
 
@@ -211,7 +211,7 @@ pub(in crate::server) struct ServerState {
     pub(in crate::server) fatal_game_error: Option<String>,
     pub(in crate::server) territory_client_sync: HashMap<i32, TerritoryClientSync>,
     pub(in crate::server) territory_client_sync_dirty: Vec<i32>,
-    pub(in crate::server) pending_territory_host_events: Vec<String>,
+    pub(in crate::server) pending_territory_host_events: Vec<TerritoryHostEvent>,
     /// `etgold_quicdl` systeminfo value while QuicDL runs on the game port.
     pub(in crate::server) quicdl_offer: Option<String>,
     /// Data-driven vehicle definitions loaded from VFS for the active map.

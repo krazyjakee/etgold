@@ -7,12 +7,14 @@ use etgold_bsp::{
     EgwNavMesh, NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_LADDER, NAV_AREA_PRONE,
     NAV_AREA_WALKABLE, NAV_AREA_WATER,
 };
-use etgold_nav::{MAX_WAY_BYTES, WayGraph, WayPathFilter, find_way_path, way_flags};
+use etgold_nav::{
+    MAX_WAY_BYTES, WayGraph, WayPathFilter, WaySearchScratch, find_way_path_with_scratch, way_flags,
+};
 use etgold_vfs::Vfs;
 use glam::Vec3;
 
 use super::observation::BotPlayerObservation;
-use super::read_map_text_candidate;
+use super::script_probe::read_map_text_candidate;
 use super::{BotClass, BotRuntime, vfs_load};
 use crate::bots::classic_modes::{
     BotTriggerEvent, ClassicBotHints, ClassicMapGoals, NavGateTargetSpec, StageApplyTargets,
@@ -25,6 +27,7 @@ use crate::bots::weapon_restrictions::WeaponRestrictions;
 pub(super) struct MapAi {
     pub(super) stages: StageProgressionEngine,
     pub(super) way: Option<WayGraph>,
+    way_scratch: WaySearchScratch,
     entity_obs_scratch: Vec<StageEntityObservation>,
     player_name_cache: Vec<String>,
     initial_flags: Vec<u64>,
@@ -444,7 +447,7 @@ impl MapAi {
     }
 
     pub(super) fn path(
-        &self,
+        &mut self,
         start: Vec3,
         goal: Vec3,
         team: BotTeam,
@@ -464,7 +467,7 @@ impl MapAi {
             is_infiltrator: disguised,
             ..Default::default()
         };
-        let route = find_way_path(graph, start, goal, &filter)?;
+        let route = find_way_path_with_scratch(graph, start, goal, &filter, &mut self.way_scratch)?;
         if route.partial || route.nodes.len() < 2 {
             return None;
         }

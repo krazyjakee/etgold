@@ -225,20 +225,11 @@ impl Default for GoalProperties {
 }
 
 impl GoalProperties {
-    #[inline]
-    const fn team_index(team: BotTeam) -> Option<usize> {
-        match team {
-            BotTeam::Axis => Some(0),
-            BotTeam::Allies => Some(1),
-            BotTeam::Spectator => None,
-        }
-    }
-
     /// Returns `true` if this goal is enabled for `team`.
     #[inline]
     #[must_use]
     pub const fn is_available_for(&self, team: BotTeam) -> bool {
-        match Self::team_index(team) {
+        match team.team_index() {
             Some(i) => self.team_available[i],
             None => false,
         }
@@ -247,7 +238,7 @@ impl GoalProperties {
     /// Toggle runtime availability for `team`.
     #[inline]
     pub fn set_available_for(&mut self, team: BotTeam, available: bool) {
-        if let Some(i) = Self::team_index(team) {
+        if let Some(i) = team.team_index() {
             self.team_available[i] = available;
         }
     }
@@ -268,7 +259,7 @@ impl GoalProperties {
                 return prio;
             }
         }
-        if let Some(i) = Self::team_index(team)
+        if let Some(i) = team.team_index()
             && let Some(override_prio) = self.team_priority[i]
         {
             return override_prio;
@@ -279,7 +270,7 @@ impl GoalProperties {
     /// Override priority for `team`.
     #[inline]
     pub fn set_priority_for(&mut self, team: BotTeam, priority: f32) {
-        if let Some(i) = Self::team_index(team) {
+        if let Some(i) = team.team_index() {
             self.team_priority[i] = Some(priority);
         }
     }
@@ -301,7 +292,7 @@ impl GoalProperties {
     #[inline]
     #[must_use]
     pub const fn slot_caps_for(&self, team: BotTeam, default_caps: GoalSlotCaps) -> GoalSlotCaps {
-        match Self::team_index(team) {
+        match team.team_index() {
             Some(i) => match self.team_slot_caps[i] {
                 Some(caps) => caps,
                 None => default_caps,
@@ -329,7 +320,7 @@ impl GoalProperties {
     /// Returns `true` if an explicit class allowlist applies to `team`.
     #[must_use]
     pub fn has_class_allowlist(&self, team: BotTeam) -> bool {
-        if let Some(i) = Self::team_index(team)
+        if let Some(i) = team.team_index()
             && let Some(ref list) = self.team_class_allowlist[i]
             && !list.is_empty()
         {
@@ -341,7 +332,7 @@ impl GoalProperties {
     /// Returns `true` if `class` is allowed to select this goal on `team`.
     #[must_use]
     pub fn allows_class(&self, team: BotTeam, class: BotClass) -> bool {
-        if let Some(i) = Self::team_index(team)
+        if let Some(i) = team.team_index()
             && let Some(ref list) = self.team_class_allowlist[i]
         {
             return list.is_empty() || list.contains(&class);
@@ -504,7 +495,6 @@ pub enum ClassicGoalKind {
         aim_dir: Option<Vec3>,
         preferred_class: Option<BotClass>,
     },
-    // --- Full 1:1 Omni-Bot ET MapGoal Taxonomy ---
     /// `ATTACK` offensive suppression / assault position.
     Attack { team_mask: GoalTeamMask },
     /// `DEFEND` defensive holding position.
@@ -735,7 +725,6 @@ pub enum ClassicActionKind {
     AttackEnemyVehicle,
     HoldTacticalSpot,
     LmsSquadRoam,
-    // --- Expanded Omni-Bot MapGoal Actions ---
     AttackPosition,
     DefendPosition,
     CampPosition,

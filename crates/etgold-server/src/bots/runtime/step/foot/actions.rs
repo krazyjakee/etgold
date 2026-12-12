@@ -374,15 +374,11 @@ impl BotRuntime {
                     }
                 }
 
-                let friendly_positions: Vec<Vec3> = if ctx.friendly_fire {
-                    ctx.players
-                        .iter()
-                        .filter(|p| p.slot_idx != slot && p.alive && p.team == agent_team)
-                        .map(|p| p.origin)
-                        .collect()
+                if ctx.friendly_fire {
+                    self.tick_scratch.fill_friendly_positions(agent_team, slot);
                 } else {
-                    Vec::new()
-                };
+                    self.tick_scratch.friendly_positions.clear();
+                }
                 let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
                 let aim_out = {
                     let brain = self.brains.entry(slot).or_default();
@@ -397,7 +393,7 @@ impl BotRuntime {
                         obs.water_level,
                         &target,
                         difficulty,
-                        &friendly_positions,
+                        &self.tick_scratch.friendly_positions,
                         ctx.friendly_fire,
                     )
                 };

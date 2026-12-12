@@ -12,6 +12,7 @@ use super::{NativeVehicleGameHost, anim};
 use crate::error::ServerError;
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
+use crate::territory::TerritoryHostEvent;
 use crate::vehicles::combat::{DamageCause, MOD_SWITCHTEAM};
 use crate::vehicles::ordnance::PW_INVULNERABLE;
 use crate::vehicles::player::{
@@ -173,7 +174,7 @@ impl NativeVehicleGameHost {
                 f.medic_lock_seen_ms = 0;
             }
             self.pending_territory_events
-                .push(format!("player_died:{client_num}"));
+                .push(TerritoryHostEvent::PlayerDied { client_num });
         }
     }
 
@@ -233,7 +234,7 @@ impl NativeVehicleGameHost {
         self.remove_owned_satchels(client_num, level_time);
         if used_rally {
             self.pending_territory_events
-                .push(format!("rally_consumed:{client_num}"));
+                .push(TerritoryHostEvent::RallyConsumed { client_num });
         }
     }
 
@@ -411,8 +412,9 @@ impl NativeVehicleGameHost {
         if alive {
             self.kill_player(client_num, now, world);
             // A team change is not a combat death: no Conquest ticket for either team.
-            let died = format!("player_died:{client_num}");
-            if self.pending_territory_events.last() == Some(&died) {
+            if self.pending_territory_events.last()
+                == Some(&TerritoryHostEvent::PlayerDied { client_num })
+            {
                 self.pending_territory_events.pop();
             }
             if has_chosen {

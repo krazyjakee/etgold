@@ -14,7 +14,7 @@ use etgold_cvar::{CmdArgs, InfoString};
 
 use etgold_net::PunkBusterPacket;
 
-use crate::game_abi::bridge_host::{BinaryArch, inspect_file_arch};
+use crate::game_abi::{BinaryArch, inspect_file_arch};
 
 /// Maximum retained `G_PB_STAT_REPORT` entries in memory (anti-OOM cap).
 pub const MAX_PB_STAT_REPORTS: usize = 256;
@@ -106,39 +106,10 @@ pub enum PbAuthDecision {
     Deny(String),
 }
 
-/// Server-side PunkBuster integration hook (`SV_Pb*` engine interface).
-pub trait PunkBusterServerHost: Send {
-    /// Whether `sv_punkbuster` is currently enabled.
-    fn is_enabled(&self) -> bool;
-    /// Enable or disable server PunkBuster enforcement.
-    fn set_enabled(&mut self, enabled: bool);
-    /// Refresh local `pb/` binary discovery from `search_roots`.
-    fn refresh_discovery(&mut self, search_roots: &[&Path]);
-    /// Return the latest local `pb/` discovery snapshot.
-    fn discovery(&self) -> &PbLibraryDiscovery;
-    /// Process an incoming `0xFFFFFFFF PB_<tag><payload>` OOB datagram, returning any outbound
-    /// `(destination, raw_datagram)` replies to transmit.
-    fn on_pb_packet(
-        &mut self,
-        from: SocketAddr,
-        packet: &PunkBusterPacket,
-    ) -> Vec<(SocketAddr, Vec<u8>)>;
-    /// Validate a connecting client's `userinfo` (`PbPassConnectString` / `PbAuthClient`).
-    fn authorize_connect(&mut self, from: SocketAddr, userinfo: &InfoString) -> PbAuthDecision;
-    /// Record a `G_PB_STAT_REPORT` call from `qagame`.
-    fn on_stat_report(&mut self, report: PbStatReport);
-    /// Return buffered `G_PB_STAT_REPORT` records (most recent last).
-    fn stat_reports(&self) -> &VecDeque<PbStatReport>;
-    /// Count of PB OOB packets routed through this host.
-    fn received_packet_count(&self) -> u64;
-    /// Execute a `pb_sv_*` server console / RCON command.
-    fn handle_console_command(&mut self, args: &CmdArgs) -> String;
-}
-
-/// Built-in default [`PunkBusterServerHost`] handling `sv_punkbuster` gating, `pb_sv_*`
-/// commands, `G_PB_STAT_REPORT` buffering, and user-supplied `pbsv` binary discovery.
+/// Server-side PunkBuster host (`SV_Pb*` engine interface) handling `sv_punkbuster` gating,
+/// `pb_sv_*` commands, `G_PB_STAT_REPORT` buffering, and user-supplied `pbsv` binary discovery.
 #[derive(Debug, Default)]
-pub struct DefaultPunkBusterServerHost {
+pub struct PunkBusterServerHost {
     enabled: bool,
     guid_relax: i32,
     discovery: PbLibraryDiscovery,
@@ -146,7 +117,10 @@ pub struct DefaultPunkBusterServerHost {
     received_packets: u64,
 }
 
-impl DefaultPunkBusterServerHost {
+/// Backwards-compatible alias for [`PunkBusterServerHost`].
+pub type DefaultPunkBusterServerHost = PunkBusterServerHost;
+
+impl PunkBusterServerHost {
     /// Construct a new host with `enabled` reflecting `sv_punkbuster`.
     #[must_use]
     pub fn new(enabled: bool) -> Self {
@@ -158,26 +132,32 @@ impl DefaultPunkBusterServerHost {
             received_packets: 0,
         }
     }
-}
 
-impl PunkBusterServerHost for DefaultPunkBusterServerHost {
-    fn is_enabled(&self) -> bool {
+    /// Whether `sv_punkbuster` is currently enabled.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
         self.enabled
     }
 
-    fn set_enabled(&mut self, enabled: bool) {
+    /// Enable or disable server PunkBuster enforcement.
+    pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
     }
 
-    fn refresh_discovery(&mut self, search_roots: &[&Path]) {
+    /// Refresh local `pb/` binary discovery from `search_roots`.
+    pub fn refresh_discovery(&mut self, search_roots: &[&Path]) {
         self.discovery = PbLibraryDiscovery::scan(search_roots);
     }
 
-    fn discovery(&self) -> &PbLibraryDiscovery {
+    /// Return the latest local `pb/` discovery snapshot.
+    #[must_use]
+    pub fn discovery(&self) -> &PbLibraryDiscovery {
         &self.discovery
     }
 
-    fn on_pb_packet(
+    /// Process an incoming `0xFFFFFFFF PB_<tag><payload>` OOB datagram, returning any outbound
+    /// `(destination, raw_datagram)` replies to transmit.
+    pub fn on_pb_packet(
         &mut self,
         from: SocketAddr,
         packet: &PunkBusterPacket,
@@ -193,7 +173,12 @@ impl PunkBusterServerHost for DefaultPunkBusterServerHost {
         Vec::new()
     }
 
-    fn authorize_connect(&mut self, _from: SocketAddr, userinfo: &InfoString) -> PbAuthDecision {
+    /// Validate a connecting client's `userinfo` (`PbPassConnectString` / `PbAuthClient`).
+    pub fn authorize_connect(
+        &mut self,
+        _from: SocketAddr,
+        userinfo: &InfoString,
+    ) -> PbAuthDecision {
         if !self.enabled {
             return PbAuthDecision::Allow;
         }
@@ -217,22 +202,28 @@ impl PunkBusterServerHost for DefaultPunkBusterServerHost {
         PbAuthDecision::Allow
     }
 
-    fn on_stat_report(&mut self, report: PbStatReport) {
+    /// Record a `G_PB_STAT_REPORT` call from `qagame`.
+    pub fn on_stat_report(&mut self, report: PbStatReport) {
         if self.stat_reports.len() >= MAX_PB_STAT_REPORTS {
             self.stat_reports.pop_front();
         }
         self.stat_reports.push_back(report);
     }
 
-    fn stat_reports(&self) -> &VecDeque<PbStatReport> {
+    /// Return buffered `G_PB_STAT_REPORT` records (most recent last).
+    #[must_use]
+    pub fn stat_reports(&self) -> &VecDeque<PbStatReport> {
         &self.stat_reports
     }
 
-    fn received_packet_count(&self) -> u64 {
+    /// Count of PB OOB packets routed through this host.
+    #[must_use]
+    pub const fn received_packet_count(&self) -> u64 {
         self.received_packets
     }
 
-    fn handle_console_command(&mut self, args: &CmdArgs) -> String {
+    /// Execute a `pb_sv_*` server console / RCON command.
+    pub fn handle_console_command(&mut self, args: &CmdArgs) -> String {
         let cmd = args.argv(0).to_ascii_lowercase();
         match cmd.as_str() {
             "pb_sv_enable" => {

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use etgold_vfs::VfsConfig;
 
-use super::super::stock_hints;
+use super::super::script_probe::stock_hints;
 use super::*;
 use crate::bots::classic_modes::parse_goals_gm;
 

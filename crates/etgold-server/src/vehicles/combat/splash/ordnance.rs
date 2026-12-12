@@ -15,7 +15,7 @@ use crate::vehicles::combat::GIB_HEALTH;
 use crate::vehicles::host::xp_stats::SK_MILITARY_INTELLIGENCE;
 use crate::vehicles::ordnance::{
     self, EV_GRENADE_BOUNCE, LiveOrdnance, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion,
-    OrdnanceKind, OrdnanceSpec, Path, PlayerBody, StrikeKind,
+    OrdnanceKind, OrdnanceSpec, Path, ProjectileHitBody, StrikeKind,
 };
 use crate::vehicles::player::NativePlayer;
 use crate::vehicles::{NativeVehicleGameHost, hull_closest_point, weapon_slot};
@@ -122,8 +122,8 @@ impl NativeVehicleGameHost {
         self.ordnance.live.push(o);
     }
 
-    fn player_bodies(&self) -> Vec<PlayerBody> {
-        let mut bodies: Vec<PlayerBody> = self
+    fn player_bodies(&self) -> Vec<ProjectileHitBody> {
+        let mut bodies: Vec<ProjectileHitBody> = self
             .players
             .iter()
             .filter(|(_, p)| !p.spectator && p.health > 0 && p.seat.is_none())
@@ -133,7 +133,7 @@ impl NativeVehicleGameHost {
                 } else {
                     (STAND_MINS, STAND_MAXS)
                 };
-                PlayerBody {
+                ProjectileHitBody {
                     client,
                     mins: p.wire_ps.origin + mins,
                     maxs: p.wire_ps.origin + maxs,
@@ -663,36 +663,55 @@ impl NativeVehicleGameHost {
         }
     }
 
+    /// Collect sorted `(axis_zoomed_covertops, allies_zoomed_covertops)` client numbers for
+    /// `G_LandmineSnapshotCallback` reveal lists.
+    pub(in crate::vehicles) fn zoomed_covertops_by_team(&self) -> (Vec<i32>, Vec<i32>) {
+        let mut axis = Vec::new();
+        let mut allies = Vec::new();
+        for (&client, p) in &self.players {
+            if p.spectator
+                || p.player_class != PC_COVERTOPS
+                || !p.pm_ps.eflags.contains(EntityFlags::ZOOMING)
+            {
+                continue;
+            }
+            match p.team {
+                EntityTeam::Axis => axis.push(client),
+                EntityTeam::Allies => allies.push(client),
+                EntityTeam::Neutral => {}
+            }
+        }
+        axis.sort_unstable();
+        allies.sort_unstable();
+        (axis, allies)
+    }
+
     /// g_missile.c:G_LandmineSnapshotCallback for ordnance entity `entity_num`: `Some(reveal_to)`
     /// when it is an armed, untriggered, unspotted landmine the enemy team must not receive,
     /// listing the enemy covert ops zoomed in with binoculars, who still get it. Own team and
     /// spectators always receive it. PVS is left to the interest engine; Battle Sense and
     /// shoutcasters are not ported.
+    #[cfg(test)]
     pub(in crate::vehicles) fn landmine_enemy_reveal(&self, entity_num: i32) -> Option<Vec<i32>> {
         let mine = self
             .ordnance
             .live
             .iter()
             .find(|o| o.entity_num == entity_num && o.landmine_hidden_from_enemies())?;
-        let mut reveal: Vec<i32> = self
-            .players
-            .iter()
-            .filter(|(_, p)| {
-                !p.spectator
-                    && p.team.is_enemy_of(mine.team)
-                    && p.player_class == PC_COVERTOPS
-                    && p.pm_ps.eflags.contains(EntityFlags::ZOOMING)
-            })
-            .map(|(&client, _)| client)
-            .collect();
-        reveal.sort_unstable();
+        let (axis, allies) = self.zoomed_covertops_by_team();
+        let reveal = match mine.team {
+            EntityTeam::Axis => allies,
+            EntityTeam::Allies => axis,
+            EntityTeam::Neutral => Vec::new(),
+        };
         Some(reveal)
     }
 
-    /// Ordnance, packs, planes and temp events as `(state, team, single client, broadcast)`.
+    /// Ordnance, packs, planes and temp events as
+    /// `(state, team, single client, broadcast, hidden_landmine)`.
     pub(in crate::vehicles) fn ordnance_entities(
         &self,
-    ) -> Vec<(EntityState, EntityTeam, Option<i32>, bool)> {
+    ) -> Vec<(EntityState, EntityTeam, Option<i32>, bool, bool)> {
         let now = self.last_frame_time;
         let mut out = Vec::with_capacity(
             self.ordnance.live.len()
@@ -706,6 +725,7 @@ impl NativeVehicleGameHost {
                 o.team,
                 None,
                 false,
+                o.landmine_hidden_from_enemies(),
             ));
         }
         for pack in &self.ordnance.packs {
@@ -713,11 +733,11 @@ impl NativeVehicleGameHost {
                 .players
                 .get(&pack.owner)
                 .map_or(EntityTeam::Neutral, |p| p.team);
-            out.push((pack.entity_state(), team, None, false));
+            out.push((pack.entity_state(), team, None, false, false));
         }
         // Weapons dropped by players entering limbo (`TossWeapons`).
         for drop in &self.ordnance.weapon_drops {
-            out.push((drop.entity_state(), EntityTeam::Neutral, None, false));
+            out.push((drop.entity_state(), EntityTeam::Neutral, None, false, false));
         }
         for plane in &self.ordnance.planes {
             if now >= plane.spawn_ms {
@@ -726,11 +746,18 @@ impl NativeVehicleGameHost {
                     plane.team,
                     None,
                     false,
+                    false,
                 ));
             }
         }
         for t in &self.ordnance.temp_events {
-            out.push((t.state, EntityTeam::Neutral, t.single_client, t.broadcast));
+            out.push((
+                t.state,
+                EntityTeam::Neutral,
+                t.single_client,
+                t.broadcast,
+                false,
+            ));
         }
         out
     }

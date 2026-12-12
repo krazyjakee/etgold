@@ -25,6 +25,7 @@ use super::{
 };
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::EntityTeam;
+use crate::territory::TerritoryHostEvent;
 use crate::vehicles::{CS_CHARGETIMES, DEATH_RESPAWN_LOCK_MS, VEHICLE_ENTER_RADIUS, weapon_slot};
 
 fn place(host: &mut NativeVehicleGameHost, cid: i32, origin: Vec3) {
@@ -126,11 +127,13 @@ fn grenade_splash_hurts_enemies_and_self_not_teammates_with_obituary_and_feedbac
         ),
         (1, 0, mods::MOD_GRENADE_LAUNCHER)
     );
-    assert!(
-        host.pending_territory_events
-            .iter()
-            .any(|e| e.starts_with("explosion:0:"))
-    );
+    assert!(host.pending_territory_events.iter().any(|e| matches!(
+        e,
+        TerritoryHostEvent::Explosion {
+            attacker_client_num: 0,
+            ..
+        }
+    )));
     // The kill feed reaches every client (`SVF_BROADCAST`).
     assert!(
         host.tracked_entities(1_000)

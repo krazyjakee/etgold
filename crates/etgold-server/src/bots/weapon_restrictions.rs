@@ -270,11 +270,6 @@ impl WeaponRestrictions {
         });
     }
 
-    /// Clear all per-team / per-class weapon toggles.
-    pub fn clear_toggles(&mut self) {
-        self.disabled_toggles.clear();
-    }
-
     /// Returns `true` if `weapon_id` is allowed for `(team, class)` under all toggle scopes.
     #[must_use]
     pub fn is_weapon_allowed(&self, team: BotTeam, class: BotClass, weapon_id: u8) -> bool {

@@ -17,8 +17,8 @@ pub use types::{
     CapturePointDef, CapturePointState, DEFAULT_CAPTURE_POINT_HEIGHT, DEFAULT_CAPTURE_POINT_RADIUS,
     ForwardSpawnState, MatchOutcome, PlayerPresence, RegionCaptureRule, RegionSpawnPoint,
     SpawnOption, SpawnOptionKind, SquadRallyPoint, TerritoryClientSync, TerritoryConfig,
-    TerritoryError, TerritoryEvent, TerritoryRegionDef, TerritoryRegionState, TerritorySpawnChoice,
-    WinReason,
+    TerritoryError, TerritoryEvent, TerritoryHostEvent, TerritoryRegionDef, TerritoryRegionState,
+    TerritorySpawnChoice, WinReason,
 };
 pub use wire::{
     DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS, TerritoryWireMeta, TerritoryWireRegion,

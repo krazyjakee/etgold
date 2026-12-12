@@ -32,6 +32,7 @@ use super::{
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
 use crate::objectives::{BuildOutcome, CABINET_MAXS, CABINET_MINS, MapObjectives};
+use crate::territory::TerritoryHostEvent;
 
 /// `GAMESOUND_WORLD_BUILD` ("sound/world/build.wav") for `EV_GENERAL_SOUND`.
 const GAMESOUND_WORLD_BUILD: i32 = 11;
@@ -658,7 +659,10 @@ impl NativeVehicleGameHost {
         }
         for (region, open) in &gates {
             self.pending_territory_events
-                .push(format!("spawn_gate:{region}:{}", u8::from(*open)));
+                .push(TerritoryHostEvent::SpawnGate {
+                    region_id: region.clone(),
+                    open: *open,
+                });
         }
         self.objective_host.last_gates = gates;
         self.objective_host.next_gate_send_ms = level_time.saturating_add(SPAWN_GATE_RESEND_MS);

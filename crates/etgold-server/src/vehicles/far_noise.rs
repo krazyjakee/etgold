@@ -100,6 +100,8 @@ pub(in crate::vehicles) struct FarNoiseState {
     seen_scratch: HashSet<(i32, i32)>,
     /// Next engine refresh time per vehicle entity.
     engine_next_ms: HashMap<i32, i32>,
+    /// Reusable set of active vehicle entity numbers for engine retention.
+    running_scratch: HashSet<i32>,
     /// Cues to spawn this frame, most important first.
     pending: Vec<FarNoise>,
 }
@@ -150,24 +152,36 @@ impl FarNoiseState {
         });
     }
 
-    /// New fire events in a client's entity event ring since the last scan.
+    /// New fire events in a client's entity event ring since the last scan, returned inline
+    /// without heap allocation.
     fn scan_player_events(
         &mut self,
         client_num: i32,
         sequence: i32,
         events: &[i32],
-    ) -> impl Iterator<Item = i32> {
+    ) -> ([i32; 4], usize) {
         let prev = self.player_seq.insert(client_num, sequence);
         // A client seen for the first time starts from its current sequence (like
         // `CG_ResetEntity`): its old ring entries are not replayed.
         let prev = prev.unwrap_or(sequence);
-        let count = (sequence - prev).rem_euclid(256).min(events.len() as i32);
-        let len = events.len();
-        (0..count).filter_map(move |back| {
-            let slot = ((sequence - 1 - back).rem_euclid(256) as usize) % len.max(1);
-            let ev = events.get(slot).copied()? & !EV_EVENT_BITS;
-            is_fire_event(ev).then_some(ev)
-        })
+        let count = (sequence - prev)
+            .rem_euclid(256)
+            .min(events.len() as i32)
+            .min(4);
+        let len = events.len().max(1);
+        let mut out = [0i32; 4];
+        let mut n = 0usize;
+        for back in 0..count {
+            let slot = ((sequence - 1 - back).rem_euclid(256) as usize) % len;
+            if let Some(&raw) = events.get(slot) {
+                let ev = raw & !EV_EVENT_BITS;
+                if is_fire_event(ev) {
+                    out[n] = ev;
+                    n += 1;
+                }
+            }
+        }
+        (out, n)
     }
 }
 
@@ -232,10 +246,9 @@ impl NativeVehicleGameHost {
             if player.spectator {
                 continue;
             }
-            let fired: Vec<i32> = state
-                .scan_player_events(client_num, player.es_event_sequence, &player.es_events)
-                .collect();
-            for ev in fired {
+            let (fired, count) =
+                state.scan_player_events(client_num, player.es_event_sequence, &player.es_events);
+            for &ev in &fired[..count] {
                 let weapon = if matches!(ev, EV_FIRE_WEAPON_MG42 | EV_FIRE_WEAPON_MOUNTEDMG42) {
                     WP_MOBILE_MG42
                 } else {
@@ -283,7 +296,7 @@ impl NativeVehicleGameHost {
         std::mem::swap(&mut state.seen_temp, &mut state.seen_scratch);
 
         // 3. Vehicle guns and engines.
-        let mut running = HashSet::new();
+        state.running_scratch.clear();
         for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
             if vehicle.is_destroyed() {
                 continue;
@@ -310,7 +323,7 @@ impl NativeVehicleGameHost {
             }
             let speed = vehicle.move_state.velocity.length();
             if vehicle.has_any_occupant() || speed > ENGINE_MIN_SPEED {
-                running.insert(ent);
+                state.running_scratch.insert(ent);
                 let due = state
                     .engine_next_ms
                     .get(&ent)
@@ -328,7 +341,9 @@ impl NativeVehicleGameHost {
                 }
             }
         }
-        state.engine_next_ms.retain(|ent, _| running.contains(ent));
+        state
+            .engine_next_ms
+            .retain(|ent, _| state.running_scratch.contains(ent));
 
         state.flush_bursts(level_time);
 
@@ -396,19 +411,15 @@ mod tests {
         let mut s = FarNoiseState::default();
         let mut ring = [EV_FIRE_WEAPON; 4];
         // First sight: nothing replayed.
-        assert_eq!(s.scan_player_events(0, 10, &ring).count(), 0);
+        assert_eq!(s.scan_player_events(0, 10, &ring).1, 0);
         ring[2] = EV_FIRE_WEAPON | 0x100;
         ring[3] = 34; // EV_FILL_CLIP
         // Two new events (slots 2 and 3): one shot, one reload.
-        let fired: Vec<i32> = s.scan_player_events(0, 12, &ring).collect();
-        assert_eq!(fired, vec![EV_FIRE_WEAPON]);
+        let (fired, n) = s.scan_player_events(0, 12, &ring);
+        assert_eq!(&fired[..n], &[EV_FIRE_WEAPON]);
         // Sequence wraps at 256.
         s.player_seq.insert(1, 255);
-        assert_eq!(
-            s.scan_player_events(1, 1, &[EV_FIRE_WEAPON_MG42; 4])
-                .count(),
-            2
-        );
+        assert_eq!(s.scan_player_events(1, 1, &[EV_FIRE_WEAPON_MG42; 4]).1, 2);
     }
 
     #[test]

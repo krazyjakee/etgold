@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use etgold_physics::{
     CONTENTS_BODY, CONTENTS_SOLID, ClipMap, CollisionWorld, ENTITYNUM_NONE, LinkedEntity,
-    TraceResult,
+    TraceResult, compute_sweep_aabb,
 };
 use glam::Vec3;
 
@@ -289,18 +289,7 @@ pub(super) fn sv_trace_live(
         ENTITYNUM_NONE
     };
 
-    let offset = (mins + maxs) * 0.5;
-    let sym_mins = mins - offset;
-    let sym_maxs = maxs - offset;
-    let radius = sym_maxs.x.min(sym_maxs.z);
-    let half_ext = sym_mins
-        .abs()
-        .max(sym_maxs.abs())
-        .max(Vec3::new(radius, radius, sym_maxs.z));
-    let start_c = start + offset;
-    let end_c = end + offset;
-    let trace_mins = start_c.min(end_c) - half_ext - Vec3::splat(2.0);
-    let trace_maxs = start_c.max(end_c) + half_ext + Vec3::splat(2.0);
+    let (trace_mins, trace_maxs) = compute_sweep_aabb(start, end, mins, maxs);
 
     for &ent_num in &host.linked_entities {
         let Some(ent) = live_shared_entity(host, ent_num) else {

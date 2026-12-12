@@ -3,9 +3,14 @@ use std::collections::{BinaryHeap, HashMap};
 
 use etgold_bsp::{
     EgwNavMesh, NAV_AREA_LADDER, NAV_AREA_STAIR, NAV_AREA_WALKABLE, NAV_AREA_WATER, NavPoly,
-    NavPolyRef, NavTile, aabb_distance_squared,
+    NavPolyRef,
 };
 use glam::Vec3;
+
+mod nearest;
+
+use nearest::find_nearest_goal_poly;
+pub use nearest::find_nearest_passable_poly;
 
 use super::filter::{DynamicNavState, NavPath, NavWaypoint, PathFilter};
 use super::funnel::{
@@ -208,6 +213,8 @@ pub fn find_routed_path_with_index(
     let mut total_expansions = 0usize;
     let mut any_intermediate = false;
 
+    let mut scratch = AStarScratch::default();
+
     for &wp in route_waypoints.iter().take(MAX_ROUTED_WAYPOINTS) {
         if !wp.is_finite() || cur_start.distance_squared(wp) <= 16.0 * 16.0 {
             continue;
@@ -217,7 +224,7 @@ pub fn find_routed_path_with_index(
         }
         let mut leg_filter = *filter;
         leg_filter.max_expansions = remaining_expansions;
-        if let Some(leg) = find_path_with_options(
+        if let Some(leg) = find_path_with_options_scratch(
             nav,
             resolved_offmesh,
             cur_start,
@@ -225,6 +232,7 @@ pub fn find_routed_path_with_index(
             &leg_filter,
             dynamic,
             false,
+            &mut scratch,
         ) {
             remaining_expansions = remaining_expansions.saturating_sub(leg.expansions);
             total_expansions += leg.expansions;
@@ -236,7 +244,7 @@ pub fn find_routed_path_with_index(
     }
 
     if !any_intermediate {
-        return find_path_with_options(
+        return find_path_with_options_scratch(
             nav,
             resolved_offmesh,
             start,
@@ -244,13 +252,14 @@ pub fn find_routed_path_with_index(
             filter,
             dynamic,
             allow_partial,
+            &mut scratch,
         );
     }
 
     if remaining_expansions > 0 {
         let mut final_filter = *filter;
         final_filter.max_expansions = remaining_expansions;
-        if let Some(final_leg) = find_path_with_options(
+        if let Some(final_leg) = find_path_with_options_scratch(
             nav,
             resolved_offmesh,
             cur_start,
@@ -258,6 +267,7 @@ pub fn find_routed_path_with_index(
             &final_filter,
             dynamic,
             allow_partial,
+            &mut scratch,
         ) {
             let partial = final_leg.partial;
             total_expansions += final_leg.expansions;
@@ -275,7 +285,7 @@ pub fn find_routed_path_with_index(
     }
 
     // Fallback to direct start -> goal if the final leg from the flank waypoint failed.
-    find_path_with_options(
+    find_path_with_options_scratch(
         nav,
         resolved_offmesh,
         start,
@@ -283,6 +293,7 @@ pub fn find_routed_path_with_index(
         filter,
         dynamic,
         allow_partial,
+        &mut scratch,
     )
 }
 
@@ -306,150 +317,18 @@ fn stitch_nav_leg(
     }
 }
 
-/// Locate the closest polygon on `nav` satisfying `filter` and `dynamic` within `max_dist`.
-#[must_use]
-pub fn find_nearest_passable_poly(
-    nav: &EgwNavMesh,
-    pos: Vec3,
-    max_dist: f32,
-    filter: &PathFilter,
-    dynamic: &DynamicNavState,
-) -> Option<(NavPolyRef, Vec3, f32)> {
-    if !pos.is_finite()
-        || !max_dist.is_finite()
-        || max_dist < 0.0
-        || !filter.min_clearance.is_finite()
-    {
-        return None;
-    }
-
-    let max_dist_sq = max_dist * max_dist;
-    let mut best_score = f32::INFINITY;
-    let mut best: Option<(NavPolyRef, Vec3, f32)> = None;
-
-    for (tile_idx, tile) in nav.tiles.iter().enumerate() {
-        if tile.polys.is_empty() {
-            continue;
-        }
-        let tile_dist_sq = aabb_distance_squared(pos, tile.mins, tile.maxs);
-        if tile_dist_sq > max_dist_sq || tile_dist_sq > best_score {
-            continue;
-        }
-        let Ok(tile_u16) = u16::try_from(tile_idx) else {
-            break;
-        };
-        for (poly_idx, poly) in tile.polys.iter().enumerate() {
-            let Ok(poly_u16) = u16::try_from(poly_idx) else {
-                break;
-            };
-            let poly_ref = NavPolyRef::new(tile_u16, poly_u16);
-            if !filter.allows_poly(poly, poly_ref, dynamic) {
-                continue;
-            }
-            let poly_dist_sq = aabb_distance_squared(pos, poly.mins, poly.maxs);
-            if poly_dist_sq > max_dist_sq || poly_dist_sq > best_score {
-                continue;
-            }
-            let closest = closest_point_on_poly(tile, poly, pos);
-            if !closest.is_finite() {
-                continue;
-            }
-            let d = closest - pos;
-            let dist_sq = d.length_squared();
-            if dist_sq > max_dist_sq {
-                continue;
-            }
-            // Prefer same-floor polygons over overhead roofs/hillsides in tunnels and multi-story
-            // interiors while keeping the hard radius check in true Euclidean distance.
-            let weighted_score = d.x * d.x + d.y * d.y + (d.z * 2.5) * (d.z * 2.5);
-            if best.is_none() || weighted_score < best_score {
-                best_score = weighted_score;
-                best = Some((poly_ref, closest, dist_sq.sqrt()));
-            }
-        }
-    }
-
-    best
-}
-
-/// Snap a path goal to the nearest polygon on `nav` within `max_dist`, returning `None` if the
-/// closest polygon is impassable under `filter` (so goals inside narrow alleys, roofs, or closed
-/// gates never silently snap backward onto an adjacent passable polygon).
-fn find_nearest_goal_poly(
-    nav: &EgwNavMesh,
-    pos: Vec3,
-    max_dist: f32,
-    filter: &PathFilter,
-    dynamic: &DynamicNavState,
-) -> Option<(NavPolyRef, Vec3, f32)> {
-    if !pos.is_finite()
-        || !max_dist.is_finite()
-        || max_dist < 0.0
-        || !filter.min_clearance.is_finite()
-    {
-        return None;
-    }
-
-    const TIE_EPS_SQ: f32 = 1e-4;
-    let max_dist_sq = max_dist * max_dist;
-    let mut best_score = f32::INFINITY;
-    let mut best: Option<(NavPolyRef, Vec3, f32, bool)> = None;
-
-    for (tile_idx, tile) in nav.tiles.iter().enumerate() {
-        if tile.polys.is_empty() {
-            continue;
-        }
-        let tile_dist_sq = aabb_distance_squared(pos, tile.mins, tile.maxs);
-        if tile_dist_sq > max_dist_sq || tile_dist_sq > best_score + TIE_EPS_SQ {
-            continue;
-        }
-        let Ok(tile_u16) = u16::try_from(tile_idx) else {
-            break;
-        };
-        for (poly_idx, poly) in tile.polys.iter().enumerate() {
-            let Ok(poly_u16) = u16::try_from(poly_idx) else {
-                break;
-            };
-            let poly_dist_sq = aabb_distance_squared(pos, poly.mins, poly.maxs);
-            if poly_dist_sq > max_dist_sq || poly_dist_sq > best_score + TIE_EPS_SQ {
-                continue;
-            }
-            let closest = closest_point_on_poly(tile, poly, pos);
-            if !closest.is_finite() {
-                continue;
-            }
-            let d = closest - pos;
-            let dist_sq = d.length_squared();
-            if dist_sq > max_dist_sq {
-                continue;
-            }
-            let weighted_score = d.x * d.x + d.y * d.y + (d.z * 2.5) * (d.z * 2.5);
-            let poly_ref = NavPolyRef::new(tile_u16, poly_u16);
-            let passable = filter.allows_poly(poly, poly_ref, dynamic);
-            let closer = weighted_score + TIE_EPS_SQ < best_score;
-            let tied = (weighted_score - best_score).abs() <= TIE_EPS_SQ;
-            let better = best.is_none_or(|(_, _, _, bp)| closer || (tied && passable && !bp));
-            if better {
-                best_score = weighted_score;
-                best = Some((poly_ref, closest, dist_sq.sqrt(), passable));
-            }
-        }
-    }
-
-    best.and_then(|(poly_ref, closest, dist, passable)| {
-        passable.then_some((poly_ref, closest, dist))
-    })
-}
-
 #[derive(Debug, Clone, Copy)]
 struct OpenNode {
     f_score: f32,
+    g_score: f32,
     poly: NavPolyRef,
 }
 
 impl PartialEq for OpenNode {
     fn eq(&self, other: &Self) -> bool {
-        self.f_score.to_bits() == other.f_score.to_bits() && self.poly == other.poly
+        self.f_score.to_bits() == other.f_score.to_bits()
+            && self.g_score.to_bits() == other.g_score.to_bits()
+            && self.poly == other.poly
     }
 }
 
@@ -466,6 +345,7 @@ impl Ord for OpenNode {
         self.f_score
             .total_cmp(&other.f_score)
             .then_with(|| self.poly.cmp(&other.poly))
+            .then_with(|| self.g_score.total_cmp(&other.g_score))
     }
 }
 
@@ -473,6 +353,30 @@ impl Ord for OpenNode {
 struct ParentEntry {
     parent: NavPolyRef,
     via: StepTransition,
+}
+
+/// Reusable A* open-set and score buffers hoisted across queries to avoid per-query heap and
+/// hash map allocations.
+#[derive(Debug, Clone, Default)]
+pub struct AStarScratch {
+    open: BinaryHeap<Reverse<OpenNode>>,
+    g_scores: HashMap<NavPolyRef, f32>,
+    came_from: HashMap<NavPolyRef, ParentEntry>,
+}
+
+impl AStarScratch {
+    /// Create an empty reusable A* scratch buffer.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clear all search state while retaining allocated backing storage.
+    pub fn clear(&mut self) {
+        self.open.clear();
+        self.g_scores.clear();
+        self.came_from.clear();
+    }
 }
 
 fn find_path_with_options(
@@ -483,6 +387,32 @@ fn find_path_with_options(
     filter: &PathFilter,
     dynamic: &DynamicNavState,
     allow_partial: bool,
+) -> Option<NavPath> {
+    let mut scratch = AStarScratch::default();
+    find_path_with_options_scratch(
+        nav,
+        preindexed_offmesh,
+        start,
+        goal,
+        filter,
+        dynamic,
+        allow_partial,
+        &mut scratch,
+    )
+}
+
+/// Run tiled A* + SSFA funnel pathfinding reusing caller-owned [`AStarScratch`] buffers.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn find_path_with_options_scratch(
+    nav: &EgwNavMesh,
+    preindexed_offmesh: Option<&OffMeshAdjacencyIndex>,
+    start: Vec3,
+    goal: Vec3,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+    allow_partial: bool,
+    scratch: &mut AStarScratch,
 ) -> Option<NavPath> {
     if !start.is_finite()
         || !goal.is_finite()
@@ -549,14 +479,16 @@ fn find_path_with_options(
     let offmesh_index = preindexed_offmesh.or(owned_offmesh.as_ref());
 
     let h_scale = filter.costs.min_admissible_scale();
-    let mut open: BinaryHeap<Reverse<OpenNode>> = BinaryHeap::new();
-    let mut g_scores: HashMap<NavPolyRef, f32> = HashMap::new();
-    let mut came_from: HashMap<NavPolyRef, ParentEntry> = HashMap::new();
+    scratch.clear();
+    let open = &mut scratch.open;
+    let g_scores = &mut scratch.g_scores;
+    let came_from = &mut scratch.came_from;
 
     let start_h = start_pos.distance(goal_pos) * h_scale;
     g_scores.insert(start_ref, 0.0);
     open.push(Reverse(OpenNode {
         f_score: start_h,
+        g_score: 0.0,
         poly: start_ref,
     }));
 
@@ -570,7 +502,7 @@ fn find_path_with_options(
             Some(&g) => g,
             None => continue,
         };
-        if current.f_score > cur_g + start_h + 1e7 {
+        if current.g_score > cur_g + 1e-4 {
             continue;
         }
 
@@ -644,6 +576,7 @@ fn find_path_with_options(
                 );
                 open.push(Reverse(OpenNode {
                     f_score: tentative_g + h,
+                    g_score: tentative_g,
                     poly: link.target,
                 }));
             }
@@ -701,6 +634,7 @@ fn find_path_with_options(
                     );
                     open.push(Reverse(OpenNode {
                         f_score: tentative_g + h,
+                        g_score: tentative_g,
                         poly: edge.target,
                     }));
                 }
@@ -768,262 +702,5 @@ fn find_path_with_options(
     })
 }
 
-fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, point: Vec3) -> Vec3 {
-    if poly.verts.len() < 3 {
-        return poly.center;
-    }
-
-    let mut inside_xy = true;
-    for i in 0..poly.verts.len() {
-        let Some(&ia) = poly.verts.get(i) else {
-            return poly.center;
-        };
-        let Some(&ib) = poly.verts.get((i + 1) % poly.verts.len()) else {
-            return poly.center;
-        };
-        let (Some(&a), Some(&b)) = (
-            tile.verts.get(usize::from(ia)),
-            tile.verts.get(usize::from(ib)),
-        ) else {
-            return poly.center;
-        };
-        let edge_x = b.x - a.x;
-        let edge_y = b.y - a.y;
-        let rel_x = point.x - a.x;
-        let rel_y = point.y - a.y;
-        if edge_x * rel_y - edge_y * rel_x < -1e-4 {
-            inside_xy = false;
-            break;
-        }
-    }
-
-    if inside_xy && poly.normal.z.abs() > 1e-4 {
-        let dz = (poly.normal.x * (poly.center.x - point.x)
-            + poly.normal.y * (poly.center.y - point.y))
-            / poly.normal.z;
-        let z = (poly.center.z + dz).clamp(poly.mins.z, poly.maxs.z);
-        return Vec3::new(point.x, point.y, z);
-    }
-
-    let mut best = poly.center;
-    let mut best_d2 = f32::INFINITY;
-    for i in 0..poly.verts.len() {
-        let Some(&ia) = poly.verts.get(i) else {
-            continue;
-        };
-        let Some(&ib) = poly.verts.get((i + 1) % poly.verts.len()) else {
-            continue;
-        };
-        let (Some(&a), Some(&b)) = (
-            tile.verts.get(usize::from(ia)),
-            tile.verts.get(usize::from(ib)),
-        ) else {
-            continue;
-        };
-        let ab = b - a;
-        let ab_len_sq = ab.length_squared();
-        let t = if ab_len_sq > 1e-6 {
-            (point - a).dot(ab) / ab_len_sq
-        } else {
-            0.0
-        };
-        let candidate = a + ab * t.clamp(0.0, 1.0);
-        let d2 = point.distance_squared(candidate);
-        if d2 < best_d2 {
-            best_d2 = d2;
-            best = candidate;
-        }
-    }
-    best
-}
-
 #[cfg(test)]
-mod routed_tests {
-    use etgold_bsp::{ENAV_FORMAT_VERSION, NavLink};
-
-    use super::*;
-    use crate::bots::path::{BotTeam, DynamicGateKind};
-
-    /// Build a 2x2 grid of 128x128 walkable quads (`(0,0)`, `(1,0)`, `(0,1)`, `(1,1)`):
-    /// - Poly 0: `[0..128, 0..128]` (start)
-    /// - Poly 1: `[128..256, 0..128]` (south direct lane)
-    /// - Poly 2: `[0..128, 128..256]` (north flank lane)
-    /// - Poly 3: `[128..256, 128..256]` (north-east goal)
-    fn build_two_lane_navmesh() -> EgwNavMesh {
-        let verts = vec![
-            Vec3::new(0.0, 0.0, 0.0),     // 0
-            Vec3::new(128.0, 0.0, 0.0),   // 1
-            Vec3::new(256.0, 0.0, 0.0),   // 2
-            Vec3::new(0.0, 128.0, 0.0),   // 3
-            Vec3::new(128.0, 128.0, 0.0), // 4
-            Vec3::new(256.0, 128.0, 0.0), // 5
-            Vec3::new(0.0, 256.0, 0.0),   // 6
-            Vec3::new(128.0, 256.0, 0.0), // 7
-            Vec3::new(256.0, 256.0, 0.0), // 8
-        ];
-        let p0 = NavPolyRef::new(0, 0);
-        let p1 = NavPolyRef::new(0, 1);
-        let p2 = NavPolyRef::new(0, 2);
-        let p3 = NavPolyRef::new(0, 3);
-        let links = vec![
-            // poly 0 -> 1, 2
-            NavLink {
-                target: p1,
-                edge: 1,
-                portal_left: verts[4],
-                portal_right: verts[1],
-            },
-            NavLink {
-                target: p2,
-                edge: 2,
-                portal_left: verts[3],
-                portal_right: verts[4],
-            },
-            // poly 1 -> 0, 3
-            NavLink {
-                target: p0,
-                edge: 3,
-                portal_left: verts[1],
-                portal_right: verts[4],
-            },
-            NavLink {
-                target: p3,
-                edge: 2,
-                portal_left: verts[4],
-                portal_right: verts[5],
-            },
-            // poly 2 -> 0, 3
-            NavLink {
-                target: p0,
-                edge: 0,
-                portal_left: verts[4],
-                portal_right: verts[3],
-            },
-            NavLink {
-                target: p3,
-                edge: 1,
-                portal_left: verts[7],
-                portal_right: verts[4],
-            },
-            // poly 3 -> 1, 2
-            NavLink {
-                target: p1,
-                edge: 0,
-                portal_left: verts[5],
-                portal_right: verts[4],
-            },
-            NavLink {
-                target: p2,
-                edge: 3,
-                portal_left: verts[4],
-                portal_right: verts[7],
-            },
-        ];
-        let make_poly = |vs: [u16; 4], mins: Vec3, maxs: Vec3, first_link: u32| NavPoly {
-            verts: vs.to_vec(),
-            mins,
-            maxs,
-            center: (mins + maxs) * 0.5,
-            normal: Vec3::Z,
-            area_flags: NAV_AREA_WALKABLE,
-            clearance_radius: 48.0,
-            first_link,
-            link_count: 2,
-        };
-        let polys = vec![
-            make_poly([0, 1, 4, 3], Vec3::ZERO, Vec3::new(128.0, 128.0, 0.0), 0),
-            make_poly(
-                [1, 2, 5, 4],
-                Vec3::new(128.0, 0.0, 0.0),
-                Vec3::new(256.0, 128.0, 0.0),
-                2,
-            ),
-            make_poly(
-                [3, 4, 7, 6],
-                Vec3::new(0.0, 128.0, 0.0),
-                Vec3::new(128.0, 256.0, 0.0),
-                4,
-            ),
-            make_poly(
-                [4, 5, 8, 7],
-                Vec3::new(128.0, 128.0, 0.0),
-                Vec3::new(256.0, 256.0, 0.0),
-                6,
-            ),
-        ];
-        EgwNavMesh {
-            version: ENAV_FORMAT_VERSION,
-            origin_xy: [0.0, 0.0],
-            tile_size: 256.0,
-            grid_dims: [1, 1],
-            agent_radius: 18.0,
-            agent_height: 72.0,
-            agent_crouch_height: 48.0,
-            max_step_height: 18.0,
-            world_mins: Vec3::ZERO,
-            world_maxs: Vec3::new(256.0, 256.0, 64.0),
-            tiles: vec![NavTile {
-                tx: 0,
-                ty: 0,
-                mins: Vec3::ZERO,
-                maxs: Vec3::new(256.0, 256.0, 64.0),
-                verts,
-                polys,
-                links,
-            }],
-            offmesh_links: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn infantry_prefers_a_longer_flat_route_to_a_steep_hillside() {
-        let mut nav = build_two_lane_navmesh();
-        nav.tiles[0].polys[1].normal = Vec3::new(-0.6, 0.0, 0.8);
-        let path = find_path(
-            &nav,
-            Vec3::new(96.0, 32.0, 0.0),
-            Vec3::new(224.0, 160.0, 0.0),
-            &PathFilter::infantry(BotTeam::Allies, false),
-            &DynamicNavState::new(),
-        )
-        .expect("flat detour");
-        assert!(path.corridor.contains(&NavPolyRef::new(0, 2)));
-        assert!(!path.corridor.contains(&NavPolyRef::new(0, 1)));
-    }
-
-    #[test]
-    fn routed_astar_follows_flank_waypoints_and_falls_back_when_gate_closes() {
-        let nav = build_two_lane_navmesh();
-        let filter = PathFilter::infantry(BotTeam::Allies, false);
-        let mut dyn_nav = DynamicNavState::new();
-
-        let start = Vec3::new(32.0, 32.0, 0.0);
-        let goal = Vec3::new(224.0, 224.0, 0.0);
-        let south_flank = Vec3::new(224.0, 32.0, 0.0);
-        let north_flank = Vec3::new(32.0, 224.0, 0.0);
-
-        let via_south =
-            find_routed_path(&nav, start, &[south_flank], goal, &filter, &dyn_nav, false)
-                .expect("south routed path");
-        assert!(via_south.corridor.contains(&NavPolyRef::new(0, 1)));
-        assert!(!via_south.corridor.contains(&NavPolyRef::new(0, 2)));
-
-        let via_north =
-            find_routed_path(&nav, start, &[north_flank], goal, &filter, &dyn_nav, false)
-                .expect("north routed path");
-        assert!(via_north.corridor.contains(&NavPolyRef::new(0, 2)));
-        assert!(!via_north.corridor.contains(&NavPolyRef::new(0, 1)));
-
-        // Close dynamic gate on north flank (poly 2): routed A* falls back cleanly via poly 1.
-        dyn_nav.set_poly_gate(
-            NavPolyRef::new(0, 2),
-            DynamicGateKind::ExplosiveBarricade { destroyed: false },
-        );
-        let fallback =
-            find_routed_path(&nav, start, &[north_flank], goal, &filter, &dyn_nav, false)
-                .expect("fallback direct path");
-        assert!(!fallback.partial);
-        assert!(fallback.corridor.contains(&NavPolyRef::new(0, 1)));
-        assert!(!fallback.corridor.contains(&NavPolyRef::new(0, 2)));
-    }
-}
+mod tests;

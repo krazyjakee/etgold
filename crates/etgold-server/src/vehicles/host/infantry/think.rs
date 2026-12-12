@@ -15,6 +15,7 @@ use glam::Vec3;
 
 use crate::error::ServerError;
 use crate::game_abi::GameEngineBridge;
+use crate::territory::TerritoryHostEvent;
 use crate::timing::MAX_SINGLE_CMD_MSEC;
 use crate::vehicles::combat::{FiredShot, HullPose};
 use crate::vehicles::host::player_solid::PlayerSolidPmoveWorld;
@@ -584,7 +585,10 @@ impl NativeVehicleGameHost {
                 .is_some_and(|p| p.player_class == PC_ENGINEER)
             {
                 self.pending_territory_events
-                    .push(format!("pliers:{client_num}:{dt_secs:.4}"));
+                    .push(TerritoryHostEvent::PliersProgress {
+                        client_num,
+                        dt_secs,
+                    });
             }
         }
 

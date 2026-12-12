@@ -471,7 +471,6 @@ impl BotManager {
     /// falling back to any bot so a connecting human player is never blocked).
     #[must_use]
     pub fn pick_yield_candidate(&self, preferred_team: Option<BotTeam>) -> Option<usize> {
-        // 1. Prefer an auto-backfilled bot on the preferred (larger) team.
         if let Some(team) = preferred_team
             && let Some(slot) = self
                 .agents
@@ -482,7 +481,6 @@ impl BotManager {
         {
             return Some(slot);
         }
-        // 2. Any auto-backfilled bot.
         if let Some(slot) = self
             .agents
             .values()
@@ -492,7 +490,6 @@ impl BotManager {
         {
             return Some(slot);
         }
-        // 3. Any bot on the preferred team.
         if let Some(team) = preferred_team
             && let Some(slot) = self
                 .agents
@@ -503,7 +500,6 @@ impl BotManager {
         {
             return Some(slot);
         }
-        // 4. Highest-indexed bot slot.
         self.agents.keys().next_back().copied()
     }
 
@@ -555,7 +551,6 @@ impl BotManager {
         let capped_max = max_clients.min(MAX_BOT_SLOTS).min(occupied_slots.len());
         let mut occupied = occupied_slots[..capped_max].to_vec();
 
-        // 1. Kick surplus bots.
         for (team, count) in [
             (BotTeam::Axis, plan.kick_axis),
             (BotTeam::Allies, plan.kick_allies),
@@ -571,7 +566,6 @@ impl BotManager {
             }
         }
 
-        // 2. Rebalance existing bots between Axis and Allies.
         for (from_team, to_team, count) in [
             (BotTeam::Axis, BotTeam::Allies, plan.move_axis_to_allies),
             (BotTeam::Allies, BotTeam::Axis, plan.move_allies_to_axis),
@@ -593,7 +587,6 @@ impl BotManager {
             }
         }
 
-        // 3. Backfill new bots into free slots.
         for (team, count) in [
             (BotTeam::Axis, plan.add_axis),
             (BotTeam::Allies, plan.add_allies),
@@ -700,14 +693,12 @@ impl BotManager {
             agent.ready_sent = true;
         }
 
-        // Advance W:ET Wounded / Limbo / Post-Revive stand-up state machine.
         let vital_decision = agent.vital.step(input.vital);
         agent.vital = vital_decision.state;
         if vital_decision.tap_out_to_limbo {
             client_commands.push("limbo".to_owned());
         }
 
-        // While wounded or in limbo, emit a clean idle UserCmd and clear active path.
         if matches!(
             agent.vital,
             BotVitalState::Wounded { .. } | BotVitalState::Limbo
@@ -732,7 +723,6 @@ impl BotManager {
             });
         }
 
-        // Replan if goal changed or dynamic navmesh gates updated since the current path was built.
         let goal_changed = input.goal_override.is_some() && input.goal_override != agent.goal;
         if let Some(new_goal) = input.goal_override {
             agent.goal = Some(new_goal);
@@ -759,7 +749,6 @@ impl BotManager {
             }
         }
 
-        // Feed exact post-revive grace and match-active flags into locomotion & stuck detector.
         let mut obs = input.locomotion;
         obs.post_revive_grace_ms = obs
             .post_revive_grace_ms
@@ -781,7 +770,6 @@ impl BotManager {
             }
         }
 
-        // Tier-3 unrecoverable stuck fallback: issue `/kill` cleanly.
         if step.stuck_action == StuckRecoveryAction::KillFallback {
             client_commands.push("kill".to_owned());
         }

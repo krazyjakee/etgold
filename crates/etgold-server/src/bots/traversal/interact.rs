@@ -140,13 +140,6 @@ impl SwitchInteractionController {
         self.phase
     }
 
-    /// Active switch goal ID, if any.
-    #[inline]
-    #[must_use]
-    pub fn active_goal_id(&self) -> Option<u64> {
-        self.spec.map(|s| s.goal_id)
-    }
-
     /// Begin interacting with `spec` (no-op if already tracking the same active `goal_id`).
     pub fn begin(&mut self, spec: SwitchSpec) {
         if self.spec.is_some_and(|s| s.goal_id == spec.goal_id)

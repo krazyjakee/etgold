@@ -464,12 +464,15 @@ impl NativeVehicleGameHost {
 
     /// Advance all doors for frame `now`: touch triggers, auto-close timers, `G_MoverPush`
     /// pushing/blocking, and deferred door `target` firing.
-    pub(super) fn step_doors_and_push(&mut self, now: i32, engine: &mut dyn GameEngineBridge) {
+    pub(super) fn step_doors_and_push(
+        &mut self,
+        now: i32,
+        clients: &[i32],
+        engine: &mut dyn GameEngineBridge,
+    ) {
         if self.world_ents.doors.is_empty() {
             return;
         }
-        let mut clients: Vec<i32> = self.players.keys().copied().collect();
-        clients.sort_unstable();
 
         // 1. Touch activation for touch-enabled doors.
         for idx in 0..self.world_ents.doors.len() {
@@ -485,7 +488,7 @@ impl NativeVehicleGameHost {
             if !allows_touch {
                 continue;
             }
-            for &cid in &clients {
+            for &cid in clients {
                 let Some((origin, mins, maxs, team)) = self
                     .players
                     .get(&cid)
@@ -578,7 +581,7 @@ impl NativeVehicleGameHost {
                 let mut pushed_saved: Vec<(i32, Vec3, Vec3, Vec3, i32)> = Vec::new();
                 let mut blocked_clients: Vec<i32> = Vec::new();
 
-                for &cid in &clients {
+                for &cid in clients {
                     let Some(cand) = self
                         .players
                         .get(&cid)

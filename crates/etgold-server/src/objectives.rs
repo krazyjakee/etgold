@@ -27,6 +27,7 @@
 //! Everything is parsed from untrusted map data: bad values fall back to defaults with a warning,
 //! and counts / sizes are capped.
 
+mod bot_views;
 mod bsp;
 pub(crate) use bsp::{BspBindings, locate_trigger};
 pub(crate) use parse::sanitize_model_path;
@@ -34,6 +35,7 @@ mod capture_flags;
 mod carryable_ops;
 mod carryables;
 mod parse;
+mod supply_cabinets;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -43,6 +45,7 @@ use std::collections::HashMap;
 use etgold_net::EntityState;
 use glam::Vec3;
 
+pub use bot_views::{BotCaptureFlag, BotCarryableTask, BotDynamicBridge, BotMapObjective};
 use capture_flags::parse_capture_flag;
 pub use capture_flags::{
     CaptureFlag, CaptureFlagDef, DEFAULT_CAPTURE_FLAG_RADIUS, MAX_CAPTURE_FLAGS,
@@ -57,7 +60,7 @@ pub use carryables::{
 use carryables::{parse_carryable, parse_dropoff_zone};
 use parse::{parse_cabinet, parse_entity_blocks, parse_objective};
 pub use types::*;
-use types::{EF_FAKEBMODEL, ET_CABINET_A, ET_CABINET_H, ET_GENERAL, STATE_UNDERCONSTRUCTION};
+use types::{EF_FAKEBMODEL, ET_GENERAL, STATE_UNDERCONSTRUCTION};
 
 use crate::interest::EntityTeam;
 
@@ -348,56 +351,6 @@ impl MapObjectives {
         self.by_id
             .get(objective_id)
             .and_then(|&i| self.objectives.get(i))
-    }
-
-    /// All cabinets.
-    #[must_use]
-    pub fn cabinets(&self) -> &[Cabinet] {
-        &self.cabinets
-    }
-
-    /// `true` when `cabinet` belongs to a territory region currently cut off from HQ supply.
-    #[must_use]
-    pub fn cabinet_cut_off(&self, cabinet: &Cabinet) -> bool {
-        cabinet
-            .region_id
-            .as_deref()
-            .and_then(|id| self.regions.by_id(id))
-            .is_some_and(|(_, r)| r.cut_off)
-    }
-
-    /// Take up to `amount` from cabinet `index`'s pool (`self->health -= ..` in `heal_touch` /
-    /// `ammo_touch`); returns how much was taken. Unlimited cabinets always give `amount`.
-    pub fn draw_cabinet(&mut self, index: usize, amount: i32) -> i32 {
-        let Some(c) = self.cabinets.get_mut(index) else {
-            return 0;
-        };
-        let amount = amount.max(0);
-        if c.infinite() {
-            return amount;
-        }
-        let taken = amount.min(c.stock.max(0));
-        c.stock -= taken;
-        taken
-    }
-
-    /// `trigger_heal_think` / `trigger_ammo_think`: every `HEALTH_REGENTIME` / `AMMO_REGENTIME`
-    /// a finite pool regains one point, up to its total.
-    pub fn regen_cabinets(&mut self, now_ms: i32) {
-        for c in &mut self.cabinets {
-            if c.infinite() || now_ms < c.next_regen_ms {
-                continue;
-            }
-            let period = if c.health {
-                HEALTH_REGEN_MS
-            } else {
-                AMMO_REGEN_MS
-            };
-            c.next_regen_ms = now_ms.saturating_add(period);
-            if c.stock < c.total {
-                c.stock += 1;
-            }
-        }
     }
 
     /// Decoded territory regions.
@@ -744,30 +697,7 @@ impl MapObjectives {
         // `SP_misc_cabinet_*` stands: `CG_Cabinet` draws `onFireStart / onFireEnd` of the packs.
         // A cabinet whose region is cut off from HQ supply renders empty shelves (`0`) to match
         // `tick_cabinets`.
-        for c in &self.cabinets {
-            let Some(number) = c.entity else {
-                continue;
-            };
-            let cut_off = self.cabinet_cut_off(c);
-            let angles = Vec3::new(0.0, c.yaw_deg, 0.0);
-            let mut es = EntityState {
-                number,
-                e_type: if c.health { ET_CABINET_H } else { ET_CABINET_A },
-                on_fire_start: if cut_off { 0 } else { c.stock },
-                on_fire_end: c.total,
-                ..Default::default()
-            };
-            es.pos.tr_base = c.origin;
-            es.apos.tr_base = angles;
-            es.origin = c.origin;
-            es.angles = angles;
-            if c.static_stand {
-                es.density = NATIVE_CABINET_STATIC_STAND_DENSITY;
-            } else {
-                es.solid = encode_box_solid(CABINET_MINS, CABINET_MAXS);
-            }
-            out.push((es, CABINET_MINS, CABINET_MAXS));
-        }
+        self.push_cabinet_entity_states(&mut out);
         // Unlocked `egw_carryable` items sitting at home or dropped in the world: networked as
         // `ET_ITEM` (`ITEM_RED_FLAG` / `ITEM_BLUE_FLAG`) with optional `CS_MODELS` override in
         // `modelindex2`.
@@ -838,276 +768,6 @@ impl MapObjectives {
             out.push((es, flag_mins, flag_maxs));
         }
         out
-    }
-
-    /// Engineer bot targets: every objective that some team can build or destroy now.
-    #[must_use]
-    pub fn bot_targets(&self) -> Vec<BotMapObjective> {
-        (0..self.objectives.len())
-            .filter_map(|i| {
-                let builder = self.builder_team(i);
-                let buildable_by = if self.can_build(i, builder) {
-                    builder
-                } else {
-                    EntityTeam::Neutral
-                };
-                let destroyable_by = [
-                    self.can_destroy(i, EntityTeam::Axis, false),
-                    self.can_destroy(i, EntityTeam::Allies, false),
-                ];
-                (buildable_by != EntityTeam::Neutral || destroyable_by.contains(&true)).then(|| {
-                    let def = &self.objectives[i].def;
-                    BotMapObjective {
-                        pos: def.origin,
-                        radius: def.radius,
-                        yaw_deg: def.yaw_deg,
-                        solid_boxes: def.solid_boxes.clone(),
-                        buildable_by,
-                        destroyable_by,
-                    }
-                })
-            })
-            .collect()
-    }
-
-    /// Live state of every `effect "bridge"` objective for dynamic navmesh gating.
-    #[must_use]
-    pub fn bot_dynamic_bridges(&self) -> Vec<BotDynamicBridge> {
-        self.objectives
-            .iter()
-            .filter(|o| o.def.effect == ObjectiveEffect::Bridge && !o.def.solid_boxes.is_empty())
-            .map(|o| BotDynamicBridge {
-                origin: o.def.origin,
-                yaw_deg: o.def.yaw_deg,
-                solid_boxes: o.def.solid_boxes.clone(),
-                built: o.state == ObjectiveState::Built,
-            })
-            .collect()
-    }
-
-    /// Unlocked, non-locked `egw_capture_flag` forward spawns bots can contest or defend.
-    #[must_use]
-    pub fn bot_capture_flags(&self) -> Vec<BotCaptureFlag> {
-        self.capture_flags
-            .iter()
-            .enumerate()
-            .filter(|&(i, f)| !f.locked && self.capture_flag_unlocked(i))
-            .map(|(_, f)| BotCaptureFlag {
-                id: f.def.id.clone(),
-                pos: f.def.origin,
-                radius: f.def.radius,
-                owner: f.owner,
-            })
-            .collect()
-    }
-
-    /// Unlocked, uncaptured `egw_carryable` items paired with an unlocked, incomplete matching
-    /// `egw_dropoff_zone` for carry/deliver/return bot AI.
-    #[must_use]
-    pub fn bot_carryable_tasks(&self) -> Vec<BotCarryableTask> {
-        self.carryables
-            .iter()
-            .enumerate()
-            .filter(|&(i, c)| !c.is_captured() && self.carryable_unlocked(i))
-            .filter_map(|(_, c)| {
-                let team_for_match = c
-                    .carrier()
-                    .map(|(_, t)| t)
-                    .or(c.def.team)
-                    .unwrap_or(EntityTeam::Allies);
-                let zone = self
-                    .dropoff_zones
-                    .iter()
-                    .enumerate()
-                    .filter(|&(zi, z)| !z.is_complete() && self.dropoff_unlocked(zi))
-                    .map(|(_, z)| z)
-                    .find(|z| {
-                        z.accepts(&c.def, team_for_match)
-                            || (c.def.team.is_none()
-                                && (z.accepts(&c.def, EntityTeam::Axis)
-                                    || z.accepts(&c.def, EntityTeam::Allies)))
-                    })?;
-                let (carrier_client_num, carrier_team) = match c.carrier() {
-                    Some((cid, team)) => (Some(cid), Some(team)),
-                    None => (None, None),
-                };
-                Some(BotCarryableTask {
-                    id: c.def.id.clone(),
-                    carryable_id: c.def.carryable_id.clone(),
-                    pos: c.world_origin(),
-                    carrier_client_num,
-                    carrier_team,
-                    dropped: matches!(c.state, CarryableState::Dropped { .. }),
-                    allowed_team: c.def.team.or(zone.def.team),
-                    dropoff_id: zone.def.id.clone(),
-                    dropoff_pos: zone.def.origin,
-                })
-            })
-            .collect()
-    }
-}
-
-/// Live bot-visible snapshot of one unlocked `egw_capture_flag` forward spawn.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BotCaptureFlag {
-    pub id: String,
-    pub pos: Vec3,
-    pub radius: f32,
-    pub owner: EntityTeam,
-}
-
-/// Live bot-visible snapshot of one active `egw_carryable` and its target `egw_dropoff_zone`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BotCarryableTask {
-    pub id: String,
-    pub carryable_id: String,
-    pub pos: Vec3,
-    pub carrier_client_num: Option<i32>,
-    pub carrier_team: Option<EntityTeam>,
-    pub dropped: bool,
-    pub allowed_team: Option<EntityTeam>,
-    pub dropoff_id: String,
-    pub dropoff_pos: Vec3,
-}
-
-/// Live state of one constructible/destructible bridge objective used to toggle baked navmesh
-/// bridge deck polygons in [`crate::bots::DynamicNavState`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct BotDynamicBridge {
-    /// Bridge objective origin in Z-up world coordinates.
-    pub origin: Vec3,
-    /// Bridge yaw angle in degrees.
-    pub yaw_deg: f32,
-    /// Local-space solid boxes of the intact bridge span.
-    pub solid_boxes: Vec<(Vec3, Vec3)>,
-    /// `true` when the bridge span is currently standing and passable.
-    pub built: bool,
-}
-
-impl BotDynamicBridge {
-    /// Conservative world-space AABB enclosing all solid boxes of this bridge.
-    #[must_use]
-    pub fn world_aabb(&self) -> Option<(Vec3, Vec3)> {
-        if self.solid_boxes.is_empty() {
-            return None;
-        }
-        let (s, c) = self.yaw_deg.to_radians().sin_cos();
-        let mut lo = Vec3::splat(f32::INFINITY);
-        let mut hi = Vec3::splat(f32::NEG_INFINITY);
-        for &(mins, maxs) in &self.solid_boxes {
-            for corner in 0..8 {
-                let p = Vec3::new(
-                    if corner & 1 == 0 { mins.x } else { maxs.x },
-                    if corner & 2 == 0 { mins.y } else { maxs.y },
-                    if corner & 4 == 0 { mins.z } else { maxs.z },
-                );
-                let w = self.origin + Vec3::new(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
-                lo = lo.min(w);
-                hi = hi.max(w);
-            }
-        }
-        (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
-    }
-
-    /// Returns `true` when a navmesh polygon with bounds `[poly_mins, poly_maxs]` and centroid
-    /// `poly_center` rests on this bridge's deck span (not on the riverbed or abutment stubs).
-    #[must_use]
-    pub fn overlaps_deck_poly(&self, poly_mins: Vec3, poly_maxs: Vec3, poly_center: Vec3) -> bool {
-        let (s, c) = self.yaw_deg.to_radians().sin_cos();
-        let p_center = (poly_mins + poly_maxs) * 0.5;
-        let p_half = ((poly_maxs - poly_mins) * 0.5).max(Vec3::ZERO);
-        let ax = glam::Vec2::new(c, s);
-        let ay = glam::Vec2::new(-s, c);
-
-        for &(bmins, bmaxs) in &self.solid_boxes {
-            let deck_top_z = self.origin.z + bmaxs.z;
-            if (poly_center.z - deck_top_z).abs() > 28.0 {
-                continue;
-            }
-            let bcenter_local = (bmins + bmaxs) * 0.5;
-            // Slightly inset along the span's local X so permanent abutment stubs touching the
-            // ends stay open for engineers repairing a destroyed bridge.
-            let bhalf_x = ((bmaxs.x - bmins.x) * 0.5 - 4.0).max(1.0);
-            let bhalf_y = ((bmaxs.y - bmins.y) * 0.5).max(1.0);
-            let bcenter = self.origin
-                + Vec3::new(
-                    bcenter_local.x * c - bcenter_local.y * s,
-                    bcenter_local.x * s + bcenter_local.y * c,
-                    bcenter_local.z,
-                );
-            let d = glam::Vec2::new(bcenter.x - p_center.x, bcenter.y - p_center.y);
-            let axes = [glam::Vec2::X, glam::Vec2::Y, ax, ay];
-            let separated = axes.iter().any(|&axis| {
-                let ra = p_half.x * axis.x.abs() + p_half.y * axis.y.abs();
-                let rb = bhalf_x * ax.dot(axis).abs() + bhalf_y * ay.dot(axis).abs();
-                d.dot(axis).abs() > ra + rb
-            });
-            if !separated {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-/// Map objective work available to engineer bots.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BotMapObjective {
-    /// Objective origin (center / reference point).
-    pub pos: Vec3,
-    /// Interaction radius (matches [`ObjectiveDef::radius`]).
-    pub radius: f32,
-    /// Yaw angle in degrees (matches [`ObjectiveDef::yaw_deg`]).
-    pub yaw_deg: f32,
-    /// Local-space solid boxes used by [`ObjectiveDef::distance_to`] / [`ObjectiveDef::in_reach`].
-    pub solid_boxes: Vec<(Vec3, Vec3)>,
-    /// Team whose engineers can build / rebuild it right now (`Neutral` = nobody).
-    pub buildable_by: EntityTeam,
-    /// `[Axis, Allies]`: the team can destroy it with dynamite right now.
-    pub destroyable_by: [bool; 2],
-}
-
-impl BotMapObjective {
-    /// Distance from `pos` to this objective's origin or closest solid-box surface (matches
-    /// [`ObjectiveDef::distance_to`]).
-    #[must_use]
-    pub fn distance_to(&self, pos: Vec3) -> f32 {
-        self.closest_point(pos).distance(pos)
-    }
-
-    /// `true` when `pos` is within the server's interaction radius for this objective.
-    #[must_use]
-    pub fn in_reach(&self, pos: Vec3) -> bool {
-        pos.is_finite() && self.distance_to(pos) <= self.radius
-    }
-
-    /// Closest point on this objective (origin or rotated solid box surface) to `pos`, in world
-    /// space. Used so engineers approach the nearest abutment/edge of wide objectives (bridges,
-    /// command posts) instead of walking into the middle of a river or solid stack.
-    #[must_use]
-    pub fn closest_point(&self, pos: Vec3) -> Vec3 {
-        let mut best_pt = self.pos;
-        let mut best_dist_sq = pos.distance_squared(self.pos);
-        if self.solid_boxes.is_empty() {
-            return best_pt;
-        }
-        let (s, c) = self.yaw_deg.to_radians().sin_cos();
-        let rel = pos - self.pos;
-        let local = Vec3::new(rel.x * c + rel.y * s, -rel.x * s + rel.y * c, rel.z);
-        for &(mins, maxs) in &self.solid_boxes {
-            let closest_local = local.clamp(mins, maxs);
-            let dist_sq = closest_local.distance_squared(local);
-            if dist_sq < best_dist_sq {
-                best_dist_sq = dist_sq;
-                best_pt = self.pos
-                    + Vec3::new(
-                        closest_local.x * c - closest_local.y * s,
-                        closest_local.x * s + closest_local.y * c,
-                        closest_local.z,
-                    );
-            }
-        }
-        best_pt
     }
 }
 

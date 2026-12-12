@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use etgold_physics::bg_classes::WP_PANZERFAUST;
 use etgold_physics::{
-    CollisionWorld, EV_FIRE_WEAPON, VehicleType, snap_vector, vehicle_cannon_muzzle_with_spec,
+    CollisionWorld, EV_FIRE_WEAPON, VehicleType, vehicle_cannon_muzzle_with_spec,
     vehicle_top_mg_muzzle_with_spec, weapon_entry,
 };
 use glam::Vec3;
@@ -13,8 +13,7 @@ use glam::Vec3;
 use crate::interest::EntityTeam;
 use crate::vehicles::NativeVehicleGameHost;
 use crate::vehicles::ordnance::{
-    self, Launch, LiveOrdnance, OrdnanceKind, OrdnanceSpec, Path, TANK_SHELL_SPEED,
-    means_of_death as mods,
+    OrdnanceKind, OrdnanceSpec, TANK_SHELL_SPEED, means_of_death as mods,
 };
 use crate::vehicles::player::{
     HitscanShot, PASSENGER_WEAPON_INTERVAL_MS, bullet_weapon_params, clamp_i16, weapon_slot,
@@ -106,44 +105,6 @@ impl NativeVehicleGameHost {
             means_of_death: mods::MOD_EXPLOSIVE,
         };
 
-        // Check immediate muzzle clearance so point-blank shots detonate cleanly at the wall.
-        let clear_end = muzzle + dir * 16.0;
-        let clear_tr = world.trace_world_and_entities(
-            muzzle,
-            clear_end,
-            Vec3::ZERO,
-            Vec3::ZERO,
-            vehicle_ent,
-            ordnance::MASK_MISSILESHOT,
-            false,
-        );
-        if clear_tr.start_solid || clear_tr.all_solid || clear_tr.fraction < 1.0 {
-            let normal = if clear_tr.plane_normal.length_squared() > 1e-4 {
-                clear_tr.plane_normal
-            } else {
-                -dir
-            };
-            self.detonate_with_hit(
-                shell_spec,
-                shooter_client,
-                shooter_team,
-                clear_tr.end_pos,
-                normal,
-                clear_tr.entity_num,
-                level_time,
-                world,
-            );
-            return;
-        }
-
-        let Some(entity_num) = self.ordnance.pool.alloc(level_time) else {
-            tracing::warn!(
-                shooter_client,
-                vehicle_ent,
-                "ordnance entity pool exhausted; tank cannon shell discarded"
-            );
-            return;
-        };
         let shell_speed =
             if self.vehicles[vehicle_idx].spec.legacy_vehicle_type == Some(VehicleType::Tank) {
                 TANK_SHELL_SPEED
@@ -152,26 +113,22 @@ impl NativeVehicleGameHost {
             } else {
                 TANK_SHELL_SPEED
             };
-        let mut delta = dir * shell_speed;
-        snap_vector(&mut delta);
         // Ballistic `TR_GRAVITY` flight (cgame evaluates the same arc from the wire trajectory):
         // the shell leaves along the barrel and drops, so gunners must elevate at range.
-        let launch = Launch {
-            start: muzzle,
-            path: Path::gravity(muzzle, delta, level_time),
-        };
-        let mut shell = LiveOrdnance::new(
-            entity_num,
-            shell_spec,
+        self.launch_vehicle_projectile(
+            vehicle_idx,
+            vehicle_ent,
             shooter_client,
             shooter_team,
-            launch,
+            muzzle,
+            dir,
+            shell_speed,
+            1.0,
+            shell_spec,
+            "main_cannon",
             level_time,
+            world,
         );
-        shell.pass_entity = vehicle_ent;
-        shell.fuse_at_ms = Some(level_time.saturating_add(12_000));
-        shell.expire_at_ms = level_time.saturating_add(13_000);
-        self.ordnance.live.push(shell);
     }
 
     pub(in crate::vehicles::host) fn fire_tank_top_mg(

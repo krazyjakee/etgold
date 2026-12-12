@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use etgold_cvar::{CvarFlags, InfoString};
+use etgold_vfs::sanitize_map_stem;
 
 use crate::anticheat::suspicion_scaled_votekick_threshold;
 use crate::game_abi::GameEngineBridge;
@@ -645,28 +646,6 @@ fn sanitize_display_name(raw: &str) -> String {
     } else {
         trimmed.to_owned()
     }
-}
-
-/// Validate and normalize a user-supplied map name for `callvote map <name>`, rejecting path
-/// traversal, quotes, whitespace, or command separators.
-fn sanitize_map_stem(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let stripped = lower.strip_prefix("maps/").unwrap_or(&lower);
-    let stem = stripped
-        .strip_suffix(".bsp")
-        .or_else(|| stripped.strip_suffix(".egw"))
-        .unwrap_or(stripped);
-    if stem.is_empty()
-        || stem.len() > 64
-        || !stem
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        || stem.contains("..")
-    {
-        return None;
-    }
-    Some(stem.to_owned())
 }
 
 #[cfg(test)]

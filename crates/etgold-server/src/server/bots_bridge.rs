@@ -1,7 +1,11 @@
+mod admin_cmds;
 mod authoring;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod compat_sync;
+mod diag_cmds;
+mod status;
 
 use std::time::Instant;
 

@@ -7,7 +7,7 @@ use glam::Vec3;
 use super::ffi_types::{HostCombatEvent, SnapshotEntityEntry, game_import};
 use crate::error::ServerError;
 use crate::interest::{EntityTeam, ObserverChaseCamera, TrackedEntity};
-use crate::territory::TerritoryClientSync;
+use crate::territory::{TerritoryClientSync, TerritoryHostEvent};
 use crate::vehicles::VehicleSoundEvent;
 use crate::world_bounds::BoundsVehicleObservation;
 
@@ -216,8 +216,8 @@ pub trait GameEngineBridge {
     fn vm_ext_get_value(&self, key: &str) -> Option<String> {
         default_vm_ext_get_value(key)
     }
-    /// Direct typed lookup of a client's current [`TerritoryClientSync`] state, avoiding
-    /// string-encoded `vm_ext_get_value` round-trips across the in-process Rust bridge.
+    /// Direct typed lookup of a client's current [`TerritoryClientSync`] state across the
+    /// in-process Rust bridge.
     fn territory_client_sync(&self, _client_num: i32) -> Option<TerritoryClientSync> {
         None
     }
@@ -231,6 +231,9 @@ pub trait GameEngineBridge {
     ) -> bool {
         false
     }
+    /// Push a typed [`TerritoryHostEvent`] from an in-process game host to the server's territory
+    /// engine.
+    fn push_territory_host_event(&mut self, _event: TerritoryHostEvent) {}
     /// Effective slot count of the loaded ETGold World, or `None` for BSP maps.
     fn egw_max_clients(&self) -> Option<usize> {
         None
@@ -241,8 +244,7 @@ pub trait GameEngineBridge {
     fn fatal_error(&self) -> Option<&str>;
 }
 
-/// Default `vm_ext.h` `trap_GetValue` lookup shared between [`GameEngineBridge::vm_ext_get_value`]
-/// and `ServerState::vm_ext_get_value`.
+/// Default `vm_ext.h` `trap_GetValue` lookup used by [`GameEngineBridge::vm_ext_get_value`].
 pub(crate) fn default_vm_ext_get_value(key: &str) -> Option<String> {
     match key {
         "trap_GetValue" => Some(game_import::TRAP_GETVALUE.to_string()),
@@ -259,13 +261,6 @@ pub(crate) fn default_vm_ext_get_value(key: &str) -> Option<String> {
         "trap_FS_Seek" => Some(game_import::TRAP_FS_SEEK.to_string()),
         "trap_FS_Tell" => Some(game_import::TRAP_FS_TELL.to_string()),
         _ => None,
-    }
-}
-
-impl dyn GameEngineBridge {
-    /// Crate-internal entry point for [`default_vm_ext_get_value`].
-    pub(crate) fn default_vm_ext_get_value(key: &str) -> Option<String> {
-        default_vm_ext_get_value(key)
     }
 }
 

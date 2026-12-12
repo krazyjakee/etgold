@@ -58,12 +58,10 @@ use super::vehicle_state::{
 };
 use crate::game_abi::{GameEngineBridge, HostCombatEvent};
 use crate::interest::{ClientInterestState, EntityTeam, TrackedEntity};
-use crate::territory::TerritoryClientSync;
+use crate::territory::{TerritoryClientSync, TerritoryHostEvent};
 use crate::timing::{MAX_ANTILAG_REWIND_MS, clamp_antilag_rewind_ms, native_pmove_config};
 use crate::vote::CallVoteManager;
 
-pub(in crate::vehicles) const TERRITORY_HOST_EVENT_KEY: &str = "__etgold_territory_event";
-pub(in crate::vehicles) const TERRITORY_CLIENT_SYNC_PREFIX: &str = "etgold_territory_client:";
 const MAX_PENDING_COMBAT_EVENTS: usize = 1024;
 /// Upper bound on stored sparse interpolation delay entries per viewer client.
 const MAX_SPARSE_INTERP_ENTITIES_PER_VIEWER: usize = 512;
@@ -104,7 +102,7 @@ pub struct NativeVehicleGameHost {
     preferred_spawns: HashMap<i32, (Vec3, f32, bool)>,
     supplied_clients: HashMap<i32, bool>,
     territory_sync_scratch: Vec<(i32, TerritoryClientSync)>,
-    pub(in crate::vehicles) pending_territory_events: Vec<String>,
+    pub(in crate::vehicles) pending_territory_events: Vec<TerritoryHostEvent>,
     pub(in crate::vehicles) pmove_config: PmoveConfig,
     vmove_config: VmoveConfig,
     pub(in crate::vehicles) last_frame_time: i32,
@@ -372,35 +370,7 @@ impl NativeVehicleGameHost {
     ) {
         if let Some(sync) = engine.territory_client_sync(client_num) {
             self.apply_territory_client_sync(client_num, sync);
-            return;
         }
-        let Some(encoded) =
-            engine.vm_ext_get_value(&format!("{TERRITORY_CLIENT_SYNC_PREFIX}{client_num}"))
-        else {
-            return;
-        };
-        let mut parts = encoded.split('|');
-        let supplied = parts.next().is_some_and(|v| v != "0");
-        let has_spawn = parts.next().is_some_and(|v| v == "1");
-        let is_rally = parts.next().is_some_and(|v| v == "1");
-        let preferred_spawn = if has_spawn
-            && let (Some(x), Some(y), Some(z), Some(yaw)) = (
-                parts.next().and_then(|s| s.parse::<f32>().ok()),
-                parts.next().and_then(|s| s.parse::<f32>().ok()),
-                parts.next().and_then(|s| s.parse::<f32>().ok()),
-                parts.next().and_then(|s| s.parse::<f32>().ok()),
-            ) {
-            Some((Vec3::new(x, y, z), yaw, is_rally))
-        } else {
-            None
-        };
-        self.apply_territory_client_sync(
-            client_num,
-            TerritoryClientSync {
-                supplied,
-                preferred_spawn,
-            },
-        );
     }
 
     fn sync_all_territory_clients_from_bridge(&mut self, engine: &mut dyn GameEngineBridge) {
@@ -426,7 +396,7 @@ impl NativeVehicleGameHost {
 
     fn flush_territory_events(&mut self, engine: &mut dyn GameEngineBridge) {
         for event in self.pending_territory_events.drain(..) {
-            engine.cvar_set_description(TERRITORY_HOST_EVENT_KEY, &event);
+            engine.push_territory_host_event(event);
         }
         for (client, text) in self.ordnance.server_commands.drain(..) {
             engine.send_server_command(client, &text);
@@ -671,7 +641,9 @@ impl NativeVehicleGameHost {
         }
 
         // Ordnance and temp events bypass LOS culling and remain distance/single-client filtered.
-        for (es, team, single_client, broadcast) in self.ordnance_entities() {
+        // Lazily collect zoomed Covert Ops once per tick only if any hidden landmine is active.
+        let mut zoomed_covertops: Option<(Vec<i32>, Vec<i32>)> = None;
+        for (es, team, single_client, broadcast, hidden_landmine) in self.ordnance_entities() {
             let mut tracked = TrackedEntity::new(
                 es,
                 team,
@@ -686,7 +658,14 @@ impl NativeVehicleGameHost {
                 tracked = tracked.with_broadcast();
             }
             // Unspotted armed landmines stay off enemy snapshots (`G_LandmineSnapshotCallback`).
-            if let Some(reveal) = self.landmine_enemy_reveal(tracked.state.number) {
+            if hidden_landmine {
+                let (axis_zoomed, allies_zoomed) =
+                    zoomed_covertops.get_or_insert_with(|| self.zoomed_covertops_by_team());
+                let reveal = match team {
+                    EntityTeam::Axis => allies_zoomed.clone(),
+                    EntityTeam::Allies => axis_zoomed.clone(),
+                    EntityTeam::Neutral => Vec::new(),
+                };
                 tracked = tracked.with_enemy_secret(reveal);
             }
             out.push(tracked);
