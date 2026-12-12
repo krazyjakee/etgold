@@ -1,3 +1,5 @@
+mod bot_parity;
+
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;

@@ -30,8 +30,15 @@ impl NativeVehicleGameHost {
         if let Some(&(origin, yaw_deg, _)) = self.preferred_spawns.get(&client_num) {
             return (origin, yaw_deg);
         }
-        let team_spawns =
+        let mut team_spawns =
             PlayerSpawnDef::select_active_for_team(&self.player_spawns, team, &self.objectives);
+        // A cached spawn choice cannot override ownership or keep the team
+        // at its initial base after a forward checkpoint has been captured.
+        if let Some(&target) = self.classic_spawn_choices.get(&client_num)
+            && team_spawns.iter().any(|s| s.classic_target == Some(target))
+        {
+            team_spawns.retain(|s| s.classic_target == Some(target));
+        }
         if !team_spawns.is_empty() {
             let idx = (client_num.max(0) as usize) % team_spawns.len();
             return (team_spawns[idx].origin, team_spawns[idx].yaw_deg);
@@ -359,6 +366,7 @@ impl NativeVehicleGameHost {
         // A territory preferred spawn was resolved for the previous team (or a slot-parity guess
         // at connect); joining a team must never spawn the player in the other team's base.
         self.preferred_spawns.remove(&client_num);
+        self.classic_spawn_choices.remove(&client_num);
         let (origin, yaw) = self.pick_spawn_for(client_num, new_team);
         let target_angles = Vec3::new(0.0, yaw, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
@@ -394,6 +402,18 @@ impl NativeVehicleGameHost {
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
         let cmd0 = engine.argv(0);
+        if cmd0.eq_ignore_ascii_case("setspawnpt") {
+            match engine.argv(1).trim().parse::<usize>() {
+                Ok(0) => {
+                    self.classic_spawn_choices.remove(&client_num);
+                }
+                Ok(n @ 1..=16) => {
+                    self.classic_spawn_choices.insert(client_num, n);
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         let is_callvote = cmd0.eq_ignore_ascii_case("callvote") || cmd0.eq_ignore_ascii_case("cv");
         if (is_callvote || cmd0.eq_ignore_ascii_case("vote"))
             && self.players.get(&client_num).is_some_and(|p| p.spectator)
@@ -467,5 +487,41 @@ impl NativeVehicleGameHost {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_classic_spawn_preference_respects_forward_capture() {
+        let entities = r#"
+        { "classname" "team_WOLF_objective" "origin" "0 0 0" }
+        { "classname" "team_WOLF_objective" "origin" "500 0 0" }
+        { "classname" "team_WOLF_objective" "origin" "1000 0 0" }
+        { "classname" "team_CTF_bluespawn" "origin" "0 0 0" "spawnflags" "3" }
+        { "classname" "team_CTF_bluespawn" "origin" "500 0 0" "spawnflags" "3" }
+        { "classname" "team_CTF_bluespawn" "origin" "1000 0 0" "spawnflags" "1" "targetname" "front" }
+        { "classname" "team_WOLF_checkpoint" "targetname" "flag" "target" "front" "origin" "1000 0 0" }
+        "#;
+        let mut host = NativeVehicleGameHost::new();
+        host.player_spawns = crate::vehicles::spawns::parse_player_spawns(entities);
+        host.objectives = crate::objectives::MapObjectives::from_entity_string(entities);
+        host.classic_spawn_choices.insert(0, 2);
+        assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, 500.);
+        let flag = Vec3::X * 1000.;
+        assert!(
+            host.objectives
+                .try_touch_capture_flag(0, EntityTeam::Allies, flag)
+                .is_some()
+        );
+        assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, 1000.);
+        assert!(
+            host.objectives
+                .try_touch_capture_flag(1, EntityTeam::Axis, flag)
+                .is_some()
+        );
+        assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, 500.);
     }
 }

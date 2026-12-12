@@ -94,7 +94,7 @@ impl NativeVehicleGameHost {
         engine: &mut dyn GameEngineBridge,
     ) {
         self.objectives_shutdown(engine);
-        self.objectives = MapObjectives::from_entity_string(entity_string);
+        self.objectives = MapObjectives::from_host_map(entity_string, engine);
         self.objectives
             .resolve_dropoff_inline_bounds(|m| engine.collision_world().inline_model_bounds(m));
         self.objective_host = ObjectiveHostState {

@@ -27,6 +27,7 @@ impl BotRuntime {
                 brain.field_ops.on_spawn(was_revived);
                 brain.perception.reset();
                 brain.aim.reset();
+                brain.motion = Default::default();
                 brain.vehicle_driver.reset();
                 brain.immobilized_ms = 0;
                 brain.prev_vehicle_pos = None;
@@ -55,6 +56,7 @@ impl BotRuntime {
                 .iter()
                 .find(|v| v.entity_num == seat.vehicle_entity_num)
         {
+            self.brains.entry(slot).or_default().motion = Default::default();
             return Some(self.step_seated_vehicle_bot(slot, obs, seat, vehicle, ctx));
         }
 

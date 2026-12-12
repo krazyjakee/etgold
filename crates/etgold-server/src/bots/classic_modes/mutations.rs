@@ -11,7 +11,7 @@ use crate::bots::scheduler::GoalSlotCaps;
 const MAX_PATTERN_LEN: usize = 128;
 const MAX_NAME_LEN: usize = 256;
 
-/// Case-insensitive Omni-Bot goal pattern matcher supporting exact names and `.*` / `*` wildcards
+/// Case-insensitive Omni-Bot goal pattern matcher supporting exact names, character classes, and `.*` / `*` wildcards
 /// (e.g., `"ATTACK_.*"`, `".*_radar.*"`, `"PLANT_Old_City_Wall"`, `"*"`).
 #[must_use]
 pub fn goal_name_matches_pattern(name: &str, pattern: &str) -> bool {
@@ -23,23 +23,55 @@ pub fn goal_name_matches_pattern(name: &str, pattern: &str) -> bool {
     let n_chars: Vec<char> = name.trim().to_ascii_lowercase().chars().collect();
     let raw_p: Vec<char> = trimmed_pat.to_ascii_lowercase().chars().collect();
 
-    // Collapse `.*` and consecutive `*` into wildcard tokens (`None`).
-    let mut pat_tokens: Vec<Option<char>> = Vec::with_capacity(raw_p.len());
-    let mut idx = 0usize;
-    while idx < raw_p.len() {
-        if raw_p[idx] == '.' && idx + 1 < raw_p.len() && raw_p[idx + 1] == '*' {
-            if pat_tokens.last() != Some(&None) {
-                pat_tokens.push(None);
+    // Match classes like DEFEND_AxisOutpost[1-59] without expanding
+    // combinations into separate patterns or running untrusted regexes.
+    #[derive(PartialEq)]
+    enum Token<'a> {
+        Star,
+        Literal(char),
+        Class(&'a [char]),
+    }
+    impl Token<'_> {
+        fn accepts(&self, c: char) -> bool {
+            match self {
+                Self::Star => false,
+                Self::Literal(ch) => *ch == c,
+                Self::Class(chars) => {
+                    let mut rest = *chars;
+                    while let Some((&lo, tail)) = rest.split_first() {
+                        if let ['-', hi, more @ ..] = tail {
+                            if (lo..=*hi).contains(&c) {
+                                return true;
+                            }
+                            rest = more;
+                        } else {
+                            if lo == c {
+                                return true;
+                            }
+                            rest = tail;
+                        }
+                    }
+                    false
+                }
             }
-            idx += 2;
-        } else if raw_p[idx] == '*' {
-            if pat_tokens.last() != Some(&None) {
-                pat_tokens.push(None);
+        }
+    }
+    let mut pat_tokens = Vec::with_capacity(raw_p.len());
+    let mut rest = raw_p.as_slice();
+    while let Some((&ch, tail)) = rest.split_first() {
+        if ch == '*' || (ch == '.' && tail.first() == Some(&'*')) {
+            if pat_tokens.last() != Some(&Token::Star) {
+                pat_tokens.push(Token::Star);
             }
-            idx += 1;
+            rest = if ch == '.' { &tail[1..] } else { tail };
+        } else if ch == '['
+            && let Some(end) = tail.iter().position(|c| *c == ']').filter(|&n| n > 0)
+        {
+            pat_tokens.push(Token::Class(&tail[..end]));
+            rest = &tail[end + 1..];
         } else {
-            pat_tokens.push(Some(raw_p[idx]));
-            idx += 1;
+            pat_tokens.push(Token::Literal(ch));
+            rest = tail;
         }
     }
 
@@ -50,10 +82,10 @@ pub fn goal_name_matches_pattern(name: &str, pattern: &str) -> bool {
     let mut star_ni = 0usize;
 
     while ni < n_chars.len() {
-        if pi < pat_tokens.len() && pat_tokens[pi] == Some(n_chars[ni]) {
+        if pi < pat_tokens.len() && pat_tokens[pi].accepts(n_chars[ni]) {
             ni += 1;
             pi += 1;
-        } else if pi < pat_tokens.len() && pat_tokens[pi].is_none() {
+        } else if pi < pat_tokens.len() && pat_tokens[pi] == Token::Star {
             star_pi = Some(pi);
             star_ni = ni;
             pi += 1;
@@ -66,7 +98,7 @@ pub fn goal_name_matches_pattern(name: &str, pattern: &str) -> bool {
         }
     }
 
-    while pi < pat_tokens.len() && pat_tokens[pi].is_none() {
+    while pi < pat_tokens.len() && pat_tokens[pi] == Token::Star {
         pi += 1;
     }
 
@@ -350,4 +382,20 @@ mod tests {
         assert!(!goal_name_matches_pattern("DEFEND_wall_1", "ATTACK_.*"));
         assert!(!goal_name_matches_pattern("ATTACK_wall", ""));
     }
+}
+
+#[test]
+fn goal_patterns_accept_ranges_and_literal_sets() {
+    for i in 0..10 {
+        let name = format!("DEFEND_AxisOutpost{i}");
+        assert_eq!(
+            goal_name_matches_pattern(&name, "DEFEND_.*[1-59]"),
+            (1..=5).contains(&i) || i == 9
+        );
+        assert_eq!(
+            goal_name_matches_pattern(&name, "defend_axisoutpost[145]"),
+            matches!(i, 1 | 4 | 5)
+        );
+    }
+    assert!(goal_name_matches_pattern("A[", "A["));
 }

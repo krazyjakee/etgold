@@ -556,6 +556,31 @@ impl BotScheduler {
         }
     }
 
+    /// Share the mesh budget with directed waypoint searches.
+    pub(crate) fn waypoint_budget(&self) -> Option<usize> {
+        let remaining = self
+            .config
+            .max_astar_expansions_per_tick
+            .saturating_sub(self.astar_expansions_this_tick);
+        (!self.hibernating_this_tick
+            && remaining > 0
+            && self.path_queries_this_tick < self.config.max_path_queries_per_tick)
+            .then_some(remaining.min(self.config.max_expansions_per_query.max(1)))
+    }
+
+    pub(crate) fn record_waypoint_query(&mut self, expansions: usize) {
+        self.path_queries_this_tick += 1;
+        self.astar_expansions_this_tick += expansions.max(1);
+        self.telemetry.path_queries_executed = self.path_queries_this_tick;
+        self.telemetry.astar_expansions_used = self.astar_expansions_this_tick;
+    }
+
+    pub(crate) fn clear_paths(&mut self) {
+        self.path_queue.clear();
+        self.pending_paths.clear();
+        self.telemetry.path_queue_depth = 0;
+    }
+
     /// Queue a navmesh pathfinding request for `req.client_num`.
     ///
     /// If the bot already has a pending request in the queue, its request parameters are updated

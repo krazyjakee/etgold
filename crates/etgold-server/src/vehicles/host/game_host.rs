@@ -40,6 +40,7 @@ impl GameHost for NativeVehicleGameHost {
         self.rng_state = (random_seed as u32) | 1;
         self.players.clear();
         self.preferred_spawns.clear();
+        self.classic_spawn_choices.clear();
         self.supplied_clients.clear();
         self.territory_sync_scratch.clear();
         self.pending_territory_events.clear();
@@ -117,6 +118,7 @@ impl GameHost for NativeVehicleGameHost {
         self.round_write_sessions(restart);
         self.players.clear();
         self.preferred_spawns.clear();
+        self.classic_spawn_choices.clear();
         self.supplied_clients.clear();
         self.territory_sync_scratch.clear();
         self.pending_territory_events.clear();
@@ -239,6 +241,7 @@ impl GameHost for NativeVehicleGameHost {
         // `ClientDisconnect` -> `TossWeapons` outside limbo.
         self.toss_weapon_on_disconnect(client_num, self.last_frame_time, world);
         self.players.remove(&client_num);
+        self.classic_spawn_choices.remove(&client_num);
         self.spectator_joins.remove(&client_num);
         self.round_client_disconnect(client_num);
         // `ClientDisconnect`: only landmines and satchels fade; planted dynamite, grenades,

@@ -1,0 +1,47 @@
+# Stock radar fallback. Keep side routes available during each phase.
+[[stage]]
+index = 0
+name = "Bunker"
+allies_spawn = "Abandoned Villa"
+min_class = ["allies:engineer=2", "axis:engineer=1"]
+set_priority = ["the Main Entrance=1.17", "the Side Entrance=1.12"]
+set_role_quota = ["axis:DEFENDER1:0.5:min=1"]
+set_goal_role = ["rear_guard=DEFENDER1"]
+disable_axis = ["rear_guard"]
+
+[[trigger]]
+name = "advance"
+on_announce = "Allies have breached the Main Entrance*"
+once = true
+set_stage = 1
+
+[[stage]]
+index = 1
+name = "Radar parts"
+allies_spawn = "Forward Bunker"
+enable_axis = ["rear_guard"]
+disable_axis = ["front_guard"]
+set_priority = ["*Radar Parts*=1.17"]
+
+[[spot]]
+name = "front_guard"
+route_for = "the Main Entrance"
+kind = "defense"
+team = "axis"
+pos = [-584, 1704, 1284]
+priority = 0.84
+max_users = 2
+
+[[spot]]
+name = "rear_guard"
+kind = "defense"
+team = "axis"
+pos = [344, -3105, 1517]
+priority = 0.88
+max_users = 2
+
+[[trigger]]
+name = "side_breach"
+on_announce = "Allies have breached the Side Entrance!"
+once = true
+set_stage = 1

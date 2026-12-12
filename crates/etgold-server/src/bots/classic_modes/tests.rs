@@ -100,7 +100,7 @@ fn zero_script_discovery_synthesizes_goldrush_and_radar_style_entities() {
         ent(&[
             ("classname", "trigger_flagonly_multiple"),
             ("targetname", "truck_dropoff"),
-            ("spawnflags", "2"),
+            ("spawnflags", "1"),
             ("origin", "1500 0 0"),
         ]),
         ent(&[
@@ -235,7 +235,7 @@ fn carryable_lifecycle_pickup_deliver_escort_and_return() {
         ent(&[
             ("classname", "trigger_flagonly_multiple"),
             ("targetname", "transmitter"),
-            ("spawnflags", "2"),
+            ("spawnflags", "1"),
             ("origin", "800 0 0"),
         ]),
     ];

@@ -27,6 +27,8 @@
 //! Everything is parsed from untrusted map data: bad values fall back to defaults with a warning,
 //! and counts / sizes are capped.
 
+mod bsp;
+pub(crate) use bsp::locate_trigger;
 mod capture_flags;
 mod carryable_ops;
 mod carryables;
@@ -87,8 +89,12 @@ impl MapObjectives {
     /// Parse every `egw_objective` and cabinet in `entity_string`.
     #[must_use]
     pub fn from_entity_string(entity_string: &str) -> Self {
+        Self::from_blocks(parse_entity_blocks(entity_string))
+    }
+
+    fn from_blocks(blocks: Vec<HashMap<String, String>>) -> Self {
         let mut out = Self::default();
-        for ent in parse_entity_blocks(entity_string) {
+        for ent in blocks {
             let Some(classname) = ent.get("classname").map(|s| s.trim()) else {
                 continue;
             };

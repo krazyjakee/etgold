@@ -604,6 +604,12 @@ fn build_authored_goal(goal_type: OmniBotGoalType, name: String, pos: Vec3) -> C
     let id = blackboard_goal_id(&format!("authored:{name}"));
     let team_mask = GoalTeamMask::Both;
     let default_prio = match goal_type {
+        OmniBotGoalType::Build
+        | OmniBotGoalType::Plant
+        | OmniBotGoalType::Checkpoint
+        | OmniBotGoalType::Flag
+        | OmniBotGoalType::CapPoint
+        | OmniBotGoalType::Escort => 0.9,
         OmniBotGoalType::Attack | OmniBotGoalType::Defend => 0.70,
         OmniBotGoalType::CallArtillery | OmniBotGoalType::Airstrike => 0.68,
         OmniBotGoalType::MobileMg42 | OmniBotGoalType::MobileMortar => 0.65,
@@ -621,6 +627,47 @@ fn build_authored_goal(goal_type: OmniBotGoalType, name: String, pos: Vec3) -> C
     };
 
     let kind = match goal_type {
+        OmniBotGoalType::Flag => ClassicGoalKind::CarryableFlag {
+            owner_team: if team_mask == GoalTeamMask::AxisOnly {
+                BotTeam::Allies
+            } else {
+                BotTeam::Axis
+            },
+            home_pos: pos,
+            state: crate::bots::classic_modes::CarryableState::AtHome,
+            paired_dropoff_id: None,
+        },
+        OmniBotGoalType::CapPoint => ClassicGoalKind::FlagDropoff {
+            delivery_team: team_mask,
+        },
+        OmniBotGoalType::Escort => ClassicGoalKind::EscortVehicle {
+            escort_team: if team_mask == GoalTeamMask::AxisOnly {
+                BotTeam::Axis
+            } else {
+                BotTeam::Allies
+            },
+            damaged: false,
+            has_turret: false,
+            escort_radius: crate::bots::classic_modes::DEFAULT_VEHICLE_ESCORT_RADIUS,
+            gunner_slot: None,
+            at_destination: false,
+        },
+        OmniBotGoalType::Build => ClassicGoalKind::BuildConstructible {
+            owner_team: team_mask,
+            is_command_post: false,
+            is_mg_nest: false,
+            built: false,
+            destructible_when_built: false,
+        },
+        OmniBotGoalType::Plant => ClassicGoalKind::PlantExplosive {
+            attacker_team: team_mask,
+            covert_satchel_ok: false,
+            destroyed: false,
+        },
+        OmniBotGoalType::Checkpoint => ClassicGoalKind::CheckpointFlag {
+            owner: None,
+            locked: false,
+        },
         OmniBotGoalType::Camp => ClassicGoalKind::Camp { team_mask },
         OmniBotGoalType::Defend => ClassicGoalKind::Defend { team_mask },
         OmniBotGoalType::Attack => ClassicGoalKind::Attack { team_mask },

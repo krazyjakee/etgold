@@ -223,7 +223,7 @@ impl BotRuntime {
         difficulty: BotDifficulty,
         active_bot_count: usize,
         now_u64: u64,
-        has_hazard_avoid: bool,
+        preserve_route: bool,
         class_action: &ClassAction,
         overrides: &FootClassOverrides,
         best_target: Option<PerceivedTarget>,
@@ -269,6 +269,7 @@ impl BotRuntime {
             }
         }
 
+        let steering_yaw = tick_out.cmd.angles[1];
         if let Some(aim_pos) = overrides.aim_override {
             let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
             let (pitch, yaw) = look_angles_to(eye, aim_pos);
@@ -277,6 +278,7 @@ impl BotRuntime {
                 yaw - obs.delta_angles.y,
                 -obs.delta_angles.z,
             );
+            crate::bots::runtime::motion::reorient_movement(&mut tick_out.cmd, steering_yaw);
             let spec = weapon_combat_spec(tick_out.cmd.weapon);
             if wp_id == WP_BINOCULARS {
                 // W:ET binocular artillery requires `+zoom` held while pressing `+attack`.
@@ -399,6 +401,7 @@ impl BotRuntime {
                     )
                 };
                 tick_out.cmd.angles = aim_out.quantized_cmd_angles;
+                crate::bots::runtime::motion::reorient_movement(&mut tick_out.cmd, steering_yaw);
                 tick_out.cmd.buttons |= aim_out.buttons;
                 tick_out.cmd.wbuttons |= aim_out.wbuttons;
 
@@ -419,7 +422,7 @@ impl BotRuntime {
                     difficulty,
                     suppress,
                 );
-                if target.currently_visible && !has_hazard_avoid {
+                if target.currently_visible && !preserve_route {
                     if cm.right_move != 0 {
                         tick_out.cmd.right_move = cm.right_move;
                     }

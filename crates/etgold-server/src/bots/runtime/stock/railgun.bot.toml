@@ -1,0 +1,41 @@
+# Stock railgun fallback. Keep side routes available during each phase.
+[[stage]]
+index = 0
+name = "Depot Yard"
+axis_spawn = "Axis Construction Site"
+min_class = ["axis:engineer=2", "allies:engineer=1"]
+set_priority = ["depotflag=1.17", "the First Tug=1.12"]
+set_role_quota = ["allies:DEFENDER1:0.5:min=1"]
+set_goal_role = ["rear_guard=DEFENDER1"]
+disable_allies = ["rear_guard"]
+
+[[trigger]]
+name = "advance"
+on_announce = "Axis loaded the Rail Gun Ammo onto the First Tug!"
+once = true
+set_stage = 1
+
+[[stage]]
+index = 1
+name = "North crane"
+axis_spawn = "Depot Yard"
+enable_allies = ["rear_guard"]
+disable_allies = ["front_guard"]
+set_priority = ["the Rail Gun Firing Controls=1.17", "the Second Tug=1.12"]
+
+[[spot]]
+name = "front_guard"
+route_for = "the Rail Gun Firing Controls"
+kind = "defense"
+team = "allies"
+pos = [512, 1600, 368]
+priority = 0.84
+max_users = 2
+
+[[spot]]
+name = "rear_guard"
+kind = "defense"
+team = "allies"
+pos = [3822, 5552, 348]
+priority = 0.88
+max_users = 2

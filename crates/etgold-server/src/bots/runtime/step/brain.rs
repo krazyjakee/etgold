@@ -10,7 +10,7 @@ use crate::bots::classes::{
     FieldOpsTickInput, FireSupportTarget, MedicAllyInfo, MedicTickInput, PlantObjectiveInfo,
     RepairTargetInfo, SoldierTickInput,
 };
-use crate::bots::classic_modes::BotHintSpotKind;
+use crate::bots::classic_modes::{BotHintSpotKind, ClassicActionKind};
 use crate::bots::lifecycle::BotClass;
 use crate::bots::objectives::{EgwObjectiveDirective, ObjectiveDirectiveKind};
 use crate::bots::path::BotTeam;
@@ -271,6 +271,16 @@ impl BotRuntime {
                         _ => EngObjectiveJob::None,
                     });
                 let has_strategic_eng_job = !matches!(eng_obj_job, EngObjectiveJob::None);
+                let classic = self.brains.get(&slot).and_then(|b| b.classic_decision);
+                let scripted = self.active_script_summary.gm_running;
+                let assigned =
+                    |action: ClassicActionKind, o: &crate::objectives::BotMapObjective| {
+                        !scripted
+                            || (o.distance_to(obs.origin) <= 192.0
+                                && classic.is_some_and(|d| {
+                                    d.action == action && o.in_reach(d.target_pos)
+                                }))
+                    };
 
                 let enemy_dynamite = ctx
                     .armed_dynamite
@@ -285,6 +295,13 @@ impl BotRuntime {
                         pos: d.pos,
                         fuse_remaining_ms: d.fuse_remaining_ms,
                     });
+                // A Classic qagame owns its own interaction state. Start the
+                // class action only on final approach so the authored route stays active.
+                let classic_work = classic.filter(|d| {
+                    !has_strategic_eng_job
+                        && ctx.map_objectives.is_empty()
+                        && obs.origin.distance(d.target_pos) <= 128.0
+                });
                 let repair_target = find_vehicle_repair_directive(
                     obs.origin,
                     team,
@@ -316,6 +333,16 @@ impl BotRuntime {
                         })
                 })
                 .or_else(|| {
+                    if let Some(d) =
+                        classic_work.filter(|d| d.action == ClassicActionKind::BuildConstructible)
+                    {
+                        return Some(RepairTargetInfo {
+                            pos: d.target_pos,
+                            aim_pos: d.target_pos,
+                            in_reach: obs.origin.distance(d.target_pos) <= 72.0,
+                            is_vehicle_hull: false,
+                        });
+                    }
                     let my_team = team.to_entity_team();
                     if let EngObjectiveJob::Build(obj_idx) = eng_obj_job {
                         let o = self
@@ -344,7 +371,10 @@ impl BotRuntime {
                     // `BOT_OBJECTIVE_RANGE`.
                     ctx.map_objectives
                         .iter()
-                        .filter(|o| o.buildable_by == my_team)
+                        .filter(|o| {
+                            o.buildable_by == my_team
+                                && assigned(ClassicActionKind::BuildConstructible, o)
+                        })
                         .map(|o| (o, o.distance_to(obs.origin)))
                         .filter(|&(o, d)| {
                             d <= BOT_OBJECTIVE_RANGE
@@ -382,6 +412,23 @@ impl BotRuntime {
                         _ => None,
                     })
                     .or_else(|| {
+                        if let Some(d) =
+                            classic_work.filter(|d| d.action == ClassicActionKind::PlantExplosive)
+                        {
+                            return Some(PlantObjectiveInfo {
+                                pos: d.target_pos,
+                                in_reach: obs.origin.distance(d.target_pos) <= 72.0,
+                                unarmed_charge_pos: None,
+                                armed_charge_pos: ctx
+                                    .armed_dynamite
+                                    .iter()
+                                    .find(|a| {
+                                        a.planter_team == team
+                                            && a.pos.distance(d.target_pos) <= 256.0
+                                    })
+                                    .map(|a| a.pos),
+                            });
+                        }
                         let slot_idx = match team {
                             BotTeam::Axis => 0,
                             BotTeam::Allies => 1,
@@ -426,7 +473,10 @@ impl BotRuntime {
                         // `BOT_OBJECTIVE_RANGE`.
                         ctx.map_objectives
                             .iter()
-                            .filter(|o| o.destroyable_by[slot_idx])
+                            .filter(|o| {
+                                o.destroyable_by[slot_idx]
+                                    && assigned(ClassicActionKind::PlantExplosive, o)
+                            })
                             .map(|o| (o, o.distance_to(obs.origin)))
                             .filter(|&(o, d)| {
                                 d <= BOT_OBJECTIVE_RANGE

@@ -982,6 +982,10 @@ impl BotLocomotionState {
             let crossing = is_water_portal(wp) && self.next_waypoint().is_some();
             let reached = if crossing {
                 delta.truncate().length_squared() <= WAYPOINT_REACH_RADIUS * WAYPOINT_REACH_RADIUS
+            } else if wp.area_flags & NAV_AREA_LADDER != 0 && delta.z > 14.0 {
+                // Stay on the ladder through the top lip. Switching to a flat
+                // approach one hull height early can drop the bot back down.
+                false
             } else if wp.offmesh_link.is_some()
                 || (wp.area_flags & (NAV_AREA_LADDER | NAV_AREA_WATER)) != 0
             {

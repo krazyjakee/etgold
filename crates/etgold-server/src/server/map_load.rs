@@ -412,12 +412,13 @@ impl super::DedicatedServer {
             let bot_entity_string = egw_manifest
                 .map(|m| m.entity_string.as_str())
                 .unwrap_or_else(|| self.state.world.collision().entity_string());
-            self.bot_runtime.on_map_change(
+            self.bot_runtime.on_map_change_with_world(
                 &descriptor.name,
                 bot_entity_string,
                 descriptor.gametype,
                 self.territory_engine.is_some(),
                 &self.state.vfs,
+                Some(self.state.world.collision()),
             );
             self.sync_omnibot_compat_config();
         } else {

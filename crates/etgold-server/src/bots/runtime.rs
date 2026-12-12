@@ -3,6 +3,8 @@
 //!
 //! Pure Rust (Bevy-free), native id Tech 3 right-handed **Z-up** (`glam::Vec3`).
 
+mod map_ai;
+mod motion;
 mod observation;
 mod passes;
 mod step;
@@ -96,6 +98,7 @@ const PROACTIVE_WALL_PROBE_INTERVAL_MS: i32 = 500;
 /// vehicles, emplacements, and active objective assignments.
 #[derive(Debug, Clone)]
 struct BotBrainState {
+    motion: motion::FootMotion,
     perception: BotPerception,
     aim: BotAimController,
     medic: MedicBrain,
@@ -149,6 +152,7 @@ struct BotBrainState {
 impl Default for BotBrainState {
     fn default() -> Self {
         Self {
+            motion: motion::FootMotion::default(),
             perception: BotPerception::new(),
             aim: BotAimController::new(),
             medic: MedicBrain::new(),
@@ -292,6 +296,11 @@ pub struct BotScriptSummary {
     pub goals_gm_branches: usize,
     pub map_script_path: Option<String>,
     pub map_gm_path: Option<String>,
+    pub way_path: Option<String>,
+    pub waypoint_count: usize,
+    pub gm_running: bool,
+    pub gm_triggers: usize,
+    pub stage_index: u32,
     pub navlinks_override_path: Option<String>,
     pub navlinks_override_count: usize,
     /// Route node names discovered from `_goals.gm` or authored via `bot goal_create ROUTE`.
@@ -317,6 +326,7 @@ pub struct BotRuntime {
     pub classic_goals: Option<ClassicMapGoals>,
     pub classic_observer: Option<ClassicWorldObserver>,
     pub classic_mode: ClassicGameMode,
+    map_ai: map_ai::MapAi,
     pub fill_mode: BotFillMode,
     /// Optional Omni-Bot `MinBots` minimum bot count floor applied alongside `MinPlayers`.
     pub omnibot_min_bots: usize,
@@ -376,6 +386,7 @@ impl BotRuntime {
             classic_goals: None,
             classic_observer: None,
             classic_mode: ClassicGameMode::Objective,
+            map_ai: map_ai::MapAi::default(),
             fill_mode: BotFillMode::MinPlayers,
             omnibot_min_bots: 0,
             omnibot_cfg_applied: false,
@@ -472,6 +483,26 @@ impl BotRuntime {
         has_territory_engine: bool,
         vfs: &Vfs,
     ) {
+        self.on_map_change_with_world(
+            map_name,
+            entity_string,
+            gametype,
+            has_territory_engine,
+            vfs,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn on_map_change_with_world(
+        &mut self,
+        map_name: &str,
+        entity_string: &str,
+        gametype: i32,
+        has_territory_engine: bool,
+        vfs: &Vfs,
+        world: Option<&dyn etgold_physics::CollisionWorld>,
+    ) {
         self.manager.on_map_change();
         self.scheduler.on_map_change();
         self.blackboard.clear();
@@ -488,44 +519,17 @@ impl BotRuntime {
         for brain in self.brains.values_mut() {
             *brain = BotBrainState::default();
         }
-        self.classic_mode = ClassicGameMode::from_et_gametype(gametype);
-
-        if has_territory_engine {
-            self.classic_goals = None;
-            self.classic_observer = None;
-            self.egw_objective_map = None;
-            self.active_script_summary =
-                probe_map_scripts(map_name, vfs, None, None, None, None, None);
-        } else {
-            let parsed_entities = etgold_bsp::parse_entities(entity_string).unwrap_or_default();
-            let mut goals = discover_classic_goals(&parsed_entities);
-            let loaded_hints = load_bot_hints_with_home(vfs, None, map_name);
-            if let Some((_, ref hints)) = loaded_hints {
-                goals.apply_hints(hints);
-            }
-            let loaded_gm = load_goals_gm_with_home(vfs, None, map_name);
-            let gm_report = loaded_gm
-                .as_ref()
-                .map(|(_, parsed)| apply_goals_gm(&mut goals, parsed));
-            goals.configure_blackboard_caps(&mut self.blackboard);
-            self.classic_goals = Some(goals);
-            self.classic_observer = Some(ClassicWorldObserver::from_bsp_entities(&parsed_entities));
-
-            let mut obj_map = EgwObjectiveMap::from_entity_string(entity_string);
-            if let Some((_, ref hints)) = loaded_hints {
-                obj_map.apply_hints(hints);
-            }
-            self.egw_objective_map = obj_map.has_objectives().then_some(obj_map);
-            self.active_script_summary = probe_map_scripts(
-                map_name,
-                vfs,
-                None,
-                loaded_hints.as_ref(),
-                loaded_gm.as_ref(),
-                gm_report,
-                None,
-            );
-        }
+        self.active_script_summary = BotScriptSummary::default();
+        self.classic_observer = None;
+        self.reload_bot_scripts_with_world(
+            map_name,
+            entity_string,
+            gametype,
+            has_territory_engine,
+            vfs,
+            None,
+            world,
+        );
         self.quota_dirty = true;
     }
 
@@ -541,24 +545,62 @@ impl BotRuntime {
         vfs: &Vfs,
         home_game_dir: Option<&Path>,
     ) -> BotScriptSummary {
+        self.reload_bot_scripts_with_world(
+            map_name,
+            entity_string,
+            gametype,
+            has_territory_engine,
+            vfs,
+            home_game_dir,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reload_bot_scripts_with_world(
+        &mut self,
+        map_name: &str,
+        entity_string: &str,
+        gametype: i32,
+        has_territory_engine: bool,
+        vfs: &Vfs,
+        home_game_dir: Option<&Path>,
+        world: Option<&dyn etgold_physics::CollisionWorld>,
+    ) -> BotScriptSummary {
         self.classic_mode = ClassicGameMode::from_et_gametype(gametype);
+        self.reset_map_ai();
         self.clear_bot_goal_decisions(None);
         self.blackboard.clear();
         self.class_manager.clear_stage_limits();
 
         if has_territory_engine {
+            self.classic_goals = None;
+            self.classic_observer = None;
+            self.egw_objective_map = None;
             self.active_script_summary =
                 probe_map_scripts(map_name, vfs, home_game_dir, None, None, None, None);
             return self.active_script_summary.clone();
         }
 
-        let parsed_entities = etgold_bsp::parse_entities(entity_string).unwrap_or_default();
+        let mut parsed_entities = etgold_bsp::parse_entities(entity_string).unwrap_or_default();
+        if let Some(world) = world {
+            for entity in &mut parsed_entities {
+                crate::objectives::locate_trigger(&mut entity.properties, world);
+            }
+        }
+        self.classic_observer
+            .get_or_insert_with(|| ClassicWorldObserver::from_bsp_entities(&parsed_entities));
         let mut goals = discover_classic_goals(&parsed_entities);
-        let loaded_hints = load_bot_hints_with_home(vfs, home_game_dir, map_name);
+        let loaded_gm = load_goals_gm_with_home(vfs, home_game_dir, map_name);
+        let loaded_hints = load_bot_hints_with_home(vfs, home_game_dir, map_name).or_else(|| {
+            if loaded_gm.is_some() || goals.goals.is_empty() {
+                return None;
+            }
+            stock_hints(map_name)
+        });
         if let Some((_, ref hints)) = loaded_hints {
             goals.apply_hints(hints);
         }
-        let loaded_gm = load_goals_gm_with_home(vfs, home_game_dir, map_name);
         let gm_report = loaded_gm
             .as_ref()
             .map(|(_, parsed)| apply_goals_gm(&mut goals, parsed));
@@ -585,6 +627,7 @@ impl BotRuntime {
             gm_report,
             prev_navlinks,
         );
+        self.load_map_ai(map_name, vfs, home_game_dir, loaded_hints.map(|(_, h)| h));
         self.active_script_summary.clone()
     }
 
@@ -651,6 +694,7 @@ impl BotRuntime {
     /// Invalidate cached navmesh spatial/path structures and clear active bot paths after live
     /// navmesh re-baking or off-mesh link edits.
     pub fn invalidate_nav_caches(&mut self) {
+        self.scheduler.clear_paths();
         self.sector_cache.clear();
         self.offmesh_index = None;
         self.bridge_gate_cache = None;
@@ -726,6 +770,7 @@ impl BotRuntime {
     /// Clear all native bot runtime state when entering a Classic map so ETGold's native bot
     /// logic stays completely inactive and `qagame`'s Omni-Bot handles Classic bots.
     pub fn reset_for_classic_map(&mut self) {
+        self.reset_map_ai();
         self.manager.clear_bots();
         self.scheduler.on_map_change();
         self.blackboard.clear();
@@ -750,6 +795,7 @@ impl BotRuntime {
 
     /// Reset transient round state on `map_restart` while keeping map goals & bot roster intact.
     pub fn on_map_restart(&mut self) {
+        self.restart_map_ai();
         self.manager.on_map_change();
         self.scheduler.on_map_change();
         self.blackboard.clear();
@@ -819,6 +865,7 @@ impl BotRuntime {
             &mut self.manager.dynamic_nav,
             self.classic_goals.as_mut(),
         );
+        self.advance_map_ai(level_time_ms.max(0) as u64, &events, players, navmesh);
         for ev in events {
             if let BotTriggerEvent::HumanChatRequest {
                 sender_slot: Some(slot),
@@ -1111,10 +1158,31 @@ impl BotRuntime {
         has_vehicles: bool,
     ) -> (BotClass, u8, u8) {
         let (roster, heavy, team_size) = compute_team_roster_and_heavy(team, players);
-        let demand = StageObjectiveDemand {
+        let mut demand = StageObjectiveDemand {
+            stage_index: self.map_ai.stages.current_stage(),
             needs_anti_vehicle: has_vehicles,
             ..StageObjectiveDemand::default()
         };
+        if let Some(goals) = &self.classic_goals {
+            use super::classic_modes::ClassicGoalKind;
+            for goal in &goals.goals {
+                if goal.active && goal.props.is_available_for(team) {
+                    match goal.kind {
+                        ClassicGoalKind::BuildConstructible {
+                            owner_team,
+                            built: false,
+                            ..
+                        } if owner_team.includes(team) => demand.needs_build_or_repair = true,
+                        ClassicGoalKind::PlantExplosive {
+                            attacker_team,
+                            destroyed: false,
+                            ..
+                        } if attacker_team.includes(team) => demand.needs_plant_or_defuse = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
         let class = self
             .class_manager
             .choose_class(team, &roster, &demand, None);
@@ -1581,27 +1649,24 @@ fn read_map_text_candidate(
     home_game_dir: Option<&Path>,
     rel_path: &str,
 ) -> Option<(String, String)> {
-    if let Some(home_dir) = home_game_dir {
-        let disk_path = home_dir.join(rel_path);
-        if disk_path.is_file()
-            && let Ok(bytes) = fs::read(&disk_path)
-        {
-            return Some((
-                disk_path.to_string_lossy().into_owned(),
-                etgold_vfs::decode_et_text_owned(bytes),
-            ));
-        }
-    }
-    if let Ok(bytes) = vfs
-        .read_bytes(rel_path)
-        .or_else(|_| vfs.read_discoverable_bytes(rel_path))
-    {
-        return Some((
-            format!("vfs:{rel_path}"),
-            etgold_vfs::decode_et_text_owned(bytes),
-        ));
-    }
-    None
+    let (path, bytes) = map_ai::read_candidate(vfs, home_game_dir, rel_path, 4 * 1024 * 1024)?;
+    Some((path, etgold_vfs::decode_et_text_owned(bytes)))
+}
+
+fn stock_hints(map: &str) -> Option<(String, ClassicBotHints)> {
+    let data = match map.to_ascii_lowercase().as_str() {
+        "battery" => include_str!("runtime/stock/battery.bot.toml"),
+        "fueldump" => include_str!("runtime/stock/fueldump.bot.toml"),
+        "goldrush" => include_str!("runtime/stock/goldrush.bot.toml"),
+        "oasis" => include_str!("runtime/stock/oasis.bot.toml"),
+        "radar" => include_str!("runtime/stock/radar.bot.toml"),
+        "railgun" => include_str!("runtime/stock/railgun.bot.toml"),
+        _ => return None,
+    };
+    Some((
+        format!("builtin:{map}.bot.toml"),
+        ClassicBotHints::parse_toml(data).ok()?,
+    ))
 }
 
 fn load_bot_hints_with_home(
@@ -1637,6 +1702,7 @@ fn load_goals_gm_with_home(
         format!("maps/{trimmed}_goals.gm"),
         format!("nav/{trimmed}_goals.gm"),
         format!("omni-bot/et/nav/{trimmed}_goals.gm"),
+        format!("{trimmed}_goals.gm"),
     ];
     for rel in candidates {
         let Some((source, text)) = read_map_text_candidate(vfs, home_game_dir, &rel) else {

@@ -80,7 +80,9 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                     out.roam_anchors.push(origin);
                     out.spawns.push(ClassicSpawnPoint {
                         id: blackboard_goal_id(&format!("spawn:{idx}:{name}")),
-                        entity_index: idx,
+                        // setspawnpt uses the one-based objective order, not
+                        // the entity lump offset (often in the thousands).
+                        entity_index: out.spawns.len() + 1,
                         name,
                         origin,
                         owner,
@@ -135,8 +137,10 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                     let is_mg_nest = lower.contains("mg42") || lower.contains("mg_nest");
                     let owner_team = if is_command_post {
                         GoalTeamMask::Both
-                    } else if (toi_flags & toi_spawnflags::AXIS_OBJECTIVE) != 0
-                        || (spawnflags & 4) != 0
+                    } else if spawnflags & 12 == 8 {
+                        GoalTeamMask::AlliesOnly
+                    } else if spawnflags & 12 == 4
+                        || (toi_flags & toi_spawnflags::AXIS_OBJECTIVE) != 0
                     {
                         GoalTeamMask::AxisOnly
                     } else if (toi_flags & toi_spawnflags::ALLIED_OBJECTIVE) != 0
@@ -245,12 +249,14 @@ pub fn discover_classic_goals(entities: &[BspEntity]) -> ClassicMapGoals {
                     });
                 }
             }
-            "trigger_flagonly_multiple" => {
+            "trigger_flagonly_multiple" | "trigger_flagonly" => {
                 if let Some(origin) = pos {
+                    // These bits identify the stolen flag colour. The opposing
+                    // team delivers it, e.g. red gold crates on Gold Rush.
                     let delivery_team = if (spawnflags & 1) != 0 && (spawnflags & 2) == 0 {
-                        GoalTeamMask::AxisOnly
-                    } else if (spawnflags & 2) != 0 && (spawnflags & 1) == 0 {
                         GoalTeamMask::AlliesOnly
+                    } else if (spawnflags & 2) != 0 && (spawnflags & 1) == 0 {
+                        GoalTeamMask::AxisOnly
                     } else {
                         GoalTeamMask::Both
                     };

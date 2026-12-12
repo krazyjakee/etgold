@@ -83,6 +83,16 @@ impl ClassicMapGoals {
         blackboard: &TeamBlackboard,
         mode: ClassicGameMode,
     ) -> Option<ClassicActionDecision> {
+        self.select_goal_continuing(ctx, blackboard, mode, None)
+    }
+
+    pub(crate) fn select_goal_continuing(
+        &self,
+        ctx: &ClassicBotContext,
+        blackboard: &TeamBlackboard,
+        mode: ClassicGameMode,
+        previous: Option<u64>,
+    ) -> Option<ClassicActionDecision> {
         if !matches!(ctx.team, BotTeam::Axis | BotTeam::Allies) {
             return None;
         }
@@ -98,7 +108,17 @@ impl ClassicMapGoals {
         };
 
         let mut best: Option<ClassicActionDecision> = None;
-        let mut consider = |decision: ClassicActionDecision| {
+        let mut consider = |mut decision: ClassicActionDecision| {
+            // Recheck eligibility and caps every pass. Avoid abandoning a long
+            // route for a marginally nearer objective at each junction.
+            if Some(decision.goal_id) == previous {
+                decision.score += match decision.action {
+                    ClassicActionKind::BuildConstructible | ClassicActionKind::PlantExplosive => {
+                        0.16
+                    }
+                    _ => 0.04,
+                };
+            }
             let can_take = blackboard.can_reserve(
                 ctx.team,
                 ctx.client_num,

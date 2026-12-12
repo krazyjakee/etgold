@@ -289,6 +289,8 @@ enum Tok {
     BitAnd,
     BitOr,
     BitXor,
+    Shl,
+    Shr,
 }
 
 fn tokenize_gm(src: &str) -> Result<Vec<Tok>, GmError> {
@@ -450,6 +452,8 @@ fn tokenize_gm(src: &str) -> Result<Vec<Tok>, GmError> {
             let two = match pair {
                 (b'=', b'=') => Some(Tok::Eq),
                 (b'!', b'=') => Some(Tok::Ne),
+                (b'<', b'<') => Some(Tok::Shl),
+                (b'>', b'>') => Some(Tok::Shr),
                 (b'<', b'=') => Some(Tok::Le),
                 (b'>', b'=') => Some(Tok::Ge),
                 (b'&', b'&') => Some(Tok::AndAnd),
@@ -539,6 +543,8 @@ enum BinOp {
     BitAnd,
     BitOr,
     BitXor,
+    Shl,
+    Shr,
     LogAnd,
     LogOr,
 }
@@ -614,6 +620,11 @@ enum Expr {
 #[derive(Debug, Clone)]
 enum Stmt {
     Block(Vec<Stmt>),
+    Switch {
+        value: Expr,
+        cases: Vec<(Expr, Stmt)>,
+        fallback: Option<Box<Stmt>>,
+    },
     VarDecl {
         scope: VarScope,
         name: String,
@@ -738,6 +749,7 @@ impl<'a> Parser<'a> {
             Some(Tok::Local) => self.parse_var_decl(VarScope::Local),
             Some(Tok::Member) => self.parse_var_decl(VarScope::Member),
             Some(Tok::If) => self.parse_if(),
+            Some(Tok::Ident(id)) if id == "switch" => self.parse_switch(),
             Some(Tok::While) => self.parse_while(),
             Some(Tok::For) => self.parse_for(),
             Some(Tok::ForEach) => self.parse_foreach(),
@@ -809,6 +821,38 @@ impl<'a> Parser<'a> {
         };
         self.eat(&Tok::Semi);
         Ok(Stmt::VarDecl { scope, name, init })
+    }
+
+    fn parse_switch(&mut self) -> Result<Stmt, GmError> {
+        self.advance();
+        self.expect(&Tok::LParen, "'(' after switch")?;
+        let value = self.parse_expr()?;
+        self.expect(&Tok::RParen, "')' after selector")?;
+        self.expect(&Tok::LBrace, "'{' before cases")?;
+        let mut cases = Vec::new();
+        let mut fallback = None;
+        while !self.eat(&Tok::RBrace) {
+            if self.eat(&Tok::Semi) {
+                continue;
+            }
+            match self.parse_ident_name()?.as_str() {
+                "case" => {
+                    let key = self.parse_expr()?;
+                    self.expect(&Tok::Colon, "':' after case")?;
+                    cases.push((key, self.parse_stmt()?));
+                }
+                "default" if fallback.is_none() => {
+                    self.expect(&Tok::Colon, "':' after default")?;
+                    fallback = Some(Box::new(self.parse_stmt()?));
+                }
+                _ => return Err(GmError::ParseError("expected switch case".into())),
+            }
+        }
+        Ok(Stmt::Switch {
+            value,
+            cases,
+            fallback,
+        })
     }
 
     fn parse_if(&mut self) -> Result<Stmt, GmError> {
@@ -915,7 +959,7 @@ impl<'a> Parser<'a> {
         if let Some(op) = op {
             self.advance();
             self.bump_node()?;
-            let rhs = self.parse_assign()?;
+            let rhs = self.parse_expr()?;
             return Ok(Expr::Assign {
                 target: Box::new(lhs),
                 op,
@@ -931,7 +975,7 @@ impl<'a> Parser<'a> {
             self.bump_node()?;
             let then_expr = self.parse_expr()?;
             self.expect(&Tok::Colon, "':' in ternary expression")?;
-            let else_expr = self.parse_ternary()?;
+            let else_expr = self.parse_expr()?;
             return Ok(Expr::Ternary {
                 cond: Box::new(cond),
                 then_expr: Box::new(then_expr),
@@ -942,9 +986,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_or(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
         let mut lhs = self.parse_and()?;
         while matches!(self.peek(), Some(Tok::OrOr | Tok::OrKw)) {
             self.advance();
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_and()?;
             lhs = Expr::Binary {
@@ -957,9 +1006,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_and(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
         let mut lhs = self.parse_bitor()?;
         while matches!(self.peek(), Some(Tok::AndAnd | Tok::AndKw)) {
             self.advance();
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_bitor()?;
             lhs = Expr::Binary {
@@ -972,8 +1026,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_bitor(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
         let mut lhs = self.parse_bitxor()?;
         while self.eat(&Tok::BitOr) {
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_bitxor()?;
             lhs = Expr::Binary {
@@ -986,8 +1045,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_bitxor(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
         let mut lhs = self.parse_bitand()?;
         while self.eat(&Tok::BitXor) {
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_bitand()?;
             lhs = Expr::Binary {
@@ -1000,8 +1064,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_bitand(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
         let mut lhs = self.parse_equality()?;
         while self.eat(&Tok::BitAnd) {
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_equality()?;
             lhs = Expr::Binary {
@@ -1014,6 +1083,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_equality(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
         let mut lhs = self.parse_comparison()?;
         while let Some(op) = match self.peek() {
             Some(Tok::Eq) => Some(BinOp::Eq),
@@ -1021,6 +1091,10 @@ impl<'a> Parser<'a> {
             _ => None,
         } {
             self.advance();
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_comparison()?;
             lhs = Expr::Binary {
@@ -1033,7 +1107,8 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, GmError> {
-        let mut lhs = self.parse_term()?;
+        let mut chain = 0;
+        let mut lhs = self.parse_shift()?;
         while let Some(op) = match self.peek() {
             Some(Tok::Lt) => Some(BinOp::Lt),
             Some(Tok::Le) => Some(BinOp::Le),
@@ -1042,6 +1117,34 @@ impl<'a> Parser<'a> {
             _ => None,
         } {
             self.advance();
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
+            self.bump_node()?;
+            let rhs = self.parse_shift()?;
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_shift(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
+        let mut lhs = self.parse_term()?;
+        while let Some(op) = match self.peek() {
+            Some(Tok::Shl) => Some(BinOp::Shl),
+            Some(Tok::Shr) => Some(BinOp::Shr),
+            _ => None,
+        } {
+            self.advance();
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_term()?;
             lhs = Expr::Binary {
@@ -1054,6 +1157,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_term(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
         let mut lhs = self.parse_factor()?;
         while let Some(op) = match self.peek() {
             Some(Tok::Plus) => Some(BinOp::Add),
@@ -1061,6 +1165,10 @@ impl<'a> Parser<'a> {
             _ => None,
         } {
             self.advance();
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_factor()?;
             lhs = Expr::Binary {
@@ -1073,6 +1181,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_factor(&mut self) -> Result<Expr, GmError> {
+        let mut chain = 0;
         let mut lhs = self.parse_unary()?;
         while let Some(op) = match self.peek() {
             Some(Tok::Star) => Some(BinOp::Mul),
@@ -1081,6 +1190,10 @@ impl<'a> Parser<'a> {
             _ => None,
         } {
             self.advance();
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             self.bump_node()?;
             let rhs = self.parse_unary()?;
             lhs = Expr::Binary {
@@ -1093,6 +1206,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, GmError> {
+        self.enter()?;
+        let result = self.parse_unary_inner();
+        self.leave();
+        result
+    }
+
+    fn parse_unary_inner(&mut self) -> Result<Expr, GmError> {
         match self.peek() {
             Some(Tok::Minus) => {
                 self.advance();
@@ -1138,7 +1258,12 @@ impl<'a> Parser<'a> {
 
     fn parse_postfix(&mut self) -> Result<Expr, GmError> {
         let mut expr = self.parse_primary()?;
+        let mut chain = 0;
         loop {
+            chain += 1;
+            if chain > MAX_GM_AST_DEPTH {
+                return Err(GmError::AstDepthExceeded);
+            }
             match self.peek() {
                 Some(Tok::Dot) => {
                     self.advance();
@@ -1526,6 +1651,34 @@ impl FuncCompiler<'_> {
 
     fn compile_stmt(&mut self, stmt: &Stmt) -> Result<(), GmError> {
         match stmt {
+            Stmt::Switch {
+                value,
+                cases,
+                fallback,
+            } => {
+                // GameMonkey case blocks don't fall through. Evaluate a selector
+                // with side effects just once and jump past all remaining arms.
+                let slot = self.alloc_hidden_local()?;
+                self.compile_expr(value)?;
+                self.emit(Instr::StoreLocal(slot));
+                self.emit(Instr::Pop);
+                let mut exits = Vec::new();
+                for (key, body) in cases {
+                    self.emit(Instr::LoadLocal(slot));
+                    self.compile_expr(key)?;
+                    self.emit(Instr::Binary(BinOp::Eq));
+                    let skip = self.emit(Instr::JumpIfFalse(0));
+                    self.compile_stmt(body)?;
+                    exits.push(self.emit(Instr::Jump(0)));
+                    self.patch_jump(skip, self.code.len());
+                }
+                if let Some(body) = fallback {
+                    self.compile_stmt(body)?;
+                }
+                for exit in exits {
+                    self.patch_jump(exit, self.code.len());
+                }
+            }
             Stmt::Block(stmts) => {
                 for s in stmts {
                     self.compile_stmt(s)?;
@@ -3223,6 +3376,15 @@ impl GmRuntime {
                 } else {
                     Ok(GmValue::Int(lhs.as_i64().unwrap_or(0).wrapping_rem(b)))
                 }
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let a = lhs.as_i64().unwrap_or(0);
+                let n = rhs.as_i64().unwrap_or(0) as u32;
+                Ok(GmValue::Int(if matches!(op, BinOp::Shl) {
+                    a.wrapping_shl(n)
+                } else {
+                    a.wrapping_shr(n)
+                }))
             }
             BinOp::BitAnd => Ok(GmValue::Int(
                 lhs.as_i64().unwrap_or(0) & rhs.as_i64().unwrap_or(0),

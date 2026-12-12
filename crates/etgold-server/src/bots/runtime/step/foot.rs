@@ -220,6 +220,17 @@ impl BotRuntime {
         };
 
         let classic_decision = self.brains.get(&slot).and_then(|b| b.classic_decision);
+        // Keep the assigned worker on the route. Opportunistic supplies and
+        // formation slots can otherwise pull it back to the previous floor.
+        let committed = classic_decision.is_some_and(|d| {
+            matches!(
+                d.action,
+                ClassicActionKind::BuildConstructible
+                    | ClassicActionKind::PlantExplosive
+                    | ClassicActionKind::DeliverCarryable
+                    | ClassicActionKind::DefuseHostileDynamite
+            )
+        });
         let assist_goal = self
             .brains
             .get(&slot)
@@ -348,10 +359,12 @@ impl BotRuntime {
                 if ride.in_enter_reach && activate_pulse {
                     overrides.activate = true;
                 }
-            } else if let Some(pk) = pickup_sel {
+            } else if let Some(pk) =
+                pickup_sel.filter(|_| !committed || obs.health < obs.max_health / 3)
+            {
                 goal_override = Some(pk.target_pos);
                 foot_owned_goal = true;
-            } else if let Some(ft_dir) = fireteam_dir {
+            } else if let Some(ft_dir) = fireteam_dir.filter(|_| !committed) {
                 goal_override = Some(ft_dir.target_pos);
                 foot_owned_goal = true;
                 urgent = ft_dir.urgent_sprint;
@@ -453,15 +466,38 @@ impl BotRuntime {
             .map(|rep| rep.vehicle_entity)
         });
 
+        // Ladder faces are deliberately approached head-on. A horizontal
+        // detour or a combat turn here drives the bot away from the climb.
+        let climbing = obs.on_ladder
+            || self
+                .manager
+                .agent(slot)
+                .and_then(|a| a.locomotion.current_waypoint())
+                .is_some_and(|wp| {
+                    wp.area_flags & NAV_AREA_LADDER != 0
+                        && wp.pos.truncate().distance(obs.origin.truncate()) < 128.0
+                });
+
         // Vehicles, objective gates and thin walls can be invisible to the
         // coarse static navmesh: steer round them proactively before walking into them and piling
         // up (skip the hull we intend to board/repair).
         if !stationary_work
+            && !climbing
             && obs.alive
             && obs.water_level < 2
             && !self.try_hull_detour(slot, obs, ctx, true, ignore_vehicle)
         {
-            self.try_proactive_wall_detour(slot, obs, ctx);
+            // An authored waypoint edge can deliberately cross steep stairs
+            // or a narrow landing. Horizontal sweeps see the risers as walls
+            // and steer *back down* the stairs. Keep reactive stuck recovery.
+            let authored = self
+                .manager
+                .agent(slot)
+                .and_then(|a| a.locomotion.path())
+                .is_some_and(|p| p.corridor.is_empty() && p.expansions > 0);
+            if !authored {
+                self.try_proactive_wall_detour(slot, obs, ctx);
+            }
         }
 
         // Probe real BSP `SURF_LADDER` normal whenever clinging to or approaching a ladder so
@@ -548,7 +584,7 @@ impl BotRuntime {
         tick_out.client_commands.extend(extra_cmds);
 
         match tick_out.stuck_action {
-            StuckRecoveryAction::JumpAndStrafe { .. } if !stationary_work => {
+            StuckRecoveryAction::JumpAndStrafe { .. } if !stationary_work && !climbing => {
                 self.scheduler
                     .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 1);
                 // Try a local detour before waiting for a full repath.
@@ -587,6 +623,7 @@ impl BotRuntime {
 
         // Preserve swimming heading and vertical controls through the final command.
         if !obs.alive
+            || climbing
             || obs.water_level >= 3
             || (obs.water_level == 2 && tick_out.cmd.up_move != 0)
             || matches!(
@@ -621,7 +658,7 @@ impl BotRuntime {
             difficulty,
             active_bot_count,
             now_u64,
-            hazard_avoid.is_some(),
+            hazard_avoid.is_some() || committed,
             &class_action,
             &overrides,
             best_target,
@@ -639,6 +676,20 @@ impl BotRuntime {
             && tick_out.cmd.up_move > 0
         {
             tick_out.cmd.up_move = 0;
+        }
+
+        let motion = &mut self.brains.entry(slot).or_default().motion;
+        if obs.alive && !obs.on_ladder && obs.water_level < 2 && !obs.deployed_heavy {
+            motion.apply(
+                &mut tick_out.cmd,
+                obs.view_angles,
+                obs.delta_angles,
+                ctx.dt_ms,
+                difficulty,
+                hazard_avoid.is_none(),
+            );
+        } else {
+            *motion = Default::default();
         }
 
         Some(BotStepAction {

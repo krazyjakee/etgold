@@ -15,7 +15,9 @@ use super::{
     BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_GOAL_HOLD_MS, HUMAN_ASSIST_DURATION_MS,
     HUMAN_VEHICLE_BOARD_DIST,
 };
-use crate::bots::classic_modes::{ClassicBotContext, weapons_mask_from_ps};
+use crate::bots::classic_modes::{
+    ClassicActionDecision, ClassicActionKind, ClassicBotContext, weapons_mask_from_ps,
+};
 use crate::bots::locomotion::LocalObstacle;
 use crate::bots::objectives::{
     BotStrategicProfile, EgwObjectiveAssignment, EgwObjectiveDirective, ObjectiveDirectiveKind,
@@ -639,9 +641,16 @@ impl BotRuntime {
                         .push(spawn_sel.command.clone());
                 } else if territory_engine.is_none()
                     && let Some(goals) = self.classic_goals.as_ref()
-                    && let Some(spawn) = goals.select_optimal_spawn(agent_team)
+                    && let Some(cmd) = self
+                        .map_ai
+                        .stages
+                        .resolve_spawn_command(agent_team, goals.roles.role_of(slot), goals)
+                        .or_else(|| {
+                            goals
+                                .select_optimal_spawn(agent_team)
+                                .map(|spawn| format!("setspawnpt {}", spawn.entity_index))
+                        })
                 {
-                    let cmd = format!("setspawnpt {}", spawn.entity_index);
                     if brain.last_spawn_cmd.as_deref() != Some(cmd.as_str()) {
                         brain.last_spawn_cmd = Some(cmd.clone());
                         extra_commands.entry(slot).or_default().push(cmd);
@@ -684,7 +693,13 @@ impl BotRuntime {
                     health: obs.health,
                     max_health: obs.max_health,
                     ammo_fraction: obs.ammo_fraction,
-                    carrying_goal_id: None,
+                    carrying_goal_id: goals.goals.iter().find_map(|g| {
+                        use crate::bots::classic_modes::{CarryableState, ClassicGoalKind};
+                        matches!(g.kind, ClassicGoalKind::CarryableFlag {
+                            state: CarryableState::Carried { carrier_slot, .. }, ..
+                        } if carrier_slot == slot)
+                        .then_some(g.id)
+                    }),
                     has_dynamite: obs.has_weapon(WP_DYNAMITE),
                     has_satchel: obs.has_weapon(WP_SATCHEL),
                     squad_anchor,
@@ -693,9 +708,27 @@ impl BotRuntime {
                     owned_weapons_mask: weapons_mask_from_ps(obs.ps.weapons),
                     active_landmines,
                 };
-                if let Some(decision) =
-                    goals.select_goal(&classic_ctx, &self.blackboard, self.classic_mode)
-                {
+                // The native host can track multiple simultaneous carriers of
+                // the same flag colour. Use each carrier's actual dropoff.
+                let delivery = ctx
+                    .carryable_tasks
+                    .iter()
+                    .find(|t| t.carrier_client_num == Some(slot as i32))
+                    .map(|task| ClassicActionDecision {
+                        action: ClassicActionKind::DeliverCarryable,
+                        goal_id: blackboard_goal_id_str_usize("delivery", &task.dropoff_id, slot),
+                        target_pos: task.dropoff_pos,
+                        score: 2.0,
+                        reservation_phase: GoalReservationPhase::InProgress,
+                    });
+                if let Some(decision) = delivery.or_else(|| {
+                    goals.select_goal_continuing(
+                        &classic_ctx,
+                        &self.blackboard,
+                        self.classic_mode,
+                        self.brains.get(&slot).and_then(|b| b.reserved_goal_id),
+                    )
+                }) {
                     if !goals.routes.is_empty()
                         && let Some(selected_goal) = goals.goal(decision.goal_id)
                     {
@@ -708,6 +741,13 @@ impl BotRuntime {
                             bot_role,
                             route_seed,
                         );
+                        // No backtracking to an earlier checkpoint when a
+                        // replan starts on the far side of a route node.
+                        let remaining = obs.origin.distance_squared(decision.target_pos);
+                        classic_route_waypoints.retain(|via| {
+                            via.distance_squared(decision.target_pos) < remaining
+                                && via.distance_squared(obs.origin) > 64.0 * 64.0
+                        });
                     }
                     let prev_reserved = self.brains.get(&slot).and_then(|b| b.reserved_goal_id);
                     if prev_reserved != Some(decision.goal_id) {
@@ -729,6 +769,17 @@ impl BotRuntime {
                         brain.classic_decision = Some(decision);
                     }
                     desired_goal = Some((decision.target_pos, Some(decision.goal_id)));
+                } else if let Some(brain) = self.brains.get_mut(&slot)
+                    && brain.classic_decision.take().is_some()
+                {
+                    if let Some(id) = brain.reserved_goal_id.take() {
+                        self.blackboard.release(agent_team, slot, id);
+                    }
+                    if let Some(agent) = self.manager.agent_mut(slot) {
+                        agent.goal = None;
+                        agent.locomotion.clear_path();
+                    }
+                    self.scheduler.remove_bot(slot);
                 }
             } else if let Some(assign) = self
                 .brains
@@ -855,6 +906,24 @@ impl BotRuntime {
                             .find(|v| v.entity_num == seat.vehicle_entity_num)
                     });
                     let start_pos = driven_vehicle.map_or(obs.origin, |veh| veh.move_state.origin);
+                    if driven_vehicle.is_none()
+                        && self.map_ai.way.is_some()
+                        && (classic_route_waypoints.is_empty() || ctx.navmesh.is_none())
+                        && let Some(limit) = self.scheduler.waypoint_budget()
+                    {
+                        let path = self
+                            .map_ai
+                            .path(start_pos, goal_pos, agent_team, disguised, dyn_gen, limit);
+                        self.scheduler
+                            .record_waypoint_query(path.as_ref().map_or(limit, |p| p.expansions));
+                        if let Some(path) = path {
+                            self.scheduler.remove_bot(slot);
+                            if let Some(agent) = self.manager.agent_mut(slot) {
+                                agent.locomotion.set_path_keeping_stuck(path);
+                            }
+                            continue;
+                        }
+                    }
                     if ctx.navmesh.is_some() {
                         let filter = if let Some(veh) = driven_vehicle {
                             vehicle_path_filter_for_spec(agent_team, &veh.spec)

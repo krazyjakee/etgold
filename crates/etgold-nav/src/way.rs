@@ -5,6 +5,8 @@
 //! (`glam::Vec3`). All counts, string lengths, and coordinates are validated before allocation so
 //! truncated or malicious community `.way` files never panic or OOM.
 
+mod et_file;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -265,6 +267,13 @@ impl WayGraph {
         let comments = String::from_utf8_lossy(&comment_bytes[..comment_end])
             .trim()
             .to_owned();
+
+        // Released ET files have a 293-byte header. Keep the compact ETGold
+        // encoding readable for tools and existing caches as well.
+        if bytes.len() >= 293 && bytes[5..37].contains(&0) && bytes[37..269].iter().all(|&b| b == 0)
+        {
+            return et_file::decode(bytes, version, num_waypoints, comments);
+        }
 
         // V9 includes a flag-name mapping dictionary before the waypoint array so flag bit
         // assignments remain portable across Omni-Bot 0.8x–0.9x builds.
@@ -1244,6 +1253,13 @@ impl<'a> WayReader<'a> {
 
     fn read_len8_string(&mut self, context: &'static str) -> Result<String, WayError> {
         let len = usize::from(self.read_u8(context)?);
+        self.string(len, context)
+    }
+
+    fn string(&mut self, len: usize, context: &'static str) -> Result<String, WayError> {
+        if len > MAX_WAY_STRING_LEN {
+            return Err(WayError::LimitExceeded(context.to_owned()));
+        }
         let end = self.offset.checked_add(len).ok_or(WayError::Truncated {
             context,
             expected: len,

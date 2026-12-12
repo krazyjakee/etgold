@@ -336,6 +336,8 @@ impl super::DedicatedServer {
         };
         self.bot_runtime.manager.set_match_phase(phase);
 
+        self.bot_runtime
+            .initialize_map_ai(self.state.level_time_ms, self.state.world.navmesh());
         let due_quota = self.bot_runtime.quota_dirty
             || self
                 .state
@@ -399,6 +401,10 @@ impl super::DedicatedServer {
                 &armed_dynamite,
                 self.state.world.navmesh(),
             );
+        }
+        if self.state.mode == etgold_net::EtGoldServerMode::Native {
+            self.bot_runtime
+                .sync_native_objectives(&map_objectives, &capture_flags);
         }
         let mg42_emplacements = self.hosts.active().bot_mg42_emplacements();
         let team_landmines = (

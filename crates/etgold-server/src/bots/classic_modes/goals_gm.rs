@@ -55,6 +55,12 @@ pub enum GoalsGmError {
 /// Supported Omni-Bot MapGoal types parsed from `<map>_goals.gm`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OmniBotGoalType {
+    Build,
+    Plant,
+    Checkpoint,
+    Escort,
+    Flag,
+    CapPoint,
     Camp,
     Defend,
     Attack,
@@ -83,6 +89,12 @@ impl OmniBotGoalType {
     pub fn parse_type_or_prefix(token: &str) -> Option<Self> {
         let upper = token.trim().to_ascii_uppercase();
         match upper.as_str() {
+            "ESCORT" => return Some(Self::Escort),
+            "FLAG" => return Some(Self::Flag),
+            "CAPPOINT" => return Some(Self::CapPoint),
+            "BUILD" => return Some(Self::Build),
+            "PLANT" => return Some(Self::Plant),
+            "CHECKPOINT" => return Some(Self::Checkpoint),
             "CAMP" => return Some(Self::Camp),
             "DEFEND" => return Some(Self::Defend),
             "ATTACK" => return Some(Self::Attack),
@@ -127,6 +139,12 @@ impl OmniBotGoalType {
             ("MOUNT_", OmniBotGoalType::Mount),
             ("ROUTE_", OmniBotGoalType::Route),
             ("RIDE_", OmniBotGoalType::Mover),
+            ("ESCORT_", OmniBotGoalType::Escort),
+            ("FLAG_", OmniBotGoalType::Flag),
+            ("CAPPOINT_", OmniBotGoalType::CapPoint),
+            ("BUILD_", OmniBotGoalType::Build),
+            ("PLANT_", OmniBotGoalType::Plant),
+            ("CHECKPOINT_", OmniBotGoalType::Checkpoint),
             ("CAMP_", OmniBotGoalType::Camp),
         ];
         for &(prefix, kind) in PREFIXES {
@@ -301,6 +319,36 @@ pub fn apply_goals_gm(
         }
     }
 
+    let zones: Vec<_> = map_goals
+        .goals
+        .iter()
+        .filter_map(|g| {
+            if let ClassicGoalKind::FlagDropoff { delivery_team } = g.kind {
+                Some((g.id, delivery_team, g.pos))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for g in &mut map_goals.goals {
+        if let ClassicGoalKind::CarryableFlag {
+            owner_team,
+            paired_dropoff_id,
+            ..
+        } = &mut g.kind
+            && let Some(team) = owner_team.opposite()
+            && paired_dropoff_id.is_none()
+        {
+            *paired_dropoff_id = zones
+                .iter()
+                .filter(|(_, mask, _)| mask.includes(team))
+                .min_by(|a, b| {
+                    a.2.distance_squared(g.pos)
+                        .total_cmp(&b.2.distance_squared(g.pos))
+                })
+                .map(|z| z.0);
+        }
+    }
     report
 }
 
@@ -328,6 +376,12 @@ fn build_classic_goal_from_gm(
     let id = blackboard_goal_id(&format!("gm:{}", entry.name));
     let team_mask = entry.team_mask;
     let default_prio = match entry.goal_type {
+        OmniBotGoalType::Checkpoint => 0.70,
+        OmniBotGoalType::Plant => 0.80,
+        OmniBotGoalType::Build
+        | OmniBotGoalType::Flag
+        | OmniBotGoalType::CapPoint
+        | OmniBotGoalType::Escort => 0.9,
         OmniBotGoalType::Attack | OmniBotGoalType::Defend => 0.70,
         OmniBotGoalType::CallArtillery | OmniBotGoalType::Airstrike => 0.68,
         OmniBotGoalType::MobileMg42 | OmniBotGoalType::MobileMortar => 0.65,
@@ -358,6 +412,47 @@ fn build_classic_goal_from_gm(
     };
 
     let kind = match entry.goal_type {
+        OmniBotGoalType::Flag => ClassicGoalKind::CarryableFlag {
+            owner_team: if team_mask == GoalTeamMask::AxisOnly {
+                BotTeam::Allies
+            } else {
+                BotTeam::Axis
+            },
+            home_pos: entry.position,
+            state: crate::bots::classic_modes::CarryableState::AtHome,
+            paired_dropoff_id: None,
+        },
+        OmniBotGoalType::CapPoint => ClassicGoalKind::FlagDropoff {
+            delivery_team: team_mask,
+        },
+        OmniBotGoalType::Escort => ClassicGoalKind::EscortVehicle {
+            escort_team: if team_mask == GoalTeamMask::AxisOnly {
+                BotTeam::Axis
+            } else {
+                BotTeam::Allies
+            },
+            damaged: false,
+            has_turret: false,
+            escort_radius: crate::bots::classic_modes::DEFAULT_VEHICLE_ESCORT_RADIUS,
+            gunner_slot: None,
+            at_destination: false,
+        },
+        OmniBotGoalType::Build => ClassicGoalKind::BuildConstructible {
+            owner_team: team_mask,
+            is_command_post: false,
+            is_mg_nest: false,
+            built: false,
+            destructible_when_built: false,
+        },
+        OmniBotGoalType::Plant => ClassicGoalKind::PlantExplosive {
+            attacker_team: team_mask,
+            covert_satchel_ok: false,
+            destroyed: false,
+        },
+        OmniBotGoalType::Checkpoint => ClassicGoalKind::CheckpointFlag {
+            owner: None,
+            locked: false,
+        },
         OmniBotGoalType::Camp => ClassicGoalKind::Camp { team_mask },
         OmniBotGoalType::Defend => ClassicGoalKind::Defend { team_mask },
         OmniBotGoalType::Attack => ClassicGoalKind::Attack { team_mask },
@@ -628,6 +723,15 @@ fn extract_top_level_table(table: &GmTable, out: &mut ParsedGoalsGm) {
             .get_ci("Team")
             .or_else(|| sub.get_ci("Teams"))
             .and_then(extract_team_mask)
+            .or_else(|| {
+                // TeamAvailability is a bit mask (1 << team), unlike Team.
+                match sub.get_ci("TeamAvailability").and_then(gm_val_as_f32)? as u32 & 6 {
+                    2 => Some(GoalTeamMask::AxisOnly),
+                    4 => Some(GoalTeamMask::AlliesOnly),
+                    6 => Some(GoalTeamMask::Both),
+                    _ => None,
+                }
+            })
             .unwrap_or_else(|| infer_team_from_name(key, group_name.as_deref()));
         let priority = sub.get_ci("Priority").and_then(gm_val_as_f32);
         let max_users = sub

@@ -360,12 +360,13 @@ impl DedicatedServer {
                 self.state.world.set_navmesh(navmesh);
                 let entity_string = self.state.world.collision().entity_string().to_owned();
                 let gametype = self.state.config.gametype;
-                self.bot_runtime.on_map_change(
+                self.bot_runtime.on_map_change_with_world(
                     &map_name,
                     &entity_string,
                     gametype,
                     false,
                     &self.state.vfs,
+                    Some(self.state.world.collision()),
                 );
                 self.sync_native_serverinfo_status();
             }
@@ -1507,8 +1508,17 @@ impl DedicatedServer {
         );
         let _ = writeln!(
             out,
-            "  .gm:            {}",
+            "  .gm:            {} (running={} triggers={} stage={})",
             s.map_gm_path.as_deref().unwrap_or("none"),
+            s.gm_running,
+            s.gm_triggers,
+            s.stage_index,
+        );
+        let _ = writeln!(
+            out,
+            "  .way:           {} (waypoints={})",
+            s.way_path.as_deref().unwrap_or("none"),
+            s.waypoint_count,
         );
         let _ = writeln!(
             out,
@@ -1528,13 +1538,14 @@ impl DedicatedServer {
         let gametype = self.state.config.gametype;
         let has_territory = self.territory_engine.is_some();
         let home_game_dir = self.state.home_game_dir();
-        let summary = self.bot_runtime.reload_bot_scripts(
+        let summary = self.bot_runtime.reload_bot_scripts_with_world(
             &map_name,
             &entity_string,
             gametype,
             has_territory,
             &self.state.vfs,
             home_game_dir.as_deref(),
+            Some(self.state.world.collision()),
         );
         let navlinks_added = self.load_and_apply_navlinks_override(&map_name);
         let total_goals = self

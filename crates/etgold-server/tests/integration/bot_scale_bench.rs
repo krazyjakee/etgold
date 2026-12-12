@@ -1,4 +1,4 @@
-//! Headless 128-bot and 256-bot scheduler, perception/pathfinding budget, blackboard, and
+//! Headless 32 to 256 bot scheduler, perception/pathfinding budget, blackboard, and
 //! idle-hibernation stress tests (#161).
 
 use std::time::Instant;
@@ -109,10 +109,11 @@ fn build_tiled_grid_navmesh(grid_w: u16, grid_h: u16, tile_size: f32) -> EgwNavM
     nav
 }
 
-fn run_scale_simulation(bot_count: usize, ticks: u64) {
+fn run_scale_simulation(bot_count: usize, ticks: u64, fps: u32) {
     let nav = build_tiled_grid_navmesh(8, 8, 512.0);
     let dynamic = DynamicNavState::new();
     let config = BotBudgetConfig {
+        sv_fps: fps,
         max_astar_expansions_per_tick: 1_024,
         max_path_queries_per_tick: 8,
         max_expansions_per_query: 256,
@@ -155,7 +156,7 @@ fn run_scale_simulation(bot_count: usize, ticks: u64) {
     let started = Instant::now();
 
     for tick in 0..ticks {
-        let now_ms = tick * 50;
+        let now_ms = tick * 1000 / u64::from(fps);
         let plan = scheduler.begin_tick(tick, 1, &active_bots);
         assert!(!plan.hibernating);
         assert_eq!(plan.steering_bots.len(), bot_count);
@@ -238,12 +239,12 @@ fn run_scale_simulation(bot_count: usize, ticks: u64) {
     let elapsed = started.elapsed();
     let avg_tick_ms = elapsed.as_secs_f64() * 1000.0 / (ticks as f64);
     assert!(
-        avg_tick_ms < 25.0,
-        "{bot_count}-bot average tick time {avg_tick_ms:.2} ms exceeded half of 50 ms 20 Hz frame"
+        avg_tick_ms < 500.0 / f64::from(fps),
+        "{bot_count}-bot average tick time {avg_tick_ms:.2} ms exceeded half of a {fps} Hz frame"
     );
 
     // Every single bot must have been serviced across tactical, perception, LOS, and path queues.
-    assert!(strategic_runs >= (ticks as u32) / 20);
+    assert!(strategic_runs >= (ticks as u32) / config.strategic_period_ticks() as u32);
     assert!(tactical_hits.iter().all(|&c| c > 0));
     assert!(perception_hits.iter().all(|&c| c > 0));
     assert!(los_grants.iter().all(|&c| c > 0));
@@ -272,13 +273,29 @@ fn run_scale_simulation(bot_count: usize, ticks: u64) {
 }
 
 #[test]
+fn classic_rosters_at_twenty_and_forty_hz_stay_within_tick_budgets() {
+    for players in [32, 64] {
+        for fps in [20, 40] {
+            let start = std::time::Instant::now();
+            run_scale_simulation(players, u64::from(fps) * 3, fps);
+            // Leave at least half of simulated time for hosting and networking.
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_millis(1500),
+                "{players} bots at {fps} Hz took {elapsed:?} for 3s of scheduler work"
+            );
+        }
+    }
+}
+
+#[test]
 fn scheduler_128_bots_respects_per_tick_budgets_and_round_robin_fairness() {
-    run_scale_simulation(128, 60);
+    run_scale_simulation(128, 60, 20);
 }
 
 #[test]
 fn scheduler_256_bots_stays_bounded_with_zero_starvation_and_sector_cache_reuse() {
-    run_scale_simulation(256, 80);
+    run_scale_simulation(256, 80, 20);
 }
 
 #[test]

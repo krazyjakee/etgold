@@ -13,6 +13,7 @@
 //! Pure Rust (Bevy-free), native id Tech 3 right-handed Z-up (`glam::Vec3`).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use etgold_bsp::{EgwNavMesh, NavPolyRef};
 use glam::Vec3;
@@ -101,8 +102,8 @@ pub struct StageFrameEffects {
 /// (`.bot.toml` v2), and Layer 2B (sandboxed `.gm`) scripts.
 #[derive(Debug, Clone, Default)]
 pub struct StageProgressionEngine {
-    map_script: Option<MapScriptAnalysis>,
-    hints: Option<ClassicBotHints>,
+    map_script: Option<Arc<MapScriptAnalysis>>,
+    hints: Option<Arc<ClassicBotHints>>,
     gm_runtime: Option<GmRuntime>,
     gm_source: Option<String>,
     current_stage: u32,
@@ -127,7 +128,7 @@ impl StageProgressionEngine {
 
     /// Parse and attach a Layer 1 W:ET `maps/<name>.script`.
     pub fn load_map_script(&mut self, raw_script: &str) {
-        self.map_script = Some(MapScriptAnalysis::parse(raw_script));
+        self.map_script = Some(Arc::new(MapScriptAnalysis::parse(raw_script)));
     }
 
     /// Builder variant of [`Self::load_map_script`].
@@ -139,7 +140,7 @@ impl StageProgressionEngine {
 
     /// Attach Layer 2A `.bot.toml` hints (including v2 `[[stage]]` and `[[trigger]]` rules).
     pub fn load_hints(&mut self, hints: ClassicBotHints) {
-        self.hints = Some(hints);
+        self.hints = Some(Arc::new(hints));
     }
 
     /// Builder variant of [`Self::load_hints`].
@@ -160,8 +161,8 @@ impl StageProgressionEngine {
     /// Read-only access to the Layer 1 `.script` analysis, if loaded.
     #[inline]
     #[must_use]
-    pub const fn map_script(&self) -> Option<&MapScriptAnalysis> {
-        self.map_script.as_ref()
+    pub fn map_script(&self) -> Option<&MapScriptAnalysis> {
+        self.map_script.as_deref()
     }
 
     /// Read-only access to the Layer 2B `.gm` runtime, if loaded.
@@ -811,8 +812,13 @@ impl StageProgressionEngine {
         };
 
         // 1. Dispatch announcement & semantic trigger texts to `OnTrigger`.
+        // The observer may emit both an announcement and a typed event
+        // for one command. Run each matching callback only once per frame.
+        let mut dispatched = HashSet::new();
         for ev in events {
-            if let Some((text, info)) = trigger_event_to_gm_text(ev) {
+            if let Some((text, info)) = trigger_event_to_gm_text(ev)
+                && dispatched.insert(text.clone())
+            {
                 match gm.dispatch_trigger(&text, Some(&info), now_ms) {
                     Ok(cmds) => {
                         for cmd in cmds {

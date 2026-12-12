@@ -378,14 +378,15 @@ As a server operator, you remain the data controller for your server instance:
 
 ## 6b. Built-in Bots & Omni-Bot
 
-On ETGold Native maps (`.egw` worlds, vehicles, or `> 64`-player servers), `etgold-ded` runs its built-in Rust bot AI covering all 5 W:ET classes, objectives, fireteams, and multi-crew vehicles. Classic maps continue to use `qagame`'s Omni-Bot integration, and existing `omnibot_enable` / `omnibot_path` configs (including `<omnibot_path>/et/user/omni-bot.cfg`) are honored across both modes.
+A client-hosted match runs ETGold's Native server and Rust bots, including on original BSP maps. A dedicated server with `bot_engine auto` delegates Classic bot control to the loaded game module and runs Rust bots on Native maps. Use `bot_engine native` to run the Rust bots with Classic game rules on a dedicated server.
 
 | Cvar | Description | Default |
 | :--- | :--- | :--- |
+| `bot_engine` | Select `auto`, `native` or `omnibot`. Native servers always use the Rust runtime. | `auto` |
 | `bot_enable` | Master toggle for built-in Native bots (`1` = on, `0` = off) | `1` |
 | `bot_minplayers` | Target minimum total players (or fixed bot count when `bot_fill_mode fixed`); `0` disables automatic backfill | `0` |
 | `bot_maxbots` | Hard upper cap on simultaneous built-in bots | `64` |
-| `bot_difficulty` / `bot_skill` | Bot skill tier (`0`–`4`; `bot_skill` is synced as an alias) | `2` |
+| `bot_difficulty` / `bot_skill` | Bot skill tier from `0` to `6` with `bot_skill` as an alias | `2` |
 | `bot_fill_mode` | Backfill strategy: `minplayers` (maintain at least `bot_minplayers` total), `fixed` (keep `bot_minplayers` bots regardless of humans), or `off` (manual `addbot` only) | `minplayers` |
 | `omnibot_enable` | Enable Omni-Bot (`qagame` on Classic maps; maps `omni-bot.cfg` settings onto Native bots on `.egw` maps) | `0` |
 | `omnibot_path` | Path to the Omni-Bot directory (absolute, or relative to `fs_homepath` / `fs_basepath`) | `""` |
@@ -394,6 +395,43 @@ On ETGold Native maps (`.egw` worlds, vehicles, or `> 64`-player servers), `etgo
 | :--- | :--- | :--- |
 | `addbot` | `addbot [axis\|allies] [class] [name]` | Spawn a bot (auto-balances team and rotates class when omitted; classes: `soldier`, `medic`, `engineer`, `fieldops`, `covertops`) |
 | `kickbots` | `kickbots [axis\|allies]` | Kick all built-in bots, or only bots on the specified team |
+| `bot show_scripts` | `bot show_scripts` | Inspect file sources, goal and waypoint counts, script initialization, registered triggers and declarative stage |
+| `bot show_goals` | `bot show_goals [pattern]` | Inspect objective names and availability |
+| `bot show_routes` | `bot show_routes` | Inspect registered routes |
+| `bot reload_scripts` | `bot reload_scripts` | Reload bot data and reset bot script progress on the active map |
+
+### Trying Rust bots on a dedicated Classic server
+
+Save the current bot configuration. On a private instance, set the backend before loading the map. For example, to host seven bots even when no humans are connected, use
+
+```cfg
+set bot_engine native
+set bot_enable 1
+set bot_fill_mode fixed
+set bot_minplayers 7
+set bot_maxbots 7
+set bot_sleep_when_empty 0
+map oasis
+```
+
+Keep the external installation intact for comparison. To restore Classic Omni-Bot, restore its original configuration including `omnibot_enable` and `omnibot_path`, set `bot_engine auto` and restart the server. Switching backends during a match can disconnect bots.
+
+For Rust bot data, use matching map stems such as `glider.way`, `glider_goals.gm` and `glider.gm`. The loader checks `maps/`, `nav/`, `omni-bot/et/nav/` and the game directory. It can read a sibling `legacy/omni-bot/et/nav/` installation under the base or home root. Put operator overrides in `maps/<map>.bot.toml`. A `[[spot]]` can set `route_for = "the Main Entrance"` to offer its position as an intermediate route alongside the direct approach. Without an imported goal table or operator hints, stock maps use bundled opening and defense priorities. BSP discovery and navigation baking also work without companion files.
+
+Check `bot show_scripts` after the first tick. A loaded GameMonkey script can change goals while the declarative stage stays at zero. On Glider, inspect `bot show_goals BUILD_*` before and after the Hopper Pump repair. The Allied glider crates should become available after the repair. Use a fresh round for gameplay comparisons. The interpreter supports a subset of GameMonkey, and the hosted game's objective adapter handles selected construction, destruction, checkpoint and delivery events. Scripted movers, map-specific victory rules and complete round parity still need verification.
+
+### Reproducing the map checks
+
+Use a private directory for `TMPDIR` and set `ETGOLD_PROBE_ROOT` to an installation root containing `etmain/`. The ignored tests create temporary server homes. Run the opening check once with only map packages and once with matching Omni-Bot data available. It checks both teams for navigation and goal assignment over six simulated seconds. Set `ETGOLD_PROBE_MAPS` to a comma-separated list for other BSPs.
+
+```sh
+cargo test -p etgold-server --lib hosted_bsp_openings -- --ignored
+cargo test -p etgold-server --lib hosted_glider -- --ignored
+cargo test -p etgold-server --lib installed_map_compatibility -- --ignored
+cargo test -p etgold-server --test integration bot_scale_bench
+```
+
+The Glider check requires the 3.0.2 package and matching data. It gives seven bots five simulated minutes to repair the pump and build the glider. Set `ETGOLD_PROBE_FPS=40` to repeat at 40 Hz. The compatibility check reads the six stock sets plus Glider, Supply, Adlernest, Frostbite and Braundorf Final under `legacy/omni-bot/et/nav/`. The scale checks exercise scheduler budgets. For a match comparison use the same map revision, game rules, team sizes, difficulty, tick rate and time limit on each backend. Record both teams' stage times, forward spawns, class counts, stuck recoveries and round outcomes. Repeat with human teammates and spectate a bot through a turn, a climb and an objective interaction.
 
 ---
 

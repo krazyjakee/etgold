@@ -37,6 +37,8 @@ pub struct BotHintSpot {
     pub preferred_class: Option<BotClass>,
     pub priority: f32,
     pub max_users: usize,
+    /// Also offer this spot as a via point on the way to matching goals.
+    pub route_for: Option<String>,
 }
 
 /// Optional `.egw` objective-map defending-team override from `[objectives]` in `.bot.toml`.
@@ -358,6 +360,7 @@ impl ClassicBotHints {
             class: Option<BotClass>,
             priority: Option<f32>,
             max_users: Option<usize>,
+            route_for: Option<String>,
         }
 
         #[derive(Default)]
@@ -515,6 +518,7 @@ impl ClassicBotHints {
                 preferred_class: p.class,
                 priority,
                 max_users,
+                route_for: p.route_for,
             });
             Ok(())
         }
@@ -986,6 +990,7 @@ impl ClassicBotHints {
                         continue;
                     };
                     match key.as_str() {
+                        "route_for" => spot.route_for = Some(parse_toml_string(val, line_no)?),
                         "name" => spot.name = Some(parse_toml_string(val, line_no)?),
                         "kind" => {
                             let s = parse_toml_string(val, line_no)?;
@@ -1121,6 +1126,15 @@ impl ClassicMapGoals {
         for (idx, spot) in hints.spots.iter().enumerate() {
             let id = blackboard_goal_id(&format!("hint:{idx}:{}", spot.name));
             self.roam_anchors.push(spot.pos);
+            if let Some(pattern) = spot.route_for.as_deref() {
+                use super::routes::{RouteBranch, RouteNode};
+                if self.routes.add_node(RouteNode::new(&spot.name, spot.pos)) {
+                    self.routes
+                        .add_goal_branch(pattern, RouteBranch::new(&spot.name, 1.0));
+                    self.routes
+                        .add_goal_branch(pattern, RouteBranch::direct(1.0));
+                }
+            }
             self.goals.push(ClassicGoal {
                 id,
                 name: spot.name.clone(),

@@ -1,0 +1,44 @@
+# Stock oasis fallback. Keep side routes available during each phase.
+[[stage]]
+index = 0
+name = "Old City"
+allies_spawn = "Allied Camp"
+min_class = ["allies:engineer=2", "axis:engineer=1"]
+set_priority = ["the Old City Wall=1.17", "the Oasis Water Pump=1.12"]
+set_role_quota = ["axis:DEFENDER1:0.5:min=1"]
+set_goal_role = ["rear_guard=DEFENDER1"]
+disable_axis = ["rear_guard"]
+disable_allies = ["*Anti-Tank Gun"]
+
+[[trigger]]
+name = "advance"
+on_announce = "Allies have breached the Old City wall"
+once = true
+set_stage = 1
+
+[[stage]]
+index = 1
+name = "Garrison"
+allies_spawn = "Old City"
+enable_axis = ["rear_guard"]
+enable_allies = ["*Anti-Tank Gun"]
+disable_allies = ["the Old City Wall"]
+disable_axis = ["front_guard"]
+set_priority = ["the North Anti-Tank Gun=1.17", "the South Anti-Tank Gun=1.12"]
+
+[[spot]]
+name = "front_guard"
+route_for = "*Anti-Tank Gun"
+kind = "defense"
+team = "axis"
+pos = [3736, 7352, -508]
+priority = 0.84
+max_users = 2
+
+[[spot]]
+name = "rear_guard"
+kind = "defense"
+team = "axis"
+pos = [9696, 4704, -160]
+priority = 0.88
+max_users = 2

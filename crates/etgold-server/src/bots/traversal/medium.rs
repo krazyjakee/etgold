@@ -80,7 +80,7 @@ pub fn probe_ladder_normal(
             STAND_MINS,
             STAND_MAXS,
             ENTITYNUM_NONE as usize,
-            MASK_PLAYERSOLID,
+            MASK_PLAYERSOLID & !etgold_physics::CONTENTS_BODY,
         );
         if tr.fraction < 1.0
             && (tr.surface_flags & SURF_LADDER) != 0
@@ -321,11 +321,18 @@ impl LadderTraversalState {
         if !input.on_ladder {
             self.phase = LadderPhase::Aligning;
             let (p, y) = look_angles_to(input.origin, input.target_pos);
-            let desired_yaw = if horiz_dist < 40.0
-                && let Some(n) = self.cached_normal
-            {
-                let into = -n.truncate();
-                into.y.atan2(into.x).to_degrees()
+            let desired_yaw = if horiz_dist < 40.0 {
+                // Ladder endpoints can sit directly above the approach point.
+                // Drive through the face toward the exit instead of orbiting
+                // the point while the hull is still short of the ladder.
+                let into = self.cached_normal.map(|n| -n.truncate()).or_else(|| {
+                    input
+                        .next_walkable_pos
+                        .filter(|_| self.climb_ascending)
+                        .map(|p| (p - input.origin).truncate())
+                });
+                into.filter(|v| v.length_squared() > 1.0e-4)
+                    .map_or(y, |v| v.y.atan2(v.x).to_degrees())
             } else {
                 y
             };

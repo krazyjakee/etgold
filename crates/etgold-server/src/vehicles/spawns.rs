@@ -155,6 +155,8 @@ fn parse_vehicle_pad_keys(
 /// Parsed player spawn point from the map entity lump.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerSpawnDef {
+    /// Nearest one-based team_WOLF_objective for setspawnpt on classic BSPs.
+    pub classic_target: Option<usize>,
     pub team: EntityTeam,
     pub origin: Vec3,
     pub yaw_deg: f32,
@@ -456,7 +458,55 @@ pub(in crate::vehicles) fn referenced_pad_def_ids(
 #[must_use]
 pub fn parse_player_spawns(entity_string: &str) -> Vec<PlayerSpawnDef> {
     let mut out = Vec::new();
-    for props in parse_entity_blocks(entity_string) {
+    let blocks = parse_entity_blocks(entity_string);
+    let flags = |p: &std::collections::HashMap<String, String>| {
+        p.get("spawnflags")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    // Classic team spawns use bit 2 for initially active. Respect explicit
+    // forward checkpoint ownership, keeping unflagged native maps unchanged.
+    let mut anchors = Vec::new();
+    // A wide group (particularly a parachute insertion) can straddle
+    // multiple markers. Associate its center once so choosing the insertion
+    // doesn't silently move part of the spawn wave to a different group.
+    let mut centers = std::collections::HashMap::<String, (Vec3, usize)>::new();
+    let mut checkpoints = std::collections::HashMap::new();
+    let mut gated = std::collections::HashSet::new();
+    for e in &blocks {
+        let Some(class) = e.get("classname") else {
+            continue;
+        };
+        if (class.eq_ignore_ascii_case("team_CTF_redspawn")
+            || class.eq_ignore_ascii_case("team_CTF_bluespawn"))
+            && let Some(target) = e.get("targetname").filter(|s| !s.is_empty())
+            && let Some(pos) = e.get("origin").and_then(|s| parse_vec3(s))
+        {
+            let (sum, count) = centers.entry(target.to_ascii_lowercase()).or_default();
+            *sum += pos;
+            *count += 1;
+        }
+        if class.eq_ignore_ascii_case("team_WOLF_objective")
+            && anchors.len() < 16
+            && let Some(pos) = e.get("origin").and_then(|s| parse_vec3(s))
+        {
+            anchors.push(pos);
+        } else if class.eq_ignore_ascii_case("team_WOLF_checkpoint")
+            && let Some(target) = e.get("target")
+            && let Some(id) = e
+                .get("flag_id")
+                .or_else(|| e.get("scriptname"))
+                .or_else(|| e.get("targetname"))
+        {
+            checkpoints.insert(target.to_ascii_lowercase(), id.clone());
+        } else if flags(e) & 2 != 0
+            && (class.eq_ignore_ascii_case("team_CTF_redspawn")
+                || class.eq_ignore_ascii_case("team_CTF_bluespawn"))
+        {
+            gated.insert(class.to_ascii_lowercase());
+        }
+    }
+    for props in blocks {
         let Some(classname) = props.get("classname") else {
             continue;
         };
@@ -483,13 +533,39 @@ pub fn parse_player_spawns(entity_string: &str) -> Vec<PlayerSpawnDef> {
             .get("flag_id")
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(64).collect::<String>());
+            .map(|s| s.chars().take(64).collect::<String>())
+            .or_else(|| {
+                props
+                    .get("targetname")
+                    .and_then(|name| checkpoints.get(&name.to_ascii_lowercase()))
+                    .cloned()
+            });
+        if flag_id.is_none()
+            && requires_objectives.is_empty()
+            && flags(&props) & 2 == 0
+            && gated.contains(&classname.to_ascii_lowercase())
+        {
+            continue;
+        }
         let stage_priority = props
             .get("stage")
             .or_else(|| props.get("spawn_priority"))
             .and_then(|s| s.trim().parse::<i32>().ok())
             .map_or(0, |v| v.clamp(0, 64));
+        let center = props
+            .get("targetname")
+            .and_then(|name| centers.get(&name.to_ascii_lowercase()))
+            .map_or(origin, |(sum, n)| *sum / *n as f32);
+        let classic_target = anchors
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                a.distance_squared(center)
+                    .total_cmp(&b.distance_squared(center))
+            })
+            .map(|(idx, _)| idx + 1);
         out.push(PlayerSpawnDef {
+            classic_target,
             team,
             origin,
             yaw_deg,
@@ -600,6 +676,39 @@ mod tests {
             spawns[0].team_defs,
             VehicleTeamDefs::uniform(VehicleDefId::TRANSPORT_TRUCK)
         );
+    }
+
+    #[test]
+    fn spawn_selection_keeps_wide_insertion_groups_together() {
+        let spawns = parse_player_spawns(
+            r#"
+        { "classname" "team_WOLF_objective" "origin" "0 0 0" }
+        { "classname" "team_WOLF_objective" "origin" "500 0 0" }
+        { "classname" "team_CTF_bluespawn" "targetname" "drop" "origin" "0 0 0" }
+        { "classname" "team_CTF_bluespawn" "targetname" "drop" "origin" "300 0 0" }
+        "#,
+        );
+        assert_eq!(spawns.len(), 2);
+        assert!(spawns.iter().all(|s| s.classic_target == Some(1)));
+    }
+
+    #[test]
+    fn classic_spawns_wait_for_the_forward_flag() {
+        let ents = r#"
+        { "classname" "team_WOLF_objective" "origin" "0 0 0" }
+        { "classname" "team_WOLF_objective" "origin" "20 0 0" }
+        { "classname" "team_CTF_bluespawn" "targetname" "forward" "spawnflags" "1" "origin" "0 0 0" }
+        { "classname" "team_CTF_bluespawn" "targetname" "future" "spawnflags" "1" "origin" "10 0 0" }
+        { "classname" "team_CTF_bluespawn" "targetname" "base" "spawnflags" "3" "origin" "20 0 0" }
+        { "classname" "team_WOLF_checkpoint" "target" "forward" "targetname" "camp" "origin" "0 0 0" }
+        "#;
+        let points = parse_player_spawns(ents);
+        let objectives = MapObjectives::from_entity_string(ents);
+        let active = PlayerSpawnDef::all_active_for_team(&points, EntityTeam::Allies, &objectives);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].origin.x, 20.0);
+        assert_eq!(active[0].classic_target, Some(2));
+        assert_eq!(points[0].flag_id.as_deref(), Some("camp"));
     }
 
     #[test]
