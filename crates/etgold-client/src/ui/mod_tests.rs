@@ -112,9 +112,10 @@ mod egui_gate_tests {
     fn chat_only_needs_egui_for_the_controller_keyboard() {
         let mut app = pure_gameplay_app();
         app.world_mut().resource_mut::<UiOverlays>().show_chat_input = true;
-        let mut pad = crate::input::GamepadTelemetry::default();
-        pad.last_input_was_gamepad = true;
-        app.insert_resource(pad);
+        app.insert_resource(crate::input::GamepadTelemetry {
+            last_input_was_gamepad: true,
+            ..Default::default()
+        });
         assert!(gate_visible(&mut app));
         app.world_mut()
             .resource_mut::<crate::input::GamepadTelemetry>()
