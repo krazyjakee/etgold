@@ -50,13 +50,16 @@ ETGold keeps the exact movement, gunplay, maps, classes, and server compatibilit
 
 ### 1. Download for Your Platform
 
-Grab the package for your operating system from the **[Latest Release](https://github.com/krazyjakee/etgold/releases/latest)** page:
+Choose your operating system and processor on the **[ETGold downloads page](https://etgold.app/#download)**.
 
 | Platform | Package | How to Install |
 | :--- | :--- | :--- |
 | **Windows** (64-bit) | `etgold-windows-x86_64-setup.exe`<br />`etgold-windows-x86_64.zip` | Run the signed installer (recommended), or unzip the portable archive anywhere |
 | **macOS** (Apple Silicon &amp; Intel) | `etgold-macos-aarch64.dmg` *(M1–M4)*<br />`etgold-macos-x86_64.dmg` *(Intel)* | Open the signed &amp; notarized `.dmg` and drag **ETGold** into **Applications** |
-| **Linux** (`x86_64` &amp; `aarch64`) | `etgold-linux-x86_64.tgz`<br />`etgold-linux-aarch64.tgz` | Extract the archive and run `./install.sh` to add ETGold, icons, and `et://` links to your system |
+| **Linux** (`x86_64` &amp; `aarch64`) | `etgold-linux-<arch>.deb`<br />`etgold-linux-<arch>.rpm`<br />`etgold-linux-<arch>.tgz` | Install the .deb or .rpm with your package manager. For a per-user install, extract the .tgz and run `./install.sh`. |
+
+Linux v0.3.0 requires glibc 2.43 or newer on x86_64 and 2.39 or newer on aarch64.
+To upgrade a system install, download the new package and install it with the same package manager.
 
 ### 2. Complete First-Run Setup
 
