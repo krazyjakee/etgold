@@ -424,13 +424,11 @@ pub(super) fn load_egw_materials(
                 "KTX2 decoder unavailable and fallback image missing; using procedural detail"
             );
         }
-        let diffuse_tex = dds_diffuse
-            .map(|img| images.add(img))
-            .or_else(|| {
-                diffuse_rgba
-                    .clone()
-                    .map(|rgba| images.add(build_egw_diffuse_image(rgba, true, quality)))
-            });
+        let diffuse_tex = dds_diffuse.map(|img| images.add(img)).or_else(|| {
+            diffuse_rgba
+                .clone()
+                .map(|rgba| images.add(build_egw_diffuse_image(rgba, true, quality)))
+        });
 
         let mut sidecar_bases = Vec::with_capacity(2);
         sidecar_bases.push(mat_ref.fallback_path.as_str());
@@ -441,17 +439,9 @@ pub(super) fn load_egw_materials(
         let normal_tex = mat_ref
             .normal_fallback_path
             .as_deref()
-            .and_then(|p| {
-                load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM)
-            })
+            .and_then(|p| load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
             .or_else(|| {
-                load_egw_sidecar_dds(
-                    vfs,
-                    &sidecar_bases,
-                    "_n",
-                    quality,
-                    MAX_EGW_TERRAIN_PBR_DIM,
-                )
+                load_egw_sidecar_dds(vfs, &sidecar_bases, "_n", quality, MAX_EGW_TERRAIN_PBR_DIM)
             })
             .map(|img| images.add(img))
             .or_else(|| {

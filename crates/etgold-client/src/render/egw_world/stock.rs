@@ -95,7 +95,11 @@ impl EgwStreamBoundsBuilder {
             return;
         }
         let r = radius.max(16.0);
-        self.add_aabb(key, center_bevy - Vec3::splat(r), center_bevy + Vec3::splat(r));
+        self.add_aabb(
+            key,
+            center_bevy - Vec3::splat(r),
+            center_bevy + Vec3::splat(r),
+        );
     }
 
     fn finish(self) -> HashMap<String, Vec<StreamSurfaceBound>> {
@@ -502,10 +506,7 @@ fn register_egw_stock_streaming_bounds(
         if let Some(bsp_map) = bsp {
             for ent in &bsp_map.entities {
                 if ent.inline_model_index() == Some(*model_idx) {
-                    let o = ent
-                        .origin()
-                        .filter(|v| v.is_finite())
-                        .unwrap_or(Vec3::ZERO);
+                    let o = ent.origin().filter(|v| v.is_finite()).unwrap_or(Vec3::ZERO);
                     placement_origins.push(o);
                 }
             }

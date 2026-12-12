@@ -183,9 +183,8 @@ impl PredictionState {
             || pm_flags.contains(PmFlags::LIMBO);
         let respawned = pm_flags.contains(PmFlags::RESPAWNED);
         let following = pm_flags.contains(PmFlags::FOLLOW) || self.config.demo_playback;
-        let is_spectator_team =
-            i32::from(authoritative_ps.persistant[PERS_TEAM]) == TEAM_SPECTATOR
-                || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Spectator);
+        let is_spectator_team = i32::from(authoritative_ps.persistant[PERS_TEAM]) == TEAM_SPECTATOR
+            || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Spectator);
         let etmain_ext_reset = !game.is_legacy()
             && ((self.last_snapshot_dead && !dead) || (respawned && !self.last_snapshot_respawned));
         if etmain_ext_reset {

@@ -75,6 +75,19 @@ fn viewmodel_recoil_scoped_fov_and_unarmed_clearing_behave_accurately() {
     assert_eq!(vm.anim_state, WeaponAnimState::Raising);
 }
 
+fn binoc_ctx(ps: &PlayerState, time: i32) -> WeaponSelectContext<'_> {
+    WeaponSelectContext {
+        ps,
+        snap_ps: ps,
+        time,
+        silenced_side_arm: 0,
+        zoomed_binoc: false,
+        water_level: 0,
+        pronedelay: 0,
+        crouch_eye_in_water: false,
+    }
+}
+
 #[test]
 fn binocular_zoom_time_drives_altswitch_and_idle2_animations() {
     let mut ps = PlayerState {
@@ -87,27 +100,15 @@ fn binocular_zoom_time_drives_altswitch_and_idle2_animations() {
         ..WeaponSelection::default()
     };
     let mut console = Vec::new();
-    fn make_ctx(ps: &PlayerState, time: i32) -> WeaponSelectContext<'_> {
-        WeaponSelectContext {
-            ps,
-            snap_ps: ps,
-            time,
-            silenced_side_arm: 0,
-            zoomed_binoc: false,
-            water_level: 0,
-            pronedelay: 0,
-            crouch_eye_in_water: false,
-        }
-    }
 
     // Raising binoculars: WEAP_ALTSWITCHTO for 500 ms, then `+zoom` + WEAP_IDLE2.
-    sel.alt_weapon_with_feedback(&make_ctx(&ps, 1000), &mut console);
+    sel.alt_weapon_with_feedback(&binoc_ctx(&ps, 1000), &mut console);
     assert_eq!(sel.binoc_zoom_time, 1000);
-    sel.update(&make_ctx(&ps, 1200), &mut console);
+    sel.update(&binoc_ctx(&ps, 1200), &mut console);
     assert_eq!(sel.binoc_anim_override, Some(WEAP_ALTSWITCHTO));
     assert!(console.is_empty());
 
-    sel.update(&make_ctx(&ps, 1501), &mut console);
+    sel.update(&binoc_ctx(&ps, 1501), &mut console);
     assert_eq!(console, vec!["+zoom".to_owned()]);
     assert_eq!(sel.binoc_zoom_time, 0);
     assert_eq!(sel.binoc_anim_override, Some(WEAP_IDLE2));
@@ -115,35 +116,23 @@ fn binocular_zoom_time_drives_altswitch_and_idle2_animations() {
     // Unzooming binoculars: WEAP_IDLE2 for 200 ms, WEAP_ALTSWITCHFROM 200..700 ms, then None.
     console.clear();
     ps.e_flags |= EntityFlags::ZOOMING.bits() as i32;
-    sel.alt_weapon_with_feedback(&make_ctx(&ps, 2000), &mut console);
+    sel.alt_weapon_with_feedback(&binoc_ctx(&ps, 2000), &mut console);
     assert_eq!(console, vec!["-zoom".to_owned()]);
     assert_eq!(sel.binoc_zoom_time, -2000);
 
-    sel.update(&make_ctx(&ps, 2100), &mut console);
+    sel.update(&binoc_ctx(&ps, 2100), &mut console);
     assert_eq!(sel.binoc_anim_override, Some(WEAP_IDLE2));
 
-    sel.update(&make_ctx(&ps, 2350), &mut console);
+    sel.update(&binoc_ctx(&ps, 2350), &mut console);
     assert_eq!(sel.binoc_anim_override, Some(WEAP_ALTSWITCHFROM));
 
-    sel.update(&make_ctx(&ps, 2701), &mut console);
+    sel.update(&binoc_ctx(&ps, 2701), &mut console);
     assert_eq!(sel.binoc_zoom_time, 0);
     assert_eq!(sel.binoc_anim_override, None);
 }
 
 #[test]
 fn binocular_zoom_released_on_death_so_respawn_is_not_stuck_zoomed() {
-    fn ctx(ps: &PlayerState, time: i32) -> WeaponSelectContext<'_> {
-        WeaponSelectContext {
-            ps,
-            snap_ps: ps,
-            time,
-            silenced_side_arm: 0,
-            zoomed_binoc: false,
-            water_level: 0,
-            pronedelay: 0,
-            crouch_eye_in_water: false,
-        }
-    }
     let mut ps = PlayerState {
         weapon: WeaponId::Binoculars.as_i32(),
         ..PlayerState::default()
@@ -156,8 +145,8 @@ fn binocular_zoom_released_on_death_so_respawn_is_not_stuck_zoomed() {
     let mut console = Vec::new();
 
     // Raise binoculars: the alt-fire latches a key-less console `+zoom`.
-    sel.alt_weapon_with_feedback(&ctx(&ps, 1000), &mut console);
-    sel.update(&ctx(&ps, 1501), &mut console);
+    sel.alt_weapon_with_feedback(&binoc_ctx(&ps, 1000), &mut console);
+    sel.update(&binoc_ctx(&ps, 1501), &mut console);
     assert_eq!(console, vec!["+zoom".to_owned()]);
     assert!(sel.binoc_zoom_latched);
 
@@ -165,8 +154,8 @@ fn binocular_zoom_released_on_death_so_respawn_is_not_stuck_zoomed() {
     console.clear();
     ps.stats[STAT_HEALTH] = 0;
     ps.pm_type = PM_DEAD;
-    sel.update(&ctx(&ps, 2000), &mut console);
-    sel.update(&ctx(&ps, 2100), &mut console);
+    sel.update(&binoc_ctx(&ps, 2000), &mut console);
+    sel.update(&binoc_ctx(&ps, 2100), &mut console);
     assert_eq!(console, vec!["-zoom".to_owned()]);
     assert!(!sel.binoc_zoom_latched);
 
@@ -174,14 +163,43 @@ fn binocular_zoom_released_on_death_so_respawn_is_not_stuck_zoomed() {
     console.clear();
     ps.stats[STAT_HEALTH] = 100;
     ps.pm_type = 0;
-    sel.alt_weapon_with_feedback(&ctx(&ps, 3000), &mut console);
+    sel.alt_weapon_with_feedback(&binoc_ctx(&ps, 3000), &mut console);
     assert_eq!(sel.binoc_zoom_time, 3000);
     ps.stats[STAT_HEALTH] = -10;
     ps.pm_type = PM_DEAD;
-    sel.update(&ctx(&ps, 3600), &mut console);
+    sel.update(&binoc_ctx(&ps, 3600), &mut console);
     assert!(console.is_empty());
     assert_eq!(sel.binoc_zoom_time, 0);
     assert!(!sel.binoc_zoom_latched);
+}
+
+#[test]
+fn respawn_releases_latched_binocular_zoom_once() {
+    let mut ps = PlayerState {
+        weapon: WeaponId::Binoculars.as_i32(),
+        ..PlayerState::default()
+    };
+    ps.stats[STAT_HEALTH] = 100;
+    ps.persistant[PERS_SPAWN_COUNT] = 1;
+    let mut sel = WeaponSelection::default();
+    let mut console = Vec::new();
+
+    // Let the first snapshot establish the spawn count before raising the binoculars.
+    sel.update(&binoc_ctx(&ps, 1000), &mut console);
+    sel.alt_weapon_with_feedback(&binoc_ctx(&ps, 1100), &mut console);
+    sel.update(&binoc_ctx(&ps, 1601), &mut console);
+    assert!(sel.binoc_zoom_latched);
+    assert_eq!(console, vec!["+zoom".to_owned()]);
+    console.clear();
+
+    // The warmup-to-match transition can change the spawn count without a death snapshot.
+    ps.weapon = WeaponId::Mp40.as_i32();
+    ps.persistant[PERS_SPAWN_COUNT] = 2;
+    sel.update(&binoc_ctx(&ps, 1700), &mut console);
+    sel.update(&binoc_ctx(&ps, 1800), &mut console);
+    assert_eq!(sel.weapon_select, ps.weapon);
+    assert!(!sel.binoc_zoom_latched);
+    assert_eq!(console, vec!["-zoom".to_owned()]);
 }
 
 #[test]
@@ -256,24 +274,7 @@ fn changing_weapon_from_binoculars_never_gets_stuck_in_binocs() {
     assert_eq!(sel.weapon_select, mp40);
     assert_eq!(console, vec!["-zoom".to_owned()]);
 
-    // 4. Leaving binoculars via warmup->match spawn_count change or non-switch mutation releases
-    // a latched `+zoom` so `can_switch` cannot stay locked.
-    console.clear();
-    ps.e_flags = 0;
-    sel.weapon_select = binocs;
-    sel.last_spawn_count = Some(1);
-    sel.alt_weapon_with_feedback(&ctx(&ps, &ps, 5000), &mut console);
-    sel.update(&ctx(&ps, &ps, 5501), &mut console);
-    assert!(sel.binoc_zoom_latched);
-    console.clear();
-    ps.weapon = mp40;
-    ps.persistant[PERS_SPAWN_COUNT] = 2;
-    sel.update(&ctx(&ps, &ps, 5600), &mut console);
-    assert_eq!(sel.weapon_select, mp40);
-    assert!(!sel.binoc_zoom_latched);
-    assert_eq!(console, vec!["-zoom".to_owned()]);
-
-    // 5. Pressing alt-fire again while `binoc_zoom_latched` is set still releases `-zoom` even
+    // 4. Pressing alt-fire again while `binoc_zoom_latched` is set still releases `-zoom` even
     // when `EF_ZOOMING` is momentarily suppressed (e.g. prone-moving).
     console.clear();
     ps.weapon = binocs;

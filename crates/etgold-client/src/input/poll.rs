@@ -88,10 +88,7 @@ impl ConsoleKeyContext<'_, '_> {
 
     fn scoreboard_scroll_active(&self) -> bool {
         self.overlays.as_deref().is_some_and(|o| o.show_scoreboard)
-            && !self
-                .debriefing
-                .as_deref()
-                .is_some_and(|d| d.intermission)
+            && !self.debriefing.as_deref().is_some_and(|d| d.intermission)
     }
 }
 

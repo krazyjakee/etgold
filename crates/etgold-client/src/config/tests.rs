@@ -810,7 +810,9 @@ fn read_only_config_never_writes_etconfig_during_capture() {
         .add_systems(Update, persist_config_system)
         .add_systems(Last, write_config_on_exit_system);
 
-    app.world_mut().resource_mut::<ConfigState>().request_write();
+    app.world_mut()
+        .resource_mut::<ConfigState>()
+        .request_write();
     app.update();
     app.world_mut().write_message(AppExit::Success);
     app.update();
