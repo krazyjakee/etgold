@@ -32,25 +32,6 @@ use super::{
     FireteamTable, MAX_FIRETEAMS, align_name, fireteam_of, truncate_visible,
 };
 
-/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
-/// fireteam overlay aligns with `hud_editor` when `cg_hudScale != 1.0`.
-#[must_use]
-pub fn fireteam_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
-    let cvar = cvars
-        .get_f32("cg_hudScale")
-        .filter(|s| s.is_finite() && *s > 0.0);
-    let vm = hud
-        .map(|h| h.hud_scale)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    match (cvar, vm) {
-        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
-        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
-        (Some(c), _) => c,
-        (None, Some(v)) => v,
-        (None, None) => 1.0,
-    }
-}
-
 /// `gfx/hud/fireteam/fireteam{id + 1}` without a per-frame `format!`.
 pub(super) const FIRETEAM_ICON_PATHS: [&str; MAX_FIRETEAMS as usize] = [
     "gfx/hud/fireteam/fireteam1",
@@ -192,7 +173,7 @@ pub fn render_fireteam_system(
     };
     let state = &session.cgame.state;
     let content = ctx.content_rect();
-    let hud_scale = fireteam_hud_scale(&cvars.0, hud.as_deref());
+    let hud_scale = crate::ui::resolve_hud_scale(&cvars.0, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let ts = (vs.scale / 2.0).clamp(0.6, 2.0);
 

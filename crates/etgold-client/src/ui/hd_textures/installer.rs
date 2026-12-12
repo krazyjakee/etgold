@@ -43,14 +43,15 @@ impl Drop for InstallJob {
     }
 }
 
-#[derive(Default)]
-pub(super) struct PackSlot {
+/// Shared installation state for onboarding and Options for the unified HD texture & PBR pack.
+#[derive(Resource, Default)]
+pub struct HdTextures {
     pub(super) job: Option<InstallJob>,
     pub(super) pending_edit: Option<(PathBuf, PackEdit)>,
     pub(super) error: Option<String>,
 }
 
-impl PackSlot {
+impl HdTextures {
     pub(in crate::ui) fn is_busy(&self) -> bool {
         self.job.is_some() || self.pending_edit.is_some()
     }
@@ -61,15 +62,26 @@ impl PackSlot {
             .is_some_and(|job| job.cancel.load(Ordering::Relaxed))
     }
 
-    fn request_edit(&mut self, home: &Path, edit: PackEdit) {
+    pub(in crate::ui) fn request_edit(&mut self, home: &Path, edit: PackEdit) {
         self.error = None;
         self.pending_edit = Some((home.to_path_buf(), edit));
     }
 
-    fn start_install(&mut self, home: &Path, release: PackRelease, allow_local_http: bool) {
+    pub(in crate::ui) fn start_install(&mut self, home: &Path) {
         if self.is_busy() {
             return;
         }
+        let Some((release, allow_local_http)) = read_release_from_env(
+            ENV_DOWNLOAD_URL,
+            ENV_PACK_BYTES,
+            ENV_PACK_SHA256,
+            HOSTED_DOWNLOAD_URL,
+            HOSTED_PACK_BYTES,
+            HOSTED_PACK_SHA256,
+        ) else {
+            self.error = Some("HD texture pack download URL is not configured yet.".to_owned());
+            return;
+        };
         self.error = None;
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -133,44 +145,6 @@ impl PackSlot {
     fn report_error(&mut self, message: &str, err: &io::Error) {
         tracing::warn!(%err, "{message}");
         self.error = Some(format!("{message}. {err}"));
-    }
-}
-
-/// Shared installation state for onboarding and Options for the unified HD texture & PBR pack.
-#[derive(Resource, Default)]
-pub struct HdTextures {
-    pub(super) hd: PackSlot,
-}
-
-impl HdTextures {
-    pub(in crate::ui) fn is_busy(&self) -> bool {
-        self.hd.is_busy()
-    }
-
-    pub(in crate::ui) fn is_cancelling(&self) -> bool {
-        self.hd.is_cancelling()
-    }
-
-    pub(in crate::ui) fn request_edit(&mut self, home: &Path, edit: PackEdit) {
-        self.hd.request_edit(home, edit);
-    }
-
-    pub(in crate::ui) fn start_install(&mut self, home: &Path) {
-        if self.hd.is_busy() {
-            return;
-        }
-        let Some((release, allow_local_http)) = read_release_from_env(
-            ENV_DOWNLOAD_URL,
-            ENV_PACK_BYTES,
-            ENV_PACK_SHA256,
-            HOSTED_DOWNLOAD_URL,
-            HOSTED_PACK_BYTES,
-            HOSTED_PACK_SHA256,
-        ) else {
-            self.hd.error = Some("HD texture pack download URL is not configured yet.".to_owned());
-            return;
-        };
-        self.hd.start_install(home, release, allow_local_http);
     }
 }
 
@@ -324,15 +298,15 @@ pub(in crate::ui) fn update_hd_textures_system(
     mut session: Option<ResMut<ClientGameSession>>,
     mut texture_cache: Option<ResMut<TextureCache>>,
 ) {
-    if pack.hd.job.is_some() {
-        pack.hd.poll_install();
+    if pack.job.is_some() {
+        pack.poll_install();
     }
     if !can_manage(*screen.get(), session.as_deref()) {
         return;
     }
 
-    if pack.hd.job.is_none()
-        && let Some((home, edit)) = pack.hd.pending_edit.take()
+    if pack.job.is_none()
+        && let Some((home, edit)) = pack.pending_edit.take()
     {
         let was_enabled = pack_status(&home) == PackStatus::Enabled;
         // Release the mounted archive and cached PBR sidecar handles before removing the files.
@@ -344,8 +318,7 @@ pub(in crate::ui) fn update_hd_textures_system(
         };
         let result = current_edit.apply(&home);
         if let Err(err) = &result {
-            pack.hd
-                .report_error("Could not update HD texture & PBR pack", err);
+            pack.report_error("Could not update HD texture & PBR pack", err);
         }
         if was_enabled != (pack_status(&home) == PackStatus::Enabled)
             && *screen.get() != UiScreen::FirstLaunchWizard
@@ -360,7 +333,7 @@ pub(in crate::ui) fn update_hd_textures_system(
                     cache.configure_visual_lab(false, None);
                 }
             } else {
-                pack.hd.report_error(
+                pack.report_error(
                     "Could not reload game assets",
                     &io::Error::other("Restart ETGold to apply the texture pack setting."),
                 );

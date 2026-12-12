@@ -129,6 +129,24 @@ pub struct EntityFxState {
     desires: Vec<FxDesire>,
 }
 
+impl EntityFxState {
+    fn reset(&mut self, commands: &mut Commands) {
+        for (_, t) in self.tracked.drain() {
+            commands.entity(t.entity).try_despawn();
+        }
+        self.lingered.clear();
+        self.landmine_triggered_ms.clear();
+        self.barrel_smoke.clear();
+        self.standalone_lights.clear();
+        self.wanted.clear();
+        self.chunk_numbers.clear();
+        self.seen_landmines.clear();
+        self.seen_standalone_lights.clear();
+        self.gone.clear();
+        self.desires.clear();
+    }
+}
+
 fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<EffectAsset>> {
     let fx = &presets.fx;
     Some(match kind {
@@ -149,33 +167,10 @@ fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<E
     })
 }
 
-/// Properties declared by the effect `d.kind` uses (see `vfx::effects`).
+/// Properties declared by the Hanabi effect `d.kind` uses (smoke kinds render via
+/// `SortedSmokeEmitter`, never `ParticleEffect`).
 fn desire_properties(d: &FxDesire, stream_life: f32) -> EffectProperties {
     let props: Vec<(String, bevy_hanabi::Value)> = match d.kind {
-        EntityFxKind::Smoker => vec![
-            ("tint".to_owned(), tint_value(d.tint).into()),
-            (
-                "size_range".to_owned(),
-                Vec2::new(d.size, d.size_end).into(),
-            ),
-            ("drift".to_owned(), d.dir.into()),
-            ("spread".to_owned(), d.spread.into()),
-            ("life".to_owned(), d.life.into()),
-            ("fade".to_owned(), d.fade.into()),
-        ],
-        EntityFxKind::MarkerSmoke => vec![
-            ("tint".to_owned(), tint_value(d.tint).into()),
-            ("size".to_owned(), d.size.into()),
-            ("drift".to_owned(), d.dir.into()),
-            ("life".to_owned(), d.life.into()),
-            ("streak".to_owned(), Vec3::ZERO.into()),
-        ],
-        EntityFxKind::Smoking | EntityFxKind::BarrelSmoke | EntityFxKind::BodySmoke => vec![
-            ("tint".to_owned(), tint_value(d.tint).into()),
-            ("size".to_owned(), d.size.into()),
-            ("drift".to_owned(), d.dir.into()),
-            ("life".to_owned(), d.life.into()),
-        ],
         EntityFxKind::BarrelFire | EntityFxKind::FlameChunk | EntityFxKind::BodyFire => vec![
             ("size".to_owned(), d.size.into()),
             ("drift".to_owned(), d.dir.into()),
@@ -187,6 +182,11 @@ fn desire_properties(d: &FxDesire, stream_life: f32) -> EffectProperties {
         ],
         EntityFxKind::CovertSmoke
         | EntityFxKind::BurningWreck
+        | EntityFxKind::Smoker
+        | EntityFxKind::MarkerSmoke
+        | EntityFxKind::Smoking
+        | EntityFxKind::BarrelSmoke
+        | EntityFxKind::BodySmoke
         | EntityFxKind::RocketTrail
         | EntityFxKind::Bubbles => Vec::new(),
     };
@@ -296,19 +296,7 @@ pub fn sync_entity_fx_system(
     let epoch_reset =
         crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
     if epoch_reset {
-        for (_, t) in state.tracked.drain() {
-            commands.entity(t.entity).try_despawn();
-        }
-        state.lingered.clear();
-        state.landmine_triggered_ms.clear();
-        state.barrel_smoke.clear();
-        state.standalone_lights.clear();
-        state.wanted.clear();
-        state.chunk_numbers.clear();
-        state.seen_landmines.clear();
-        state.seen_standalone_lights.clear();
-        state.gone.clear();
-        state.desires.clear();
+        state.reset(&mut commands);
     }
     let connected = session
         .as_deref()
@@ -319,22 +307,15 @@ pub fn sync_entity_fx_system(
         presets.as_deref(),
         connected || synthetic_active,
     ) else {
-        for (_, t) in state.tracked.drain() {
-            commands.entity(t.entity).try_despawn();
-        }
-        state.lingered.clear();
-        state.landmine_triggered_ms.clear();
-        state.barrel_smoke.clear();
-        state.standalone_lights.clear();
-        state.wanted.clear();
-        state.chunk_numbers.clear();
-        state.seen_landmines.clear();
-        state.seen_standalone_lights.clear();
-        state.gone.clear();
-        state.desires.clear();
+        state.reset(&mut commands);
         return;
     };
-    if let (Some(cache), Some(vfs)) = (weapons.as_deref_mut(), vfs.as_deref()) {
+    if let Some(vfs) = vfs.as_deref()
+        && weapons
+            .as_deref()
+            .is_some_and(|cache| !cache.is_synced_with_vfs(&vfs.vfs))
+        && let Some(cache) = weapons.as_deref_mut()
+    {
         cache.sync_vfs(&vfs.vfs);
     }
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
@@ -683,8 +664,13 @@ pub fn sync_entity_fx_system(
                     tf.rotation = rotation;
                 }
                 if let Some(mut follow) = muzzle_follow {
-                    follow.active = follow_local_muzzle;
-                    follow.remaining_sec = if follow_local_muzzle { 0.25 } else { 0.0 };
+                    let next_remaining = if follow_local_muzzle { 0.25 } else { 0.0 };
+                    if follow.active != follow_local_muzzle
+                        || (follow.remaining_sec - next_remaining).abs() > 1e-4
+                    {
+                        follow.active = follow_local_muzzle;
+                        follow.remaining_sec = next_remaining;
+                    }
                 }
                 let has_plume = plume.is_some();
                 if let Some(mut plume) = plume {
@@ -716,11 +702,17 @@ pub fn sync_entity_fx_system(
                         EntityFxKind::MarkerSmoke | EntityFxKind::RocketTrail
                     ) {
                         // Spread this frame's puffs back along the path the emitter just flew.
-                        smoke.streak = pyro_streak(prev_pos, d.pos);
+                        let next_streak = pyro_streak(prev_pos, d.pos);
+                        if smoke.streak != next_streak {
+                            smoke.streak = next_streak;
+                        }
                     }
                     if d.kind == EntityFxKind::BarrelSmoke {
-                        smoke.tint = tint_value(d.tint);
-                        smoke.size = d.size;
+                        let next_tint = tint_value(d.tint);
+                        if smoke.tint != next_tint || (smoke.size - d.size).abs() > 1e-4 {
+                            smoke.tint = next_tint;
+                            smoke.size = d.size;
+                        }
                     }
                     if matches!(
                         d.kind,
@@ -729,7 +721,8 @@ pub fn sync_entity_fx_system(
                             | EntityFxKind::Smoking
                             | EntityFxKind::BarrelSmoke
                             | EntityFxKind::BodySmoke
-                    ) {
+                    ) && smoke.drift != d.dir
+                    {
                         smoke.drift = d.dir;
                     }
                 }
@@ -742,12 +735,7 @@ pub fn sync_entity_fx_system(
                         spawner.active = true;
                     }
                 }
-                if let Some(mut props) = props {
-                    if d.kind == EntityFxKind::MarkerSmoke {
-                        // Spread this frame's puffs back along the path the emitter just flew.
-                        let streak = pyro_streak(prev_pos, d.pos);
-                        props = EffectProperties::set_if_changed(props, "streak", streak.into());
-                    }
+                if let Some(props) = props {
                     match d.kind {
                         EntityFxKind::FlamePilot => {
                             let _ =
@@ -759,11 +747,7 @@ pub fn sync_entity_fx_system(
                         }
                         EntityFxKind::BarrelFire
                         | EntityFxKind::FlameChunk
-                        | EntityFxKind::BodyFire
-                        | EntityFxKind::MarkerSmoke
-                        | EntityFxKind::Smoker
-                        | EntityFxKind::Smoking
-                        | EntityFxKind::BodySmoke => {
+                        | EntityFxKind::BodyFire => {
                             let _ = EffectProperties::set_if_changed(props, "drift", d.dir.into());
                         }
                         _ => {}

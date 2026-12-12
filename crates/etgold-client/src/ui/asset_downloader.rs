@@ -243,34 +243,6 @@ impl OfficialAssetDownloader {
     }
 }
 
-/// Returns `true` only for plain `http://` URLs targeting a loopback host (`127.0.0.1`, `[::1]`,
-/// or `localhost`), used by local mock servers in tests. All other mirrors enforce HTTPS-only.
-fn is_loopback_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.contains('@') {
-        return false;
-    }
-    if let Some(after_bracket) = authority.strip_prefix("[::1]") {
-        return after_bracket.is_empty()
-            || after_bracket
-                .strip_prefix(':')
-                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    }
-    let host = match authority.split_once(':') {
-        Some((h, port)) => {
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-            h
-        }
-        None => authority,
-    };
-    host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
-}
-
 fn run_download_job(
     dest_base: &Path,
     mirrors: &[String],
@@ -338,7 +310,7 @@ fn run_download_job(
 
             let url = format!("{}/{}", mirror.trim_end_matches('/'), spec.filename);
             let agent = ureq::Agent::config_builder()
-                .https_only(!is_loopback_url(&url))
+                .https_only(!etgold_update::is_loopback_http(&url))
                 .max_redirects(5)
                 .timeout_connect(Some(Duration::from_secs(15)))
                 .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -769,13 +741,15 @@ mod tests {
 
     #[test]
     fn loopback_url_check_enforces_https_for_non_loopback_hosts() {
-        assert!(is_loopback_url("http://127.0.0.1:8080/pak0.pk3"));
-        assert!(is_loopback_url("http://localhost/pak0.pk3"));
-        assert!(is_loopback_url("http://[::1]:9000/pak0.pk3"));
-        assert!(!is_loopback_url(
+        use etgold_update::is_loopback_http;
+
+        assert!(is_loopback_http("http://127.0.0.1:8080/pak0.pk3"));
+        assert!(is_loopback_http("http://localhost/pak0.pk3"));
+        assert!(is_loopback_http("http://[::1]:9000/pak0.pk3"));
+        assert!(!is_loopback_http(
             "http://mirror.etlegacy.com/etmain/pak0.pk3"
         ));
-        assert!(!is_loopback_url("http://127.0.0.1@evil.example/pak0.pk3"));
-        assert!(!is_loopback_url("https://127.0.0.1:8080/pak0.pk3"));
+        assert!(!is_loopback_http("http://127.0.0.1@evil.example/pak0.pk3"));
+        assert!(!is_loopback_http("https://127.0.0.1:8080/pak0.pk3"));
     }
 }

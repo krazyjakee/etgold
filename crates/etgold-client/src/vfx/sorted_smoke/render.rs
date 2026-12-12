@@ -276,6 +276,22 @@ pub(super) fn marker_clip_planes(
     up: Vec3,
 ) -> [u32; 4] {
     let start = bevy_to_et_pos(center);
+    let et_right = bevy_to_et_pos(right);
+    let et_up = bevy_to_et_pos(up);
+    // Broad-phase position test: if the billboard's enclosing AABB touches no solid brush/patch,
+    // skip all four per-corner ray traces immediately.
+    let extents = et_right.abs() + et_up.abs() + glam::Vec3::splat(0.125);
+    let probe = clip.box_trace(
+        start,
+        start,
+        -extents,
+        extents,
+        0,
+        etgold_physics::CONTENTS_SOLID,
+    );
+    if !probe.start_solid && !probe.all_solid && probe.fraction >= 1.0 {
+        return [0; 4];
+    }
     let radius = (right + up).length().max(1e-4);
     [right + up, right - up, -right + up, -right - up].map(|corner| {
         let hit = clip.box_trace(
@@ -473,7 +489,24 @@ pub fn build_sorted_smoke_meshes_system(
                 let (s, c) = roll.sin_cos();
                 let right = (cam_right * c + cam_up * s) * half;
                 let up = (cam_up * c - cam_right * s) * (half * eff_stretch);
-                marker_clip_planes(clip, p.pos, right, up)
+                let tol = (half * 0.03).clamp(0.25, 2.0);
+                let tol_sq = tol * tol;
+                let cache = &mut pool.clip_caches[p_idx];
+                if cache.valid
+                    && cache.pos.distance_squared(p.pos) <= tol_sq
+                    && cache.right.distance_squared(right) <= tol_sq
+                    && cache.up.distance_squared(up) <= tol_sq
+                {
+                    cache.clip_planes
+                } else {
+                    let computed = marker_clip_planes(clip, p.pos, right, up);
+                    cache.valid = true;
+                    cache.pos = p.pos;
+                    cache.right = right;
+                    cache.up = up;
+                    cache.clip_planes = computed;
+                    computed
+                }
             } else {
                 [0; 4]
             };

@@ -52,6 +52,18 @@ impl PlayerClass {
         Self::CovertOps,
     ];
 
+    /// Canonical W:ET `playerType` / [`Self::ALL`] index (`0..5`: Soldier..CovertOps).
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Soldier => 0,
+            Self::Medic => 1,
+            Self::Engineer => 2,
+            Self::FieldOps => 3,
+            Self::CovertOps => 4,
+        }
+    }
+
     /// Display name.
     #[must_use]
     pub const fn label(self) -> &'static str {

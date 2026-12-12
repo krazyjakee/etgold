@@ -94,6 +94,30 @@ pub(crate) fn fill_abs() -> Node {
     }
 }
 
+/// Resolves the active HUD scale from a pre-fetched `cg_hudScale` cvar value and
+/// [`HudViewModel::hud_scale`], preferring whichever differs from `1.0`.
+#[must_use]
+pub fn resolve_hud_scale_from_cvar(cvar: Option<f32>, hud: Option<&HudViewModel>) -> f32 {
+    let cvar = cvar.filter(|s| s.is_finite() && *s > 0.0);
+    let vm = hud
+        .map(|h| h.hud_scale)
+        .filter(|s| s.is_finite() && *s > 0.0);
+    match (cvar, vm) {
+        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
+        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
+        (Some(c), _) => c,
+        (None, Some(v)) => v,
+        (None, None) => 1.0,
+    }
+}
+
+/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so HUD
+/// overlays stay aligned with `hud_editor` when `cg_hudScale != 1.0`.
+#[must_use]
+pub fn resolve_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
+    resolve_hud_scale_from_cvar(cvars.get_f32("cg_hudScale"), hud)
+}
+
 /// Bevy plugin wiring every ETGold UI screen, HUD, overlay, console, settings, and wizard system.
 pub struct EtUiPlugin;
 

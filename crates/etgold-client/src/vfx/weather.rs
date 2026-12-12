@@ -529,8 +529,8 @@ pub fn tick_weather_particles(
     // Handle<Image> (#352). Share the same 256x256 Rg16Float handle with VisualLabRuntimeAssets
     // so only one GPU ceiling texture is uploaded per map (#370).
     let dims = ceiling.dimensions();
-    if let Some(images) = images.as_deref_mut()
-        && (ceiling_gpu.image.is_none() || ceiling_gpu.dims != dims || ceiling.is_changed())
+    if (ceiling_gpu.image.is_none() || ceiling_gpu.dims != dims || ceiling.is_changed())
+        && let Some(images) = images.as_deref_mut()
     {
         if ceiling_gpu.image.is_none()
             && let Some(shared) = runtime.as_deref().and_then(|rt| rt.ceiling_texture.clone())

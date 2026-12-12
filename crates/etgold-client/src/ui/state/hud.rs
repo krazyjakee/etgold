@@ -5,7 +5,6 @@ use super::*;
 /// Customizable crosshair settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CrosshairConfig {
-    /// Whether the crosshair is visible.
     pub visible: bool,
     /// Arm length in logical pixels.
     pub size: f32,
@@ -13,11 +12,9 @@ pub struct CrosshairConfig {
     pub thickness: f32,
     /// Base center gap in logical pixels.
     pub gap: f32,
-    /// Show a center pixel dot.
     pub center_dot: bool,
     /// Expand dynamically with weapon spread (`cg_crosshairPulse`).
     pub dynamic_spread: bool,
-    /// Crosshair RGBA color.
     pub color: Color,
     /// Hitmarker flash alpha (`0.0..=1.0`, decays over time).
     pub hitmarker_alpha: f32,
@@ -54,7 +51,6 @@ pub struct KillFeedEntry {
 /// Single entry in the in-game chat log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatEntry {
-    /// Channel on which this message arrived.
     pub channel: ChatChannel,
     /// Sender name (may contain Quake color codes).
     pub sender: String,
@@ -69,9 +65,7 @@ pub struct ChatEntry {
 pub struct ActiveVote {
     /// Human-readable vote text (e.g. `"Change map to goldrush?"`).
     pub description: String,
-    /// Current Yes count.
     pub yes_votes: u32,
-    /// Current No count.
     pub no_votes: u32,
     /// Remaining vote duration in seconds.
     pub time_left_secs: f32,
@@ -135,13 +129,9 @@ pub enum PopupKind {
 /// Obituary for the popup stack (`CG_Obituary`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObituaryInfo {
-    /// Means of death.
     pub means_of_death: etgold_cgame::MeansOfDeath,
-    /// Victim client slot.
     pub victim_client: i32,
-    /// Victim name.
     pub victim: String,
-    /// Victim team.
     pub victim_team: Team,
     /// Attacker `(client slot, name, team)`; `None` for world deaths.
     pub attacker: Option<(i32, String, Team)>,
@@ -158,7 +148,6 @@ pub struct ObituaryInfo {
 pub enum PopupRequest {
     /// Plain popup line (`cpm`, objective notices).
     Message {
-        /// Filter group.
         kind: PopupKind,
         /// Text (Quake colour codes allowed).
         text: String,
@@ -234,15 +223,11 @@ pub struct HudFeedback {
     pub own_limbo_secs: u32,
     /// Lives left (`None` = unlimited).
     pub lives_left: Option<i32>,
-    /// Pending popup lines.
     pub popups: Vec<PopupRequest>,
-    /// Pending rank / skill popups.
     pub big_popups: Vec<BigPopupRequest>,
-    /// Pending XP gains.
     pub xp_gains: Vec<XpGainRequest>,
     /// Pending `EV_PLAYER_HIT` feedback for the local player.
     pub hits: Vec<etgold_cgame::HitEventKind>,
-    /// Pending damage taken.
     pub damage: Vec<DamageHit>,
     /// Cached `(snap.server_time, supply)` scanned from `ET_GAMEMANAGER` while holding landmines,
     /// shared between `bridge/viewmodels` and `hud_extras`.
@@ -252,7 +237,6 @@ pub struct HudFeedback {
 /// Decoupled in-game HUD view-model populated by `etgold-cgame` / `etgold-net`.
 #[derive(Resource, Debug, Clone)]
 pub struct HudViewModel {
-    /// Current health points.
     pub health: i32,
     /// Maximum health points (typically `100`–`156` depending on Medic bonuses).
     pub max_health: i32,
@@ -264,51 +248,37 @@ pub struct HudViewModel {
     pub ammo_reserve: i32,
     /// Rounds remaining in the sidearm magazine for akimbo pairs (`-1` when not akimbo).
     pub ammo_akimbo: i32,
-    /// Display name of the currently equipped weapon.
     pub weapon_name: String,
     /// Overheat fraction (`0.0..=1.0`) for MG42 / Sten / mounted guns.
     pub weapon_heat: f32,
     /// Class ability charge bar fraction (`0.0..=1.0`).
     pub charge_fraction: f32,
-    /// Total campaign / match XP.
     pub xp: i32,
     /// Current military rank index (`0..=10`).
     pub rank: u8,
     /// Rank title (e.g. `"Private"`, `"Sergeant"`, `"General"`).
     pub rank_name: String,
-    /// Player's active team.
     pub team: Team,
-    /// Player's active class.
     pub player_class: PlayerClass,
     /// Player compass yaw in degrees (`0..360`).
     pub yaw_deg: f32,
-    /// Seconds until next team reinforcement wave.
     pub reinforce_secs: u32,
-    /// Elapsed match time in seconds.
     pub round_time_secs: u32,
-    /// Match time limit in seconds.
     pub round_limit_secs: u32,
-    /// Crosshair style and dynamic spread state.
     pub crosshair: CrosshairConfig,
     /// Additional dynamic spread offset in pixels.
     pub spread_px: f32,
     /// Recent kill feed entries (newest last).
     pub kill_feed: Vec<KillFeedEntry>,
-    /// Center-print announcement banner text.
     pub center_print: Option<String>,
-    /// Remaining duration for the center-print banner.
     pub center_print_ttl: f32,
-    /// Recent chat entries.
     pub chat_log: Vec<ChatEntry>,
-    /// Draft text in the chat input bar.
     pub chat_draft: String,
     /// Cursor in [`Self::chat_draft`] (character index).
     pub chat_cursor: usize,
-    /// Currently active callvote, if any.
     pub active_vote: Option<ActiveVote>,
     /// Global HUD scale multiplier (`0.5..=2.0`).
     pub hud_scale: f32,
-    /// Timers, crosshair target, popups and hit / damage feedback.
     pub feedback: HudFeedback,
 }
 

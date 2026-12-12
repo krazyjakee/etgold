@@ -416,19 +416,6 @@ impl TerritoryHudCache {
     }
 }
 
-fn effective_hud_scale(cvar: Option<f32>, hud: Option<&HudViewModel>) -> f32 {
-    let vm = hud
-        .map(|h| h.hud_scale)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    match (cvar, vm) {
-        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
-        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
-        (Some(c), _) => c,
-        (None, Some(v)) => v,
-        (None, None) => 1.0,
-    }
-}
-
 /// Paints a stock faction flag texture or crisp 2003 W:ET procedural fallback swatch inside `rect`.
 fn paint_faction_flag(
     painter: &egui::Painter,
@@ -809,7 +796,7 @@ pub fn render_territory_status_system(
         return;
     };
     let content = ctx.content_rect();
-    let hud_scale = effective_hud_scale(cache.hud_scale, hud.as_deref());
+    let hud_scale = crate::ui::resolve_hud_scale_from_cvar(cache.hud_scale, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let Some(strip_rect) = territory_status_strip_rect(content, &vs, &layout) else {
         return;

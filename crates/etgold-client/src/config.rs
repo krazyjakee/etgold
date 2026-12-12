@@ -248,12 +248,6 @@ impl ConfigState {
         self.read_only = read_only;
     }
 
-    /// Whether `etconfig.cfg` persistence is disabled for this run.
-    #[must_use]
-    pub const fn is_read_only(&self) -> bool {
-        self.read_only
-    }
-
     /// Records the VFS currently mounted (used to detect `fs_game` changes).
     pub fn record_mount(&mut self, config: VfsConfig) {
         self.mounted = Some(config);

@@ -27,7 +27,7 @@ mod sim;
 mod tests;
 
 use parse::ParsedMapScript;
-pub(crate) use parse::{split_tokens, strip_comments};
+pub(crate) use parse::{for_each_script_segment, split_tokens};
 
 /// Maximum virtual time simulated for initial `spawn` settling (10 seconds covers stock map
 /// opening moves such as Fueldump's tank-bay garage doors and Battery's bunker gates).

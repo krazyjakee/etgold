@@ -233,25 +233,6 @@ pub fn player_row_text(
     )
 }
 
-/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
-/// shoutcaster overlay matches `hud_editor` when `cg_hudScale != 1.0`.
-#[must_use]
-pub fn shoutcaster_hud_scale(cvars: &CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
-    let cvar = cvars
-        .get_f32("cg_hudScale")
-        .filter(|s| s.is_finite() && *s > 0.0);
-    let vm = hud
-        .map(|h| h.hud_scale)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    match (cvar, vm) {
-        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
-        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
-        (Some(c), _) => c,
-        (None, Some(v)) => v,
-        (None, None) => 1.0,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_shoutcaster_overlay_system(
     mut contexts: EguiContexts,
@@ -298,7 +279,7 @@ fn render_shoutcaster_overlay_system(
         return;
     };
     let content = ctx.content_rect();
-    let hud_scale = shoutcaster_hud_scale(&cvars.0, hud.as_deref());
+    let hud_scale = crate::ui::resolve_hud_scale(&cvars.0, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
@@ -600,12 +581,12 @@ mod tests {
     fn shoutcaster_honors_cg_hud_scale() {
         let mut reg = reg();
         let _ = reg.register_f32("cg_hudScale", 0.75, CvarFlags::ARCHIVE);
-        assert!((shoutcaster_hud_scale(&reg, None) - 0.75).abs() < 1e-4);
+        assert!((crate::ui::resolve_hud_scale(&reg, None) - 0.75).abs() < 1e-4);
         let vm = HudViewModel {
             hud_scale: 1.5,
             ..HudViewModel::default()
         };
         let empty = CvarRegistry::new();
-        assert!((shoutcaster_hud_scale(&empty, Some(&vm)) - 1.5).abs() < 1e-4);
+        assert!((crate::ui::resolve_hud_scale(&empty, Some(&vm)) - 1.5).abs() < 1e-4);
     }
 }

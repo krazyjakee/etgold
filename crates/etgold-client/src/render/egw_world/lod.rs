@@ -120,9 +120,11 @@ impl CameraStreamingGate {
         self.dirty = true;
     }
 
-    /// Returns `true` when camera translation, look direction, or tile cell changed enough to
-    /// warrant a streaming/LOD rescan, updating cached camera state when returning `true`.
-    pub fn should_update(&mut self, camera_et: Vec3, camera_forward: Vec3) -> bool {
+    /// Immutable check for whether camera translation, look direction, or tile cell changed enough
+    /// to warrant a streaming/LOD rescan (used to skip mutably dereferencing
+    /// `ResMut<EgwWorldRenderState>` on stationary frames).
+    #[must_use]
+    pub fn needs_update(&self, camera_et: Vec3, camera_forward: Vec3) -> bool {
         if !camera_et.is_finite() {
             return false;
         }
@@ -131,8 +133,7 @@ impl CameraStreamingGate {
             (camera_et.x / self.tile_size).floor() as i32,
             (camera_et.y / self.tile_size).floor() as i32,
         );
-
-        let needs_update = self.dirty
+        self.dirty
             || self.last_camera_et.is_none_or(|prev| {
                 prev.distance_squared(camera_et) >= self.min_move_distance * self.min_move_distance
             })
@@ -140,15 +141,25 @@ impl CameraStreamingGate {
                 && self
                     .last_forward
                     .is_none_or(|prev_fwd| prev_fwd.dot(fwd) < self.min_rot_cos))
-            || self.last_tile != Some(tile);
+            || self.last_tile != Some(tile)
+    }
 
-        if needs_update {
-            self.last_camera_et = Some(camera_et);
-            self.last_forward = Some(fwd);
-            self.last_tile = Some(tile);
-            self.dirty = false;
+    /// Returns `true` when camera translation, look direction, or tile cell changed enough to
+    /// warrant a streaming/LOD rescan, updating cached camera state when returning `true`.
+    pub fn should_update(&mut self, camera_et: Vec3, camera_forward: Vec3) -> bool {
+        if !self.needs_update(camera_et, camera_forward) {
+            return false;
         }
-        needs_update
+        let fwd = camera_forward.normalize_or(Vec3::X);
+        let tile = (
+            (camera_et.x / self.tile_size).floor() as i32,
+            (camera_et.y / self.tile_size).floor() as i32,
+        );
+        self.last_camera_et = Some(camera_et);
+        self.last_forward = Some(fwd);
+        self.last_tile = Some(tile);
+        self.dirty = false;
+        true
     }
 }
 

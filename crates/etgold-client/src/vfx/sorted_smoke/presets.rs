@@ -371,30 +371,6 @@ impl SortedSmokeEmitter {
         }
     }
 
-    /// Creates a one-shot lingering blast smoke burst.
-    #[must_use]
-    pub fn blast_smoke_burst(count: u32) -> Self {
-        Self {
-            kind: SortedSmokeEmitterKind::BlastSmoke,
-            active: true,
-            rate: 0.0,
-            accum: 0.0,
-            burst_remaining: count,
-            tint: Vec4::ONE,
-            light_rgb: Vec3::ONE,
-            size: 1.0,
-            size_end: 1.0,
-            drift: Vec3::ZERO,
-            spread: Vec3::ZERO,
-            streak: Vec3::ZERO,
-            life_scale: 1.0,
-            fade_start: 0.0,
-            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
-            simulate_when_culled: false,
-            staged: Vec::new(),
-        }
-    }
-
     /// Creates a one-shot tinted smoke puff burst (`CG_SmokePuff`, debris dust).
     #[must_use]
     pub fn smoke_puff_burst(count: u32, tint: Vec4, size: f32, drift: Vec3, life: f32) -> Self {

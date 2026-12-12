@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::Team as CgTeam;
-use etgold_models::{
-    GlbLimits, GlbScene, Md3Model, MdsModel, TagFile, glb_override_path, mesh_path_candidates,
-};
+use etgold_models::{GlbLimits, GlbScene, Md3Model, MdsModel, TagFile};
 use etgold_net::EntityState;
 use tracing::{debug, warn};
 
@@ -20,7 +18,8 @@ use super::{
 use crate::bridge::ClientGameSession;
 use crate::render::flares::FlareMaterials;
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, load_static_model_parts,
+    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, glb_override_available_in_vfs,
+    load_static_model_parts,
 };
 use crate::render::weapons::WeaponAssetCache;
 
@@ -663,26 +662,6 @@ pub enum EntityRenderModel<'a> {
     InlineBrush(usize),
     /// External `.md3` / `.mdc` / `.mds` model (`cgs.gameModels[...]`).
     External(&'a str),
-}
-
-/// Returns `true` when `path` (`.md3`/`.mdc`) has a priority-eligible sibling `.glb` override
-/// in `vfs`, using O(1) VFS priority metadata without reading or parsing the `.glb` bytes.
-#[must_use]
-pub(super) fn glb_override_available_in_vfs(vfs: &etgold_vfs::Vfs, path: &str) -> bool {
-    let Some(glb_path) = glb_override_path(path) else {
-        return false;
-    };
-    let Some([md3_path, mdc_path]) = mesh_path_candidates(path) else {
-        return false;
-    };
-    let Some(override_prio) = vfs.priority(&glb_path) else {
-        return false;
-    };
-    let highest_base = [md3_path.as_str(), mdc_path.as_str()]
-        .into_iter()
-        .filter_map(|p| vfs.priority(p))
-        .min_by_key(|p| p.rank());
-    !highest_base.is_some_and(|base| !override_prio.is_at_least(base))
 }
 
 /// Whether `path` resolves to a loadable `.md3` / `.mdc` / `.mds` model with at least one

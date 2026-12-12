@@ -5,6 +5,7 @@ use bevy::render::storage::ShaderBuffer;
 use super::pool::*;
 use super::presets::*;
 use super::render::*;
+use super::sightline::*;
 use crate::render::PresentationClock;
 use crate::test_collision::box_clip;
 use crate::vfx::particles::{SmokeKind, VfxQuality};

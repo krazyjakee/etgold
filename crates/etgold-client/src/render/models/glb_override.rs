@@ -32,8 +32,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 use etgold_models::{
     GlbAlphaMode, GlbLimits, GlbMaterial, GlbPrimitive, GlbScene, GlbTextureRef, Md3LodSet,
-    SkinMapping, radius_from_bounds,
+    SkinMapping, glb_override_path, mesh_path_candidates, radius_from_bounds,
 };
+use etgold_vfs::Vfs;
 use tracing::{debug, warn};
 
 use super::{
@@ -453,6 +454,26 @@ pub fn glb_parts_q3(
         parts.push((mesh, material));
     }
     parts
+}
+
+/// O(1) VFS priority check for whether `model_path` (`.md3`/`.mdc`) has a priority-eligible
+/// sibling `.glb` override in `vfs`, avoiding disk/archive reads when none exists.
+#[must_use]
+pub fn glb_override_available_in_vfs(vfs: &Vfs, model_path: &str) -> bool {
+    let Some(glb_path) = glb_override_path(model_path) else {
+        return false;
+    };
+    let Some([md3_path, mdc_path]) = mesh_path_candidates(model_path) else {
+        return false;
+    };
+    let Some(override_prio) = vfs.priority(&glb_path) else {
+        return false;
+    };
+    let highest_base = [md3_path.as_str(), mdc_path.as_str()]
+        .into_iter()
+        .filter_map(|p| vfs.priority(p))
+        .min_by_key(|p| p.rank());
+    !highest_base.is_some_and(|base| !override_prio.is_at_least(base))
 }
 
 /// Loads a static prop model (`path`) with optional priority-aware `.glb` override and

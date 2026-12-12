@@ -392,18 +392,10 @@ impl VehicleHudGuards<'_> {
     }
 
     fn hud_scale(&self) -> f32 {
-        self.cvars
-            .as_deref()
-            .and_then(|c| c.0.get_f32("cg_hudScale"))
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .or_else(|| {
-                self.hud_vm
-                    .as_deref()
-                    .map(|h| h.hud_scale)
-                    .filter(|s| s.is_finite() && *s > 0.0)
-            })
-            .unwrap_or(1.0)
-            .clamp(0.5, 2.0)
+        match self.cvars.as_deref() {
+            Some(cvars) => crate::ui::resolve_hud_scale(&cvars.0, self.hud_vm.as_deref()),
+            None => crate::ui::resolve_hud_scale_from_cvar(None, self.hud_vm.as_deref()),
+        }
     }
 
     fn bind_label(&self, command: &str, fallback: &'static str) -> String {

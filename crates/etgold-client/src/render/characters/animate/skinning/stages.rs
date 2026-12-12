@@ -80,6 +80,18 @@ pub(super) fn bind_gpu_skinning_slot(
     if !rig.uses_gpu_skinning() {
         return;
     }
+    let has_pending_material = rig.surfaces.iter().any(|surface| {
+        matches!(
+            &surface.mode,
+            RigSurfaceMode::Gpu {
+                pending_material: Some(_),
+                ..
+            }
+        )
+    });
+    if rig.gpu_slot.is_some() && !has_pending_material {
+        return;
+    }
     let (Some(atlas), Some(mdm_mats)) = (bone_atlas.as_deref_mut(), mdm_materials.as_deref_mut())
     else {
         return;
@@ -410,7 +422,7 @@ pub(super) fn advance_rig_angles_and_anims(
 /// skinning, LOD mesh swap, body/weapon tag attachments, and cadence tracking.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_pose_job_to_rig(
-    mut job: PoseEvalJob,
+    job: &mut PoseEvalJob,
     state: &mut CharacterAnimState,
     rig: &mut CharacterRig,
     now_ms: i32,
@@ -457,7 +469,7 @@ pub(super) fn apply_pose_job_to_rig(
         atlas.write_rig_pose(slot, &job.bone_matrices);
     }
 
-    scratch.pose.bone_matrices = job.bone_matrices;
+    std::mem::swap(&mut scratch.pose.bone_matrices, &mut job.bone_matrices);
     for rig_surface in &mut rig.surfaces {
         let Some(surface) = body_mesh.surfaces.get(rig_surface.index) else {
             continue;

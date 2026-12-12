@@ -23,79 +23,60 @@ pub(super) struct ParsedMapScript {
 
 impl ParsedMapScript {
     pub(super) fn parse(input: &str) -> Self {
-        let cleaned = strip_comments(input);
         let mut blocks: HashMap<String, ScriptEntityBlock> = HashMap::new();
         let mut depth: usize = 0;
         let mut current_entity: Option<String> = None;
         let mut current_event: Option<String> = None;
 
-        for raw_line in cleaned.lines() {
-            let mut seg_start = 0usize;
-            let bytes = raw_line.as_bytes();
-            let mut in_quotes = false;
-            let mut i = 0usize;
-            while i <= bytes.len() {
-                let b = bytes.get(i).copied();
-                if b == Some(b'"') {
-                    in_quotes = !in_quotes;
-                    i += 1;
-                    continue;
-                }
-                let is_brace = !in_quotes && matches!(b, Some(b'{') | Some(b'}'));
-                if is_brace || i == bytes.len() {
-                    let seg = raw_line[seg_start..i].trim();
-                    if !seg.is_empty() {
-                        let toks = split_tokens(seg);
-                        if !toks.is_empty() {
-                            match depth {
-                                0 => {
-                                    current_entity = Some(toks[0].to_ascii_lowercase());
-                                    current_event = None;
-                                }
-                                1 => {
-                                    let head = toks[0].to_ascii_lowercase();
-                                    current_event = if head == "spawn" {
-                                        Some("spawn".to_owned())
-                                    } else if head == "trigger" && toks.len() >= 2 {
-                                        Some(format!("trigger:{}", toks[1].to_ascii_lowercase()))
-                                    } else {
-                                        // Other events (`death`, `built`, `destroyed`, `activate`,
-                                        // etc.) are never invoked during `spawn`.
-                                        None
-                                    };
-                                }
-                                _ => {
-                                    if let (Some(ent), Some(ev)) =
-                                        (current_entity.as_ref(), current_event.as_ref())
-                                    {
-                                        blocks
-                                            .entry(ent.clone())
-                                            .or_default()
-                                            .events
-                                            .entry(ev.clone())
-                                            .or_default()
-                                            .push(ScriptStmt { tokens: toks });
-                                    }
-                                }
+        for_each_script_segment(input, |seg, brace| {
+            if !seg.is_empty() {
+                let toks = split_tokens(seg);
+                if !toks.is_empty() {
+                    match depth {
+                        0 => {
+                            current_entity = Some(toks[0].to_ascii_lowercase());
+                            current_event = None;
+                        }
+                        1 => {
+                            let head = toks[0].to_ascii_lowercase();
+                            current_event = if head == "spawn" {
+                                Some("spawn".to_owned())
+                            } else if head == "trigger" && toks.len() >= 2 {
+                                Some(format!("trigger:{}", toks[1].to_ascii_lowercase()))
+                            } else {
+                                // Other events (`death`, `built`, `destroyed`, `activate`,
+                                // etc.) are never invoked during `spawn`.
+                                None
+                            };
+                        }
+                        _ => {
+                            if let (Some(ent), Some(ev)) =
+                                (current_entity.as_ref(), current_event.as_ref())
+                            {
+                                blocks
+                                    .entry(ent.clone())
+                                    .or_default()
+                                    .events
+                                    .entry(ev.clone())
+                                    .or_default()
+                                    .push(ScriptStmt { tokens: toks });
                             }
                         }
                     }
-                    if b == Some(b'{') {
-                        depth = depth.saturating_add(1);
-                    } else if b == Some(b'}') {
-                        depth = depth.saturating_sub(1);
-                        if depth <= 1 {
-                            current_event = None;
-                        }
-                        if depth == 0 {
-                            current_entity = None;
-                        }
-                    }
-                    seg_start = i + 1;
                 }
-                i += 1;
             }
-        }
+            if brace == Some(b'{') {
+                depth = depth.saturating_add(1);
+            } else if brace == Some(b'}') {
+                depth = depth.saturating_sub(1);
+                if depth <= 1 {
+                    current_event = None;
+                }
+                if depth == 0 {
+                    current_entity = None;
+                }
+            }
+        });
 
         Self { blocks }
     }
@@ -147,6 +128,36 @@ pub(crate) fn strip_comments(input: &str) -> String {
         }
     }
     out
+}
+
+/// Scans comment-stripped W:ET `.script` text line by line, splitting each line at unquoted
+/// `{` and `}` braces and invoking `on_segment(trimmed_segment, trailing_brace)`.
+pub(crate) fn for_each_script_segment(input: &str, mut on_segment: impl FnMut(&str, Option<u8>)) {
+    let cleaned = strip_comments(input);
+    for raw_line in cleaned.lines() {
+        let bytes = raw_line.as_bytes();
+        let mut seg_start = 0usize;
+        let mut in_quotes = false;
+        let mut i = 0usize;
+        while i <= bytes.len() {
+            let b = bytes.get(i).copied();
+            if b == Some(b'"') {
+                in_quotes = !in_quotes;
+                i += 1;
+                continue;
+            }
+            let is_brace = !in_quotes && matches!(b, Some(b'{') | Some(b'}'));
+            if is_brace || i == bytes.len() {
+                let seg = raw_line[seg_start..i].trim();
+                let brace = if is_brace { b } else { None };
+                if !seg.is_empty() || brace.is_some() {
+                    on_segment(seg, brace);
+                }
+                seg_start = i + 1;
+            }
+            i += 1;
+        }
+    }
 }
 
 /// Splits a statement line into whitespace-separated tokens, respecting `"quoted strings"`.

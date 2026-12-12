@@ -22,25 +22,7 @@ pub struct MapPaintOptions {
     pub labels: bool,
 }
 
-/// Largest `radius_factor` returned by [`objective_pulse_ring`].
-pub(super) const PULSE_RING_MAX: f32 = 0.58 + 1.05;
-
-/// Subtle expanding radar-ring sample `(radius_factor, alpha)` for a highlighted objective.
-#[must_use]
-pub fn objective_pulse_ring(now_secs: f64, urgent: bool) -> (f32, f32) {
-    let freq = if urgent { 0.85 } else { 0.45 };
-    let t = if now_secs.is_finite() {
-        now_secs.max(0.0)
-    } else {
-        0.0
-    };
-    let phase = (t * freq).fract() as f32;
-    let ease = 1.0 - (1.0 - phase).powi(2);
-    let radius_factor = 0.58 + ease * 1.05;
-    let max_alpha = if urgent { 0.65 } else { 0.50 };
-    let alpha = (1.0 - phase).powi(2) * max_alpha;
-    (radius_factor, alpha)
-}
+pub use crate::ui::theme::{PULSE_RING_MAX, objective_pulse_ring};
 
 /// Subtle breathing glow alpha (`0.0..=1.0`) for an active objective's inner highlight ring.
 #[must_use]

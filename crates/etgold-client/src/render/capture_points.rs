@@ -497,6 +497,7 @@ pub fn sync_capture_point_flags_system(
     mut mat_cache: Option<ResMut<ModelMaterialCache>>,
     mut cache: Local<CapturePointAssetCache>,
     mut spawned: Local<HashMap<(usize, usize), SpawnedCapturePoint>>,
+    mut point_lookup: Local<HashMap<(usize, usize), (glam::Vec3, f32)>>,
     mut transforms: Query<&mut Transform>,
     mut visibilities: Query<&mut Visibility>,
     mut mat_handles: Query<&mut MeshMaterial3d<StandardMaterial>>,
@@ -547,14 +548,18 @@ pub fn sync_capture_point_flags_system(
 
     // Despawn capture points that disappeared, moved/resized, can upgrade to the stock model,
     // or can now snap cleanly to terrain once collision loads.
-    spawned.retain(|&(r_idx, p_idx), entry| {
+    point_lookup.clear();
+    point_lookup.extend(
+        points
+            .iter()
+            .map(|pt| ((pt.region_index, pt.point_index), (pt.origin, pt.radius))),
+    );
+    spawned.retain(|&key, entry| {
         let still_matches = entry.using_stock == has_stock
             && (!has_clip || entry.grounded)
-            && points.iter().any(|pt| {
-                pt.region_index == r_idx
-                    && pt.point_index == p_idx
-                    && pt.origin.distance_squared(entry.origin_et) < 1.0
-                    && (pt.radius - entry.radius).abs() < 1.0
+            && point_lookup.get(&key).is_some_and(|&(origin, radius)| {
+                origin.distance_squared(entry.origin_et) < 1.0
+                    && (radius - entry.radius).abs() < 1.0
             });
         if !still_matches {
             commands.entity(entry.root).try_despawn();
@@ -601,7 +606,10 @@ pub fn sync_capture_point_flags_system(
                                     Visibility::Hidden
                                 });
                             }
-                            if show && let Ok(mut tf) = transforms.get_mut(*ent) {
+                            if show
+                                && let Ok(mut tf) = transforms.get_mut(*ent)
+                                && (tf.translation.y - hoist_y).abs() > 1e-4
+                            {
                                 tf.translation.y = hoist_y;
                             }
                         }

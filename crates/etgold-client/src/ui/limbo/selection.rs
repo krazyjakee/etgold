@@ -64,16 +64,6 @@ pub(crate) const fn cg_class(class: PlayerClass) -> CgClass {
     }
 }
 
-pub(crate) const fn class_index(class: PlayerClass) -> usize {
-    match class {
-        PlayerClass::Soldier => 0,
-        PlayerClass::Medic => 1,
-        PlayerClass::Engineer => 2,
-        PlayerClass::FieldOps => 3,
-        PlayerClass::CovertOps => 4,
-    }
-}
-
 /// `CG_LimboPanel_SelectLoadout` on opening: the menu starts from the team, (latched) class
 /// and primary weapon the server has for the local player (`CS_PLAYERS` `t` / `lc` / `lw`)
 /// and its spawn point, so edits that were cancelled are discarded and OK without changes
@@ -191,11 +181,11 @@ impl LimboAvailability {
             let count = others()
                 .filter(|p| p.team == team && (p.class == cg || p.latched_class == cg))
                 .count();
-            let max = limit_count(&limits.max_classes[class_index(class)], team_size);
+            let max = limit_count(&limits.max_classes[class.index()], team_size);
             let own = state
                 .local_player()
                 .is_some_and(|p| p.team == team && p.class == cg);
-            out.classes[class_index(class)] = LimboLimit {
+            out.classes[class.index()] = LimboLimit {
                 count,
                 max,
                 disabled: !own && max.is_some_and(|m| count as i32 >= m),

@@ -39,7 +39,8 @@ mod projection;
 pub use icons::{LiveMapView, MapIcon, MapIconKind, MapIconPriority, collect_map_icons_into};
 pub use objectives::{
     PrimaryObjectiveSummary, TerritoryDirective, TerritoryObjectiveTarget, format_map_distance,
-    primary_objective_summary, resolve_territory_objective,
+    map_distance_cache_key, primary_objective_summary, resolve_territory_objective,
+    write_map_distance,
 };
 pub use paint::{
     LimboMapClick, LimboMapFeedback, LimboRecentClick, MapPaintOptions, MapPaintScratch, MapShape,

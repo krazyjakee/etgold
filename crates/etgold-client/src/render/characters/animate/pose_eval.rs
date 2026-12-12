@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bevy::prelude::*;
 use etgold_models::{LerpFrame, LoadedCharacter, SkeletonPose, skin_surface_into};
@@ -36,6 +36,16 @@ pub(in crate::render::characters) struct CpuSurfaceSkinOutput {
     pub(in crate::render::characters) normals: Vec<glam::Vec3>,
 }
 
+/// Reusable heap allocations recycled across frames for [`PoseEvalJob`] so character skinning
+/// avoids allocating/dropping bone matrices and CPU-skinning scratch buffers every frame.
+#[derive(Default)]
+pub(in crate::render::characters) struct PoseJobBuffers {
+    pub(in crate::render::characters) cpu_surface_indices: Vec<usize>,
+    pub(in crate::render::characters) bone_matrices: Vec<glam::Mat4>,
+    pub(in crate::render::characters) cpu_surfaces: Vec<CpuSurfaceSkinOutput>,
+    pub(in crate::render::characters) cpu_surface_pool: Vec<CpuSurfaceSkinOutput>,
+}
+
 /// Self-contained skeletal pose evaluation (and optional CPU-fallback skinning) work item so
 /// dirty rigs evaluate `.mdx` bone hierarchies in parallel before writing bone palettes or
 /// fallback meshes.
@@ -64,8 +74,29 @@ pub(in crate::render::characters) struct PoseEvalJob {
     pub(in crate::render::characters) bone_matrices: Vec<glam::Mat4>,
     /// Output CPU-fallback skinned surface prefixes.
     pub(in crate::render::characters) cpu_surfaces: Vec<CpuSurfaceSkinOutput>,
+    /// Recycled `CpuSurfaceSkinOutput` buffers reused across frames to avoid per-frame allocs.
+    pub(in crate::render::characters) cpu_surface_pool: Vec<CpuSurfaceSkinOutput>,
     /// Whether `evaluate_pose_into` succeeded.
     pub(in crate::render::characters) ok: bool,
+}
+
+impl PoseEvalJob {
+    /// Extracts the reusable heap buffers from this job, dropping the `Arc<LoadedCharacter>`.
+    pub(in crate::render::characters) fn into_buffers(mut self) -> PoseJobBuffers {
+        self.cpu_surface_indices.clear();
+        self.bone_matrices.clear();
+        for mut out in self.cpu_surfaces.drain(..) {
+            out.positions.clear();
+            out.normals.clear();
+            self.cpu_surface_pool.push(out);
+        }
+        PoseJobBuffers {
+            cpu_surface_indices: self.cpu_surface_indices,
+            bone_matrices: self.bone_matrices,
+            cpu_surfaces: self.cpu_surfaces,
+            cpu_surface_pool: self.cpu_surface_pool,
+        }
+    }
 }
 
 fn run_pose_eval_job(job: &mut PoseEvalJob) {
@@ -84,7 +115,11 @@ fn run_pose_eval_job(job: &mut PoseEvalJob) {
     {
         apply_seated_pose(&skeleton.bones, &mut job.bone_matrices);
     }
-    job.cpu_surfaces.clear();
+    for mut out in job.cpu_surfaces.drain(..) {
+        out.positions.clear();
+        out.normals.clear();
+        job.cpu_surface_pool.push(out);
+    }
     if !job.ok || job.cpu_surface_indices.is_empty() {
         return;
     }
@@ -97,23 +132,31 @@ fn run_pose_eval_job(job: &mut PoseEvalJob) {
             continue;
         };
         let lod_verts = surface.lod_vertex_count(job.lod_fraction);
-        let mut positions = Vec::with_capacity(lod_verts);
-        let mut normals = Vec::with_capacity(lod_verts);
+        let mut out = job
+            .cpu_surface_pool
+            .pop()
+            .unwrap_or_else(|| CpuSurfaceSkinOutput {
+                surface_index: surf_idx,
+                lod_verts,
+                positions: Vec::with_capacity(lod_verts),
+                normals: Vec::with_capacity(lod_verts),
+            });
+        out.surface_index = surf_idx;
+        out.lod_verts = lod_verts;
+        out.positions.clear();
+        out.normals.clear();
         if skin_surface_into(
             surface,
             &pose,
             Some(lod_verts),
-            &mut positions,
-            &mut normals,
+            &mut out.positions,
+            &mut out.normals,
         )
         .is_ok()
         {
-            job.cpu_surfaces.push(CpuSurfaceSkinOutput {
-                surface_index: surf_idx,
-                lod_verts,
-                positions,
-                normals,
-            });
+            job.cpu_surfaces.push(out);
+        } else {
+            job.cpu_surface_pool.push(out);
         }
     }
     job.bone_matrices = pose.bone_matrices;
@@ -123,7 +166,13 @@ fn run_pose_eval_job(job: &mut PoseEvalJob) {
 /// worker threads for large ones ([`PARALLEL_POSE_EVAL_THRESHOLD`] rigs, or
 /// [`PARALLEL_CPU_SKIN_THRESHOLD`] when CPU-fallback skinning is involved).
 pub(in crate::render::characters) fn evaluate_pose_jobs(jobs: &mut [PoseEvalJob]) {
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    if jobs.is_empty() {
+        return;
+    }
+    static AVAILABLE_CORES: OnceLock<usize> = OnceLock::new();
+    let cores = *AVAILABLE_CORES.get_or_init(|| {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    });
     let workers = cores.min(MAX_POSE_EVAL_WORKERS).min(jobs.len());
     let cpu_skinning = jobs.iter().any(|job| !job.cpu_surface_indices.is_empty());
     let threshold = if cpu_skinning {

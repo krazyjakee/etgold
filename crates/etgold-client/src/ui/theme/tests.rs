@@ -1,3 +1,5 @@
+use crate::audio::{UiAudioCue, queue_egui_ui_audio};
+
 use super::*;
 
 #[test]

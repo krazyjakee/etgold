@@ -6,7 +6,7 @@ use glam::Vec2;
 
 use super::math::{
     CompassCvarCache, EXPANDED_SIZE, active_capture_zone_bar_rect_stacked, compass_pass_flags,
-    resolve_hud_scale, truncate_caption,
+    truncate_caption,
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -17,6 +17,7 @@ use crate::ui::command_map::{
     paint_map_background, paint_map_icons, primary_objective_summary, priority_accent_color,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
+use crate::ui::resolve_hud_scale_from_cvar;
 use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::egui_colors;
 use crate::ui::virtual_screen::VirtualScreen;
@@ -111,7 +112,7 @@ pub fn render_compass_system(
         return;
     };
     let content = ctx.content_rect();
-    let hud_scale = resolve_hud_scale(cvar_cache.hud_scale, hud.as_deref());
+    let hud_scale = resolve_hud_scale_from_cvar(cvar_cache.hud_scale, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
 

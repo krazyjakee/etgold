@@ -5,7 +5,6 @@ use glam::Vec2;
 
 use crate::ui::command_map::{AUTOMAP_ZOOM_DEFAULT, MapIcon, MapIconKind, MapIconPriority};
 use crate::ui::hud::HudAnchor;
-use crate::ui::state::HudViewModel;
 use crate::ui::theme;
 use crate::ui::virtual_screen::VirtualScreen;
 
@@ -41,9 +40,6 @@ pub(super) const PRIMARY_CARDINALS: [(&str, f32); 4] =
 
 /// Initial pooled native icon slots pre-spawned at startup (grown lazily if exceeded).
 pub(super) const COMPASS_ICON_POOL_INITIAL: usize = 48;
-
-/// Largest `radius_factor` returned by [`compass_pulse_ring_sample`].
-pub(super) const PULSE_RING_MAX: f32 = 0.58 + 1.05;
 
 /// Title shown on the header tab above the compass objective caption.
 pub(super) const OBJECTIVE_CAPTION_TITLE: &str = "NEXT OBJECTIVE";
@@ -230,23 +226,6 @@ pub fn compass_icon_draw_order(icon: &MapIcon) -> i32 {
     }
 }
 
-/// Expanding radar-ring sample `(radius_factor, alpha)` matching `command_map::paint`.
-#[must_use]
-pub fn compass_pulse_ring_sample(now_secs: f64, urgent: bool) -> (f32, f32) {
-    let freq = if urgent { 0.85 } else { 0.45 };
-    let t = if now_secs.is_finite() {
-        now_secs.max(0.0)
-    } else {
-        0.0
-    };
-    let phase = (t * freq).fract() as f32;
-    let ease = 1.0 - (1.0 - phase).powi(2);
-    let radius_factor = 0.58 + ease * 1.05;
-    let max_alpha = if urgent { 0.65 } else { 0.50 };
-    let alpha = (1.0 - phase).powi(2) * max_alpha;
-    (radius_factor, alpha)
-}
-
 /// Bevy team accent colour matching `command_map::team_color`.
 #[must_use]
 pub const fn bevy_team_color(team: CgTeam) -> Color {
@@ -265,29 +244,6 @@ pub const fn bevy_priority_accent_color(priority: MapIconPriority) -> Color {
         MapIconPriority::Primary => theme::ACCENT_GOLD,
         MapIconPriority::Normal => theme::TEXT_PARCHMENT,
     }
-}
-
-pub(super) fn resolve_hud_scale(cvar: Option<f32>, hud: Option<&HudViewModel>) -> f32 {
-    let vm = hud
-        .map(|h| h.hud_scale)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    match (cvar, vm) {
-        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
-        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
-        (Some(c), _) => c,
-        (None, Some(v)) => v,
-        (None, None) => 1.0,
-    }
-}
-
-/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
-/// compass stays aligned with `hud_editor` when `cg_hudScale != 1.0`.
-#[must_use]
-pub fn compass_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
-    let cvar = cvars
-        .get_f32("cg_hudScale")
-        .filter(|s| s.is_finite() && *s > 0.0);
-    resolve_hud_scale(cvar, hud)
 }
 
 /// Generation-keyed compass cvar cache so steady-state frames skip `BTreeMap` name lookups.
