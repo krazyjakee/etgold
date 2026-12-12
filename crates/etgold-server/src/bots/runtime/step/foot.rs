@@ -453,13 +453,13 @@ impl BotRuntime {
             .map(|rep| rep.vehicle_entity)
         });
 
-        // Vehicles and thin walls (garages, sandbag lines, HQ revetments) are invisible to the
+        // Vehicles, objective gates and thin walls can be invisible to the
         // coarse static navmesh: steer round them proactively before walking into them and piling
         // up (skip the hull we intend to board/repair).
         if !stationary_work
             && obs.alive
             && obs.water_level < 2
-            && !self.try_vehicle_detour(slot, obs, ctx, true, ignore_vehicle)
+            && !self.try_hull_detour(slot, obs, ctx, true, ignore_vehicle)
         {
             self.try_proactive_wall_detour(slot, obs, ctx);
         }
@@ -551,8 +551,7 @@ impl BotRuntime {
             StuckRecoveryAction::JumpAndStrafe { .. } if !stationary_work => {
                 self.scheduler
                     .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 1);
-                // Jump-strafing nudges the bot past the progress epsilon, which restarts stall
-                // detection before the repath tier: a bot pushing into a wall never escalates.
+                // Try a local detour before waiting for a full repath.
                 self.try_wall_detour(slot, obs, ctx, ignore_vehicle);
             }
             StuckRecoveryAction::Repath if !stationary_work => {

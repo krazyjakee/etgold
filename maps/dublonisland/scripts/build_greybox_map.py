@@ -1163,6 +1163,7 @@ def build_map() -> str:
             "objective_id": "seawall_breach",
             "objective_name": "Dublon Harbor Seawall & Boom Gate",
             "origin": "5200 -5400 64",
+            "model_built": "models/dublonisland/props/harbor_seawall_gate.glb",
             "angle": "90",
             "kind": "destructible",
             "team": "axis",
