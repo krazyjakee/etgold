@@ -260,7 +260,10 @@ impl BotRuntime {
                 // the closest job can override a reroute every frame from across the map.
                 let tactical_builds = self.active_script_summary.gm_running
                     || (self.egw_objective_map.is_none()
-                        && self.classic_goals.as_ref().is_some_and(|g| !g.goals.is_empty()));
+                        && self
+                            .classic_goals
+                            .as_ref()
+                            .is_some_and(|g| !g.goals.is_empty()));
                 let assigned =
                     |action: ClassicActionKind, o: &crate::objectives::BotMapObjective| {
                         !tactical_builds

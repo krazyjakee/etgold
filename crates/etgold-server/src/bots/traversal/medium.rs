@@ -257,7 +257,10 @@ impl LadderTraversalState {
             || (input.waypoint_is_ladder
                 && self.dismount_cooldown_ms == 0
                 && (to_target.z.abs() > crate::bots::locomotion::OFFMESH_REACH_RADIUS
-                    || matches!(self.phase, LadderPhase::ClimbingUp | LadderPhase::Descending)));
+                    || matches!(
+                        self.phase,
+                        LadderPhase::ClimbingUp | LadderPhase::Descending
+                    )));
         if !should_engage {
             self.phase = LadderPhase::Inactive;
             self.cached_normal = None;

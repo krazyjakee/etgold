@@ -851,9 +851,8 @@ impl ClassicMapGoals {
         if self.roam_anchors.is_empty() {
             return None;
         }
-        let available = |id| {
-            blackboard.is_none_or(|bb| !bb.is_delayed(ctx.client_num, id, ctx.now_ms))
-        };
+        let available =
+            |id| blackboard.is_none_or(|bb| !bb.is_delayed(ctx.client_num, id, ctx.now_ms));
         // Stay cohesive with squad_anchor when far away; otherwise cycle deterministically across
         // roam anchors so squads sweep the map instead of camping spawn.
         if let Some(anchor) = ctx.squad_anchor

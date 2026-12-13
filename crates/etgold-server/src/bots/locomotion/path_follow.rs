@@ -832,10 +832,7 @@ impl BotLocomotionState {
             && !on_ladder_mode
         {
             cmd.right_move = strafe_sign.saturating_mul(127);
-            if !crouch_area
-                && !prone_area
-                && !in_water_mode
-                && self.recovery_jump_origin.is_none()
+            if !crouch_area && !prone_area && !in_water_mode && self.recovery_jump_origin.is_none()
             {
                 cmd.up_move = 127;
                 self.recovery_jump_origin = Some(xy);
