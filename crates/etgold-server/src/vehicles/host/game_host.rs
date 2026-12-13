@@ -240,6 +240,7 @@ impl GameHost for NativeVehicleGameHost {
         self.exit_vehicle(client_num, world);
         // `ClientDisconnect` -> `TossWeapons` outside limbo.
         self.toss_weapon_on_disconnect(client_num, self.last_frame_time, world);
+        self.world_ents.norddal_drop(client_num, self.last_frame_time);
         self.players.remove(&client_num);
         self.classic_spawn_choices.remove(&client_num);
         self.spectator_joins.remove(&client_num);
@@ -301,6 +302,10 @@ impl GameHost for NativeVehicleGameHost {
             let voters = self.voting_clients();
             self.votes.tick(level_time, voters, engine);
             self.flush_territory_events(engine);
+            return Ok(());
+        }
+        if self.norddal_film(level_time, engine) {
+            self.round_frame(level_time, engine);
             return Ok(());
         }
         self.sync_all_territory_clients_from_bridge(engine);

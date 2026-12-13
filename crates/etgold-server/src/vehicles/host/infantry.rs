@@ -30,6 +30,20 @@ impl NativeVehicleGameHost {
         if let Some(&(origin, yaw_deg, _)) = self.preferred_spawns.get(&client_num) {
             return (origin, yaw_deg);
         }
+        if let Some(target) = self
+            .world_ents
+            .norddal_spawn(team, self.classic_spawn_choices.get(&client_num).copied())
+        {
+            let group: Vec<_> = self
+                .player_spawns
+                .iter()
+                .filter(|s| s.team == team && s.classic_target == Some(target))
+                .collect();
+            if !group.is_empty() {
+                let spawn = group[client_num.max(0) as usize % group.len()];
+                return (spawn.origin, spawn.yaw_deg);
+            }
+        }
         let mut team_spawns =
             PlayerSpawnDef::select_active_for_team(&self.player_spawns, team, &self.objectives);
         // A cached spawn choice cannot override ownership or keep the team
@@ -366,7 +380,13 @@ impl NativeVehicleGameHost {
         // A territory preferred spawn was resolved for the previous team (or a slot-parity guess
         // at connect); joining a team must never spawn the player in the other team's base.
         self.preferred_spawns.remove(&client_num);
-        self.classic_spawn_choices.remove(&client_num);
+        // The deployment menu can send setspawnpt before the first team command.
+        // Preserve only a valid, currently enabled selection for this team.
+        if let Some(&choice) = self.classic_spawn_choices.get(&client_num)
+            && self.world_ents.norddal_spawn(new_team, Some(choice)) != Some(choice)
+        {
+            self.classic_spawn_choices.remove(&client_num);
+        }
         let (origin, yaw) = self.pick_spawn_for(client_num, new_team);
         let target_angles = Vec3::new(0.0, yaw, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
@@ -465,6 +485,8 @@ impl NativeVehicleGameHost {
             let world = engine.collision_world();
             self.cmd_kill(client_num, self.last_frame_time, world);
         } else if cmd.eq_ignore_ascii_case("dropobj") {
+            self.world_ents
+                .norddal_drop(client_num, self.last_frame_time);
             let world = engine.collision_world();
             self.drop_carried_objective(client_num, self.last_frame_time, world);
         } else if self.handle_chat_command(client_num, engine) {

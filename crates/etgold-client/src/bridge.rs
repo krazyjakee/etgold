@@ -8,6 +8,7 @@ pub(crate) mod hosting;
 pub mod lifecycle;
 pub mod master;
 pub mod net_loop;
+mod norddal;
 pub mod offline;
 pub mod render_sync;
 pub mod viewmodels;
@@ -133,6 +134,7 @@ impl Plugin for EtBridgePlugin {
                     master::poll_master_refresh_system,
                     download_frame_system,
                     render_sync::sync_server_render_state_system,
+                    norddal::sync_scene,
                     lifecycle::sync_connection_ui_system,
                     auto_actions::intermission_autoscreenshot_system,
                     lifecycle::handle_connection_ui_actions_system.before(CmdSystems::Execute),

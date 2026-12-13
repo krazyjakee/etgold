@@ -1,0 +1,158 @@
+"""Periodic winter materials and a direction-sampled ET farbox for Norddal."""
+
+from math import sin, tau
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.spatial import cKDTree
+
+OUT = Path(__file__).resolve().parents[1] / "src/textures/norddal"
+SIZE = 512
+
+
+def save(name, data, directory=OUT):
+    Image.fromarray(np.clip(np.rint(data), 0, 255).astype("uint8")).save(directory / f"{name}.png")
+
+
+def between(a, b, t):
+    low = np.array(list(bytes.fromhex(a)))
+    return low + t[..., None] * (np.array(list(bytes.fromhex(b))) - low)
+
+
+def textures():
+    rng = np.random.default_rng(1940)
+    y, x = np.mgrid[:SIZE, :SIZE]
+
+    def noise(scale):
+        n = gaussian_filter(rng.standard_normal(x.shape), scale, mode="wrap")
+        return (n - n.mean()) / n.std()
+
+    def plates(count, warp):
+        tree = cKDTree(rng.uniform(0, SIZE, (count, 2)), boxsize=SIZE)
+        uv = np.stack([x + warp * noise(6), y + warp * noise(6)], axis=-1)
+        d, idx = tree.query(uv % SIZE, k=2)
+        return d[..., 1] - d[..., 0], rng.random(count)[idx[..., 0]]
+
+    ground = []
+
+    def layer(name, dark, pale, relief, strength, roughness):
+        t = np.clip(relief, 0, 1)
+        albedo = between(dark, pale, t)
+        save(name, albedo)
+        ground.append(albedo)
+        height = gaussian_filter(t, 0.8, mode="wrap") * strength
+        gx, gy = (np.roll(height, 1, axis) - np.roll(height, -1, axis) for axis in (1, 0))
+        normal = np.stack([gx, gy, np.ones_like(t)], axis=-1)
+        normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+        save(name + "_n", (normal + 1) * 127.5)
+        save(name + "_orm", np.stack([230 + 25*t, roughness + 18*t, 0*t], axis=-1))
+
+    powder = noise((3, 19)) * 0.09 + noise(22) * 0.06
+    layer("drift", "c0cedc", "e2e9ed", 0.56 + powder + 0.075 * noise(0.4), 0.35, 217)
+    layer("packed", "91a1af", "b7c4cc", 0.48 + 0.1 * noise(8) + 0.11 * noise(1)
+          - 0.14 * np.abs(noise((2, 8))) + 0.1, 0.7, 188)
+    seams, slab = plates(48, 3)
+    layer("granite", "414655", "727983", 0.31 + 0.35 * slab - 0.22 * np.exp(-seams / 3)
+          + 0.12 * noise((2, 7)) + 0.11 * noise(0.5), 1.2, 193)
+    seams, stone = plates(2900, 0.65)
+    layer("ballast", "383941", "695f59", 0.18 + 0.55 * stone + 0.08 * noise(1)
+          - 0.23 * np.exp(-seams / 1.4), 1.4, 207)
+
+    seams, plate = plates(12, 1.6)
+    ice = 0.3 + 0.17 * plate + 0.35 * np.exp(-seams / 1.7) + 0.07 * noise(14)
+    save("ice", between("304560", "819cb5", ice))
+    save("vault", between("244564", "91c5d9", ice + 0.08 * noise((26, 5))))
+    boards = 0.46 + 0.1 * noise((0.7, 24)) + 0.1 * noise((5, 44)) - 0.4 * (y % 32 < 2)
+    save("timber", between("51382c", "906d4b", boards))
+    save("soot", between("191d24", "383940", 0.54 + 0.12 * noise(5)))
+    save("red", between("852926", "f25830", 0.65 + 0.08 * noise(8)))
+    save("steel", between("222934", "49515a", 0.56 + 0.07 * noise(9) + 0.06 * noise(1)))
+    save("canvas", between("494a37", "837554", 0.6 + 0.09 * noise((28, 3))))
+    save("lamp", between("d48b40", "ffd591", 0.7 + 0.12 * noise(32)))
+    # Curled tapering sedge blades, alpha gutter on all sides for mipmaps.
+    v, u = np.mgrid[0:128, 0:128]
+    alpha = np.zeros(u.shape)
+    for _ in range(26):
+        h = rng.uniform(42, 120)
+        t = (124 - v) / h
+        stem = 64 + rng.uniform(-22, 22) + rng.uniform(-22, 22)*t + rng.uniform(-16,16)*t*t
+        edge = 1.1 + rng.uniform(0.6, 1.6)*(1-t) - abs(u - stem)
+        alpha = np.maximum(alpha, np.clip(edge,0,1) * (t>=0) * (t<=1) * (u>=3) * (u<=124))
+    save("sedge", np.stack([255-0.4*v, 253-0.4*v, 242-0.4*v, alpha*255],axis=-1))
+    spruce = OUT.parents[2] / "props/spruce/textures"
+    spruce.mkdir(parents=True, exist_ok=True)
+    save("bark", between("423931", "685947", 0.55 + 0.15 * noise((10, 2)) + 0.09 * noise(1))[:128,:128], spruce)
+    save("needles", between("172b33", "3b5353", 0.64 + 0.18 * noise((3, 0.5)))[:128,:128], spruce)
+    save("snow", ground[0][:128,:128], spruce)
+    # Hot metal and weathered coach boards. Vertical rain tracks cut through
+    # the oxidised paint, with a narrow line of exposed timber on each joint.
+    corrosion = noise(4)*0.06 + noise((16,1))*0.08 + noise(0.32)*0.04
+    save("iron", between("2c3138","737883",0.36 + corrosion + 0.08*noise(26)))
+    save("brass", between("745032","daba7b",0.6 + corrosion))
+    save("coach", between("142c26","567461",
+                          0.58+corrosion-0.45*(x%32<2)+0.25*(x%32==2)))
+    save("saddle", between("422621","955132",0.5+corrosion))
+    save("freight", between("795739","c59a63",boards+corrosion))
+    # Platform planks, dark seams, bolt pairs, compacted snow and tracked slush.
+    plank = between("392f2e", "907258", boards.T + 0.08*noise((34,1)))
+    plank[((x%32-14)**2+(y%256-10)**2)<6] *= 0.37
+    traffic = 0.5+0.24*noise((10,25))+0.18*noise(4)+0.08*noise(0.6)
+    for lane in (74,228,330,465):
+        for j in range(10):
+            t = j*51 + rng.integers(-5,6)
+            across = y-lane-(-1)**j*8-10*sin(t*tau/512+lane)
+            along = (x-t+256)%512-256
+            across = (across+256)%512-256
+            mask = ((along/12)**2+(across/6)**2<1) | (((along-18)/5)**2+(across/5)**2<1)
+            traffic[mask] -= 0.48
+    snow = np.clip((traffic-0.25)*1.6,0,1)[...,None]
+    save("platform",plank*(1-snow)+ground[1]*snow)
+    # A thin neutral reflection and isolated frost flecks. Warm colour comes
+    # from the room visible behind this alpha-blended, non-emissive surface.
+    streaks = noise((19, 2))
+    frost = np.clip(noise(9)*0.14 + noise(0.5)*0.13 + streaks*0.05, 0, 1)
+    pane = between("7895a8", "dfebf1", frost)
+    save("pane", np.dstack((pane, 22 + frost*68)))
+    # Each painted sign is projected exactly once onto its outward face.
+    for name, label in [("station","NORDDAL"),("tickets","BILLETTER"),("freight_office","GODS"),
+                        ("post","POST"),("telegraph","TELEGRAF"),("route","NARVIK"),
+                        ("railway","N S B"),("coach_class","3. KLASSE"),("dispatch","KONTOR")]:
+        board = Image.new("RGB",(512,128),"#1b302f")
+        pen = ImageDraw.Draw(board)
+        ink = "#fff1ce"
+        pen.rectangle((7,7,504,120), outline=ink, width=4)
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf",min(93,int(610/len(label))))
+        pen.text((256,61),label,font=font,fill=ink,anchor="mm")
+        for u in (18,494):
+            pen.ellipse((u-4,60,u+4,68),fill="#9f865d")
+        save(name,np.asarray(board).astype(float)+(noise(0.6)[:128]*6)[...,None])
+    preview = np.vstack([np.hstack(ground[:2]), np.hstack(ground[2:])])
+    save("preview_materials", preview, OUT.parents[2] / "terrain")
+
+
+def night():
+    # Inverse of sky_farbox_uv, including ET's unusual order of side faces.
+    v, u = (np.mgrid[:SIZE, :SIZE] + 0.5) / SIZE
+    s, t = 2*u - 1, 1 - 2*v
+    a = np.ones_like(s)
+    faces = {"rt": (a, -s, t), "lf": (-a, s, t), "bk": (s, a, t),
+             "ft": (-s, -a, t), "up": (-t, -s, a), "dn": (t, -s, -a)}
+    rng = np.random.default_rng(84)
+    wisps = rng.standard_normal((64, 64, 64))
+    for face, rays in faces.items():
+        x, y, z = rays / np.sqrt(1 + s*s + t*t)
+        sky = between("08152f", "526c92", np.exp(-4 * z.clip(0)))
+        haze = map_coordinates(wisps, [8*x, 8*y, 24*z], mode="grid-wrap", order=1)
+        glow = np.maximum(0, 0.5 * (y - x) + np.sqrt(0.5) * z)
+        sky += (glow**16 * 18 + glow**240 * 62 + (glow > 0.9996) * 172)[..., None]
+        stars = (rng.random(s.shape) > 0.9993) * rng.uniform(30, 145, s.shape)
+        sky += (haze * 5 + stars * (z > 0.15) * (haze < 0.3))[..., None]
+        save("night_" + face, sky)
+
+
+if __name__ == "__main__":
+    OUT.mkdir(parents=True, exist_ok=True)
+    textures()
+    night()

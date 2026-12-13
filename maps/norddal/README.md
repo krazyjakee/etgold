@@ -1,0 +1,109 @@
+# Norddal
+
+A night crossing on the Ofoten Line for ETGold Native. The teams race from
+the opening whistle. The [route sketch](ROUTES.svg) shows the station in
+the east, the fort in the west and the telegraph hut across the northern ice.
+
+## Playing a round
+
+* **Axis** start at the woodshed. Hold the ticket hall uncontested for 15
+  cumulative seconds. Board a coach or walk beside the train on the deck.
+  An Allied rider contests only their own coach. One free escort gives full
+  speed of 90 units per second. The train coasts to a stop without one.
+  Get the last coach past the western railing to win.
+* **Allies** start at the barracks. Hold the telegraph hut uncontested for
+  90 cumulative seconds. Carry the dispatch to the office below the track.
+  A teammate can recover dropped orders. They return to the hut after 20
+  seconds. Use the office to start a 35-second countdown. Axis can use the
+  office to cancel it. Delivery stays valid for the rest of the round.
+* **Endings** run for eight seconds before the standard intermission.
+  The train wins a simultaneous finish. The server's normal time limit
+  applies if neither side finishes. The arena suggests 20 minutes with
+  20-second waves.
+
+Choose a spawn on the command map. Axis automatically move to the baggage
+yard on capture, then to the siding when the locomotive reaches the bridge.
+The woodshed stays available. Allies can choose the station cellar until
+capture. Hold the southern camp and press Use to light its bonfire. The
+tents remain available while Allies hold the clearing.
+
+After capture, Axis can use the lookout once. A five-second warning precedes
+the avalanche. Snow covers the direct road and forms a ramp onto the shed.
+The blizzard lasts 600 seconds on the server clock. The drift remains until
+the next round. The covered path, river and east stairs stay open.
+
+## Railway setting
+
+The [Ofoten Line switched to electric traction in 1923](https://www.museumnord.no/historier/ofotbanen/).
+The idle overhead line and steam relief train are part of the imagined
+outage in this scenario. A [wartime railway account](https://banenor.brage.unit.no/banenor-xmlui/bitstream/handle/11250/154770/163599_ocr_red.pdf#page=67)
+records steam working later in 1940. The engine draws on the
+[NSB 19a and 28 family](https://www.loco-info.com/locomotive/11631?lng=en&t=Country),
+including a leading axle, four coupled driving axles and separate tender.
+Its dimensions and the low coach steps accommodate the existing player
+collision and boarding routes. The April service and consist are fictional.
+
+The timber buildings and bridge office use recessed, transparent panes
+with solid collision. The locomotive cab and rear vestibule have glazing.
+The coach side openings stay open for play. The glass shader has no glow.
+Light comes from the fixtures inside the hall, outposts and train.
+
+## Routes
+
+The rail deck is at Z 1792, the inspection walk at 1408 and the river at 0.
+Take the south stairs at either bridge landing. Each flight has 32 rises of
+12 units. Both office doors are offset and the south side has a bypass.
+
+From the fort follow the north road across the narrows to the telegraph hut,
+or descend the quarry switchback to the ice. The trail from camp splits near
+the ice passage. The blue tunnel climbs through a dogleg toward the watch
+hut. The other branch leads back to the channel. The raised shed bypass
+connects the telegraph trail with the water tower.
+
+## Running and rebuilding
+
+Use the ETGold client and dedicated server built from this tree. The pack
+contains the world, original art and audio. The native server runs the
+[scenario](../../crates/etgold-server/src/vehicles/host/world_ents/norddal.rs)
+and the [client](../../crates/etgold-client/src/bridge/norddal.rs) renders
+the weather, lights and effects. Explore Map starts on the platform and
+shows the initial layout. Join a native server to play the objectives.
+
+Run from the repository root to build a local pack.
+
+```sh
+cargo run -p etgold-modkit -- build maps/norddal --out dist/mods
+```
+
+For the compiled collision and round test, build loose into a temporary
+game directory and set the path explicitly.
+
+```sh
+export ETGOLD_HOMEPATH="$(mktemp -d)"
+export NORDDAL_ETMAIN="$ETGOLD_HOMEPATH/etmain"
+cargo run -p etgold-modkit -- build maps/norddal --loose "$NORDDAL_ETMAIN"
+cargo test -p etgold-server --lib norddal -- --include-ignored
+```
+
+The [manifest](pack.toml) references generated [TrenchBroom geometry](maps/norddal.map).
+Edit the Python sources before regenerating. Python 3, NumPy, SciPy, Pillow
+and Blender are needed only for asset generation. The sign generator also
+uses the DejaVu Sans Bold font.
+
+```sh
+python3 -B maps/norddal/scripts/terrain.py
+python3 -B maps/norddal/scripts/materials.py
+python3 -B maps/norddal/scripts/sounds.py
+python3 -B maps/norddal/scripts/greybox.py
+blender --background --factory-startup --python maps/norddal/props/spruce/build.py
+```
+
+The four 257 × 257 heightfields share edge samples. Raster rows start at
+minimum Y. The terrain generator also writes trail paint, vegetation masks
+and splats. The layout generator imports the train, scene changes and spawn
+groups from `railway.py`. Shared round brush shapes and enamel signs live in
+`workshop.py`. See `station.py` for platform, office and outpost furnishings.
+Wheel centres, steam and light coordinates in the client follow these placements.
+Keep the anchors in sync with the server scenario.
+See [dimensions](COORDINATES.md), [palette](PALETTE.md) and the
+[design and playtest plan](DESIGN_PLAN.md).

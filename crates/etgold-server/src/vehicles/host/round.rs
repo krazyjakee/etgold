@@ -757,6 +757,13 @@ impl NativeVehicleGameHost {
         if self.round.intermission_queued || territory_active(engine) {
             return;
         }
+        if self.world_ents.norddal_ending() {
+            if let Some(winner) = self.world_ents.norddal_winner(now) {
+                set_map_winner(engine, Some(winner));
+                self.log_exit("Norddal EndRound.", engine);
+            }
+            return;
+        }
         if let Some(winner) = self.authored_round_winner() {
             set_map_winner(engine, Some(winner));
             self.log_exit("Wolf EndRound.", engine);
@@ -804,7 +811,7 @@ impl NativeVehicleGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> bool {
-        if self.round.in_intermission {
+        if self.round.in_intermission || self.world_ents.norddal_ending() {
             if let Some(p) = self.players.get_mut(&client_num) {
                 p.pm_ps
                     .eflags

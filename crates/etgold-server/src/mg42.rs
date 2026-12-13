@@ -121,6 +121,21 @@ impl NativeVehicleGameHost {
         );
     }
 
+    /// Translate the two coach seats and their dismount anchors by the committed mover delta.
+    pub(super) fn translate_train_seats(&mut self, dx: f32, engine: &mut dyn GameEngineBridge) {
+        if dx == 0.0 {
+            return;
+        }
+        for seat in self.mg42.guns.iter_mut().take(2) {
+            seat.origin.x += dx;
+            seat.base_origin.x += dx;
+            seat.mount_origin.x += dx;
+            if let Some(linked) = seat.linked_base() {
+                engine.link_entity(linked);
+            }
+        }
+    }
+
     /// Unlink and forget every emplacement.
     pub(super) fn mg42_shutdown(&mut self, engine: &mut dyn GameEngineBridge) {
         for g in self.mg42.guns.drain(..) {

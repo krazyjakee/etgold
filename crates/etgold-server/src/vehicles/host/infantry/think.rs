@@ -168,6 +168,7 @@ impl NativeVehicleGameHost {
         }
 
         if activate_pressed {
+            self.world_ents.norddal_use(client_num);
             let world = engine.collision_world();
             if self.try_shove(client_num, self.last_frame_time, world) {
                 // `Cmd_Activate2_f`: shoved the player under the crosshair.
