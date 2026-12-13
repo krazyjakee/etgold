@@ -32,6 +32,10 @@ def parse_shader_map_refs(zp: zipfile.ZipFile) -> dict[str, set[str]]:
     return amc.parse_shader_map_refs(zp)
 
 
+def index_stock_images(zp: zipfile.ZipFile) -> dict[str, str]:
+    return {amc.stem_of(n): n for n in zp.namelist() if n.lower().endswith(IMAGE_EXTS)}
+
+
 def scan_stock_map_usage(
     zp: zipfile.ZipFile,
     pak_imgs: dict[str, str],
@@ -189,11 +193,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     (work_dir / "sheets").mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(pak0) as zp:
-        pak_imgs = {
-            amc.stem_of(n): n
-            for n in zp.namelist()
-            if n.lower().endswith(IMAGE_EXTS)
-        }
+        pak_imgs = index_stock_images(zp)
         map_usage = scan_stock_map_usage(zp, pak_imgs, cc0_stems)
 
         t1 = sorted(
@@ -289,11 +289,7 @@ def cmd_upgrade_hero(args: argparse.Namespace) -> int:
     added: list[str] = []
 
     with zipfile.ZipFile(pak0) as zp:
-        pak_imgs = {
-            amc.stem_of(n): n
-            for n in zp.namelist()
-            if n.lower().endswith(IMAGE_EXTS)
-        }
+        pak_imgs = index_stock_images(zp)
         map_usage = scan_stock_map_usage(zp, pak_imgs, cc0_stems)
 
         # 1. Refresh maps & upgrade hero 2K atlases in existing manifest

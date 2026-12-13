@@ -22,8 +22,9 @@ use etgold_physics::{TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleType};
 use glam::Vec3;
 
 use crate::glb::{GeoAccum, GlbBuilder};
-use crate::manifest::{MAX_WORLD_VEHICLES, WorldVehicleSpec};
-use crate::world_pack::{clean_pack_path, is_allowed_stock_path};
+use crate::manifest::{
+    MAX_WORLD_VEHICLES, WorldVehicleSpec, clean_pack_path, is_allowed_stock_path,
+};
 use crate::{ModkitError, SOURCE_DIR, collect_files, io_err};
 
 /// File suffix for data-driven vehicle definitions (`vehicles/<name>.vehicle.toml`).

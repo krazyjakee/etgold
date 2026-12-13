@@ -54,15 +54,9 @@ pub(crate) fn invalid_data(msg: &'static str) -> io::Error {
 /// Append a `u16` little-endian length-prefixed UTF-8 string truncated cleanly on a char boundary
 /// to at most `max_len` bytes (clamped to `u16::MAX`).
 pub(crate) fn write_str(out: &mut Vec<u8>, s: &str, max_len: usize) {
-    let limit = max_len.min(usize::from(u16::MAX));
-    let mut end = s.len().min(limit);
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    let bytes = &s.as_bytes()[..end];
-    let len = bytes.len() as u16;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(bytes);
+    let len = s.floor_char_boundary(max_len.min(usize::from(u16::MAX)));
+    out.extend_from_slice(&(len as u16).to_le_bytes());
+    out.extend_from_slice(&s.as_bytes()[..len]);
 }
 
 /// Append an optional `u16` length-prefixed UTF-8 string (`0` for `None`, `1` + string for `Some`).

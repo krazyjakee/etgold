@@ -7,17 +7,12 @@ use etgold_physics::bg_classes::{
     WP_SILENCED_COLT, WP_SILENCER, WP_SMOKE_BOMB, WP_SMOKE_MARKER, WP_STEN, WP_THOMPSON,
 };
 use etgold_physics::weapon::{WP_AMMO, WP_BINOCULARS, WP_DYNAMITE, WP_MEDKIT, WP_SATCHEL};
-use glam::Vec3;
 
-use super::heap::{GmValue, NativeFn};
-use super::{GmError, GmRuntime};
-use crate::bots::classic_modes::roles::BotRoleMask;
-use crate::bots::classic_modes::types::GoalTeamMask;
-use crate::bots::lifecycle::BotClass;
-use crate::bots::path::BotTeam;
+use super::{BotRoleMask, GmError, GmRuntime, GmValue, NativeFn};
 
 impl GmRuntime {
     pub(super) fn install_stdlib(&mut self) -> Result<(), GmError> {
+        // TEAM
         let team_t = self.heap.new_table()?;
         self.heap.set(team_t, "AXIS".to_owned(), GmValue::Int(1))?;
         self.heap
@@ -25,7 +20,7 @@ impl GmRuntime {
         self.globals
             .insert("TEAM".to_owned(), GmValue::Table(team_t));
 
-        // Omni-Bot ET class IDs: 1=SOLDIER, 2=MEDIC, 3=ENGINEER, 4=FIELDOPS, 5=COVERTOPS.
+        // CLASS (Omni-Bot ET IDs: 1=SOLDIER, 2=MEDIC, 3=ENGINEER, 4=FIELDOPS, 5=COVERTOPS)
         let class_t = self.heap.new_table()?;
         self.heap
             .set(class_t, "ANYPLAYER".to_owned(), GmValue::Int(0))?;
@@ -42,7 +37,7 @@ impl GmRuntime {
         self.globals
             .insert("CLASS".to_owned(), GmValue::Table(class_t));
 
-        // Exact bit values matching BotRoleMask.
+        // ROLE (exact bit values matching BotRoleMask)
         let role_t = self.heap.new_table()?;
         let role_entries: [(&str, BotRoleMask); 17] = [
             ("NONE", BotRoleMask::NONE),
@@ -73,9 +68,9 @@ impl GmRuntime {
         self.globals
             .insert("ROLE".to_owned(), GmValue::Table(role_t));
 
-        // Mapped to exact W:ET WP_* IDs.
+        // WEAPON (mapped to exact W:ET WP_* IDs)
         let wep_t = self.heap.new_table()?;
-        let wep_entries: [(&str, i32); 43] = [
+        let wep_entries: [(&str, i32); 37] = [
             ("KNIFE", WP_KNIFE),
             ("KNIFE_KABAR", WP_KNIFE_KABAR),
             ("LUGER", WP_LUGER),
@@ -113,20 +108,45 @@ impl GmRuntime {
             ("SILENCER", WP_SILENCER),
             ("SILENCED_COLT", WP_SILENCED_COLT),
             ("AKIMBO_COLT", WP_AKIMBO_COLT),
-            ("AKIMBO_LUGER", WP_AKIMBO_LUGER),
-            ("AKIMBO_SILENCED_COLT", WP_AKIMBO_SILENCEDCOLT),
-            ("AKIMBO_SILENCED_LUGER", WP_AKIMBO_SILENCEDLUGER),
-            ("GARAND_SCOPE", WP_GARAND_SCOPE),
-            ("K43_SCOPE", WP_K43_SCOPE),
-            ("FG42_SCOPE", WP_FG42_SCOPE),
         ];
         for (name, id) in wep_entries {
             self.heap
                 .set(wep_t, name.to_owned(), GmValue::Int(i64::from(id)))?;
         }
+        self.heap.set(
+            wep_t,
+            "AKIMBO_LUGER".to_owned(),
+            GmValue::Int(i64::from(WP_AKIMBO_LUGER)),
+        )?;
+        self.heap.set(
+            wep_t,
+            "AKIMBO_SILENCED_COLT".to_owned(),
+            GmValue::Int(i64::from(WP_AKIMBO_SILENCEDCOLT)),
+        )?;
+        self.heap.set(
+            wep_t,
+            "AKIMBO_SILENCED_LUGER".to_owned(),
+            GmValue::Int(i64::from(WP_AKIMBO_SILENCEDLUGER)),
+        )?;
+        self.heap.set(
+            wep_t,
+            "GARAND_SCOPE".to_owned(),
+            GmValue::Int(i64::from(WP_GARAND_SCOPE)),
+        )?;
+        self.heap.set(
+            wep_t,
+            "K43_SCOPE".to_owned(),
+            GmValue::Int(i64::from(WP_K43_SCOPE)),
+        )?;
+        self.heap.set(
+            wep_t,
+            "FG42_SCOPE".to_owned(),
+            GmValue::Int(i64::from(WP_FG42_SCOPE)),
+        )?;
         self.globals
             .insert("WEAPON".to_owned(), GmValue::Table(wep_t));
 
+        // Util.*
         let util_t = self.heap.new_table()?;
         let util_fns: [(&str, NativeFn); 25] = [
             ("MapDebugPrint", NativeFn::UtilMapDebugPrint),
@@ -161,6 +181,7 @@ impl GmRuntime {
         self.globals
             .insert("Util".to_owned(), GmValue::Table(util_t));
 
+        // WeaponTable.*
         let wt_t = self.heap.new_table()?;
         self.heap.set(
             wt_t,
@@ -175,7 +196,7 @@ impl GmRuntime {
         self.globals
             .insert("WeaponTable".to_owned(), GmValue::Table(wt_t));
 
-        // `Server.MinClassCount[TEAM.AXIS][CLASS.*]`
+        // Server.MinClassCount[TEAM.AXIS][CLASS.*]
         let server_t = self.heap.new_table()?;
         let mcc_t = self.heap.new_table()?;
         let axis_mcc = self.heap.new_table()?;
@@ -190,6 +211,7 @@ impl GmRuntime {
         self.globals
             .insert("Server".to_owned(), GmValue::Table(server_t));
 
+        // Wp.*
         let wp_t = self.heap.new_table()?;
         self.heap.set(
             wp_t,
@@ -198,6 +220,7 @@ impl GmRuntime {
         )?;
         self.globals.insert("Wp".to_owned(), GmValue::Table(wp_t));
 
+        // RegionTrigger.*
         let rt_t = self.heap.new_table()?;
         self.heap.set(
             rt_t,
@@ -207,6 +230,7 @@ impl GmRuntime {
         self.globals
             .insert("RegionTrigger".to_owned(), GmValue::Table(rt_t));
 
+        // Trigger.* constants
         let trig_t = self.heap.new_table()?;
         self.heap
             .set(trig_t, "OnEnter".to_owned(), GmValue::Int(1))?;
@@ -215,7 +239,8 @@ impl GmRuntime {
         self.globals
             .insert("Trigger".to_owned(), GmValue::Table(trig_t));
 
-        let global_fns: [(&str, NativeFn); 23] = [
+        // Global functions
+        let global_fns: [(&str, NativeFn); 22] = [
             ("OnTrigger", NativeFn::OnTrigger),
             ("OnTriggerRegion", NativeFn::OnTriggerRegion),
             ("SetAvailableMapGoals", NativeFn::SetAvailableMapGoals),
@@ -238,65 +263,17 @@ impl GmRuntime {
             ("GetEntTeam", NativeFn::GetEntTeam),
             ("GetEntClass", NativeFn::GetEntClass),
             ("GetEntPosition", NativeFn::GetEntPosition),
-            ("EntityIsValid", NativeFn::EntityIsValid),
         ];
         for (name, f) in global_fns {
             self.globals.insert(name.to_owned(), GmValue::Native(f));
         }
+        self.globals.insert(
+            "EntityIsValid".to_owned(),
+            GmValue::Native(NativeFn::EntityIsValid),
+        );
         self.globals
             .insert("Map".to_owned(), GmValue::Table(self.heap.new_table()?));
 
         Ok(())
-    }
-}
-
-pub(super) fn point_in_aabb(pos: Vec3, mins: Vec3, maxs: Vec3) -> bool {
-    (mins.x..=maxs.x).contains(&pos.x)
-        && (mins.y..=maxs.y).contains(&pos.y)
-        && (mins.z..=maxs.z).contains(&pos.z)
-}
-
-pub(super) fn omnibot_team_mask(team_id: i64) -> GoalTeamMask {
-    match team_id {
-        1 => GoalTeamMask::AxisOnly,
-        2 => GoalTeamMask::AlliesOnly,
-        _ => GoalTeamMask::Both,
-    }
-}
-
-pub(super) fn omnibot_id_to_team(team_id: i64) -> Option<BotTeam> {
-    match team_id {
-        1 => Some(BotTeam::Axis),
-        2 => Some(BotTeam::Allies),
-        _ => None,
-    }
-}
-
-pub(super) const fn team_to_omnibot_id(team: BotTeam) -> i64 {
-    match team {
-        BotTeam::Axis => 1,
-        BotTeam::Allies => 2,
-        BotTeam::Spectator => 0,
-    }
-}
-
-pub(super) fn omnibot_id_to_class(class_id: i64) -> Option<BotClass> {
-    match class_id {
-        1 => Some(BotClass::Soldier),
-        2 => Some(BotClass::Medic),
-        3 => Some(BotClass::Engineer),
-        4 => Some(BotClass::FieldOps),
-        5 => Some(BotClass::CovertOps),
-        _ => None,
-    }
-}
-
-pub(super) const fn class_to_omnibot_id(class: BotClass) -> i64 {
-    match class {
-        BotClass::Soldier => 1,
-        BotClass::Medic => 2,
-        BotClass::Engineer => 3,
-        BotClass::FieldOps => 4,
-        BotClass::CovertOps => 5,
     }
 }

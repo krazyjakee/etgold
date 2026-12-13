@@ -268,6 +268,29 @@ fn enriches_enav1_navmesh_with_way_offmesh_links_and_dynamic_gates() {
 }
 
 #[test]
+fn shared_waypoint_keeps_its_projection_as_both_source_and_destination() {
+    let mut way = sample_way_graph(9);
+    way.waypoints[0].connections.truncate(1);
+    let ledge = way.waypoints[1].position;
+    for radius in [32.0, 64.0] {
+        let mut mesh = flat_navmesh_for_way_tests();
+        let (pos, poly) = match mesh.find_nearest_poly(ledge, radius) {
+            Some((poly, pos, _)) => (pos, Some(poly)),
+            None => (ledge, None),
+        };
+        let config = WayEnrichConfig {
+            snap_radius: radius,
+            ..WayEnrichConfig::default()
+        };
+        enrich_navmesh_with_way(&mut mesh, &way, &config);
+        let incoming = &mesh.offmesh_links[0];
+        let outgoing = &mesh.offmesh_links[1];
+        assert_eq!((incoming.end, incoming.end_poly), (pos, poly));
+        assert_eq!((outgoing.start, outgoing.start_poly), (pos, poly));
+    }
+}
+
+#[test]
 fn waypoint_fallback_astar_respects_team_doors_infiltrators_and_closed_gates() {
     let mut way = sample_way_graph(8);
     // Open waypoint 4 (`bridge_lift`) so Allies/Axis can test team door 3 vs trick jump 1.

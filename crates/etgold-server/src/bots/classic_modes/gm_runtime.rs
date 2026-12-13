@@ -16,7 +16,7 @@
 //! Untrusted scripts cannot hang, OOM, or escape the sandbox; all violations terminate cleanly with
 //! a bounded [`GmError`]. Pure Rust (Bevy-free), native id Tech 3 Z-up (`glam::Vec3`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use glam::Vec3;
 use thiserror::Error;
@@ -27,22 +27,16 @@ use super::types::{GoalStance, GoalTeamMask};
 use crate::bots::lifecycle::BotClass;
 use crate::bots::path::BotTeam;
 
-mod ast_parser;
 mod compiler;
-mod et_env;
-mod heap;
+mod execution;
 mod lexer;
-mod natives;
-mod vm;
-
+mod native;
+mod parser;
+mod stdlib;
 #[cfg(test)]
 mod tests;
 
-use ast_parser::Parser;
 use compiler::{CompiledFunc, Compiler};
-use et_env::{class_to_omnibot_id, point_in_aabb, team_to_omnibot_id};
-use heap::{GmHeap, GmThread, GmValue, RegisteredRegion, RegisteredTrigger};
-use lexer::tokenize_gm;
 
 /// Maximum `.gm` source size accepted by the sandboxed parser (512 KiB).
 pub const MAX_GM_SCRIPT_BYTES: usize = 512 * 1024;
@@ -229,6 +223,244 @@ pub struct GmRegionEntity {
     pub pos: Vec3,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativeFn {
+    // Global Omni-Bot APIs
+    OnTrigger,
+    OnTriggerRegion,
+    SetAvailableMapGoals,
+    SetGoalPriority,
+    SetMapGoalProperties,
+    SetGoalRole,
+    ClearGoalRole,
+    SetGoalGroup,
+    DynamicPathsUpdated,
+    Aabb,
+    Vec3Ctor,
+    Sleep,
+    Yield,
+    Thread,
+    Print,
+    TableCount,
+    GetEntName,
+    GetEntTeam,
+    GetEntClass,
+    GetEntPosition,
+    EntityIsValid,
+    // Util.*
+    UtilMapDebugPrint,
+    UtilChangeSpawn,
+    UtilChangeSpawnForRole,
+    UtilAddUsePoint,
+    UtilSetMaxUsers,
+    UtilSetMaxUsersInProgress,
+    UtilSetMaxUsersInUse,
+    UtilLimitToClass,
+    UtilLimitToWeapon,
+    UtilLimitToTeam,
+    UtilEnableGroup,
+    UtilDisableGroup,
+    UtilSetGroup,
+    UtilEnableGoal,
+    UtilDisableGoal,
+    UtilRoutes,
+    UtilSetGoalPosition,
+    UtilSetGoalOffset,
+    UtilClearRoleForGoals,
+    UtilSetRoleForGoals,
+    UtilNoOp,
+    // WeaponTable.*
+    WeaponSetAvailability,
+    WeaponSetTeamAvailability,
+    // Wp.*
+    WpSetWaypointFlag,
+    // RegionTrigger.*
+    RegionTriggerCreate,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum GmValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Vec3(Vec3),
+    Aabb {
+        mins: Vec3,
+        maxs: Vec3,
+    },
+    Table(usize),
+    Func(usize),
+    Native(NativeFn),
+    Iter {
+        entries: Vec<(GmValue, GmValue)>,
+        cursor: usize,
+    },
+}
+
+impl GmValue {
+    fn is_truthy(&self) -> bool {
+        match self {
+            Self::Null => false,
+            Self::Bool(b) => *b,
+            Self::Int(n) => *n != 0,
+            Self::Float(f) => *f != 0.0 && !f.is_nan(),
+            _ => true,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Int(n) => Some(*n as f64),
+            Self::Float(f) if f.is_finite() => Some(*f),
+            _ => None,
+        }
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Int(n) => Some(*n),
+            Self::Float(f) if f.is_finite() => Some(*f as i64),
+            Self::Bool(b) => Some(i64::from(*b)),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn to_key_string(&self) -> String {
+        match self {
+            Self::Str(s) => s.clone(),
+            Self::Int(n) => n.to_string(),
+            Self::Float(f) => format!("{f}"),
+            Self::Bool(b) => b.to_string(),
+            Self::Null => "null".to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    fn to_display_string(&self) -> String {
+        match self {
+            Self::Null => "null".to_owned(),
+            Self::Bool(b) => b.to_string(),
+            Self::Int(n) => n.to_string(),
+            Self::Float(f) => format!("{f}"),
+            Self::Str(s) => s.clone(),
+            Self::Vec3(v) => format!("({:.1}, {:.1}, {:.1})", v.x, v.y, v.z),
+            Self::Aabb { mins, maxs } => format!("AABB({mins:?}, {maxs:?})"),
+            Self::Table(id) => format!("table#{id}"),
+            Self::Func(id) => format!("func#{id}"),
+            Self::Native(_) => "native_fn".to_owned(),
+            Self::Iter { .. } => "iter".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct GmTable {
+    entries: BTreeMap<String, GmValue>,
+    next_index: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct GmHeap {
+    tables: Vec<GmTable>,
+    alloc_units: usize,
+}
+
+impl GmHeap {
+    fn charge(&mut self, units: usize) -> Result<(), GmError> {
+        self.alloc_units = self.alloc_units.saturating_add(units);
+        if self.alloc_units > MAX_HEAP_VALUES {
+            Err(GmError::MemoryLimitExceeded)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn new_table(&mut self) -> Result<usize, GmError> {
+        self.charge(1)?;
+        let id = self.tables.len();
+        self.tables.push(GmTable::default());
+        Ok(id)
+    }
+
+    fn set(&mut self, table_id: usize, key: String, val: GmValue) -> Result<(), GmError> {
+        let is_new = self
+            .tables
+            .get(table_id)
+            .is_some_and(|t| !t.entries.contains_key(&key));
+        if is_new {
+            self.charge(1)?;
+        }
+        if let Some(tbl) = self.tables.get_mut(table_id) {
+            if let Ok(idx) = key.parse::<i64>()
+                && idx >= tbl.next_index
+            {
+                tbl.next_index = idx.saturating_add(1);
+            }
+            tbl.entries.insert(key, val);
+        }
+        Ok(())
+    }
+
+    fn push_indexed(&mut self, table_id: usize, val: GmValue) -> Result<(), GmError> {
+        let key = self
+            .tables
+            .get(table_id)
+            .map_or(0, |t| t.next_index)
+            .to_string();
+        self.set(table_id, key, val)
+    }
+
+    fn get(&self, table_id: usize, key: &str) -> GmValue {
+        self.tables
+            .get(table_id)
+            .and_then(|t| t.entries.get(key))
+            .cloned()
+            .unwrap_or(GmValue::Null)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CallFrame {
+    func_id: usize,
+    ip: usize,
+    locals: Vec<GmValue>,
+    this_val: GmValue,
+}
+
+#[derive(Debug, Clone)]
+struct GmThread {
+    frames: Vec<CallFrame>,
+    stack: Vec<GmValue>,
+    wake_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+struct RegisteredTrigger {
+    raw_pattern: String,
+    norm_pattern: String,
+    callback: GmValue,
+}
+
+#[derive(Debug, Clone)]
+struct RegisteredRegion {
+    mins: Vec3,
+    maxs: Vec3,
+    trigger_on_entity: Option<String>,
+    trigger_on_class: Option<BotClass>,
+    on_enter: Option<GmValue>,
+    on_exit: Option<GmValue>,
+    inside_entities: HashSet<i32>,
+}
+
 /// Sandboxed Omni-Bot `.gm` runtime instance for one loaded map script.
 #[derive(Debug, Clone)]
 pub struct GmRuntime {
@@ -250,9 +482,7 @@ impl GmRuntime {
     /// Executes top-level declarations (`global Map = { ... }`, `global OnMapLoad = ...`, etc.)
     /// without invoking `OnMapLoad` yet; call [`Self::run_on_map_load`] once the map is ready.
     pub fn load_script(source: &str) -> Result<Self, GmError> {
-        let tokens = tokenize_gm(source)?;
-        let mut parser = Parser::new(&tokens);
-        let stmts = parser.parse_program()?;
+        let stmts = parser::parse(source)?;
         let funcs = Compiler::compile_program(&stmts)?;
 
         let mut rt = Self {
@@ -526,5 +756,29 @@ impl GmRuntime {
     #[must_use]
     pub const fn is_map_loaded(&self) -> bool {
         self.map_loaded
+    }
+}
+
+fn point_in_aabb(pos: Vec3, mins: Vec3, maxs: Vec3) -> bool {
+    (mins.x..=maxs.x).contains(&pos.x)
+        && (mins.y..=maxs.y).contains(&pos.y)
+        && (mins.z..=maxs.z).contains(&pos.z)
+}
+
+const fn team_to_omnibot_id(team: BotTeam) -> i64 {
+    match team {
+        BotTeam::Axis => 1,
+        BotTeam::Allies => 2,
+        BotTeam::Spectator => 0,
+    }
+}
+
+const fn class_to_omnibot_id(class: BotClass) -> i64 {
+    match class {
+        BotClass::Soldier => 1,
+        BotClass::Medic => 2,
+        BotClass::Engineer => 3,
+        BotClass::FieldOps => 4,
+        BotClass::CovertOps => 5,
     }
 }

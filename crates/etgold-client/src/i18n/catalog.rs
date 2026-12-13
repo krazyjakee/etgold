@@ -1,14 +1,28 @@
-//! Gettext `.po` catalog parser, plural-rule selector, and language fallback resolution.
+//! Gettext catalog parsing, translation lookup and language selection.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tracing::warn;
-
-use super::{BUILTIN_CATALOGS, LOCALE_DIR};
-
 /// Upper bound on gettext plural form indices accepted from untrusted `.po` files.
 const MAX_PLURAL_FORMS: usize = 16;
+
+/// Human-readable names for the language selector.
+pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("de", "Deutsch"),
+    ("fr", "Français"),
+    ("es", "Español"),
+    ("it", "Italiano"),
+    ("nl", "Nederlands"),
+    ("pl", "Polski"),
+    ("pt", "Português"),
+    ("ru", "Русский"),
+    ("cs", "Čeština"),
+    ("fi", "Suomi"),
+    ("hu", "Magyar"),
+    ("sv", "Svenska"),
+    ("tr", "Türkçe"),
+];
 
 /// `.po` parse failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -26,7 +40,7 @@ pub struct Catalog {
     /// Language the catalog was loaded for.
     pub language: String,
     /// `msgid` (prefixed by `msgctxt` + `\u{4}` when present) to its first `msgstr`.
-    pub(super) entries: HashMap<String, Arc<str>>,
+    entries: HashMap<String, Arc<str>>,
     /// Plural entries keyed by `msgid` (prefixed by `msgctxt` + `\u{4}` when present) to
     /// `(msgid_plural, msgstr[0..n])`.
     plurals: HashMap<String, (Arc<str>, Vec<Arc<str>>)>,
@@ -42,7 +56,7 @@ struct PoEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Field {
+enum Field {
     None,
     Context,
     Id,
@@ -89,7 +103,7 @@ pub fn unescape_po(s: &str) -> String {
 }
 
 /// Parses a `"..."` token, returning its unescaped content.
-pub(super) fn parse_quoted(raw: &str, line: usize) -> Result<String, PoError> {
+fn parse_quoted(raw: &str, line: usize) -> Result<String, PoError> {
     let raw = raw.trim();
     let inner = raw
         .strip_prefix('"')
@@ -235,7 +249,7 @@ impl Catalog {
             Some(ctx) => format!("{ctx}\u{4}{id}"),
             None => id,
         };
-        self.entries.insert(key.clone(), Arc::from(first.as_str()));
+        let translation = Arc::from(first.as_str());
         if let Some(plural_id) = done.id_plural {
             let mut forms: Vec<Arc<str>> = Vec::new();
             for (idx, text) in strs {
@@ -245,9 +259,11 @@ impl Catalog {
                 forms[idx] = Arc::from(text);
             }
             if forms.iter().any(|s| !s.is_empty()) {
-                self.plurals.insert(key, (Arc::from(plural_id), forms));
+                self.plurals
+                    .insert(key.clone(), (Arc::from(plural_id), forms));
             }
         }
+        self.entries.insert(key, translation);
     }
 
     /// Number of translated entries.
@@ -289,16 +305,7 @@ impl Catalog {
     /// Plural translation of `(msgid, msgid_plural)` for `count`, if present and non-empty.
     #[must_use]
     pub fn translate_plural(&self, msgid: &str, msgid_plural: &str, count: usize) -> Option<&str> {
-        let (stored_plural, forms) = self.plurals.get(msgid)?;
-        if stored_plural.as_ref() != msgid_plural {
-            return None;
-        }
-        let idx = plural_index(&self.language, count);
-        forms
-            .get(idx)
-            .filter(|s| !s.is_empty())
-            .or_else(|| forms.last().filter(|s| !s.is_empty()))
-            .or_else(|| forms.first().filter(|s| !s.is_empty()))
+        self.plural_form(msgid, msgid_plural, count)
             .map(Arc::as_ref)
     }
 
@@ -311,6 +318,10 @@ impl Catalog {
         msgid_plural: &str,
         count: usize,
     ) -> Option<Arc<str>> {
+        self.plural_form(msgid, msgid_plural, count).cloned()
+    }
+
+    fn plural_form(&self, msgid: &str, msgid_plural: &str, count: usize) -> Option<&Arc<str>> {
         let (stored_plural, forms) = self.plurals.get(msgid)?;
         if stored_plural.as_ref() != msgid_plural {
             return None;
@@ -321,14 +332,13 @@ impl Catalog {
             .filter(|s| !s.is_empty())
             .or_else(|| forms.last().filter(|s| !s.is_empty()))
             .or_else(|| forms.first().filter(|s| !s.is_empty()))
-            .map(Arc::clone)
     }
 }
 
 /// Selects the gettext plural form index for `language` and `count`.
 #[must_use]
 pub fn plural_index(language: &str, count: usize) -> usize {
-    let base = language_candidates(language).pop().unwrap_or_default();
+    let base = base_language(language);
     if base.eq_ignore_ascii_case("fr") {
         usize::from(count > 1)
     } else if base.eq_ignore_ascii_case("pl") {
@@ -381,40 +391,92 @@ pub fn language_candidates(lang: &str) -> Vec<String> {
         return out;
     }
     out.push(lang.to_owned());
-    if let Some(cut) = lang.find(['_', '-', '.']) {
-        let base = &lang[..cut];
-        if !base.is_empty() && !base.eq_ignore_ascii_case(lang) {
-            out.push(base.to_owned());
-        }
+    let base = base_language(lang);
+    if base != lang {
+        out.push(base.to_owned());
     }
     out
 }
 
-/// Loads the catalog for `lang`: `read("locale/client/<candidate>.po")` (home path / VFS) first,
-/// then the built-in catalogs. `None` for English or when nothing is found.
-pub fn load_catalog(lang: &str, read: impl Fn(&str) -> Option<String>) -> Option<Catalog> {
-    if is_english(lang) {
-        return None;
+fn base_language(lang: &str) -> &str {
+    let lang = lang.trim();
+    match lang.split_once(['_', '-', '.']) {
+        Some((base, _)) if !base.is_empty() => base,
+        _ => lang,
     }
-    for candidate in language_candidates(lang) {
-        if !candidate
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'))
-        {
+}
+
+/// Display name for a language code (`de` -> `Deutsch`), else the code itself.
+#[must_use]
+pub fn language_name(code: &str) -> String {
+    let base = base_language(code);
+    LANGUAGE_NAMES
+        .iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(code) || c.eq_ignore_ascii_case(base))
+        .map_or_else(|| code.to_owned(), |(_, n)| (*n).to_owned())
+}
+
+#[cfg(test)]
+use std::collections::HashSet;
+
+#[cfg(test)]
+pub(super) fn parse_pot_template(text: &str) -> (HashSet<String>, HashSet<(String, String)>) {
+    let mut singular = HashSet::new();
+    let mut plural = HashSet::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur_plural: Option<String> = None;
+    let mut field = Field::None;
+
+    let flush = |id: &mut Option<String>,
+                 pl: &mut Option<String>,
+                 singular: &mut HashSet<String>,
+                 plural: &mut HashSet<(String, String)>| {
+        let Some(id_val) = id.take() else {
+            *pl = None;
+            return;
+        };
+        let pl_val = pl.take();
+        if id_val.is_empty() {
+            return;
+        }
+        if let Some(p) = pl_val {
+            plural.insert((id_val, p));
+        } else {
+            singular.insert(id_val);
+        }
+    };
+
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let text = read(&format!("{LOCALE_DIR}/{candidate}.po")).or_else(|| {
-            BUILTIN_CATALOGS
-                .iter()
-                .find(|(l, _)| l.eq_ignore_ascii_case(&candidate))
-                .map(|(_, t)| (*t).to_owned())
-        });
-        if let Some(text) = text {
-            match Catalog::parse(lang, &text) {
-                Ok(catalog) => return Some(catalog),
-                Err(err) => warn!("{LOCALE_DIR}/{candidate}.po: {err}"),
+        if line.starts_with('"') {
+            let val = parse_quoted(line, idx + 1).expect("valid quoted pot string");
+            match field {
+                Field::Id => cur_id.get_or_insert_with(String::new).push_str(&val),
+                Field::IdPlural => cur_plural.get_or_insert_with(String::new).push_str(&val),
+                _ => {}
             }
+            continue;
+        }
+        let (kw, rest) = line
+            .split_once(|c: char| c.is_whitespace())
+            .expect("valid pot line");
+        let val = parse_quoted(rest, idx + 1).expect("valid pot string");
+        match kw {
+            "msgid" => {
+                flush(&mut cur_id, &mut cur_plural, &mut singular, &mut plural);
+                cur_id = Some(val);
+                field = Field::Id;
+            }
+            "msgid_plural" => {
+                cur_plural = Some(val);
+                field = Field::IdPlural;
+            }
+            _ => field = Field::None,
         }
     }
-    None
+    flush(&mut cur_id, &mut cur_plural, &mut singular, &mut plural);
+    (singular, plural)
 }

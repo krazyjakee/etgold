@@ -3,13 +3,11 @@
 
 All coordinates strictly follow maps/dublonisland/COORDINATES.md (360-degree
 circumnavigable Pacific island inside [-20500, +20500] surrounded by open sea).
-If maps/dublonisland/terrain/site_elevations.json exists, site ground heights
-are automatically validated and snapped to the authored heightfield.
+Ground heights are sampled from the authored heightfield tiles when available.
 """
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import Iterable
@@ -19,7 +17,6 @@ from tunnel_portals import CELL, LARGE, PORTALS, Portal
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_MAP = ROOT / "maps" / "dublonisland.map"
-ELEV_JSON = ROOT / "terrain" / "site_elevations.json"
 
 # Stock pak0.pk3 shaders (referenced strictly by VFS path via allow_stock_paths)
 TEX_CONCRETE = "textures/miltary_wall/concrete_m01"
@@ -34,7 +31,6 @@ TEX_PLANK = "textures/town_wood/wood_c08"
 TEX_RUBBLE = "textures/rubble/debri_m01"
 TEX_SANDBAG = "textures/props/bags_m01"
 TEX_WATER = "textures/liquids_sd/siwa_water"
-TEX_CAULK = "textures/common/caulk"
 TEX_TRIGGER = "textures/common/trigger"
 TEX_TEAK = "textures/wood/wood_m13"
 TEX_BOARDS = "textures/town_wood/wood_c01"
@@ -135,39 +131,6 @@ def entity_block(props: dict[str, object], brushes: Iterable[str] = (), comment:
         lines.append(b)
     lines.append("}")
     return "\n".join(lines)
-
-
-def hollow_building_brushes(
-    cx: float,
-    cy: float,
-    z: float,
-    sx: float,
-    sy: float,
-    sh: float,
-    wall_t: float = 16.0,
-    door_w: float = 96.0,
-    tex_wall: str = TEX_CONCRETE,
-    tex_roof: str = TEX_METAL_DARK,
-) -> list[str]:
-    """Build a simple enterable greybox room with doors on +Y and -Y faces."""
-    x0, x1 = cx - sx / 2, cx + sx / 2
-    y0, y1 = cy - sy / 2, cy + sy / 2
-    brushes = [
-        # Floor slab + roof slab
-        box_brush(x0, y0, z - 16, x1, y1, z, tex_wall),
-        box_brush(x0 - 16, y0 - 16, z + sh, x1 + 16, y1 + 16, z + sh + 16, tex_roof),
-        # West & East solid walls
-        box_brush(x0, y0, z, x0 + wall_t, y1, z + sh, tex_wall),
-        box_brush(x1 - wall_t, y0, z, x1, y1, z + sh, tex_wall),
-    ]
-    # South & North walls split around centered doorways (door_h = 112)
-    door_h = min(112.0, sh - 16.0)
-    dx0, dx1 = cx - door_w / 2, cx + door_w / 2
-    for wy0, wy1 in ((y0, y0 + wall_t), (y1 - wall_t, y1)):
-        brushes.append(box_brush(x0 + wall_t, wy0, z, dx0, wy1, z + sh, tex_wall))
-        brushes.append(box_brush(dx1, wy0, z, x1 - wall_t, wy1, z + sh, tex_wall))
-        brushes.append(box_brush(dx0, wy0, z + door_h, dx1, wy1, z + sh, tex_wall))
-    return brushes
 
 
 def stairs_brushes_x(
@@ -713,24 +676,6 @@ def add_sealed_cutout(
         {"classname": "func_terrain_cutout", "targetname": "cutout_" + portal.name},
         brushes=[box_brush(x0 + 2, y0 + 2, z - 4, x1 - 2, y1 - 2, lintel, TEX_TRIGGER)],
     ))
-
-
-def load_site_elevations() -> dict[str, float]:
-    if not ELEV_JSON.exists():
-        return {}
-    try:
-        data = json.loads(ELEV_JSON.read_text())
-        if isinstance(data, dict):
-            out: dict[str, float] = {}
-            for k, v in data.items():
-                if isinstance(v, (int, float)):
-                    out[k] = float(v)
-                elif isinstance(v, dict) and "z" in v:
-                    out[k] = float(v["z"])
-            return out
-    except Exception as exc:
-        print(f"Warning: could not parse {ELEV_JSON}: {exc}")
-    return {}
 
 
 def add_spawn_cluster(

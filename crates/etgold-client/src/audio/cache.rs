@@ -26,8 +26,6 @@ pub use prefetch::{
     prefetch_sounds_from_vfs,
 };
 pub(crate) use probe::check_encoded_sound_decode_budget;
-#[cfg(test)]
-use probe::decoded_f32_bytes;
 pub use probe::{parse_wav_header_duration_ms, probe_wav_duration_ms_from_reader};
 
 /// Virtual prefix inside Bevy's `embedded://` asset source for VFS-loaded audio buffers.
@@ -152,6 +150,19 @@ fn candidate_vfs_paths(normalized: &str) -> [String; 2] {
     } else {
         [format!("{normalized}.wav"), format!("{normalized}.ogg")]
     }
+}
+
+/// Try the alternate extension only on read failure. An empty file shadows its fallback.
+fn read_sound_candidate(vfs: &Vfs, key: &str) -> Result<(String, Vec<u8>), &'static str> {
+    for candidate in candidate_vfs_paths(key) {
+        if let Ok(bytes) = read_sound_bytes(vfs, &candidate) {
+            if bytes.is_empty() {
+                return Err("audio file in VFS is empty");
+            }
+            return Ok((candidate, bytes));
+        }
+    }
+    Err("not found in VFS")
 }
 
 /// Returns `true` for menu UI cues (`sound/menu/*`) and the main-menu music track
@@ -617,7 +628,7 @@ impl SoundCache {
         &mut self,
         raw_path: &str,
         vfs: Option<&Vfs>,
-        mut assets: Option<&mut Assets<AudioSample>>,
+        assets: Option<&mut Assets<AudioSample>>,
         out_rate: Option<NonZeroU32>,
         embedded: Option<&EmbeddedAssetRegistry>,
         asset_server: Option<&AssetServer>,
@@ -642,71 +653,32 @@ impl SoundCache {
             return Some(handle.clone());
         }
 
-        // Hit shared PCM WAV bytes already read by background precaching, streaming playback, or
-        // a duration probe before touching the VFS.
-        if let Some(wav_path) = wav_vfs_path(key)
+        // Background precaching, streaming or a duration probe may already own the PCM bytes.
+        let pcm = if let Some(wav_path) = wav_vfs_path(key)
             && let Some((bytes, dur)) = self.wav_bytes.get(wav_path.as_ref()).cloned()
         {
             self.insert_duration_ms(wav_path.as_ref(), dur);
-            if let (Some(assets), Some(rate)) = (assets.as_deref_mut(), out_rate)
-                && let Some(res) = StreamedWav::new(bytes, rate)
-            {
-                let handle = assets.add(AudioSample::new(res, rate));
-                self.loaded_rate = Some(rate);
-                self.loaded.insert(key.to_owned(), handle.clone());
-                return Some(handle);
-            }
-            if assets.is_some() && out_rate.is_none() {
-                return None;
-            }
-            self.record_missing_with_level(
-                key,
-                "audio sample storage not initialized",
-                warn_if_missing,
-            );
-            return None;
-        }
-
-        // Hit background-prefetched non-PCM bytes before touching the VFS.
-        if let Some((candidate, bytes)) = self.prefetched_encoded.remove(key) {
-            if let (Some(embedded), Some(asset_server)) = (embedded, asset_server) {
-                return match self.stage_embedded(
-                    &candidate,
-                    bytes,
-                    out_rate,
-                    embedded,
-                    asset_server,
-                ) {
-                    Ok(handle) => {
-                        self.loaded.insert(key.to_owned(), handle.clone());
-                        Some(handle)
+            bytes
+        } else {
+            let prefetched = self.prefetched_encoded.remove(key);
+            let was_prefetched = prefetched.is_some();
+            let payload = if let Some((vfs_path, bytes)) = prefetched {
+                PrefetchedSoundPayload::Encoded { vfs_path, bytes }
+            } else {
+                let Some(vfs) = vfs else {
+                    if warn_if_missing {
+                        self.record_missing(key, "audio VFS not initialized");
                     }
+                    return None;
+                };
+                let (path, bytes) = match read_sound_candidate(vfs, key) {
+                    Ok(sound) => sound,
                     Err(reason) => {
                         self.record_missing_with_level(key, reason, warn_if_missing);
-                        None
+                        return None;
                     }
                 };
-            }
-            self.prefetched_encoded
-                .insert(key.to_owned(), (candidate, bytes));
-            self.record_missing_with_level(
-                key,
-                "audio asset server not initialized for non-PCM format",
-                warn_if_missing,
-            );
-            return None;
-        }
-
-        let Some(vfs) = vfs else {
-            if warn_if_missing {
-                self.record_missing(key, "audio VFS not initialized");
-            }
-            return None;
-        };
-
-        for candidate in candidate_vfs_paths(key) {
-            match read_sound_bytes(vfs, &candidate) {
-                Ok(bytes) if bytes.len() > MAX_SOUND_FILE_BYTES => {
+                if bytes.len() > MAX_SOUND_FILE_BYTES {
                     self.record_missing_with_level(
                         key,
                         "audio file exceeds size cap",
@@ -714,36 +686,25 @@ impl SoundCache {
                     );
                     return None;
                 }
-                Ok(bytes) if !bytes.is_empty() => {
-                    if candidate.ends_with(".wav")
-                        && let Some(info) = parse_wav_header(&bytes)
-                    {
-                        let dur = info.duration_ms();
-                        let arc_bytes: Arc<[u8]> = Arc::from(bytes);
-                        self.insert_duration_ms(&candidate, dur);
-                        self.wav_bytes
-                            .insert(candidate, (Arc::clone(&arc_bytes), dur));
-                        if let (Some(assets), Some(rate)) = (assets.as_deref_mut(), out_rate)
-                            && let Some(res) = StreamedWav::new(arc_bytes, rate)
-                        {
-                            let handle = assets.add(AudioSample::new(res, rate));
-                            self.loaded_rate = Some(rate);
-                            self.loaded.insert(key.to_owned(), handle.clone());
-                            return Some(handle);
-                        }
-                        // Output SampleRate not published yet: retry once the audio stream starts.
-                        if assets.is_some() && out_rate.is_none() {
-                            return None;
-                        }
-                        self.record_missing_with_level(
-                            key,
-                            "audio sample storage not initialized",
-                            warn_if_missing,
-                        );
-                        return None;
-                    }
-
+                PrefetchedSoundPayload::from_bytes(path, bytes)
+            };
+            match payload {
+                PrefetchedSoundPayload::PcmWav {
+                    wav_path,
+                    bytes,
+                    duration_ms,
+                } => {
+                    self.insert_duration_ms(&wav_path, duration_ms);
+                    self.wav_bytes
+                        .insert(wav_path, (Arc::clone(&bytes), duration_ms));
+                    bytes
+                }
+                PrefetchedSoundPayload::Encoded { vfs_path, bytes } => {
                     let (Some(embedded), Some(asset_server)) = (embedded, asset_server) else {
+                        if was_prefetched {
+                            self.prefetched_encoded
+                                .insert(key.to_owned(), (vfs_path, bytes));
+                        }
                         self.record_missing_with_level(
                             key,
                             "audio asset server not initialized for non-PCM format",
@@ -752,7 +713,7 @@ impl SoundCache {
                         return None;
                     };
                     return match self.stage_embedded(
-                        &candidate,
+                        &vfs_path,
                         bytes,
                         out_rate,
                         embedded,
@@ -768,25 +729,30 @@ impl SoundCache {
                         }
                     };
                 }
-                Ok(_) => {
-                    self.record_missing_with_level(
-                        key,
-                        "audio file in VFS is empty",
-                        warn_if_missing,
-                    );
-                    return None;
-                }
-                Err(_) => continue,
             }
+        };
+        // Retry once the audio stream publishes its output rate.
+        if assets.is_some() && out_rate.is_none() {
+            return None;
         }
-
-        self.record_missing_with_level(key, "not found in VFS", warn_if_missing);
+        if let (Some(assets), Some(rate)) = (assets, out_rate)
+            && let Some(res) = StreamedWav::new(pcm, rate)
+        {
+            let handle = assets.add(AudioSample::new(res, rate));
+            self.loaded_rate = Some(rate);
+            self.loaded.insert(key.to_owned(), handle.clone());
+            return Some(handle);
+        }
+        self.record_missing_with_level(
+            key,
+            "audio sample storage not initialized",
+            warn_if_missing,
+        );
         None
     }
 
     /// Stages non-PCM audio bytes into [`EmbeddedAssetRegistry`] and schedules them for automatic
-    /// removal once decoding finishes. Streams whose decoded size exceeds
-    /// [`MAX_DECODED_SOUND_BYTES`] (or that cannot be probed) are rejected with the reason.
+    /// removal once decoding finishes. Rejects streams over budget or that cannot be probed.
     fn stage_embedded(
         &mut self,
         candidate: &str,

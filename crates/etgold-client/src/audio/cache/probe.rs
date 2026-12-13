@@ -1,4 +1,4 @@
-//! Compressed-audio decode-budget probes and header-only PCM WAV duration parsing.
+//! Bounded WAV duration and compressed audio budget probes.
 
 use std::io::Read;
 use std::num::NonZeroU32;
@@ -194,6 +194,7 @@ pub fn probe_wav_duration_ms_from_reader<R: Read>(reader: &mut R) -> Option<f64>
         if scanned > MAX_WAV_HEADER_SCAN_BYTES {
             return None;
         }
+        let mut remaining = padded;
         if id == b"fmt " {
             if len < 16 {
                 return None;
@@ -208,19 +209,12 @@ pub fn probe_wav_duration_ms_from_reader<R: Read>(reader: &mut R) -> Option<f64>
                 return None;
             }
             fmt = Some((channels, sample_rate, bits));
-            let mut rem = padded - 16;
-            while rem > 0 {
-                let take = rem.min(skip_buf.len());
-                reader.read_exact(&mut skip_buf[..take]).ok()?;
-                rem -= take;
-            }
-        } else {
-            let mut rem = padded;
-            while rem > 0 {
-                let take = rem.min(skip_buf.len());
-                reader.read_exact(&mut skip_buf[..take]).ok()?;
-                rem -= take;
-            }
+            remaining -= 16;
+        }
+        while remaining > 0 {
+            let take = remaining.min(skip_buf.len());
+            reader.read_exact(&mut skip_buf[..take]).ok()?;
+            remaining -= take;
         }
     }
 }

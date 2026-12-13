@@ -10,24 +10,14 @@ use etgold_vfs::Vfs;
 use super::batch::{join_scoped, parallel_map_chunks};
 use crate::render::bsp_loader::MapPrecacheLists;
 use crate::render::characters::CharacterCache;
-use crate::render::models::glb_override_available_in_vfs;
+use crate::render::models::{
+    glb_override_available_in_vfs, is_mds_model_path, is_vertex_model_path,
+};
 use crate::render::weapons::WeaponAssetCache;
 
 /// Maximum number of parsed CPU `Md3LodSet` / `GlbScene` entries retained across map switches on
 /// the same VFS before trimming back to the current map's active set.
 const MAX_RETAINED_CPU_MODELS: usize = 512;
-
-use crate::render::coords::ends_with_ignore_ascii_case;
-
-#[inline]
-fn is_vertex_model_path(path: &str) -> bool {
-    ends_with_ignore_ascii_case(path, ".md3") || ends_with_ignore_ascii_case(path, ".mdc")
-}
-
-#[inline]
-fn is_mds_model_path(path: &str) -> bool {
-    ends_with_ignore_ascii_case(path, ".mds")
-}
 
 /// Loads a `misc_gamemodel` / `CS_MODELS` LOD set keyed by its lowercase VFS path.
 fn load_gamemodel(vfs: &Vfs, path: String) -> Option<(String, Arc<Md3LodSet>)> {

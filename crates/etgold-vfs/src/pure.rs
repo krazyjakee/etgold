@@ -34,7 +34,6 @@ impl PakInfo {
 /// Tracks `sv_pure 1` server pak restrictions and referenced paks for the `cp` handshake command.
 #[derive(Debug, Clone, Default)]
 pub struct PureState {
-    pure_enabled: bool,
     checksum_feed: u32,
     sv_paks: Vec<i32>,
     sv_pak_names: Vec<String>,
@@ -78,18 +77,19 @@ impl PureState {
         self.sv_paks = sv_paks.to_vec();
         self.sv_pak_names = sv_pak_names.to_vec();
         self.sv_referenced_paks = sv_referenced_paks.to_vec();
-        self.pure_enabled = !sv_paks.is_empty();
-        self.referenced_paks.clear();
-        self.referenced_pure_checksums.clear();
+        self.clear_referenced_paks();
     }
 
     /// Disable `sv_pure 1` enforcement and clear server pak lists and referenced paks.
     pub fn clear_pure_server(&mut self) {
-        self.pure_enabled = false;
         self.checksum_feed = 0;
         self.sv_paks.clear();
         self.sv_pak_names.clear();
         self.sv_referenced_paks.clear();
+        self.clear_referenced_paks();
+    }
+
+    pub(crate) fn clear_referenced_paks(&mut self) {
         self.referenced_paks.clear();
         self.referenced_pure_checksums.clear();
     }
@@ -97,7 +97,7 @@ impl PureState {
     /// Returns `true` if `sv_pure 1` enforcement is currently active.
     #[must_use]
     pub fn is_pure(&self) -> bool {
-        self.pure_enabled
+        !self.sv_paks.is_empty()
     }
 
     /// Current server `checksum_feed` used to key `pure_checksum`.

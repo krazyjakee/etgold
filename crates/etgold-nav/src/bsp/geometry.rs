@@ -7,7 +7,6 @@ use etgold_physics::{
 use glam::Vec3;
 
 use crate::config::{MASK_WALKABLE_SOLID, NavBakeConfig, TileGridSpec};
-use crate::grid::fit_tile_grid_to_budget;
 
 /// Classification of a dynamic inline brush model (`*N`) in an IBSP v47 map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -578,8 +577,13 @@ pub(super) fn compute_bsp_tile_grid(
     let span_x = (hi.x - lo.x).max(tile_size.min(64.0));
     let span_y = (hi.y - lo.y).max(tile_size.min(64.0));
 
-    Some(fit_tile_grid_to_budget(
-        origin_xy, span_x, span_y, tile_size, lo.z, hi.z, config,
+    Some(TileGridSpec::fit_budget(
+        config,
+        origin_xy,
+        [span_x, span_y],
+        tile_size,
+        lo.z,
+        hi.z,
     ))
 }
 

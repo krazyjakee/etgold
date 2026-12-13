@@ -171,9 +171,6 @@ pub struct Vfs {
     /// Bounded LRU pool of open `.pk3` archive handles (keeps quarantined `dlcache` archives
     /// closed until read and caps open OS file descriptors), shared across [`Vfs::rescoped`].
     archive_pool: Arc<ArchivePool>,
-    /// Precomputed indices into `pk3_layers` that are active in unpure mode (excludes quarantined
-    /// `dlcache` archives and unrelated custom map paks when a map/server scope is active).
-    active_pk3_indices: Vec<usize>,
     /// Per-layer active mask in unpure mode (parallel to `pk3_layers`).
     active_pk3_mask: Vec<bool>,
     /// Merged overlay index mapping interned normalized VFS path -> winning `(pk3_idx, zip_index)`

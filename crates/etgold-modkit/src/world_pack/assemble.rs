@@ -12,14 +12,14 @@ use super::features::{
     package_pack_cutouts, package_pack_skybox_3d, resolve_command_map_mode,
 };
 use super::validate::{
-    MAX_WORLD_SOURCE_BYTES, check_packaged_or_stock, clean_pack_path, decode_bounded_image,
-    is_allowed_stock_path, is_excluded_world_src_ext, src_vfs_lower,
-    validate_custom_vehicle_assets, validate_entity_and_audio_refs, validate_world_asset_refs,
-    warn_unknown_vehicle_spawns,
+    MAX_WORLD_SOURCE_BYTES, check_packaged_or_stock, decode_bounded_image,
+    is_excluded_world_src_ext, src_vfs_lower, validate_custom_vehicle_assets,
+    validate_entity_and_audio_refs, validate_world_asset_refs, warn_unknown_vehicle_spawns,
 };
 use crate::command_map::{DEFAULT_COMMAND_MAP_SIZE, generate_command_map_tga};
 use crate::manifest::{
     DEFAULT_WORLD_LOD1_DISTANCE, Manifest, WorldGrassSpec, WorldInstanceSpec, WorldSpec,
+    clean_pack_path, is_allowed_stock_path,
 };
 use crate::scatter::compile_world_scatter;
 use crate::terrain_import::{load_world_terrain, read_bounded_file};

@@ -29,7 +29,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -141,14 +140,6 @@ STAIR_X1 = STAIR_X0 + STAIR_STEPS * STAIR_RUN     # -8.0 (16u clear of rear win 
 WELL_X0 = STAIR_X0 + 16.0    # -192.0 (generous standing headroom under upper slab)
 WELL_X1 = STAIR_X1           # -8.0 (flush with top step)
 WELL_Y0 = STAIR_Y0 - 4.0     # 100.0
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 class MaterialMeshAccumulator:
@@ -1470,7 +1461,7 @@ def build_farmhouse(preview_manifest: dict[str, dict], *, lod1: bool) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # --- LOD0: full enterable farmhouse + preview render + GLB with convex col_* hulls ---

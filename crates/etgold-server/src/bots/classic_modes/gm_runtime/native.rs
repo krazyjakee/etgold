@@ -2,18 +2,13 @@ use std::collections::HashSet;
 
 use glam::Vec3;
 
-use super::et_env::{omnibot_id_to_class, omnibot_id_to_team, omnibot_team_mask};
-use super::heap::{GmValue, NativeFn, RegisteredRegion, RegisteredTrigger};
+use super::super::routes::{MAX_ROUTE_DEPTH, MAX_ROUTE_NODES};
 use super::{
-    GmCommand, GmError, GmMaxUsersMode, GmRuntime, MAX_COMMANDS_PER_STEP, MAX_DEBUG_MESSAGES,
-    MAX_THREADS, MAX_TRIGGER_REGIONS, MAX_TRIGGERS,
+    BotClass, BotRoleMask, BotTeam, GmCommand, GmError, GmMaxUsersMode, GmRuntime, GmValue,
+    GoalStance, GoalTeamMask, MAX_COMMANDS_PER_STEP, MAX_DEBUG_MESSAGES, MAX_THREADS,
+    MAX_TRIGGER_REGIONS, MAX_TRIGGERS, NativeFn, RegisteredRegion, RegisteredTrigger, RoleQuota,
+    normalize_match_text,
 };
-use crate::bots::classic_modes::map_script::normalize_match_text;
-use crate::bots::classic_modes::roles::{BotRoleMask, RoleQuota};
-use crate::bots::classic_modes::routes::{MAX_ROUTE_DEPTH, MAX_ROUTE_NODES};
-use crate::bots::classic_modes::types::{GoalStance, GoalTeamMask};
-use crate::bots::lifecycle::BotClass;
-use crate::bots::path::BotTeam;
 
 impl GmRuntime {
     fn push_cmd(cmds: &mut Vec<GmCommand>, cmd: GmCommand) {
@@ -855,5 +850,32 @@ impl GmRuntime {
                 Self::push_cmd(cmds, GmCommand::SetRoleQuotas { team, quotas });
             }
         }
+    }
+}
+
+fn omnibot_team_mask(team_id: i64) -> GoalTeamMask {
+    match team_id {
+        1 => GoalTeamMask::AxisOnly,
+        2 => GoalTeamMask::AlliesOnly,
+        _ => GoalTeamMask::Both,
+    }
+}
+
+fn omnibot_id_to_team(team_id: i64) -> Option<BotTeam> {
+    match team_id {
+        1 => Some(BotTeam::Axis),
+        2 => Some(BotTeam::Allies),
+        _ => None,
+    }
+}
+
+fn omnibot_id_to_class(class_id: i64) -> Option<BotClass> {
+    match class_id {
+        1 => Some(BotClass::Soldier),
+        2 => Some(BotClass::Medic),
+        3 => Some(BotClass::Engineer),
+        4 => Some(BotClass::FieldOps),
+        5 => Some(BotClass::CovertOps),
+        _ => None,
     }
 }

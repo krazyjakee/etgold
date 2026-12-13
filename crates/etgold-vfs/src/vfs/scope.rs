@@ -140,19 +140,13 @@ impl Vfs {
     /// Clears all tracked pak read references without modifying `sv_pure` mode or `checksum_feed`
     /// (`FS_ClearPakReferences`).
     pub fn clear_referenced_paks(&self) {
-        if let Ok(mut pure) = self.pure.write() {
-            let feed = pure.checksum_feed();
-            let sv_paks = pure.sv_paks().to_vec();
-            let sv_pak_names = pure.sv_pak_names().to_vec();
-            let sv_referenced = pure.sv_referenced_paks().to_vec();
-            pure.set_pure_server_with_referenced(feed, &sv_paks, &sv_pak_names, &sv_referenced);
-            for referenced in &self.pk3_referenced {
-                referenced.store(false, Ordering::Release);
-            }
-        } else {
-            for referenced in &self.pk3_referenced {
-                referenced.store(false, Ordering::Release);
-            }
+        // Keep the write lock until both representations have been reset.
+        let mut state = self.pure.write();
+        if let Ok(pure) = &mut state {
+            pure.clear_referenced_paks();
+        }
+        for referenced in &self.pk3_referenced {
+            referenced.store(false, Ordering::Release);
         }
     }
 
@@ -344,6 +338,7 @@ impl Vfs {
         referenced_paks: &[i32],
         active_map_bsp: Option<&str>,
     ) -> Vec<bool> {
+        let referenced_paks: HashSet<_> = referenced_paks.iter().copied().collect();
         let map_scoping = active_map_bsp.is_some() || !referenced_paks.is_empty();
         // When the server already references a mounted pak supplying `active_map_bsp` (including a
         // freshly downloaded `dlcache` copy), never let an unreferenced local custom-map pak for
@@ -397,7 +392,6 @@ impl Vfs {
             // Skip building the unused unpure overlay index while `sv_pure 1` is active; mark it
             // dirty so switching back to unpure mode rebuilds it lazily.
             self.active_pk3_mask.clear();
-            self.active_pk3_indices.clear();
             self.pk3_index = HashMap::new();
             self.pk3_index_dirty = true;
             return;
@@ -410,13 +404,12 @@ impl Vfs {
             return;
         }
         self.active_pk3_mask = next_mask;
-        self.active_pk3_indices.clear();
-        for (idx, &active) in self.active_pk3_mask.iter().enumerate() {
-            if active {
-                self.active_pk3_indices.push(idx);
-            }
-        }
-        self.pk3_index = overlay_index(&self.pk3_layers, &self.active_pk3_indices);
+        let active = self
+            .active_pk3_mask
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &active)| active.then_some(idx));
+        self.pk3_index = overlay_index(&self.pk3_layers, active);
         self.pk3_index_dirty = false;
     }
 
@@ -432,43 +425,46 @@ impl Vfs {
         let Ok(pure) = self.pure.read() else {
             return;
         };
-        let sv_paks = pure.sv_paks();
-        let sv_referenced = pure.sv_referenced_paks();
+        // Server order wins. Within a checksum, keep every matching layer in mount order.
+        // Taking each group once also handles repeated checksums in sv_paks.
+        let mut by_checksum: HashMap<i32, Vec<usize>> = HashMap::new();
+        for (idx, pk3) in self.pk3_layers.iter().enumerate() {
+            by_checksum.entry(pk3.info.checksum).or_default().push(idx);
+        }
+        for checksum in pure.sv_paks() {
+            if let Some(indices) = by_checksum.remove(checksum) {
+                self.pure_all_pk3_indices.extend(indices);
+            }
+        }
+        let sv_referenced: HashSet<_> = pure.sv_referenced_paks().iter().copied().collect();
         let filter_map_paks = !sv_referenced.is_empty() || self.active_map_bsp.is_some();
         let referenced_has_map = self.active_map_bsp.as_deref().is_some_and(|bsp| {
-            self.pk3_layers.iter().any(|pk3| {
-                sv_paks.contains(&pk3.info.checksum)
-                    && sv_referenced.contains(&pk3.info.checksum)
-                    && pk3.has_map(bsp)
+            self.pure_all_pk3_indices.iter().any(|&idx| {
+                let pk3 = &self.pk3_layers[idx];
+                sv_referenced.contains(&pk3.info.checksum) && pk3.has_map(bsp)
             })
         });
         self.pure_pk3_mask.resize(self.pk3_layers.len(), false);
-
-        for &pak_checksum in sv_paks {
-            for (idx, pk3) in self.pk3_layers.iter().enumerate() {
-                if pk3.info.checksum != pak_checksum || self.pure_all_pk3_indices.contains(&idx) {
-                    continue;
-                }
-                self.pure_all_pk3_indices.push(idx);
-                let excluded_map_pak = filter_map_paks
-                    && pk3.is_custom_map_pak
-                    && !sv_referenced.contains(&pak_checksum)
-                    && (referenced_has_map
-                        || !self
-                            .active_map_bsp
-                            .as_deref()
-                            .is_some_and(|bsp| pk3.has_map(bsp)));
-                if excluded_map_pak {
-                    tracing::debug!(
-                        pak = %pk3.info.name,
-                        map = ?self.active_map_bsp,
-                        "excluding unreferenced custom map pak in sv_pure 1 mode"
-                    );
-                    continue;
-                }
-                self.pure_pk3_indices.push(idx);
-                self.pure_pk3_mask[idx] = true;
+        for &idx in &self.pure_all_pk3_indices {
+            let pk3 = &self.pk3_layers[idx];
+            let excluded_map_pak = filter_map_paks
+                && pk3.is_custom_map_pak
+                && !sv_referenced.contains(&pk3.info.checksum)
+                && (referenced_has_map
+                    || !self
+                        .active_map_bsp
+                        .as_deref()
+                        .is_some_and(|bsp| pk3.has_map(bsp)));
+            if excluded_map_pak {
+                tracing::debug!(
+                    pak = %pk3.info.name,
+                    map = ?self.active_map_bsp,
+                    "excluding unreferenced custom map pak in sv_pure 1 mode"
+                );
+                continue;
             }
+            self.pure_pk3_indices.push(idx);
+            self.pure_pk3_mask[idx] = true;
         }
         drop(pure);
         // Client-managed texture packs (images only, never reported to the server) stay active
@@ -498,7 +494,8 @@ impl Vfs {
         for (rank, &pk3_idx) in self.pure_pk3_indices.iter().enumerate() {
             self.pure_pk3_ranks[pk3_idx] = rank;
         }
-        self.pure_pk3_index = overlay_index(&self.pk3_layers, &self.pure_pk3_indices);
+        self.pure_pk3_index =
+            overlay_index(&self.pk3_layers, self.pure_pk3_indices.iter().copied());
     }
 
     /// Closes open archive handles for quarantined `dlcache` paks that are no longer active.
@@ -530,12 +527,15 @@ fn normalize_map_bsp_path(map_name: &str) -> Option<String> {
 
 /// Merged path -> `(pk3_idx, zip_index)` index over `order`, the first (highest-precedence)
 /// archive shipping a path winning.
-fn overlay_index(layers: &[Arc<Pk3Layer>], order: &[usize]) -> HashMap<Arc<str>, (usize, usize)> {
-    let total_entries = order.iter().fold(0usize, |acc, &idx| {
+fn overlay_index(
+    layers: &[Arc<Pk3Layer>],
+    order: impl Iterator<Item = usize> + Clone,
+) -> HashMap<Arc<str>, (usize, usize)> {
+    let total_entries = order.clone().fold(0usize, |acc, idx| {
         acc.saturating_add(layers[idx].entries.len())
     });
     let mut index = HashMap::with_capacity(total_entries);
-    for &pk3_idx in order {
+    for pk3_idx in order {
         for (path, &zip_index) in &layers[pk3_idx].entries {
             if !index.contains_key(path) {
                 index.insert(Arc::clone(path), (pk3_idx, zip_index));

@@ -1,5 +1,3 @@
-//! `ENAV1` navmesh off-mesh link and dynamic gate enrichment from Omni-Bot [`WayGraph`] data.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use etgold_bsp::EGW_HARD_COORD_BOUND;
@@ -169,7 +167,17 @@ pub fn enrich_navmesh_with_way(
         wp_gate_index.insert(wp_idx, idx);
     }
 
-    // Pass 2: Project special traversal connections onto `mesh.offmesh_links`.
+    // Only links change in this pass, so each waypoint needs at most one polygon search.
+    let mut endpoints = vec![None; way.waypoints.len()];
+    let mut snap = |index: usize, pos: Vec3, mesh: &EgwNavMesh| {
+        *endpoints[index].get_or_insert_with(|| {
+            match mesh.find_nearest_poly(pos, config.snap_radius) {
+                Some((poly, point, _)) => (point, Some(poly)),
+                None => (pos, None),
+            }
+        })
+    };
+
     for (src_idx, src) in way.waypoints.iter().enumerate() {
         for conn in &src.connections {
             if mesh.offmesh_links.len() >= MAX_NAV_OFFMESH_LINKS {
@@ -234,14 +242,8 @@ pub fn enrich_navmesh_with_way(
                 continue;
             }
 
-            let (start, start_poly) = match mesh.find_nearest_poly(start_pos, config.snap_radius) {
-                Some((r, pt, _)) => (pt, Some(r)),
-                None => (start_pos, None),
-            };
-            let (end, end_poly) = match mesh.find_nearest_poly(end_pos, config.snap_radius) {
-                Some((r, pt, _)) => (pt, Some(r)),
-                None => (end_pos, None),
-            };
+            let (start, start_poly) = snap(src_idx, start_pos, mesh);
+            let (end, end_poly) = snap(dst_idx, end_pos, mesh);
 
             let duplicate = mesh.offmesh_links.iter().any(|existing| {
                 (existing.area_flags & primary_flag) != 0

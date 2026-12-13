@@ -16,11 +16,13 @@ use super::{
     ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_GAMEMODEL, ET_MOVER, SOLID_BMODEL,
 };
 use crate::bridge::ClientGameSession;
+use crate::render::coords::ends_with_ignore_ascii_case;
 use crate::render::flares::FlareMaterials;
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, glb_override_available_in_vfs,
     load_static_model_parts,
 };
+pub(super) use crate::render::models::{is_mds_model_path, is_vertex_model_path};
 use crate::render::weapons::WeaponAssetCache;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,21 +556,6 @@ fn cached_by_path<T>(
         .entry(path.to_ascii_lowercase())
         .or_insert_with(|| load().map(Arc::new))
         .clone()
-}
-
-use crate::render::coords::ends_with_ignore_ascii_case;
-
-/// Whether a server model path is a vertex model the bridge can load (`.md3`, or `.mdc`
-/// which `Md3Model::load_from_vfs` falls back to).
-#[must_use]
-pub fn is_vertex_model_path(path: &str) -> bool {
-    ends_with_ignore_ascii_case(path, ".md3") || ends_with_ignore_ascii_case(path, ".mdc")
-}
-
-/// Whether a server model path is a legacy combined skeletal `.mds` model.
-#[must_use]
-pub fn is_mds_model_path(path: &str) -> bool {
-    ends_with_ignore_ascii_case(path, ".mds")
 }
 
 /// Whether a server model path is a supported `.md3`, `.mdc`, or `.mds` model.

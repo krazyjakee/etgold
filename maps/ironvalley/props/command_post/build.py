@@ -18,7 +18,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -50,14 +49,6 @@ EAVE_Z = 62.0
 RIDGE_Z = 124.0
 DOOR_HW = 30.0
 DOOR_H = 90.0
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def make_materials(manifest: dict, *, canvas: bool | str = True) -> dict:
@@ -280,7 +271,7 @@ def build(manifest: dict, *, lod1: bool) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     manifest = prop_lib.load_preview_manifest(args.preview_manifest)
     build(manifest, lod1=False)
     if not args.skip_preview:

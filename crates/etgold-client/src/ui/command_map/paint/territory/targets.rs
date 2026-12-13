@@ -22,7 +22,6 @@ pub enum TerritoryLinkStyle {
 }
 
 /// Summary of shapes emitted by [`super::paint_territory_overlay`] (used by tests and diagnostics).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TerritoryOverlayPaintStats {
     /// Number of adjacency links painted.

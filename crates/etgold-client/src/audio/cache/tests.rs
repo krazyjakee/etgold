@@ -1,3 +1,4 @@
+use super::probe::decoded_f32_bytes;
 use super::*;
 use crate::audio::stream::test_pcm_wav;
 use etgold_vfs::VfsConfig;

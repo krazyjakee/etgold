@@ -1,5 +1,5 @@
 use super::GmError;
-use super::ast_parser::{AssignOp, BinOp, Expr, Stmt, TableEntry, UnaryOp, VarScope};
+use super::parser::{AssignOp, BinOp, Expr, Stmt, TableEntry, UnaryOp, VarScope};
 
 #[derive(Debug, Clone)]
 pub(super) enum ConstVal {
@@ -531,11 +531,11 @@ impl FuncCompiler<'_> {
             } => {
                 let bin = if *inc { BinOp::Add } else { BinOp::Sub };
                 if *prefix {
-                    self.compile_assign(target, assign_op_from_bin(bin), &Expr::Int(1))?;
+                    self.compile_assign(target, AssignOp::from_bin(bin), &Expr::Int(1))?;
                 } else {
                     // Postfix: keep old value on stack after updating target.
                     self.compile_expr(target)?;
-                    self.compile_assign(target, assign_op_from_bin(bin), &Expr::Int(1))?;
+                    self.compile_assign(target, AssignOp::from_bin(bin), &Expr::Int(1))?;
                     self.emit(Instr::Pop);
                 }
             }
@@ -623,9 +623,11 @@ impl FuncCompiler<'_> {
     }
 }
 
-const fn assign_op_from_bin(bin: BinOp) -> AssignOp {
-    match bin {
-        BinOp::Sub => AssignOp::Sub,
-        _ => AssignOp::Add,
+impl AssignOp {
+    const fn from_bin(bin: BinOp) -> Self {
+        match bin {
+            BinOp::Sub => Self::Sub,
+            _ => Self::Add,
+        }
     }
 }

@@ -1,8 +1,8 @@
-use super::ast_parser::{BinOp, UnaryOp};
 use super::compiler::{CompiledFunc, ConstVal, Instr};
-use super::heap::{CallFrame, GmThread, GmValue};
+use super::parser::{BinOp, UnaryOp};
 use super::{
-    GmCommand, GmError, GmRuntime, MAX_STACK_DEPTH, MAX_STRING_BYTES, MAX_THREADS, MAX_VM_STEPS,
+    CallFrame, GmCommand, GmError, GmRuntime, GmThread, GmValue, MAX_STACK_DEPTH, MAX_STRING_BYTES,
+    MAX_THREADS, MAX_VM_STEPS,
 };
 
 impl GmRuntime {
