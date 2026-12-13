@@ -354,6 +354,77 @@ impl BotLocomotionState {
         Some((target, corner))
     }
 
+    /// Sync locomotion's internal smoothed angles with the host's live `ps.viewangles`
+    /// (preventing snaps back to stale pre-combat angles after aiming or spawn).
+    #[inline]
+    pub fn sync_view_angles(&mut self, view_angles: Vec3) {
+        if view_angles.is_finite() {
+            self.smoothed_angles = view_angles;
+            self.angles_initialized = true;
+        }
+    }
+
+    /// Computes a smooth ground-walking lookahead point along the remaining polyline at horizontal
+    /// arc-length `lookahead_dist` ahead of `origin`, stopping at sharp corners (`> 45°`) or
+    /// special traversal waypoints (doors, ladders, water, off-mesh links) so the bot smoothly
+    /// leads turns without staring through walls.
+    #[must_use]
+    fn foot_lookahead_point(&self, origin: Vec3, lookahead_dist: f32) -> Option<Vec3> {
+        let path = self.path.as_ref()?;
+        let first_wp = path.waypoints.get(self.waypoint_index)?;
+        let lookahead = lookahead_dist.max(32.0);
+        let is_special = |wp: NavWaypoint| {
+            wp.offmesh_link.is_some()
+                || wp.is_offmesh_exit
+                || (wp.area_flags
+                    & (NAV_AREA_LADDER
+                        | NAV_AREA_WATER
+                        | NAV_AREA_DOORWAY
+                        | NAV_AREA_PRONE
+                        | NAV_AREA_DROP
+                        | NAV_AREA_JUMP_PAD
+                        | NAV_AREA_TELEPORT))
+                    != 0
+        };
+        if is_special(*first_wp) {
+            return Some(first_wp.pos);
+        }
+
+        let mut accum = 0.0_f32;
+        // Anchor starting Z at the floor waypoint's height so flat ground stays strictly level.
+        let mut prev = Vec3::new(origin.x, origin.y, first_wp.pos.z);
+
+        for idx in self.waypoint_index..path.waypoints.len() {
+            let wp = path.waypoints[idx];
+            let seg_xy = Vec2::new(wp.pos.x - prev.x, wp.pos.y - prev.y);
+            let seg_len = seg_xy.length();
+
+            if seg_len > 1e-3 && accum + seg_len >= lookahead {
+                let t = ((lookahead - accum) / seg_len).clamp(0.0, 1.0);
+                return Some(prev.lerp(wp.pos, t));
+            }
+
+            if let Some(next_wp) = path.waypoints.get(idx + 1) {
+                if is_special(*next_wp) {
+                    return Some(wp.pos);
+                }
+                let next_xy = Vec2::new(next_wp.pos.x - wp.pos.x, next_wp.pos.y - wp.pos.y);
+                let next_len = next_xy.length();
+                if seg_len > 1e-3 && next_len > 1e-3 {
+                    let dot = (seg_xy / seg_len).dot(next_xy / next_len).clamp(-1.0, 1.0);
+                    if dot.acos().to_degrees() > 45.0 {
+                        return Some(wp.pos);
+                    }
+                }
+            }
+
+            accum += seg_len;
+            prev = wp.pos;
+        }
+
+        Some(path.waypoints.last().map_or(first_wp.pos, |last| last.pos))
+    }
+
     /// Synthesize one physics-true [`UserCmd`] steering the bot along its active [`NavPath`],
     /// handling crouch/prone/ladder/water/door traversal, local obstacle avoidance, stamina
     /// conservation, and tiered stuck recovery.
@@ -411,6 +482,38 @@ impl BotLocomotionState {
                 horiz_sq <= WAYPOINT_REACH_RADIUS * WAYPOINT_REACH_RADIUS && delta.z.abs() <= 72.0
             };
             if !reached {
+                let plain_ground = !is_water_portal(wp)
+                    && wp.offmesh_link.is_none()
+                    && !wp.is_offmesh_exit
+                    && (wp.area_flags
+                        & (NAV_AREA_LADDER
+                            | NAV_AREA_WATER
+                            | NAV_AREA_DOORWAY
+                            | NAV_AREA_PRONE
+                            | NAV_AREA_DROP
+                            | NAV_AREA_JUMP_PAD
+                            | NAV_AREA_TELEPORT))
+                        == 0;
+                // If bumped slightly wide past an intermediate plain-ground corner and already
+                // beside the outgoing leg, advance instead of spinning back to touch the vertex.
+                if plain_ground
+                    && delta.z.abs() <= 72.0
+                    && let Some(next_wp) = self.next_waypoint()
+                {
+                    let seg = Vec2::new(next_wp.pos.x - wp.pos.x, next_wp.pos.y - wp.pos.y);
+                    let seg_len = seg.length();
+                    let pass_lat_max = WAYPOINT_REACH_RADIUS * 2.5;
+                    if seg_len > 16.0 {
+                        let seg_dir = seg / seg_len;
+                        let rel = Vec2::new(obs.origin.x - wp.pos.x, obs.origin.y - wp.pos.y);
+                        let along = rel.dot(seg_dir);
+                        let lateral = seg_dir.perp_dot(rel).abs();
+                        if along > 0.0 && along < seg_len && lateral <= pass_lat_max {
+                            self.waypoint_index += 1;
+                            continue;
+                        }
+                    }
+                }
                 break;
             }
             if let Some(path) = &self.path {
@@ -668,12 +771,27 @@ impl BotLocomotionState {
             desired_pitch = ladder_out.desired_pitch;
             desired_yaw = ladder_out.desired_yaw;
         } else if let Some(wp) = target_wp {
-            let (p, y) = look_angles_to(obs.origin, wp.pos);
-            desired_yaw = y;
             if in_water_mode {
+                let (_, y) = look_angles_to(obs.origin, wp.pos);
+                desired_yaw = y;
                 desired_pitch = water_out.desired_pitch;
             } else {
-                desired_pitch = p.clamp(-25.0, 25.0);
+                let look_pt = self.foot_lookahead_point(obs.origin, 160.0).unwrap_or(wp.pos);
+                let (_, y) = look_angles_to(obs.origin, look_pt);
+                desired_yaw = y;
+                // Keep ground walking view level at eye height. Navmesh waypoints sit on the
+                // floor (~24u below `obs.origin`), while `.way` points sit near player origin:
+                // applying a ±28u deadzone around `floor + 24u` eliminates waypoint-approach
+                // pitch bobbing while still gently tilting on genuine ramps and stairs.
+                let dz = (look_pt.z + 24.0) - obs.origin.z;
+                let deadzone = 28.0;
+                let eff_dz = if dz.abs() <= deadzone {
+                    0.0
+                } else {
+                    dz - dz.signum() * deadzone
+                };
+                let horiz = (look_pt - obs.origin).truncate().length().max(192.0);
+                desired_pitch = (-eff_dz.atan2(horiz).to_degrees()).clamp(-15.0, 15.0);
             }
         } else if needs_surface {
             desired_pitch = water_out.desired_pitch;

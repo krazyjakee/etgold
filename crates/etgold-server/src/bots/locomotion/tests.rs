@@ -72,3 +72,69 @@ fn moveskill_0_to_4_scales_strafing_crouch_sprint_jump_and_evasion() {
     assert!(p2.evasion_reaction_scale > p1.evasion_reaction_scale);
     assert!(p1.evasion_reaction_scale > p0.evasion_reaction_scale);
 }
+
+#[test]
+fn ground_walking_keeps_level_pitch_and_advances_past_overshot_corner() {
+    use etgold_bsp::NAV_AREA_WALKABLE;
+    use etgold_net::short2angle;
+
+    use crate::bots::path::{NavPath, NavWaypoint};
+
+    let wp = |pos| NavWaypoint {
+        pos,
+        area_flags: NAV_AREA_WALKABLE,
+        poly: None,
+        offmesh_link: None,
+        is_offmesh_exit: false,
+    };
+
+    // Floor-level navmesh waypoints (z = 0) with player origin at floor + 24u must never pitch
+    // down at the feet as the bot approaches a waypoint.
+    let mut loco = BotLocomotionState::new();
+    loco.set_path(NavPath {
+        waypoints: vec![
+            wp(Vec3::new(0.0, 0.0, 0.0)),
+            wp(Vec3::new(200.0, 0.0, 0.0)),
+            wp(Vec3::new(500.0, 0.0, 0.0)),
+        ],
+        corridor: Vec::new(),
+        total_cost: 500.0,
+        partial: false,
+        expansions: 2,
+        nav_generation: 0,
+    });
+
+    for x in [20.0_f32, 100.0, 165.0] {
+        let obs = BotLocomotionObservation {
+            origin: Vec3::new(x, 0.0, 24.0),
+            view_angles: Vec3::ZERO,
+            ..Default::default()
+        };
+        loco.sync_view_angles(obs.view_angles);
+        let res = loco.step(&obs, BotDifficulty::Hard, &[], false);
+        let pitch_deg = short2angle(res.cmd.angles[0] as i16);
+        assert!(
+            pitch_deg.abs() < 0.5,
+            "flat-ground walk must stay level at x={x}, got pitch={pitch_deg}"
+        );
+    }
+
+    // If bumped slightly past wp[1] = (200, 0, 0) beside the outgoing segment to (500, 0, 0),
+    // advance to wp[2] instead of spinning backwards to touch wp[1].
+    let obs_overshot = BotLocomotionObservation {
+        origin: Vec3::new(230.0, 42.0, 24.0),
+        view_angles: Vec3::ZERO,
+        ..Default::default()
+    };
+    loco.sync_view_angles(obs_overshot.view_angles);
+    let res = loco.step(&obs_overshot, BotDifficulty::Hard, &[], false);
+    assert_eq!(
+        loco.current_waypoint().map(|w| w.pos),
+        Some(Vec3::new(500.0, 0.0, 0.0))
+    );
+    assert!(
+        res.cmd.forward_move > 64,
+        "should keep walking forward after corner overshoot, got forward_move={}",
+        res.cmd.forward_move
+    );
+}

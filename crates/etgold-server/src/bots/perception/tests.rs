@@ -16,6 +16,7 @@ impl LosChecker for WallLos {
 fn base_observer() -> PerceptionObserver {
     PerceptionObserver {
         server_time_ms: 1_000,
+        entity_id: 0,
         team: BotTeam::Axis,
         origin: Vec3::ZERO,
         view_angles: Vec3::ZERO, // looking along +X
@@ -288,4 +289,60 @@ fn difficulty_0_to_6_scales_fov_view_range_memory_span_and_disguise_detection() 
     assert!(!ms0.should_sprint && !ms0.should_crouch);
     assert!(ms4.should_sprint && ms4.should_crouch);
     assert!(ms4.safe_point.length() > ms0.safe_point.length());
+}
+
+#[test]
+fn sensory_events_ignore_self_and_teammates_and_scope_incoming_damage_to_victim() {
+    let mut perc = BotPerception::new();
+    let obs = base_observer(); // entity_id: 0, team: Axis
+    let clear = WallLos { wall_x: None };
+
+    // Own gunfire and friendly gunfire/hits must never become perceived targets.
+    let self_and_friendly = [
+        SensoryEvent {
+            server_time_ms: 1_000,
+            source_id: Some(0),
+            source_team: Some(BotTeam::Axis),
+            victim_id: None,
+            origin: Vec3::new(-40.0, 0.0, 0.0),
+            kind: SensoryEventKind::Gunfire,
+        },
+        SensoryEvent {
+            server_time_ms: 1_000,
+            source_id: Some(3),
+            source_team: Some(BotTeam::Axis),
+            victim_id: Some(9),
+            origin: Vec3::new(-120.0, 50.0, 0.0),
+            kind: SensoryEventKind::IncomingDamage,
+        },
+        // Far enemy hitting someone else (2,500u > 1,600u gunfire range) must not trigger
+        // the 4,096u IncomingDamage alert on a bystander.
+        SensoryEvent {
+            server_time_ms: 1_000,
+            source_id: Some(8),
+            source_team: Some(BotTeam::Allies),
+            victim_id: Some(3),
+            origin: Vec3::new(2_500.0, 0.0, 0.0),
+            kind: SensoryEventKind::IncomingDamage,
+        },
+    ];
+    assert!(
+        perc.update(&obs, &[], &[], &self_and_friendly, &clear, 0.5)
+            .is_none()
+    );
+
+    // Enemy hitting THIS bot from 2,500u away triggers a high-threat IncomingDamage alert.
+    let direct_hit = [SensoryEvent {
+        server_time_ms: 1_000,
+        source_id: Some(8),
+        source_team: Some(BotTeam::Allies),
+        victim_id: Some(0),
+        origin: Vec3::new(2_500.0, 0.0, 0.0),
+        kind: SensoryEventKind::IncomingDamage,
+    }];
+    let alert = perc
+        .update(&obs, &[], &[], &direct_hit, &clear, 0.5)
+        .expect("victim must detect direct incoming damage");
+    assert_eq!(alert.entity_id, 8);
+    assert!(alert.threat_score >= 1.2);
 }

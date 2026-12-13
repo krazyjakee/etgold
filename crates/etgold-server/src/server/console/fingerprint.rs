@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use etgold_net::EtGoldServerMode;
 
-use crate::bots::{SensoryEvent, SensoryEventKind};
+use crate::bots::{BotTeam, SensoryEvent, SensoryEventKind};
 use crate::client::ClientSlotState;
 use crate::fingerprint::{
     FingerprintAction, FingerprintPersistWorker, HandshakeSignal, IdentityHints, NetworkSignal,
@@ -23,6 +23,7 @@ impl DedicatedServer {
         for event in events {
             if track_bot_senses {
                 let attacker_ps = self.hosts.active().client_player_state(event.attacker);
+                let team = BotTeam::from_entity_team(team_from_player_state(&attacker_ps));
                 let kind = if event.indirect {
                     SensoryEventKind::Explosion
                 } else if event.hit && event.damage > 0 {
@@ -33,6 +34,8 @@ impl DedicatedServer {
                 self.bot_runtime.record_sensory_event(SensoryEvent {
                     server_time_ms: event.time_ms,
                     source_id: Some(event.attacker),
+                    source_team: (team != BotTeam::Spectator).then_some(team),
+                    victim_id: (event.victim >= 0).then_some(event.victim),
                     origin: attacker_ps.origin,
                     kind,
                 });

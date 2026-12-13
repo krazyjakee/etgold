@@ -306,6 +306,10 @@ pub struct SensoryEvent {
     pub server_time_ms: i32,
     /// Source entity/client ID, if known.
     pub source_id: Option<i32>,
+    /// Team of `source_id`, when known (friendly gunfire and explosions are ignored).
+    pub source_team: Option<BotTeam>,
+    /// Victim entity/client ID for [`SensoryEventKind::IncomingDamage`].
+    pub victim_id: Option<i32>,
     /// World origin of the sound or attacker.
     pub origin: Vec3,
     /// Sensory cue category.
@@ -339,6 +343,8 @@ impl SensoryEventKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PerceptionObserver {
     pub server_time_ms: i32,
+    /// Client/entity slot of this observing bot (never alerted by its own gunfire/explosions).
+    pub entity_id: i32,
     pub team: BotTeam,
     pub origin: Vec3,
     pub view_angles: Vec3,
@@ -712,11 +718,26 @@ impl BotPerception {
             if !ev.origin.is_finite() {
                 continue;
             }
-            let dist = observer.origin.distance(ev.origin);
-            let max_hearing = if ev.kind == SensoryEventKind::IncomingDamage {
-                ev.kind.hearing_range()
+            if ev.source_id == Some(observer.entity_id) {
+                continue;
+            }
+            if ev.source_team == Some(observer.team) {
+                continue;
+            }
+            // Only the actual victim receives the long-range IncomingDamage threat boost;
+            // nearby bystanders hear the shot as normal gunfire instead of snapping 4,096u away.
+            let effective_kind = if ev.kind == SensoryEventKind::IncomingDamage
+                && ev.victim_id.is_some_and(|v| v != observer.entity_id)
+            {
+                SensoryEventKind::Gunfire
             } else {
-                ev.kind.hearing_range() * hearing_scale
+                ev.kind
+            };
+            let dist = observer.origin.distance(ev.origin);
+            let max_hearing = if effective_kind == SensoryEventKind::IncomingDamage {
+                effective_kind.hearing_range()
+            } else {
+                effective_kind.hearing_range() * hearing_scale
             };
             if dist > max_hearing {
                 continue;
@@ -742,7 +763,7 @@ impl BotPerception {
                     entry.last_known_pos = ev.origin;
                     entry.last_seen_ms = entry.last_seen_ms.max(ev.server_time_ms);
                     entry.distance = dist;
-                    if ev.kind == SensoryEventKind::IncomingDamage {
+                    if effective_kind == SensoryEventKind::IncomingDamage {
                         entry.threat_score = entry.threat_score.max(1.2);
                     }
                 }

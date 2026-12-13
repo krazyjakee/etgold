@@ -316,6 +316,7 @@ pub struct BotAimController {
     aim_angles: Vec3,
     aim_velocity: Vec2,
     initialized: bool,
+    last_update_ms: Option<i32>,
     overheat_cooling: bool,
     burst_elapsed_ms: u32,
     sustained_fire_ms: u32,
@@ -339,6 +340,7 @@ impl BotAimController {
             aim_angles: Vec3::ZERO,
             aim_velocity: Vec2::ZERO,
             initialized: false,
+            last_update_ms: None,
             overheat_cooling: false,
             burst_elapsed_ms: 0,
             sustained_fire_ms: 0,
@@ -372,11 +374,24 @@ impl BotAimController {
     pub fn reset(&mut self) {
         self.aim_velocity = Vec2::ZERO;
         self.initialized = false;
+        self.last_update_ms = None;
         self.overheat_cooling = false;
         self.burst_elapsed_ms = 0;
         self.sustained_fire_ms = 0;
         self.snipe_cooldown_ms = 0;
         self.grenade_cook_ms = 0;
+    }
+
+    /// Sync internal aim angles with the bot's live view angles while out of combat so the next
+    /// target acquisition slews smoothly from where the bot is actually looking.
+    #[inline]
+    pub fn sync_angles(&mut self, view_angles: Vec3) {
+        if view_angles.is_finite() {
+            self.aim_angles = view_angles;
+            self.aim_velocity = Vec2::ZERO;
+            self.initialized = true;
+            self.last_update_ms = None;
+        }
     }
 
     /// Current smoothed aim angles `[pitch, yaw, roll]` in degrees.
@@ -418,14 +433,19 @@ impl BotAimController {
         let spec = weapon_combat_spec(weapon_id);
         let dt_sec = (dt_ms as f32 * 0.001).clamp(0.001, 0.2);
 
-        if !self.initialized {
+        let stale_gap = self
+            .last_update_ms
+            .is_some_and(|prev| server_time_ms.saturating_sub(prev).abs() > 250);
+        if !self.initialized || stale_gap {
             self.aim_angles = if current_angles.is_finite() {
                 current_angles
             } else {
                 Vec3::ZERO
             };
+            self.aim_velocity = Vec2::ZERO;
             self.initialized = true;
         }
+        self.last_update_ms = Some(server_time_ms);
 
         self.snipe_cooldown_ms = self.snipe_cooldown_ms.saturating_sub(dt_ms);
         self.noise_phase = (self.noise_phase + dt_sec * 3.1) % std::f32::consts::TAU;

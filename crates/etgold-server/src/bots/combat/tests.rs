@@ -392,3 +392,51 @@ fn adjust_aim_dynamically_scales_combat_profile_within_bounds() {
     assert!(aim.adjust_aim().enabled);
     assert!(aim.adjust_aim().offset_tiers() > 0.0);
 }
+
+#[test]
+fn aim_controller_resyncs_to_live_view_angles_after_idle_gap() {
+    let mut aim = BotAimController::new();
+    let east_target = sample_target(400.0, true);
+    let _ = aim.update(
+        1_000,
+        50,
+        Vec3::new(0.0, 0.0, 48.0),
+        Vec3::ZERO,
+        Vec3::ZERO,
+        WP_MP40 as u8,
+        0.0,
+        0,
+        &east_target,
+        BotDifficulty::Hard,
+        &[],
+        false,
+    );
+
+    // 5 seconds later, the bot is walking west (yaw = 180 deg) and spots a target directly ahead
+    // (-X). Aim must start from live view_angles (180 deg), not drag from the stale 0 deg combat.
+    let west_target = PerceivedTarget {
+        last_known_pos: Vec3::new(-400.0, 0.0, 0.0),
+        first_seen_ms: 5_000,
+        last_seen_ms: 6_000,
+        ..sample_target(400.0, true)
+    };
+    let step = aim.update(
+        6_000,
+        50,
+        Vec3::new(0.0, 0.0, 48.0),
+        Vec3::new(0.0, 180.0, 0.0),
+        Vec3::ZERO,
+        WP_MP40 as u8,
+        0.0,
+        0,
+        &west_target,
+        BotDifficulty::Hard,
+        &[],
+        false,
+    );
+    assert!(
+        etgold_physics::shortest_deg_delta(180.0, step.aim_angles.y).abs() < 15.0,
+        "aim must start near live 180 deg view after idle gap, got yaw={}",
+        step.aim_angles.y
+    );
+}

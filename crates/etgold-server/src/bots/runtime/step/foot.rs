@@ -610,6 +610,12 @@ impl BotRuntime {
             },
         };
 
+        // Sync locomotion's internal smoothed angles with live `ps.viewangles` before stepping so
+        // walking never snaps back to stale pre-combat angles.
+        if let Some(agent) = self.manager.agent_mut(slot) {
+            agent.locomotion.sync_view_angles(obs.view_angles);
+        }
+
         // Pass `nav = None` into `tick_bot`: budgeted A* is owned by `BotScheduler`.
         let mut tick_out = self.manager.tick_bot(slot, None, &tick_input)?;
         tick_out.client_commands.extend(extra_cmds);

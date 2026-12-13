@@ -541,6 +541,7 @@ impl BotRuntime {
             let los = BudgetedLos::new(ctx.world, slot as i32, los_budget);
             let perc_obs = PerceptionObserver {
                 server_time_ms: ctx.level_time_ms,
+                entity_id: slot as i32,
                 team: obs.team,
                 origin: obs.origin,
                 view_angles: obs.view_angles,

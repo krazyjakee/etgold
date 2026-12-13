@@ -271,6 +271,15 @@ impl BotRuntime {
         }
 
         let steering_yaw = tick_out.cmd.angles[1];
+        let mut combat_aim_active = false;
+        let aimable_target = best_target.filter(|t| {
+            // Always engage visible targets. For occluded/audio contacts, only briefly glance at
+            // recent high-threat contacts (just ducked behind cover or direct IncomingDamage) so
+            // distant gunfire behind walls never forces multi-second sideways moonwalking.
+            t.currently_visible
+                || (t.threat_score >= 1.0
+                    && ctx.level_time_ms.saturating_sub(t.last_seen_ms) <= 900)
+        });
         if let Some(aim_pos) = overrides.aim_override {
             let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
             let (pitch, yaw) = look_angles_to(eye, aim_pos);
@@ -307,7 +316,7 @@ impl BotRuntime {
                 tick_out.cmd.buttons &= !buttons::BUTTON_SPRINT;
             }
         } else if !overrides.hold_fire_stealth
-            && let Some(mut target) = best_target
+            && let Some(mut target) = aimable_target
         {
             let mut engage_target = true;
             let mut forced_anti_armor_weapon: Option<u8> = None;
@@ -398,6 +407,7 @@ impl BotRuntime {
                     )
                 };
                 tick_out.cmd.angles = aim_out.quantized_cmd_angles;
+                combat_aim_active = true;
                 crate::bots::runtime::motion::reorient_movement(&mut tick_out.cmd, steering_yaw);
                 tick_out.cmd.buttons |= aim_out.buttons;
                 tick_out.cmd.wbuttons |= aim_out.wbuttons;
@@ -436,6 +446,12 @@ impl BotRuntime {
             }
         } else if overrides.attack {
             tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
+        }
+
+        if !combat_aim_active
+            && let Some(brain) = self.brains.get_mut(&slot)
+        {
+            brain.aim.sync_angles(obs.view_angles);
         }
 
         // PM_CheckGrenade pauses the pending action on every held tick. Release only

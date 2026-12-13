@@ -489,6 +489,9 @@ impl BotRuntime {
                     cmd.angles = aim.quantized_cmd_angles;
                     cmd.buttons |= aim.buttons;
                 } else {
+                    if let Some(brain) = self.brains.get_mut(&slot) {
+                        brain.aim.sync_angles(obs.view_angles);
+                    }
                     cmd.set_view_angles(
                         obs.view_angles.x - obs.delta_angles.x,
                         obs.view_angles.y - obs.delta_angles.y,
