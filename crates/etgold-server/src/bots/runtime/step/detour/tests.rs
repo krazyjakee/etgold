@@ -29,6 +29,32 @@ fn test_map() -> etgold_bsp::EgwManifest {
 }
 
 #[test]
+fn walking_detours_allow_shallows_but_do_not_sink_to_the_riverbed() {
+    let mut map = test_map();
+    let mut water = solid_box(
+        Vec3::new(-256.0, -256.0, -120.0),
+        Vec3::new(256.0, 256.0, 0.0),
+    );
+    water.contents = etgold_physics::CONTENTS_WATER;
+    map.collision_brushes = vec![
+        water,
+        solid_box(
+            Vec3::new(-256.0, -256.0, -120.0),
+            Vec3::new(256.0, 256.0, -56.0),
+        ),
+        solid_box(
+            Vec3::new(48.0, -256.0, -56.0),
+            Vec3::new(256.0, 256.0, -16.0),
+        ),
+    ];
+    let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
+    let surface = Vec3::new(0.0, 0.0, -8.0);
+    assert!(walk(&world, surface, -Vec2::X, 32.0).is_none());
+    let shore = Vec3::new(64.0, 0.0, 8.0);
+    assert!(walk(&world, shore, Vec2::X, 32.0).is_some());
+}
+
+#[test]
 fn swimmer_finds_a_low_landing_beside_a_high_bank() {
     let mut map = test_map();
     let mut water = solid_box(

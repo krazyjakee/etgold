@@ -1076,15 +1076,12 @@ fn bsp_construction_swaps_markers_and_collision_and_preserves_fixed_supports() {
     check(&host, &bridge, false);
 }
 
-/// Exercise the same compiled heightfields, cutouts and linked movers used on a live map.
-#[test]
-#[ignore = "requires NORDDAL_ETMAIN pointing to a loose pack build"]
-fn norddal_compiled_crossing_and_reset() {
-    use etgold_physics::{EgwHeightfieldData, MASK_PLAYERSOLID};
-    use std::{fs, path::PathBuf};
-    let root = PathBuf::from(std::env::var_os("NORDDAL_ETMAIN").unwrap());
-    let text = fs::read_to_string(root.join("maps/norddal.egw")).unwrap();
-    let binary = fs::read(root.join("maps/norddal.egwbin")).unwrap();
+fn compiled_world(root: &std::path::Path, map: &str) -> (EgwManifest, MiniBridge) {
+    use etgold_physics::EgwHeightfieldData;
+    use std::fs;
+
+    let text = fs::read_to_string(root.join(format!("maps/{map}.egw"))).unwrap();
+    let binary = fs::read(root.join(format!("maps/{map}.egwbin"))).unwrap();
     let manifest = EgwManifest::parse_with_sidecar(&text, Some(&binary)).unwrap();
     let tiles = manifest
         .tiles
@@ -1100,7 +1097,172 @@ fn norddal_compiled_crossing_and_reset() {
             hf
         })
         .collect();
-    let mut bridge = MiniBridge::new(EgwCollisionWorld::from_manifest(&manifest, tiles));
+    let world = EgwCollisionWorld::from_manifest(&manifest, tiles);
+    (manifest, MiniBridge::new(world))
+}
+
+fn compiled_dublon() -> (EgwManifest, MiniBridge) {
+    let root = std::path::PathBuf::from(std::env::var_os("ETGOLD_PROBE_ROOT").unwrap());
+    compiled_world(&root.join("etmain"), "dublonisland")
+}
+
+#[test]
+#[ignore = "requires ETGOLD_PROBE_ROOT with the built Dublon Island world pack"]
+fn dublon_swimmers_can_rejoin_both_causeway_approaches() {
+    use etgold_physics::{PmoveConfig, PmoveInput, pmove};
+
+    let (_, bridge) = compiled_dublon();
+    let config = PmoveConfig::default();
+    const DECK_X: f32 = -1600.0;
+    for (x, outside) in [(-1880.0, -2200.0), (-1320.0, -1000.0)] {
+        for landing in [4848.0, 6752.0] {
+            // Approach along the causeway from either end, or swim straight
+            // toward the deck from the bay as bots with partial routes do.
+            for start in [
+                Vec3::new(x, landing - 800.0, -8.0),
+                Vec3::new(x, landing + 800.0, -8.0),
+                Vec3::new(outside, landing, -8.0),
+            ] {
+                let mut ps = PmovePlayerState {
+                    origin: start,
+                    ..Default::default()
+                };
+                // Swim along the abutment, then turn onto the permanent deck.
+                for tick in 1..=200 {
+                    let yaw = if (ps.origin.y - landing).abs() > 32.0 {
+                        (landing - ps.origin.y).signum() * 90.0
+                    } else if x < DECK_X {
+                        0.0
+                    } else {
+                        180.0
+                    };
+                    let input = PmoveInput {
+                        server_time: tick * 50,
+                        forward_move: 127,
+                        angles: Vec3::new(0.0, yaw, 0.0),
+                        ..Default::default()
+                    };
+                    pmove(&mut ps, &input, &bridge.world, &config);
+                    if (ps.origin.x - DECK_X).abs() < 100.0 {
+                        break;
+                    }
+                }
+                assert!(
+                    (ps.origin.x - DECK_X).abs() < 100.0
+                        && ps.origin.z >= 104.0
+                        && ps.water_level == 0,
+                    "swimmer from {start:?} stopped at {:?}",
+                    ps.origin
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ETGOLD_PROBE_ROOT with the built Dublon Island world pack"]
+fn dublon_spawns_clear_of_solids_and_active_hazards() {
+    use EntityTeam::{Allies, Axis};
+    use etgold_physics::MASK_PLAYERSOLID;
+
+    let (manifest, mut bridge) = compiled_dublon();
+    let mut host = host_with_pool();
+    let ents = &manifest.entity_string;
+    host.round_init(true, ents, &mut bridge);
+    bridge.cvar_set("gamestate", "0");
+    host.objectives_init(ents, 0, &mut bridge);
+    host.world_ents_init(ents, 0, &mut bridge);
+    host.player_spawns = crate::vehicles::parse_player_spawns(ents);
+
+    let stages: [(&str, &[&str]); 3] = [
+        (
+            "flag_dublon_town",
+            &["oil_tank_inferno", "seawall_breach", "aa_battery_sabotage"],
+        ),
+        (
+            "flag_comms_ridge",
+            &["causeway_gatehouse", "roro_hq_collapse"],
+        ),
+        ("flag_hospital", &[]),
+    ];
+    let mut now = 0;
+    let mut checked = vec![false; host.player_spawns.len()];
+    for (flag, objectives) in stages {
+        let center = host
+            .objectives
+            .capture_flags()
+            .iter()
+            .find(|f| f.def.id == flag)
+            .unwrap()
+            .def
+            .origin;
+        for owner in [Allies, Axis] {
+            host.players.insert(0, player(center, owner, 0.0));
+            now += 50;
+            host.objectives_frame(now, &mut bridge);
+            assert_eq!(host.objectives.capture_flag_owner(flag), Some(owner));
+            host.players.clear();
+
+            // Check the actual authored starts, before any fallback offsets.
+            for (i, seen) in checked.iter_mut().enumerate() {
+                let spawn = &host.player_spawns[i];
+                let Some(team) = [Allies, Axis]
+                    .into_iter()
+                    .find(|&t| spawn.is_active_for_team(t, &host.objectives))
+                else {
+                    continue;
+                };
+                let pos = spawn.origin;
+                let tr = bridge.world.trace_world_and_entities(
+                    pos,
+                    pos - Vec3::Z * 32.0,
+                    STAND_MINS,
+                    STAND_MAXS,
+                    ENTITYNUM_NONE,
+                    MASK_PLAYERSOLID,
+                    false,
+                );
+                assert!(
+                    !tr.start_solid && !tr.all_solid && tr.fraction < 1.0,
+                    "blocked or unsupported spawn {i} at {pos:?} during {flag}"
+                );
+                // A clear hull may still be inside a live trigger_hurt after the oil event.
+                now += 1500;
+                host.players.insert(0, player(pos, team, 0.0));
+                host.world_ents_frame(now, &mut bridge);
+                assert_eq!(
+                    host.players[&0].health, 100,
+                    "unsafe spawn {i} at {pos:?} during {flag}"
+                );
+                host.players.clear();
+                *seen = true;
+            }
+        }
+        for &id in objectives {
+            let pos = host.objectives.get(id).unwrap().def.origin;
+            assert_eq!(
+                host.objectives.apply_blast(pos, Allies, false).len(),
+                1,
+                "{id}"
+            );
+            for _ in 0..200 {
+                now += 50;
+                host.objectives_frame(now, &mut bridge);
+                host.world_ents_frame(now, &mut bridge);
+            }
+            assert!(host.objectives.is_objective_complete(id), "{id}");
+        }
+    }
+    assert!(!checked.is_empty() && checked.iter().all(|&seen| seen));
+}
+
+/// Exercise the same compiled heightfields, cutouts and linked movers used on a live map.
+#[test]
+#[ignore = "requires NORDDAL_ETMAIN pointing to a loose pack build"]
+fn norddal_compiled_crossing_and_reset() {
+    use etgold_physics::MASK_PLAYERSOLID;
+    let root = std::path::PathBuf::from(std::env::var_os("NORDDAL_ETMAIN").unwrap());
+    let (manifest, mut bridge) = compiled_world(&root, "norddal");
     let mut host = host_with_pool();
     bridge.cvar_set("gamestate", "0");
     let ents = &manifest.entity_string;

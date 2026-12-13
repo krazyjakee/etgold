@@ -63,8 +63,9 @@ def box_brush(
     bottom_tex: str | None = None,
     top_plane: tuple[float, float, float] | None = None,
     top_uv: str = "0 0 0 1 1",
+    side_slope: tuple[float, float] | None = None,
 ) -> str:
-    """Box brush with an optional sloped top specified by SW, NW and SE heights."""
+    """Set the top by SW, NW and SE heights. A second west/east slope can bevel one side."""
     x0, x1 = min(x0, x1), max(x0, x1)
     y0, y1 = min(y0, y1), max(y0, y1)
     z0, z1 = min(z0, z1), max(z0, z1)
@@ -83,6 +84,11 @@ def box_brush(
         f"( {fx0} {fy0} {fz0} ) ( {fx1} {fy0} {fz0} ) ( {fx0} {fy1} {fz0} ) {bt} 0 0 0 1 1",
         f"( {fx0} {fy0} {sw} ) ( {fx0} {fy1} {nw} ) ( {fx1} {fy0} {se} ) {tt} {top_uv}",
     ]
+    if side_slope is not None:
+        west, east = map(fmt, side_slope)
+        planes.append(
+            f"( {fx0} {fy0} {west} ) ( {fx0} {fy1} {west} ) ( {fx1} {fy0} {east} ) {tt} {top_uv}"
+        )
     return "{\n" + "\n".join(planes) + "\n}"
 
 
@@ -278,7 +284,7 @@ def pier_brushes(cx, cy, sx, sy, deck_z, style):
         for u in (half - 34, half - 16):
             # Route the line below deck past each ladder exit.
             for a, b in ((-630, -474), (-326, 326), (474, 580)):
-                part(u - 6, a, z + 8, u + 6, b, z + 20, TEX_RUST)
+                part(u - 6, a + 9, z + 8, u + 6, b - 9, z + 20, TEX_RUST)
                 for v in (a, b - 9):
                     part(u - 8, v, z, u + 8, v + 9, z + 22, TEX_METAL_DARK)
     elif style == "hospital":
@@ -380,8 +386,8 @@ def shop_details(shop: Shop, z: float) -> list[str]:
     else:
         # Bedding hung out over the rail. Keep the full balcony door clear.
         for x, drop in ((-139, 48), (65, 32)):
-            part(x, -132, 166 - drop, x + 60, -128, 169, TEX_LIME)
-            part(x, -128, 166, x + 60, -120, 169, TEX_LIME)
+            part(x, -134, 166 - drop, x + 60, -130, 169, TEX_LIME)
+            part(x, -130, 166, x + 60, -120, 169, TEX_LIME)
         part(-75, 12, 52, -38, 32, 56, TEX_BOARDS)
         part(-72, 14, 56, -41, 30, 58, TEX_LIME)
     return out
@@ -391,12 +397,16 @@ def settlement_brushes(town, civil, shrine, ground_z):
     """Low plot boundaries and open work spaces. Keep road crossings and entries clear."""
     out = []
 
+    fence_posts = set()
+
     def fence(x, y, length, along_y=False):
         count = math.ceil(length / 96)
         for i in range(count + 1):
             d = i * length / count
             px, py = (x, y + d) if along_y else (x + d, y)
-            out.append(box_brush(px - 4, py - 4, town - 6, px + 4, py + 4, town + 46, TEX_TEAK))
+            if (px, py) not in fence_posts:
+                fence_posts.add((px, py))
+                out.append(box_brush(px - 4, py - 4, town - 6, px + 4, py + 4, town + 46, TEX_TEAK))
             if i < count:
                 end = length / count - 4
                 for h in (14, 32):
@@ -630,10 +640,13 @@ def tunnel_room_with_doors(
                     else:
                         out.append(box_brush(w0, u0, z0 + dh, w1, u1, z1, tex))
 
-    emit_wall("x", x0 - wall_t, x1 + wall_t, y0 - wall_t, y0, by_side["south"])
+    # Extend the wall returns past the arch face by two units. The room
+    # floor and ceiling still run to the socket, covering the full wall thickness.
+    reveal = 2.0
+    emit_wall("x", x0 - wall_t, x1 + wall_t, y0 - wall_t, y0 + reveal, by_side["south"])
     emit_wall("x", x0 - wall_t, x1 + wall_t, y1, y1 + wall_t, by_side["north"])
-    emit_wall("y", y0, y1, x0 - wall_t, x0, by_side["west"])
-    emit_wall("y", y0, y1, x1, x1 + wall_t, by_side["east"])
+    emit_wall("y", y0 + reveal, y1, x0 - wall_t, x0 + reveal, by_side["west"])
+    emit_wall("y", y0 + reveal, y1, x1 - reveal, x1 + wall_t, by_side["east"])
     return out
 
 
@@ -657,7 +670,7 @@ def add_sealed_cutout(
 
     # Underlap the terrain and the kit's 8-unit floor. Keep the back edge close to
     # the rim so this slab cannot project into the descending citadel stairs.
-    rock(-18, CELL + 12, left - 24, right + 24, z - 96, z - 14)
+    rock(-18, CELL + 12, left - 28, right + 28, z - 96, z - 14)
     back = max(CELL + 10, portal.socket_depth + 3)
     rock(-6, back, left - 16, portal.center - half_width, z - 14, lintel)
     rock(-6, back, portal.center + half_width, right + 16, z - 14, lintel)
@@ -670,7 +683,8 @@ def add_sealed_cutout(
     start, end = (low, crest) if portal.inward > 0 else (crest, low)
     top = (start, start, end) if portal.along_x else (start, end, start)
     world_brushes.append(box_brush(ax, ay, lintel, bx, by, crest, TEX_BASALT, top_plane=top))
-    rock(CELL, back, left - 16, right + 16, lintel, low)
+    # Recess the rear seam behind the rim and step the cap down under the sloped rock.
+    rock(CELL - 2, back, left - 16, right + 16, lintel, low - 3)
 
     # Inset the trigger slightly so plane rounding cannot stamp a neighbouring cell.
     entities.append(entity_block(
@@ -832,7 +846,7 @@ def build_map() -> str:
     )
     # East Diesel Vault flank drift (starts cleanly outside Cavern east wall at x=-8728!)
     world_brushes.extend(tunnel_box_segment(-8728, -13320, -7800, -13120, z_cav, 160, 24, open_ends="x"))
-    world_brushes.extend(tunnel_box_segment(-7800, -13320, -7400, -13120, z_cav, 228, 24, open_ends="x"))
+    world_brushes.extend(tunnel_box_segment(-7800, -13320, -7400, -13118, z_cav, 228, 24, open_ends="x"))
     # Transom bulkhead sealing the ceiling height step between flat vault (z=258) and stair chamber (z=326)
     world_brushes.append(box_brush(-7824, -13344, z_cav + 160 + 24, -7800, -13096, z_cav + 228 + 24, TEX_CONCRETE_ALT))
     world_brushes.extend(stairs_brushes_x(-7800, -7400, -13320, -13120, z_cav, z_t2_exit, 8, TEX_CONCRETE, inset_y=1.0))
@@ -919,9 +933,18 @@ def build_map() -> str:
     world_brushes.append(box_brush(-1768, 6312, -224, -1432, 9600, 80, TEX_STONE, top_tex=TEX_CONCRETE))
     # Smooth 48u ramp up from north causeway deck (+80) onto 4th Fleet Gatehouse apron (+128)
     world_brushes.append(ramp_south_brush(-1768, -1432, 9600, 9840, 80, 128, 32, TEX_CONCRETE))
+    # Solid slipways on both sides of each abutment. The second plane
+    # bevels the outer edge down into the water, so swimmers can also
+    # climb out from the sides. Keep the middle of the boat channel clear.
+    for x0, x1, side in ((-2088, -1768, (-48, 112)), (-1432, -1112, (112, -48))):
+        for y in (4800, 6704):
+            for start, end, south, north in ((y - 704, y, -192, 80), (y, y + 96, 80, 80),
+                                             (y + 96, y + 800, 80, -192)):
+                world_brushes.append(box_brush(x0, start, -224, x1, end, 80, TEX_STONE,
+                                               top_plane=(south, north, south), side_slope=side))
     # Passing bays & waist-high sandbag cover along the Causeway — split into non-overlapping West/East wings!
     # (Zero overlapping Z=80 top faces with the center concrete roadbed -> ZERO bridge Z-fighting!)
-    for py in (2600, 3800, 4800, 6800, 8000, 9000):
+    for py in (2600, 3400, 3936, 7664, 8200, 9000):
         world_brushes.append(box_brush(-1832, py - 128, 64, -1768, py + 128, 80, TEX_STONE))
         world_brushes.append(box_brush(-1432, py - 128, 64, -1368, py + 128, 80, TEX_STONE))
         world_brushes.append(box_brush(-1832, py - 128, 80, -1808, py + 128, 120, TEX_SANDBAG))
@@ -1246,7 +1269,7 @@ def build_map() -> str:
     ):
         add_prop("models/dublonisland/props/camo_net_canopy.glb", cx, cy, ground_z(cx, cy, 64.0), yaw=cyaw, lod1_dist=3072)
     for sx, sy, deck_z, syaw in (
-        (-8680, -18200, 66.0, 0), (-4720, -17660, 64.0, 90),
+        (-8640, -18200, 66.0, 0), (-4720, -17660, 64.0, 90),
         (-3700, -10780, 64.0, 45), (1200, -5200, None, 0),
         (1800, -5200, None, 90), (-11600, 6000, None, 30),
         (1280, 9470, 72.0, 0), (10400, 15000, None, 45),
@@ -1970,21 +1993,21 @@ def build_map() -> str:
     # Stage 1 Contested Forward Flag Spawns (Dublon Town Square)
     add_spawn_cluster(entities, "info_player_deathmatch", 1400, -4600, None, 90, count=12, spacing=88, cols=4, extra={"flag_id": "flag_dublon_town", "stage": "1"}, comment="Dublon Town Flag Forward Spawns", ground_fn=ground_z)
     # Stage 2 Allies Permanent Forward Spawns (Oil Depot Plateau)
-    add_spawn_cluster(entities, "team_CTF_bluespawn", -5900, -9400, None, 90, count=16, spacing=88, cols=4, extra={"requires_objectives": s1_reqs, "stage": "2"}, comment="Allies Stage 2 Permanent Forward Spawns", ground_fn=ground_z)
+    add_spawn_cluster(entities, "team_CTF_bluespawn", -5050, -9660, None, 90, count=16, spacing=88, cols=4, extra={"requires_objectives": s1_reqs, "stage": "2"}, comment="Allies Stage 2 Permanent Forward Spawns", ground_fn=ground_z)
     # Stage 2 Contested Forward Flag Spawns (Comms Ridge Courtyard)
     add_spawn_cluster(entities, "info_player_deathmatch", -1000, 560, None, 90, count=12, spacing=88, cols=4, extra={"flag_id": "flag_comms_ridge", "requires_objectives": s1_reqs, "stage": "2"}, comment="Comms Ridge Flag Forward Spawns", ground_fn=ground_z)
     # Stage 3 Allies Permanent Forward Spawns (4th Fleet Bridgehead & Roro West Bypass)
-    add_spawn_cluster(entities, "team_CTF_bluespawn", -1600, 10800, None, 90, count=12, spacing=88, cols=4, extra={"requires_objectives": s2_reqs, "stage": "3"}, comment="Allies Stage 3 North Bridgehead Spawns", ground_fn=ground_z)
-    add_spawn_cluster(entities, "team_CTF_bluespawn", -11800, 6200, None, 45, count=8, spacing=88, cols=4, extra={"requires_objectives": s2_reqs, "stage": "3"}, ground_fn=ground_z)
+    add_spawn_cluster(entities, "team_CTF_bluespawn", -1600, 10944, None, 90, count=12, spacing=88, cols=4, extra={"requires_objectives": s2_reqs, "stage": "3"}, comment="Allies Stage 3 North Bridgehead Spawns", ground_fn=ground_z)
+    add_spawn_cluster(entities, "team_CTF_bluespawn", -11800, 6096, None, 45, count=8, spacing=88, cols=4, extra={"requires_objectives": s2_reqs, "stage": "3"}, ground_fn=ground_z)
     # Stage 3 Contested Forward Flag Spawns (Naval Hospital Courtyard)
-    add_spawn_cluster(entities, "info_player_deathmatch", 10400, 14900, None, 180, count=12, spacing=88, cols=4, extra={"flag_id": "flag_hospital", "requires_objectives": s2_reqs, "stage": "3"}, comment="Naval Hospital Flag Forward Spawns", ground_fn=ground_z)
+    add_spawn_cluster(entities, "info_player_deathmatch", 10016, 15136, None, 180, count=12, spacing=88, cols=4, extra={"flag_id": "flag_hospital", "requires_objectives": s2_reqs, "stage": "3"}, comment="Naval Hospital Flag Forward Spawns", ground_fn=ground_z)
 
     # Axis Defense Spawns (Stage 1 Forward + Axis HQ Citadel & Hospital Bastion)
     add_spawn_cluster(entities, "team_CTF_redspawn", -4400, 17400, None, 270, count=24, spacing=96, cols=6, extra={"stage": "1"}, comment="Axis HQ Command Citadel Spawns", ground_fn=ground_z)
     # Centre both rows in the east-west aisle between the pits. The old centre column
     # spawned under the net at (15350, -1150), facing straight into a corner post.
     add_spawn_cluster(entities, "team_CTF_redspawn", 15048, -1150, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Nenengua AA Garrison Spawns", ground_fn=ground_z)
-    add_spawn_cluster(entities, "team_CTF_redspawn", 10800, 15800, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Naval Hospital Garrison Spawns", ground_fn=ground_z)
+    add_spawn_cluster(entities, "team_CTF_redspawn", 10800, 16120, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Naval Hospital Garrison Spawns", ground_fn=ground_z)
 
     # Intermission Scenic Camera (overlooking Mwanon Bay, Causeway & Island-in-the-Sea)
     entities.append(

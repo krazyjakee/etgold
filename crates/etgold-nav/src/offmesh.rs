@@ -311,7 +311,7 @@ pub(crate) fn collect_step_and_drop_offmesh_links(
                         if dz <= config.max_step_height + 0.5 || dz > config.max_drop_height {
                             continue;
                         }
-                        if !emitted_pairs.insert((src_poly, dst_poly)) {
+                        if emitted_pairs.contains(&(src_poly, dst_poly)) {
                             continue;
                         }
 
@@ -326,6 +326,21 @@ pub(crate) fn collect_step_and_drop_offmesh_links(
                         if clear.start_solid || clear.all_solid || clear.fraction < 1.0 {
                             continue;
                         }
+                        // A neighbouring column may contain both a balcony and the room
+                        // beneath it. Check the descent as well as the lip. Leave the
+                        // pair available if another point along the edge is open.
+                        let descent = world.box_trace(
+                            Vec3::new(nwx, nwy, span.rest_z + 2.0),
+                            Vec3::new(nwx, nwy, nb.rest_z + 2.0),
+                            mins,
+                            maxs,
+                            0,
+                            MASK_WALKABLE_SOLID,
+                        );
+                        if descent.start_solid || descent.all_solid || descent.fraction < 1.0 {
+                            continue;
+                        }
+                        emitted_pairs.insert((src_poly, dst_poly));
 
                         let (area_flags, bidirectional) = if dz <= config.max_stair_link_height {
                             (NAV_AREA_STAIR, true)

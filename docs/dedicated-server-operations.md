@@ -479,7 +479,20 @@ ETGOLD_PROBE_ROOT=/path/to/installation ETGOLD_PROBE_MAPS=battery \
 Omit `ETGOLD_PROBE_MAPS` for the six stock maps or supply a comma-separated list of map stems.
 Use the same packages and bot data when comparing revisions. The default run measures 90
 seconds of active play at 20 Hz with seven bots. Set `ETGOLD_PROBE_SECONDS` (1–3600),
-`ETGOLD_PROBE_FPS` (20 or 40) and `ETGOLD_PROBE_BOTS` (2–64) to change the workload.
+`ETGOLD_PROBE_FPS` (20 or 40) and `ETGOLD_PROBE_BOTS` (2–256) to change the workload.
+`ETGOLD_PROBE_TIMELIMIT` sets the server round timer in minutes (1–60). Omit it or set it
+to zero to keep the server default. For a full Dublon Island round, point the probe root
+at the directory containing the built `etmain/` and allow time for the result to register.
+
+```sh
+ETGOLD_PROBE_ROOT=/path/to/installation ETGOLD_PROBE_MAPS=dublonisland \
+  ETGOLD_PROBE_BOTS=128 ETGOLD_PROBE_TIMELIMIT=35 ETGOLD_PROBE_SECONDS=2110 \
+  cargo test --release -p etgold-server --lib hosted_bot_activity -- --ignored --nocapture
+```
+
+With the same `ETGOLD_PROBE_ROOT`, run `cargo test -p etgold-server --lib dublon -- --ignored`
+to check the opening approach, all twelve swimming routes onto the causeway and spawn
+clearance as objectives and flag ownership change.
 
 - A `stationary` event marks one continuous stop. The default threshold is 4000 ms
   (`ETGOLD_PROBE_STALL_MS`). Moving 48 units horizontally or 72 vertically resets the timer.

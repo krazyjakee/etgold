@@ -46,7 +46,12 @@ FOOT = {
     "shop_kanban": (9, 12, 0), "sign_board": (4, 52, 12),
     "shrine_stone_lantern": (15, 15, 0), "supply_crate": (30, 30, 0), "burlap_sack_stack": (28, 21, 0),
 }
-SLOPE_SLACK = {"truck_wreck_burnt": 22.0, "outrigger_canoe": 24.0, "handcart_rearcar": 16.0}
+# Maximum ground variation under legged props. Low frames need a flatter site.
+SLOPE_SLACK = {"truck_wreck_burnt": 22.0, "outrigger_canoe": 24.0, "handcart_rearcar": 16.0,
+               "fuel_drum_cluster": 4.0, "fish_drying_rack": 4.0}
+# Origin relative to the highest ground sample, accounting for thresholds and buried skirts.
+SKIRT_OFFSETS = {"school_hoanden": 3.0, "air_raid_dugout": 1.0, "sandbag_ring_half": -4.0,
+                 "chuuk_meeting_house": 2.0}
 # Enterable or floor-bearing pieces: must stand on grass-free ground (dressing_plots.GRASS_CLEAR).
 FLOORED = {"chuuk_thatch_hut", "chuuk_meeting_house", "air_raid_dugout", "coconut_log_bunker",
            "burned_shop_ruin"}
@@ -76,10 +81,10 @@ def shop_frontage(use: str):
 
 # Extra pieces for the three ijn_seaplane_hq blocks, by site.
 HQ_BLOCK_EXTRA = {
-    "seaplane": [("rifle_rack", -140, -78, 180), ("radio_set_table", -262, 105, 90)],
-    "comms": [("radio_set_table", -262, 105, 90), ("hinomaru_wall_flag", 35.5, -46, 180)],
-    "citadel": [("rifle_rack", -140, -78, 180), ("radio_set_table", -262, 105, 90),
-                ("hinomaru_wall_flag", 35.5, -46, 180)],
+    "seaplane": [("rifle_rack", -132, -60, 180), ("radio_set_table", -238, 97, 90)],
+    "comms": [("radio_set_table", -238, 97, 90), ("hinomaru_wall_flag", 37.5, -46, 180)],
+    "citadel": [("rifle_rack", -132, -60, 180), ("radio_set_table", -238, 97, 90),
+                ("hinomaru_wall_flag", 37.5, -46, 180)],
 }
 FLEET_HQ_G_EXTRA = [("rifle_rack", 300, -102, 180), ("hinomaru_wall_flag", 144.5, 60, 180)]
 FLEET_HQ_F2_EXTRA = [("wall_map_board", 130, -102, 180), ("hinomaru_wall_flag", -195.5, 40, 0)]
@@ -97,7 +102,7 @@ HANGAR_INT = [
 # from the centreline, so the road edge is the line x = r - 120.
 # --------------------------------------------------------------------------------------------
 def _checkpoint(sign="keep_out", **_):
-    return 215, [("sentry_box", 0, 0, 0), ("checkpoint_barrier", 72, 110, -90), ("sandbag_wall", 58, -40, 90),
+    return 215, [("sentry_box", 0, 0, 0), ("checkpoint_barrier", 72, 110, -90), ("sandbag_wall", 90, -48, 90),
                  ("sandbag_wall", -10, 150, 0), (f"sign_board_{sign}", 34, -150, 90), ("utility_pole", 52, 235, 0),
                  ("fuel_drum_cluster", -75, -115, 20)]
 
@@ -114,18 +119,19 @@ def _wreck(**_):
 
 def _supply_dump(**_):
     return 290, [("palm_log_pile", 0, 0, 90), ("fuel_drum_cluster", 70, 140, 10), ("fuel_drum_cluster", -85, 130, 75),
-                 ("burlap_sack_stack", 60, -130, 0), ("supply_crate", 0, -150, 20), ("sandbag_wall", 130, 10, 90),
-                 ("handcart_rearcar", 115, -120, 90)]
+                 ("burlap_sack_stack", 60, -130, 0), ("supply_crate", -36, -158, 20), ("sandbag_wall", 130, 10, 90),
+                 ("handcart_rearcar", 152, -225, 90)]
 
 
 def _hamlet(big=False, coastal=False, **_):
-    items = [("chuuk_thatch_hut", 0, -150, 90), ("chuuk_thatch_hut", 20, 150, 102),
-             ("copra_drying_tray", 165, 0, 90), ("ceramic_jar_cluster", 110, -55, 0),
+    jars = (-90, -350) if big else (-145, -40)
+    items = [("chuuk_thatch_hut", 0, -150, 90), ("chuuk_thatch_hut", 20, 150, 90),
+             ("copra_drying_tray", 165, 0, 90), ("ceramic_jar_cluster", *jars, 0),
              ("stone_wall_basalt", 205, -190, 90)]
     if big:
         items += [("chuuk_meeting_house", -330, 0, 90), ("stone_wall_basalt", 205, 190, 90)]
     if coastal:
-        items.append(("fish_drying_rack", 150, -330, 0))
+        items.append(("fish_drying_rack", 76, -370, 0))
     return 350, items
 
 
@@ -148,7 +154,7 @@ def _kerb(**_):
 
 def _memorial(**_):
     return 180, [("memorial_stele", 0, 0, 0), ("shrine_stone_lantern", 25, -75, 0),
-                 ("shrine_stone_lantern", 25, 75, 0), ("stone_wall_basalt", -60, 0, 90)]
+                 ("shrine_stone_lantern", 25, 75, 0), ("stone_wall_basalt", -96, 0, 90)]
 
 
 def _water_tank(**_):
@@ -339,16 +345,16 @@ SITE_DRESSING = [
 ]
 
 # Landing barges broached on the gentlest beaches, lying along the waterline: (x, y, yaw).
-BARGE_BEACHES = [(1792, -7040, 179), (3200, 1536, 19), (-2688, -9216, -160), (-8320, 3456, -8)]
+BARGE_BEACHES = [(1792, -7040, 179), (2816, 1504, 19), (416, -6976, 180), (-7872, 3488, -8)]
 
 # Tunnel fittings at fixed floor heights: (prop, x, y, floor key, yaw).
 TUNNEL_DRESSING = [
     ("seaplane_float_dolly", -8860, -13640, "cav", 90), ("torpedo_trolley", -9560, -13420, "cav", 90),
     ("fuel_drum_cluster", -8850, -13420, "cav", 0),
     ("radio_set_table", -4690, 1250, "t1", 270), ("rifle_rack", -4918, 1850, "t1", 90),
-    ("wall_map_board", -13200, 5818, "roro", 0), ("radio_set_table", -13440, 5822, "roro", 0),
+    ("wall_map_board", -13200, 5818, "roro", 0), ("radio_set_table", -13440, 5802, "roro", 0),
     ("rifle_rack", -13150, 5370, "roro", 180), ("mess_table_set", -13150, 5480, "roro", 0),
-    ("hinomaru_wall_flag", -13032.5, 5750, "roro", 180),
+    ("hinomaru_wall_flag", -13036.5, 5750, "roro", 180),
     ("rifle_rack", -3600, 15910, "t4", 0),
 ]
 
@@ -435,7 +441,7 @@ class Dresser:
                     continue  # plots are covered by BUILDING_CLEAR_BOXES; tunnels are underground
                 if '"lod1_dist" "1536"' in ent:
                     continue  # furniture on a building or tunnel floor (add_interior), not on the ground
-                r = 400 if "oil_tank" in model else 170 if "revetment" in model else 150 if "outcrop" in model else \
+                r = 488 if "oil_tank" in model else 170 if "revetment" in model else 150 if "outcrop" in model else \
                     110 if ("pillbox" in model or "wreck" in model or "crane" in model) else 45
                 self.solid.append((x, y, r))
         # Axis-aligned bounds of every brush in the map so far (world and brush entities).
@@ -480,7 +486,7 @@ class Dresser:
         if skirt > 0:
             if drop > skirt + 4.0:
                 return None, f"slope: drop {drop:.0f} over footprint, skirt {skirt}"
-            z = max(zs) - 1.0
+            z = max(zs) + SKIRT_OFFSETS.get(key, -1.0)
         else:
             if drop > SLOPE_SLACK.get(key, 14.0):
                 return None, f"slope: drop {drop:.0f} under a legged prop"

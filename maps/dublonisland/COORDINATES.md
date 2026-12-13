@@ -85,7 +85,8 @@ Terrain heightfields MUST grade smooth, flat build pads (within `±2 u` over the
 | **Tunnel 1: 100 m Comms Tunnel (South Portal)** | `(-3400, +900)` | `+128` | `288` | Cuts NW under ridge rising to `Z = +512`; bore runs to North Portal |
 | **Tunnel 1: Generator Hall (`comms_sluice_valve`)** | `(-4800, +1900)` | `+128` floor | interior | Overburden `Z >= +448`; floods from `Z = +138` to `Z = +202` (Event #4) |
 | **Tunnel 1: 100 m Comms Tunnel (North Portal)** | `(-6200, +2900)` | `+128` | `288` | Exits onto Roro Coastal Road & West Mwanon Bay shore |
-| **Kuchua Stone Causeway** | `X = -1600, Y = +1800..+9800` | `-192` bay floor | `288` wide | Permanent stone brush causeway at `Z = +80`; center span at `(-1600, +5800)` |
+| **Kuchua Stone Causeway** | `X = -1600, Y = +2150..+9600` | `-192` bay floor | `336` wide | Deck at `Z = +80` with a rebuildable center span at `(-1600, +5800)` |
+| **Kuchua slipways** | `X = -1928, -1272` at `Y = +4848, +6752` | `-192..+80` | `320` wide | Swimmers can climb onto each landing from either end or the bay side. The boat channel stays clear between `Y = +5600..+6000`. |
 | **Bay Footbridge West (`bay_footbridge_w`)** | `(-6800, +5200)` | `-64` channel | `640` | Narrow mangrove crossing with permanent jetty heads |
 | **Bay Footbridge East (`bay_footbridge_e`)** | `(+5200, +6400)` | `-64` channel | `640` | Eastern reef sandbar crossing |
 | **4th Fleet Stone Gatehouse (`[2A] causeway_gatehouse`)** | `(-1600, +10400)` | `+128` | `640` | North head of Kuchua Causeway blocking armor entry to north shore |

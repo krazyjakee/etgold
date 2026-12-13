@@ -84,10 +84,10 @@ fn walk_with_drop(
     {
         return None;
     }
-    let from_wet = (world.point_contents(from + Vec3::new(0.0, 0.0, 4.0), 0) & MASK_WATER) != 0;
-    if !from_wet
-        && (world.point_contents(down.end_pos + Vec3::new(0.0, 0.0, 4.0), 0) & MASK_WATER) != 0
-    {
+    // Detours become walking waypoints. Even if the bot is already wet, a
+    // grounded probe must not follow a submerged ramp down to the riverbed.
+    // Leave waist-deep crossings to swim navigation and find_bank_exit.
+    if world.point_contents(down.end_pos + Vec3::Z * 4.0, 0) & MASK_WATER != 0 {
         return None;
     }
     Some(down.end_pos)

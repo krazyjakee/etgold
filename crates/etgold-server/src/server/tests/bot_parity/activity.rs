@@ -107,7 +107,9 @@ fn hosted_bot_activity() {
         .unwrap_or_else(|_| "oasis,goldrush,radar,fueldump,railgun,battery".into());
     let fps = setting("ETGOLD_PROBE_FPS", 20, 20, 40);
     assert!(matches!(fps, 20 | 40), "choose 20 or 40 Hz");
-    let bots = setting("ETGOLD_PROBE_BOTS", 7, 2, 64) as usize;
+    let bots = setting("ETGOLD_PROBE_BOTS", 7, 2, crate::bots::MAX_BOT_SLOTS as u32) as usize;
+    let minutes = setting("ETGOLD_PROBE_TIMELIMIT", 0, 0, 60);
+    let timelimit = (minutes > 0).then_some(minutes);
     let seconds = setting("ETGOLD_PROBE_SECONDS", 90, 1, 3600);
     let threshold = setting("ETGOLD_PROBE_STALL_MS", 4000, 250, 60000);
     let max_stops = setting("ETGOLD_PROBE_MAX_STOPS", u32::MAX, 0, u32::MAX);
@@ -126,7 +128,7 @@ fn hosted_bot_activity() {
     let _guard = tracing::subscriber::set_default(logger);
     let mut failed = Vec::new();
     for (index, map) in maps.split(',').map(str::trim).enumerate() {
-        let (mut server, home) = open_with_bots(&format!("activity-{index}"), fps, bots);
+        let (mut server, home) = open_with_bots(&format!("activity-{index}"), fps, bots, timelimit);
         let mut now = Instant::now();
         let result = server
             .load_map_by_name(map)

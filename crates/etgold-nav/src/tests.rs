@@ -500,8 +500,7 @@ fn enforces_strict_column_span_poly_budgets_and_rejects_corrupt_bsps() {
     assert!(mesh.validate().is_ok());
 }
 
-#[test]
-fn egw_baker_remains_working_directly_from_etgold_nav() {
+fn roof_fixture() -> (EgwManifest, Vec<EgwHeightfieldTileData>) {
     let tiles = vec![EgwHeightfieldTile {
         origin_xy: [0.0, 0.0],
         tile_size: 256.0,
@@ -581,6 +580,12 @@ fn egw_baker_remains_working_directly_from_etgold_nav() {
         materials: Vec::new(),
         grass_layers: Vec::new(),
     };
+    (manifest, heightfields)
+}
+
+#[test]
+fn egw_baker_remains_working_directly_from_etgold_nav() {
+    let (manifest, heightfields) = roof_fixture();
     let mesh = bake_egw_navmesh(&manifest, &heightfields, &NavBakeConfig::default())
         .expect("bake EGW navmesh");
     let (prone_ref, _, _) = mesh
@@ -588,4 +593,29 @@ fn egw_baker_remains_working_directly_from_etgold_nav() {
         .expect("prone poly under 44u roof");
     let (_, poly) = mesh.get_poly(prone_ref).expect("poly");
     assert_ne!(poly.area_flags & NAV_AREA_PRONE, 0);
+}
+
+#[test]
+fn step_links_land_on_the_roof_instead_of_passing_through_it() {
+    let (mut manifest, heightfields) = roof_fixture();
+    // Raise the western half of the roof by 36u. The next column east has
+    // two possible destinations, the lower roof and the room beneath it.
+    let mut step = manifest.collision_brushes[0].clone();
+    step.maxs[0] = 120.0;
+    step.planes[1].dist = step.maxs[0];
+    step.maxs[2] = 112.0;
+    step.planes[5].dist = step.maxs[2];
+    manifest.collision_brushes.push(step);
+    let mesh = bake_egw_navmesh(&manifest, &heightfields, &NavBakeConfig::default()).unwrap();
+    let mut found_step = false;
+    for link in &mesh.offmesh_links {
+        if link.start.z > 110.0
+            && (128.0..192.0).contains(&link.end.x)
+            && (64.0..192.0).contains(&link.end.y)
+        {
+            assert!((link.end.z - 76.0).abs() < 1.0, "{link:?}");
+            found_step = true;
+        }
+    }
+    assert!(found_step, "expected a usable link down to the lower roof");
 }

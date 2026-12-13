@@ -78,10 +78,15 @@ fn hosted_glider_repairs_pump_and_builds_glider() {
 }
 
 fn open_match(name: &str, sv_fps: u32) -> (DedicatedServer, std::path::PathBuf) {
-    open_with_bots(name, sv_fps, 7)
+    open_with_bots(name, sv_fps, 7, None)
 }
 
-fn open_with_bots(name: &str, sv_fps: u32, bots: usize) -> (DedicatedServer, std::path::PathBuf) {
+fn open_with_bots(
+    name: &str,
+    sv_fps: u32,
+    bots: usize,
+    timelimit: Option<u32>,
+) -> (DedicatedServer, std::path::PathBuf) {
     let root = std::path::PathBuf::from(std::env::var_os("ETGOLD_PROBE_ROOT").unwrap());
     let home = std::env::temp_dir().join(format!("etgold-{name}-{}", std::process::id()));
     fs::create_dir(&home).unwrap();
@@ -106,6 +111,9 @@ fn open_with_bots(name: &str, sv_fps: u32, bots: usize) -> (DedicatedServer, std
         ("match_minplayers", "1"),
     ] {
         config.set_initial_cvar(name, value, 0);
+    }
+    if let Some(minutes) = timelimit {
+        config.set_initial_cvar("timelimit", &minutes.to_string(), 0);
     }
     (DedicatedServer::bind_hosted(config).unwrap(), home)
 }
