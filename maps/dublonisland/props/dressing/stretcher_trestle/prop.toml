@@ -1,0 +1,32 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "stretcher_trestle"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [92.0, 26.0, 26.0]
+forward_axis = "+X"
+description = "Canvas stretcher on trestles with a folded blanket"
+
+[[material]]
+slot = "dublon_cloth_white"
+name = "dublon_cloth_white"
+source = "factor"
+
+[[material]]
+slot = "siwa_canvas1"
+source = "vfs"
+vfs_path = "textures/egypt_props_sd/siwa_canvas1"
+
+[[material]]
+slot = "tobruk_shutterbrown"
+source = "vfs"
+vfs_path = "textures/tobruk_windows_sd/tobruk_shutterbrown"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

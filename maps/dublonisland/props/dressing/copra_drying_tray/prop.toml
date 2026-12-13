@@ -1,0 +1,33 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "copra_drying_tray"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [124.0, 60.0, 36.0]
+forward_axis = "+X"
+description = "Copra drying table of split coconuts on a woven tray with a husk heap"
+
+[[material]]
+slot = "dublon_coconut_husk"
+name = "dublon_coconut_husk"
+source = "factor"
+
+[[material]]
+slot = "dublon_coconut_meat"
+name = "dublon_coconut_meat"
+source = "factor"
+
+[[material]]
+slot = "dublon_woven_mat"
+name = "dublon_woven_mat"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

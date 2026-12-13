@@ -131,6 +131,30 @@ Iron Valley's European pines/oaks cannot be used for Truk Lagoon. We need a tigh
 | `ordnance_minecart` | Dynamic Event #7 | Narrow-gauge steel minecart loaded with naval shells (`func_explosive` chain along the Naval Hospital rock-crusher rail!) |
 | `ijn_cipher_books` | Stage 3 Carryable | Bound Imperial Japanese Navy 4th Fleet codebooks & brass dispatch case (`egw_carryable`, `count_target "2"`) |
 
+### 5b. Set-Dressing Kit (`props/dressing/`, built by `build_dressing.py`)
+
+Lived-in detail for buildings, roadsides and the long empty stretches between sites. Every piece
+ships LOD0 + LOD1, uses stock `pak0.pk3` surfaces by VFS path plus the small original set in
+`props/dressing/textures/` (burlap, palm log, signage, earthwork swatches), and is placed by
+`scripts/set_dressing.py` during the map build. The placement pass grounds each footprint on the
+terrain and rejects anything that would sit on a road, footpath, brush, building plot, existing
+prop, spawn, objective, MG nest or supply cabinet; rejected pieces are listed in the build output.
+None of these props is a weapon, spawn or objective.
+
+| Group | Assets | Role / Placement |
+| --- | --- | --- |
+| Town & civilian life | `jp_rain_cistern`, `utility_pole`, `handcart_rearcar`, `fish_drying_rack`, `copra_drying_tray`, `sake_barrel_stack`, `ceramic_jar_cluster`, `market_stall`, `shop_noren`, `shop_kanban_*` (8 trades), `burned_shop_ruin` | Shop houses (`scripts/town.py`) get a noren in the storefront and, where the trade matches, a pavement kanban; cisterns at eaves, market stalls on the square, pole lines along the town roads |
+| Chuukese villages | `chuuk_thatch_hut`, `chuuk_meeting_house`, `outrigger_canoe` | Hamlets of two or three huts with drying racks and jars on flat ground beside the coast roads; canoes drawn up on level strands |
+| Civic & shrine | `school_hoanden`, `memorial_stele`, `shrine_offering_box`, `stone_wall_basalt`, `stone_wall_basalt_short` | School portrait repository, roadside memorials, shrine offering box and kazaridaru, basalt kerb walls on steep road cuttings |
+| Field fortification | `sandbag_wall`, `sandbag_ring_half`, `coconut_log_bunker`, `log_barricade`, `palm_log_pile`, `air_raid_dugout`, `sentry_box`, `checkpoint_barrier` | Waist-high cover (40–48 u) spaced along open roads; checkpoints at site approaches; walk-in dugouts and log bunkers as hard cover off the roadside. The checkpoint pole stands raised and never blocks vehicles |
+| Emplacements & wrecks | `aa_gun_25mm_twin`, `searchlight_150cm`, `truck_wreck_burnt`, `barge_wreck_daihatsu` | Static, unarmed dressing and cover: ringed AA positions at the apron, oil farm, citadel and battery; burnt trucks on road shoulders; Daihatsu barges broached on four beaches |
+| Base infrastructure | `fuel_drum_cluster`, `fuel_pipeline_run`, `octagonal_water_tank`, `torpedo_trolley`, `seaplane_float_dolly`, `sign_board_*` (8 texts) | Apron handling gear, pipeline along the fuel dock spur, hillside water tanks, whitewashed site signboards |
+| Interiors | `tatami_room_set`, `futon_tansu`, `mess_table_set`, `cookhouse_kamado`, `operating_table`, `stretcher_trestle`, `radio_set_table`, `wall_map_board`, `rifle_rack`, `hinomaru_wall_flag` | HQ radio rooms and map walls, hospital theatre, tunnel HQ rooms. `tatami_room_set` and `futon_tansu` are available for domestic upper floors but not placed yet |
+
+`scripts/dressing_plots.py` lists the grass-free plots under the floor-bearing pieces (huts, dugouts,
+bunkers). After moving any of them, paste the list printed by `build_greybox_map.py` into that file
+and re-run `generate_terrain.py`; only `grass_mask.png` changes.
+
 ---
 
 ## 6. Custom Vehicles & Watercraft (`vehicles/*.vehicle.toml`)

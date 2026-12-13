@@ -1,0 +1,27 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "truck_wreck_burnt"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [232.0, 88.0, 92.0]
+forward_axis = "+X"
+description = "Burnt-out six-wheel navy cargo truck: sprung bonnet, roofless cab, scorched bed and bare tilt hoops"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "burn_flr_m01"
+source = "vfs"
+vfs_path = "textures/rubble/burn_flr_m01"

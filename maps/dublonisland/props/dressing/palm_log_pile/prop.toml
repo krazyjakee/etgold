@@ -1,0 +1,23 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "palm_log_pile"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [172.0, 112.0, 52.0]
+forward_axis = "+X"
+description = "Felled coconut logs stacked and chocked for fortification work"
+
+[[material]]
+slot = "dublon_palm_log"
+name = "dublon_palm_log"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

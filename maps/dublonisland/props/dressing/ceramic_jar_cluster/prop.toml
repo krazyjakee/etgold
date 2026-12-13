@@ -1,0 +1,32 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "ceramic_jar_cluster"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [56.0, 64.0, 56.0]
+forward_axis = "+X"
+description = "Glazed stoneware storage jars with wooden lids and a dipper"
+
+[[material]]
+slot = "dublon_glaze_black"
+name = "dublon_glaze_black"
+source = "factor"
+
+[[material]]
+slot = "dublon_glaze_brown"
+name = "dublon_glaze_brown"
+source = "factor"
+
+[[material]]
+slot = "metal_m04g2"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

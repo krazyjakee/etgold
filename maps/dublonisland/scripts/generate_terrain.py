@@ -39,6 +39,7 @@ from scipy import ndimage
 from scipy.sparse import csr_matrix, diags
 from scipy.sparse.linalg import cg
 
+from dressing_plots import GRASS_CLEAR
 from town import SHOPS
 from tunnel_portals import CELL, PORTALS
 
@@ -1333,7 +1334,8 @@ def write_grass_mask(hq, slope, sdf_hi, aux, road_info):
     growth *= 0.82 + 0.18 * smoothstep(-0.6, 0.6, n)
     # Zero out GPU grass inside every enterable building footprint & bridge approach so plants
     # never poke through interior floors or block constructible bridge heads.
-    for cx, cy, hx, hy in BUILDING_CLEAR_BOXES + WATERFRONT_CLEAR_BOXES:
+    # The same goes for the floors of the set-dressing huts, dugouts and bunkers.
+    for cx, cy, hx, hy in BUILDING_CLEAR_BOXES + WATERFRONT_CLEAR_BOXES + GRASS_CLEAR:
         dd_box = np.maximum(np.abs(xs - cx) - hx, np.abs(ys - cy) - hy)
         growth *= smoothstep(-16.0, 48.0, dd_box)
     growth *= smoothstep(-4, 60, f["paths"]) * smoothstep(-12, 68, f["strip_edge"])

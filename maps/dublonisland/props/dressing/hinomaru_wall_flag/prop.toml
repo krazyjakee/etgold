@@ -1,0 +1,28 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "hinomaru_wall_flag"
+category = "prop"
+solid = false
+has_lod1 = true
+wind_sway = false
+dimensions_et = [3.0, 68.0, 112.0]
+forward_axis = "+X"
+description = "National flag hung flat on a wall from a rod (no collision)"
+
+[[material]]
+slot = "dublon_hinomaru"
+name = "dublon_hinomaru"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "rope_m01"
+source = "vfs"
+vfs_path = "textures/props/rope_m01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

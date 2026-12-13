@@ -1,0 +1,32 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "mess_table_set"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [128.0, 80.0, 41.0]
+forward_axis = "+X"
+description = "Trestle mess table and benches laid with bowls, rice tub and kettle"
+
+[[material]]
+slot = "dublon_cast_iron"
+name = "dublon_cast_iron"
+source = "factor"
+
+[[material]]
+slot = "dublon_enamel_white"
+name = "dublon_enamel_white"
+source = "factor"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

@@ -1,0 +1,47 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "operating_table"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [96.0, 86.0, 92.0]
+forward_axis = "+X"
+description = "Field operating table with overhead lamp and instrument trolley"
+
+[[material]]
+slot = "dublon_cloth_white"
+name = "dublon_cloth_white"
+source = "factor"
+
+[[material]]
+slot = "dublon_enamel_white"
+name = "dublon_enamel_white"
+source = "factor"
+
+[[material]]
+slot = "dublon_glaze_brown"
+name = "dublon_glaze_brown"
+source = "factor"
+
+[[material]]
+slot = "dublon_lantern_paper"
+name = "dublon_lantern_paper"
+source = "factor"
+
+[[material]]
+slot = "dublon_lens_glass"
+name = "dublon_lens_glass"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m04g2"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"

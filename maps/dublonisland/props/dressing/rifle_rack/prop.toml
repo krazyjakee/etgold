@@ -1,0 +1,32 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "rifle_rack"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [98.0, 18.0, 46.0]
+forward_axis = "+X"
+description = "Barracks arms rack with six service rifles and a cartridge box"
+
+[[material]]
+slot = "dublon_cast_iron"
+name = "dublon_cast_iron"
+source = "factor"
+
+[[material]]
+slot = "box_m05a"
+source = "vfs"
+vfs_path = "textures/props/box_m05a"
+
+[[material]]
+slot = "tobruk_shutterbrown"
+source = "vfs"
+vfs_path = "textures/tobruk_windows_sd/tobruk_shutterbrown"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

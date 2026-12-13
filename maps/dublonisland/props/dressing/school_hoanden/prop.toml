@@ -1,0 +1,32 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "school_hoanden"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [112.0, 88.0, 130.0]
+forward_axis = "+X"
+description = "School-yard hoanden concrete shrine vault with bronze doors on a stepped plinth"
+
+[[material]]
+slot = "dublon_bronze"
+name = "dublon_bronze"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "concrete_m01"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"

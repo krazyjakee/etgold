@@ -1,0 +1,63 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "tatami_room_set"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [148.0, 100.0, 31.0]
+forward_axis = "+X"
+description = "Raised three-mat tatami floor with low table, cushions, tea things and hibachi"
+
+[[material]]
+slot = "dublon_ash"
+name = "dublon_ash"
+source = "factor"
+
+[[material]]
+slot = "dublon_cast_iron"
+name = "dublon_cast_iron"
+source = "factor"
+
+[[material]]
+slot = "dublon_cloth_indigo"
+name = "dublon_cloth_indigo"
+source = "factor"
+
+[[material]]
+slot = "dublon_cloth_madder"
+name = "dublon_cloth_madder"
+source = "factor"
+
+[[material]]
+slot = "dublon_enamel_white"
+name = "dublon_enamel_white"
+source = "factor"
+
+[[material]]
+slot = "dublon_glaze_black"
+name = "dublon_glaze_black"
+source = "factor"
+
+[[material]]
+slot = "dublon_glaze_brown"
+name = "dublon_glaze_brown"
+source = "factor"
+
+[[material]]
+slot = "dublon_tatami"
+name = "dublon_tatami"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "tobruk_shutterbrown"
+source = "vfs"
+vfs_path = "textures/tobruk_windows_sd/tobruk_shutterbrown"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

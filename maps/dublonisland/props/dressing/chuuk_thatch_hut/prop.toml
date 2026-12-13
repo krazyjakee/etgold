@@ -1,0 +1,39 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "chuuk_thatch_hut"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [220.0, 196.0, 206.0]
+forward_axis = "+X"
+description = "Chuukese family house on a coral-stone platform: plaited walls, door on -Y, steep pandanus thatch"
+
+[[material]]
+slot = "dublon_cloth_white"
+name = "dublon_cloth_white"
+source = "factor"
+
+[[material]]
+slot = "dublon_thatch"
+name = "dublon_thatch"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "dublon_woven_mat"
+name = "dublon_woven_mat"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "town_c38a"
+source = "vfs"
+vfs_path = "textures/town_wall/town_c38a"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

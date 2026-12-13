@@ -1,0 +1,43 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "outrigger_canoe"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [280.0, 100.0, 48.0]
+forward_axis = "+X"
+description = "Chuukese outrigger paddling canoe on log rollers"
+
+[[material]]
+slot = "dublon_paint_red"
+name = "dublon_paint_red"
+source = "factor"
+
+[[material]]
+slot = "dublon_paint_white"
+name = "dublon_paint_white"
+source = "factor"
+
+[[material]]
+slot = "dublon_palm_log"
+name = "dublon_palm_log"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m02"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

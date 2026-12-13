@@ -1,0 +1,23 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "shop_kanban_post_office"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [18.0, 25.0, 83.0]
+forward_axis = "+X"
+description = "Standing shop sign board (post office), lettered on both faces"
+
+[[material]]
+slot = "dublon_signs_kanji"
+name = "dublon_signs_kanji"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"
