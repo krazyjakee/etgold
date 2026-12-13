@@ -65,6 +65,11 @@ coaches. Each coach has a softer wheel loop beneath the floor. In the
 telegraph hut, listen for “CQ NORDDAL BRU” in Morse from the desk by the
 north wall.
 
+The [ambient speaker script](src/sound/maps/norddal.sps) plays in Explore Map
+and on live servers. Wind rises over the trestle and through the trees around
+the starting areas. Listen for the steel creaking below the deck, cracking
+ice along the river and meltwater in the cave.
+
 ## Routes
 
 The rail deck is at Z 1792, the inspection walk at 1408 and the river at 0.
@@ -73,8 +78,9 @@ Take the south stairs at either bridge landing. Each flight has 32 rises of
 
 From the fort follow the north road across the narrows to the telegraph hut,
 or descend the quarry switchback to the ice. The trail from camp splits near
-the ice passage. The blue tunnel climbs through a dogleg toward the watch
-hut. The other branch leads back to the channel. The raised shed bypass
+the ice passage. Follow the blue light between the crystal clusters and climb
+through the high chamber. At the north arch, turn east for the switchback
+to the watch hut or west for the river. The raised shed bypass
 connects the telegraph trail with the water tower.
 
 ## Running and rebuilding
@@ -106,8 +112,8 @@ cargo test -p etgold-server --lib norddal -- --include-ignored
 The [manifest](pack.toml) references generated [TrenchBroom geometry](maps/norddal.map).
 Edit the Python sources before regenerating. Python 3, NumPy, SciPy, Pillow
 and Blender are needed only for asset generation. Regenerating the
-recorded cues also needs FFmpeg and the Sonniss GDC 2018, 2019, 2020
-and 2024 libraries under `/mnt/assets/SFX`. The generator keeps
+recorded cues also needs FFmpeg and the Sonniss GDC 2017, 2018, 2019,
+2020, 2023 and 2024 libraries under `/mnt/assets/SFX`. The generator keeps
 the packaged recordings when those source files are unavailable. See
 [`sounds.py`](scripts/sounds.py) for the recording names, edits and credits.
 The signs and fictional newspaper use
@@ -129,7 +135,10 @@ blender --background --factory-startup --python maps/norddal/props/winter_rack/b
 
 The sixteen 257 × 257 heightfields share edge samples. Raster rows start at
 minimum Y. The terrain generator also writes trail paint, vegetation masks
-and splats. The layout generator imports the train, scene changes and spawn
+and splats. The [cave generator](scripts/glacier.py) shares the mouth positions
+and snow crest profile with the terrain generator. It builds the arch, icicles
+and crystal clusters as solid brushes.
+The layout generator imports the train, scene changes and spawn
 groups from `railway.py`. Shared round brush shapes and enamel signs live in
 `workshop.py`. See `station.py` for platform, office and outpost furnishings.
 See `interiors.py` for the bunks, drying racks, snow tools, stoves and lamps.

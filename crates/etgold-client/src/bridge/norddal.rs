@@ -207,11 +207,23 @@ fn group(commands: &mut Commands, pos: Vec3) -> Entity {
 }
 
 fn lamp(commands: &mut Commands, parent: Entity, offset: Vec3, intensity: f32, range: f32) {
+    let warm = Color::srgb(1., 0.56, 0.23);
+    scene_light(commands, parent, offset, intensity, range, warm);
+}
+
+fn scene_light(
+    commands: &mut Commands,
+    parent: Entity,
+    offset: Vec3,
+    intensity: f32,
+    range: f32,
+    color: Color,
+) {
     commands.spawn((
         ChildOf(parent),
         Transform::from_translation(offset),
         PointLight {
-            color: Color::srgb(1., 0.56, 0.23),
+            color,
             intensity,
             radius: 12.,
             affects_lightmapped_mesh_diffuse: true,
@@ -377,11 +389,12 @@ pub(super) fn sync_scene(
             // Use the fixture positions authored with the furniture. Cap both
             // the number and reach of lights from a replacement pack.
             if let Some(bsp) = map.as_ref().and_then(|map| map.bsp.as_ref()) {
-                for (pos, intensity, range) in bsp
+                for (pos, intensity, range, color) in bsp
                     .entities
                     .iter()
                     .filter_map(|ent| {
-                        let (intensity, range) = match ent.get("targetname")? {
+                        let name = ent.get("targetname")?;
+                        let (intensity, range) = match name {
                             "nd_pendant" => (48_000_000., 248.),
                             "nd_stove" => (6_000_000., 96.),
                             "nd_wall" => (12_000_000., 185.),
@@ -389,14 +402,20 @@ pub(super) fn sync_scene(
                             "nd_platform" => (22_000_000., 260.),
                             "nd_hall" => (36_000_000., 260.),
                             "nd_room" => (24_000_000., 280.),
+                            "nd_glacier" => (32_000_000., 384.),
                             _ => return None,
                         };
+                        let color = if name == "nd_glacier" {
+                            Color::srgb(0.24, 0.78, 1.)
+                        } else {
+                            Color::srgb(1., 0.56, 0.23)
+                        };
                         let pos = ent.origin()?;
-                        pos.is_finite().then_some((pos, intensity, range))
+                        pos.is_finite().then_some((pos, intensity, range, color))
                     })
                     .take(128)
                 {
-                    lamp(cmd, root, et_to_bevy_pos(pos), intensity, range);
+                    scene_light(cmd, root, et_to_bevy_pos(pos), intensity, range, color);
                 }
             }
             if let Some(bsp) = map.as_ref().and_then(|map| map.bsp.as_ref()) {

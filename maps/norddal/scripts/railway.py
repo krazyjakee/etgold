@@ -408,12 +408,10 @@ def scenario(layout, entity, brush):
     ):
         layout.entities.append(entity("misc_commandmap_marker", pos, message=name, shortname=name))
 
-    # Spatial speakers (locomotive wheels/steam & per-coach bogie crunch follow the moving train).
+    # Scenario speakers. Wind, ice and other environmental sounds live in norddal.sps.
     for cue, pos, flags, volume in (
         ("steam", (START_X + 104, START_Y, 1824), 1, 138),
         ("clock", (21632, -9920, 1960), 1, 72),
-        ("wind", (0, 0, 1752), 1, 118),
-        ("wind", (6656, 7424, 2560), 1, 96),
         ("wheels", (START_X + 640, START_Y, 1848), 2, 225),
         ("key", (1995, 6731, 566), 1, 152),
         ("bell", (0, 0, 1488), 2 | 4 | 32, 210),
@@ -421,7 +419,6 @@ def scenario(layout, entity, brush):
         ("rumble", (5632, 5376, 1700), 4 | 32, 230),
         ("fall", (0, 0, 1600), 4 | 32, 255),
         ("whistle", (-6400, 0, 1872), 4 | 32, 240),
-        ("ice", (3328, -2368, 656), 1, 110),
         ("station", (21632, -9920, 1872), 4 | 32, 210),
         ("delivery", (0, 0, 1472), 4 | 32, 180),
         ("order", (2048, 6656, 576), 4 | 32, 185),

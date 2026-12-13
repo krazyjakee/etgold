@@ -21,7 +21,7 @@ and Y −15,360…13,312. The outer slopes form the skyline.
 | Frozen river | 0 | 0 | 0 | Ice under the middle span |
 | Telegraph hut | 2048 | 6656 | 512 | Northern ice crossing |
 | East landing | 2880 | 0 | 1792 | South stairs |
-| Ice passage north | 3072 | −1152 | 640 | Switchbacks to watch hut |
+| Ice passage north | 3072 | −1472 | 640 | River fork and switchbacks to watch hut |
 | Ice passage south | 3584 | −3584 | 512 | Tent camp and river |
 | East bridgehead spawn | 3648 | −896 | 1664 | West of watch hut |
 | Watch hut | 4096 | −896 | 1664 | East bridgehead |
@@ -50,5 +50,7 @@ span local Y −56…−22 and 22…56 at Z 60…108 above rail datum.
 
 The trestle spans 5760 u in five bays. Only the centre bay and office
 fall. South stairs at both ends descend 384 u to the inspection walk.
-The ice tunnel turns at Y = −2368 under the east bank. Its mouths and
-the station cellar use one row of 64 u terrain cutouts each.
+The ice cave turns at Y = −2368 under the east bank. Its central chamber
+climbs from Z 512 to 640 between X 3456 and 3200. Each mouth uses one
+row of eight 64 u terrain cutouts. The north trail forks at Y = −1280.
+The station cellar has a separate single row of cutouts.

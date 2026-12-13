@@ -1,6 +1,6 @@
 """Build Norddal's mono PCM WAV loops and one-shot cues.
 
-Train, bell, steam, clock and telegraph sounds are sourced from real recordings in
+Railway and environmental sounds are sourced from real recordings in
 /mnt/assets/SFX (Sonniss GDC royalty-free game audio bundles) when present,
 leaving the packaged cues untouched on machines without that mount.
 """
@@ -380,9 +380,41 @@ def install_real_train_sounds():
     return installed
 
 
+def install_ambience():
+    """Filter distant sounds, crossfade the continuous beds and soften the transients."""
+    cues = (
+        # Name, Sonniss bundle, recording, start, duration, band (Hz), loop crossfade.
+        ("polar", 2023, "344 Audio - Haunting Ambiences Vol. 2/"
+         "Strong Wind Gusts, Arctic, Polar, Icy, Endless.wav", 48, 38, (74, 3400), 2),
+        ("canopy", 2024, "Pole Position - Wind In Trees/"
+         "Wind - Cherry Tree - Strong - Bed - On Ground - ORTF - CMC6.wav",
+         29, 27, (160, 6100), 1.5),
+        ("melt", 2023, "BluezoneCorp - Biohazard - Organic Textures and Ambiences/"
+         "Bluezone_BC0280_biohazard_atmos_background_cave_trickle_002.wav",
+         3, 24, (94, 5400), 1),
+        ("ice", 2023, "BluezoneCorp - Ice Cracking/Bluezone_BC0278_ice_crack_break_002.wav",
+         0, 4, (90, 4200), 0),
+        ("girder", 2017, "SoundBits - Unsettling Creaks and Squeaks/Metal_Creak_13.wav",
+         0, 5.3, (70, 2600), 0),
+    )
+    installed = set()
+    for name, year, path, start, duration, band, crossfade in cues:
+        source = f"Sonniss.com - GDC {year} - Game Audio Bundle/{path}"
+        audio = load_real(source, start, duration, rate=SAMPLE_RATE)
+        if audio is None:
+            continue
+        filt = butter(2, band, "bandpass", fs=SAMPLE_RATE, output="sos")
+        audio = sosfilt(filt, audio)
+        if crossfade:
+            audio = make_seamless_loop(audio, crossfade, rate=SAMPLE_RATE)
+        write(name, audio, fade_samples=0 if crossfade else 300, peak=0.75)
+        installed.add(name)
+    return installed
+
+
 def generate():
     OUT.mkdir(exist_ok=True, parents=True)
-    installed = install_real_train_sounds()
+    installed = install_real_train_sounds() | install_ambience()
     t = clock(3)
     for name, freq in (("delivery", 726), ("order", 812)):
         strikes = t % 3
@@ -394,12 +426,7 @@ def generate():
     # Preserve the original noise sequence for the remaining atmospheric cues.
     RNG.standard_normal(2 * len(t))
     t = clock(4)
-    RNG.standard_normal(3 * len(t))
-    key = np.zeros_like(t)
-    for tick in (0.1, 0.23, 0.51, 0.71, 0.89, 1.6, 1.94, 2.16, 2.32, 2.65, 3.26):
-        dt = np.maximum(t - tick, 0)
-        key += (tone(dt, 1050) + 0.6 * tone(dt, 1750)) * np.exp(-dt * 74)
-    write("ice", air(t, 400) * 0.2 + tone(t, 312) * np.sin(t * np.pi / 4) ** 8 + np.roll(key, 5120) * 0.08)
+    RNG.standard_normal(4 * len(t))
     crackle = RNG.random(t.shape) ** 560
     write("fire", air(t, 650) * 0.19 + crackle * air(t, 6200))
     t = clock(5)

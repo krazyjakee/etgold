@@ -132,6 +132,24 @@ def textures():
     save("preview_materials", preview, OUT.parents[2] / "terrain")
 
 
+def glacial_ice():
+    """Pressure bands and trapped air in the vault, longitudinal frost on the shards."""
+    rng = np.random.default_rng(1937)
+    y, x = np.mgrid[:SIZE, :SIZE] * (tau / SIZE)
+
+    def grain(scale):
+        field = gaussian_filter(rng.standard_normal(x.shape), scale, mode="wrap")
+        return field / field.std()
+
+    phase = 3*y - x + 1.15*np.sin(x + y) + 0.42*np.sin(2*x - y) + 0.09*grain(14)
+    veins = np.exp(-np.abs(np.sin(phase + 0.018*grain(3))) * 24)
+    bubbles = np.maximum(0, grain(0.8) - 2.3)
+    bands = 0.46 + 0.15*np.cos(phase) + 0.085*grain((9, 34)) + 0.045*grain(2)
+    save("glacier", between("173756", "8fdae7", bands + 0.31*veins + 0.23*bubbles))
+    rime = 0.54 + 0.13*grain((36, 5)) + 0.08*grain((14, 1)) + 0.07*grain(2)
+    save("rime", between("4a91af", "e1fbff", rime + 0.24*veins + 0.18*bubbles))
+
+
 def textiles():
     """Short diagonal wool twill, faded at the ridges of the weave."""
     rack = OUT.parents[2] / "props/winter_rack/textures"
@@ -217,6 +235,7 @@ def night():
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     textures()
+    glacial_ice()
     textiles()
     paper()
     night()

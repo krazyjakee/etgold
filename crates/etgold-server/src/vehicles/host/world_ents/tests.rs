@@ -1432,6 +1432,26 @@ fn norddal_compiled_crossing_and_reset() {
             tr.end_pos
         );
     }
+    // The gorge must stop below both steel-to-snow joints. Include the
+    // stair landings and both footways beside the track.
+    for side in [-1., 1.] {
+        for y in [-312., -128., 128.] {
+            let deck = Vec3::new(side * 2752., y, 1816.25);
+            let bank = Vec3::new(side * 3008., y, 1816.25);
+            for (a, b) in [(deck, bank), (bank, deck)] {
+                let tr = trace(a, b);
+                assert!(!tr.start_solid && tr.fraction == 1., "bridge {a:?} -> {b:?}");
+            }
+            for x in [2864., 2880., 2896.] {
+                let pos = Vec3::new(side * x, y, 1820.);
+                let ground = trace(pos, pos - Vec3::Z * 8.);
+                assert!(
+                    !ground.start_solid && ground.fraction < 1. && ground.plane_normal.z > 0.7,
+                    "unwalkable bridge landing at {pos:?}"
+                );
+            }
+        }
+    }
     // Test every boarding doorway with a standing hull lifted a full step above the floor.
     for front in [21248., 21760., 22272.] {
         for x in [front + 60., front + 452.] {

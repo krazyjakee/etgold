@@ -26,9 +26,14 @@ X, Y = np.meshgrid(AXIS, AXIS)
 
 # Natural ice tunnel on east side of frozen fjord river (south -> north dogleg).
 SOUTH = (3584, -3584, 512, 1)
-NORTH = (3072, -1152, 640, -1)
-MOUTH = 192
+NORTH = (3072, -1472, 640, -1)
+MOUTH = 4 * CELL
 BEND = -2368
+
+
+def rim_height(z, offset):
+    """Shared snow crest across the rear edge of the eight open terrain cells."""
+    return z + 504 - 176 * (offset / MOUTH) ** 2
 
 # Frozen fjord channel runs N-S under Norddalsbrua.
 ICE_WIDTH = 1600
@@ -90,8 +95,9 @@ TRAILS = [
     [(5632, -7936, 576), (3072, -7680, 320), (896, -7168, 0)],
     [(3584, -4608, 512), (2304, -4608, 256), (896, -4864, 0)],
     # Ice tunnel north mouth -> river and switchback up to East Watch hut & bridgehead.
-    [NORTH[:3], (2432, -1152, 640), (1792, -1536, 352), (896, -1920, 0)],
-    [NORTH[:3], (3584, -1152, 640), (3712, -1664, 832), (4352, -1792, 1024),
+    [NORTH[:3], (3072, -1280, 640), (2432, -1152, 640), (1792, -1536, 352), (896, -1920, 0)],
+    [(3072, -1280, 640), (3328, -1280, 640), (3648, -1472, 672),
+     (3904, -1792, 832), (4352, -1792, 1024),
      (5248, -2304, 1280), (6016, -1408, 1504), (5120, -768, 1600), (4352, -896, 1664)],
     [(4096, -704, 1664), (4096, -256, RAIL)],
 ]
@@ -187,7 +193,9 @@ def landscape():
     # Broad trail cuts before locking railway & building pads.
     distance, grade = trail_surface()
     height += (grade - height) * (1.0 - smooth(144.0, 896.0, distance))
-    fixed = distance <= 160.0
+    # Narrow the trail where it rounds the cornice below the high spawn shelf.
+    throat = rectangle(3456, -1280, 192, 128)
+    fixed = distance <= 80 + 80 * smooth(0, 320, throat)
     height = np.where(fixed, grade, height)
 
     # Lock building pads.
@@ -203,7 +211,7 @@ def landscape():
         lock(d == 0.0, z)
 
     # Flat, unobstructed forward spawns away from hut furnishings and yard carts.
-    for x, y, hx, hy, z in ((20032, -9920, 384, 256, RAIL), (3648, -896, 256, 192, 1664)):
+    for x, y, hx, hy, z in ((20032, -9920, 384, 256, RAIL), (3648, -896, 192, 128, 1664)):
         d = rectangle(x, y, hx, hy)
         pad = np.minimum(pad, d)
         lock(d == 0.0, z)
@@ -213,12 +221,14 @@ def landscape():
     # Smooth mountain cut & embankment shoulders leading into the curved rail shelf.
     height += (RAIL - height) * (1.0 - smooth(288.0, 1216.0, rail_ground)) * (~fixed)
     lock(rail_ground <= 288.0, RAIL)
-    # Wide abutment decks at both bridge ends.
-    lock((np.abs(X) >= 2880.0) & (np.abs(X) <= 3584.0) & (np.abs(Y) <= 448.0), RAIL)
-    # Keep bridge inspection stairs cleanly in free air beside south girder.
-    under_stairs = (np.abs(X) >= 1920) & (np.abs(X) <= 2816) & (np.abs(Y) <= 448)
-    gorge = np.interp(np.abs(X), [1920, 2560, 2816], [448, 1088, 1376])
-    lock(under_stairs, gorge[under_stairs])
+    # Round the shoulders into the two banks. Keep the last steep triangle
+    # below the steel, including the entire width of the south stair landing.
+    bank_x = np.abs(X)
+    shoulder = np.hypot(np.maximum(0, bank_x - EAST - 256), np.maximum(0, np.abs(Y + 64) - 320))
+    lock((bank_x >= EAST) & (shoulder <= CELL), RAIL)
+    apron = (bank_x >= 1920) & (bank_x <= EAST) & (Y >= -448) & (Y <= 256)
+    gorge = np.interp(bank_x, [1920, 2496, 2688, 2816, EAST], [448, 1060, 1504, RAIL - 8, RAIL - 1])
+    lock(apron, gorge[apron])
     for x in (-1728.0, 1728.0):
         lock(rectangle(x, 0.0, 192.0, 256.0) == 0.0, 448.0)
 
@@ -243,14 +253,27 @@ def landscape():
     lock((np.abs(X - tx) <= 448.0) & (Y >= ty - 640.0) & (Y <= ty - 448.0), 1574.0)
     lock((np.abs(X - tx) <= 448.0) & (Y == ty - 384.0), RAIL)
 
-    # Natural ice tunnel dogleg cover (east side of river).
+    # Drape a rounded ridge over the passage, allowing the surrounding
+    # slopes to relax into the trails instead of locking rectangular mesas.
+    ridge_x = NORTH[0] + (SOUTH[0] - NORTH[0]) * smooth(-384, 384, BEND - Y)
+    width = 288 + 248 * (1 - smooth(128, 512, np.abs(Y - BEND)))
+    flank = np.maximum(0, np.abs(X - ridge_x) - width)
+    crown = 1312 + 72 * np.cos((Y - BEND) / 218) + 30 * np.sin((X - ridge_x) / 96)
+    inside = np.minimum(Y - SOUTH[1], NORTH[1] - Y)
+    cover = (inside >= 2 * CELL) & (flank == 0)
+    weight = (1 - smooth(0, 512, flank)) * smooth(0, 256, inside)
+    height += np.maximum(0, crown - height) * weight * (~fixed)
+    height[cover] = np.maximum(height[cover], crown[cover])
+    lock(cover, height[cover])
+    # Keep the northern approach open between the bridgehead and the river fork.
+    bowl = np.hypot((X - NORTH[0]) / 224, (Y + 1280) / 320)
+    lock((Y >= NORTH[1]) & (bowl <= 1), NORTH[2] - 2)
     for x, y, z, inward in (SOUTH, NORTH):
         depth = (Y - y) * inward
-        cover = (np.abs(X - x) <= 256.0) & (depth >= CELL) & ((BEND - Y) * inward >= -256.0)
-        lock(cover, np.maximum(1152.0, height[cover]))
-        lock((np.abs(X - x) <= MOUTH + CELL) & (depth == CELL), 1152.0)
-        lock((np.abs(X - x) <= MOUTH + CELL) & (depth <= 0.0) & (depth >= -128.0), z - 2.0)
-    lock(rectangle(3328.0, BEND, 512.0, 192.0) == 0.0, 1216.0)
+        span = np.abs(X - x) <= MOUTH
+        rim = span & (depth == CELL)
+        lock(rim, rim_height(z, X[rim] - x))
+        lock(span & (depth <= 0) & (depth >= -128), z - 2)
 
     # Relax non-locked shoulders smoothly while preserving sharp alpine ridges.
     original = height.copy()

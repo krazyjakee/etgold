@@ -2,10 +2,11 @@
 
 from math import cos, radians, sin
 
+from glacier import passage
 from interiors import furnish
 from railway import scenario
 from station import desk, outposts, station
-from terrain import BEND, CELL, ICE_PROFILE, ICE_WIDTH, MOUTH, NORTH, PADS, ROOT, SOUTH
+from terrain import ICE_PROFILE, ICE_WIDTH, PADS, ROOT
 from track import EAST, RAIL, TOTAL_TRAVEL, WEST, track_frame
 from workshop import drum, plaque
 
@@ -14,7 +15,6 @@ STEEL = "steel"
 WOOD = "timber"
 ROCK = "granite"
 SNOW = "drift"
-ICE = "vault"
 
 
 def brush(x0, y0, bottom, x1, y1, top, material, *, rise=0, crossfall=0, roof_pitch=0):
@@ -331,54 +331,7 @@ class Layout:
             box(-ICE_WIDTH, a, z - 32, ICE_WIDTH, b, z, "ice", crossfall=h - z)
         self.location("Frozen fjord", 0, 0, 0)
 
-        low, high = SOUTH[2], NORTH[2]
-        left, right = NORTH[0] + 128, SOUTH[0] - 128
-        for x, y, z, inward in (SOUTH, NORTH):
-            rim = y + inward * CELL
-            a, b = sorted((y, rim))
-            hole = brush(x - MOUTH + 2, a + 2, z - 8, x + MOUTH - 2, b - 2, z + 160, "trigger")
-            self.entities.append(entity("func_terrain_cutout", brushes=[hole]))
-            box(x - MOUTH - 24, a - 8, z - 80, x + MOUTH + 24, b + 8, z - 16, ROCK)
-            lip = z + 196
-            box(
-                x - MOUTH - 16,
-                a,
-                z + 160,
-                x + MOUTH + 16,
-                b,
-                lip if inward > 0 else 1184,
-                ICE,
-                roof_pitch=inward * (1184 - lip),
-            )
-            for u, v in ((x - MOUTH - 16, x - 96), (x + 96, x + MOUTH + 16)):
-                box(u, a, z, v, b, z + 160, ICE)
-            for u in (x - MOUTH - 16, x + 128):
-                box(u, a, z - 16, u + 80, b, z, ICE)
-            start, stop = sorted((rim, BEND - inward * 128))
-            box(x - 128, min(y, start), z - 16, x + 128, max(y, stop), z, ICE)
-            box(x - 128, start, z + 160, x + 128, stop, z + 184, ICE)
-            for u in (x - 128, x + 96):
-                box(u, start, z, u + 32, stop, z + 160, ICE)
-            self.light(x, BEND - inward * 384, z + 112, 200, "0.27 0.63 0.94")
-            self.location("Ice passage", x, y, z)
-
-        for x0, x1, z, rise in (
-            (left - 256, left, high, 0),
-            (left, right, high, low - high),
-            (right, right + 256, low, 0),
-        ):
-            box(x0, BEND - 128, z - 16, x1, BEND + 128, z, ICE, rise=rise)
-            box(x0, BEND - 128, z + 160, x1, BEND + 128, z + 184, ICE, rise=rise)
-            if x0 < right:
-                box(x0, BEND - 128, z, x1, BEND - 96, z + 160, ICE, rise=rise)
-            if x1 > left:
-                box(x0, BEND + 96, z, x1, BEND + 128, z + 160, ICE, rise=rise)
-        for x, z in ((left - 256, high), (right + 224, low)):
-            box(x, BEND - 96, z, x + 32, BEND + 96, z + 160, ICE)
-        for x, y, z in ((left - 256, BEND + 96, high), (right, BEND - 128, low)):
-            for u in (x, x + 224):
-                box(u, y, z, u + 32, y + 32, z + 160, ICE)
-        self.light(3328, BEND, 688, 280, "0.37 0.74 1")
+        passage(self, entity, brush)
 
     def shelter(self, x, y, z, hx, hy, material=WOOD, *, cross_doors=False, omit_lamps=False):
         """Through building with raised floor, wide end doors, pitched snow roof and gooseneck lamps."""
