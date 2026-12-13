@@ -377,6 +377,7 @@ pub struct BotWorldContext<'a> {
     pub hazards: &'a [WorldHazard],
     pub pickups: &'a [WorldPickup],
     pub armed_dynamite: &'a [ArmedDynamite],
+    pub unarmed_dynamite: &'a [(BotTeam, Vec3)],
     pub team_landmines: (usize, usize),
     /// `.egw` map objectives engineers can build or destroy (S2).
     pub map_objectives: &'a [crate::objectives::BotMapObjective],

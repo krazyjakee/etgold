@@ -216,49 +216,45 @@ impl GraduatedEnhancements {
     /// Writes all graduated enhancement cvars into `reg`.
     pub fn write_to_cvars(self, reg: &mut CvarRegistry) {
         let hundredths = |v: f32| format!("{:.2}", v / 100.0);
-        let _ = reg.set_bool("r_expIbl", self.ibl);
-        let _ = reg.set_bool("r_expDirLightgrid", self.dir_lightgrid);
-        let _ = reg.set_bool("r_expMicroDetail", self.micro_detail);
-        let _ = reg.set_bool("r_expMultiScaleNormals", self.multi_scale_normals);
-        let _ = reg.set_bool("r_expPom", self.pom);
-        let _ = reg.set_bool("r_expWeatherSurfaces", self.weather_surfaces);
-        let _ = reg.set_bool("r_expFoliage", self.foliage);
+        for (name, val) in [
+            ("r_expIbl", self.ibl),
+            ("r_expDirLightgrid", self.dir_lightgrid),
+            ("r_expMicroDetail", self.micro_detail),
+            ("r_expMultiScaleNormals", self.multi_scale_normals),
+            ("r_expPom", self.pom),
+            ("r_expWeatherSurfaces", self.weather_surfaces),
+            ("r_expFoliage", self.foliage),
+            ("r_expSkyAtmosphere", self.sky_atmosphere),
+            ("r_expPbrSidecars", self.pbr_sidecars),
+            ("r_expAlphaShadows", self.alpha_shadows),
+            ("r_expContactShadows", self.contact_shadows),
+            ("r_expMaterialRealism", self.material_realism),
+            ("r_expInteriorLights", self.interior_lights),
+            ("r_expWaterSplashes", self.water_splashes),
+            ("r_expThermalShimmer", self.thermal_shimmer),
+        ] {
+            let _ = reg.set_bool(name, val);
+        }
+        for (name, pct) in [
+            ("r_expSharpen", self.sharpen_pct),
+            ("r_expLightmapAo", self.lightmap_ao_pct),
+            ("r_expHybridSun", self.hybrid_sun_pct),
+            ("r_expAerialPerspective", self.aerial_perspective_pct),
+            ("r_expNightLighting", self.night_lighting_pct),
+        ] {
+            let _ = reg.set(name, &hundredths(f32::from(pct)));
+        }
         let _ = reg.set("r_expAaMode", self.aa_mode.cvar_value());
-        let _ = reg.set("r_expSharpen", &hundredths(f32::from(self.sharpen_pct)));
         let _ = reg.set_i32("r_expPatchSubdivisions", i32::from(self.patch_subdivisions));
-        let _ = reg.set_bool("r_expSkyAtmosphere", self.sky_atmosphere);
-        let _ = reg.set_bool("r_expPbrSidecars", self.pbr_sidecars);
-        let _ = reg.set_bool("r_expAlphaShadows", self.alpha_shadows);
         let _ = reg.set(
             "r_expMipBias",
             &hundredths(f32::from(self.mip_bias_hundredths)),
         );
         let _ = reg.set("r_expShadowFilter", self.shadow_filter.cvar_value());
-        let _ = reg.set_bool("r_expContactShadows", self.contact_shadows);
-        let _ = reg.set(
-            "r_expLightmapAo",
-            &hundredths(f32::from(self.lightmap_ao_pct)),
-        );
-        let _ = reg.set(
-            "r_expHybridSun",
-            &hundredths(f32::from(self.hybrid_sun_pct)),
-        );
-        let _ = reg.set_bool("r_expMaterialRealism", self.material_realism);
-        let _ = reg.set(
-            "r_expAerialPerspective",
-            &hundredths(f32::from(self.aerial_perspective_pct)),
-        );
-        let _ = reg.set_bool("r_expInteriorLights", self.interior_lights);
-        let _ = reg.set(
-            "r_expNightLighting",
-            &hundredths(f32::from(self.night_lighting_pct)),
-        );
-        let _ = reg.set_bool("r_expWaterSplashes", self.water_splashes);
-        let _ = reg.set_bool("r_expThermalShimmer", self.thermal_shimmer);
     }
 }
 
-/// Writes the 10 graduated Visual Lab cvars matching `preset` (`ET Gold` defaults vs `Classic`
+/// Writes the graduated Visual Lab cvars matching `preset` (`ET Gold` defaults vs `Classic`
 /// strict Off).
 pub fn write_graduated_visual_lab_cvars(reg: &mut CvarRegistry, preset: VisualPreset) {
     GraduatedEnhancements::for_preset(preset).write_to_cvars(reg);

@@ -459,7 +459,8 @@ pub fn update_q3_materials_system(
     }
 
     scratch_ids.clear();
-    for (&id, anim) in &mut animations.entries {
+    let mut anim_state_changed = false;
+    for (&id, anim) in &mut animations.bypass_change_detection().entries {
         let Some(mat_ref) = materials.get(id) else {
             scratch_ids.push(id);
             continue;
@@ -521,6 +522,7 @@ pub fn update_q3_materials_system(
             && let Some(handle) = anim.base.anim_frames.get(frame)
         {
             anim.base.current_frame = frame;
+            anim_state_changed = true;
             material.base.base_color_texture = Some(handle.clone());
             if material.base.emissive_texture.is_some() {
                 material.base.emissive_texture = Some(handle.clone());
@@ -535,12 +537,21 @@ pub fn update_q3_materials_system(
                 && let Some(texture) = material.extension.layer_texture_mut(index)
             {
                 layer.current_frame = frame;
+                anim_state_changed = true;
                 *texture = Some(handle.clone());
             }
         }
     }
 
-    for dead_id in scratch_ids.drain(..) {
-        animations.entries.remove(&dead_id);
+    if !scratch_ids.is_empty() {
+        let entries = &mut animations.bypass_change_detection().entries;
+        for dead_id in scratch_ids.drain(..) {
+            if entries.remove(&dead_id).is_some() {
+                anim_state_changed = true;
+            }
+        }
+    }
+    if anim_state_changed {
+        animations.set_changed();
     }
 }

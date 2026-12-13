@@ -10,6 +10,7 @@ use super::super::ordnance::{ET_EVENTS, EV_OBITUARY, PackKind, Path, ordnance_sp
 use super::{NativeVehicleGameHost, TestBridge, duel_test_world, run_to_next_wave, test_host};
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::EntityTeam;
+use crate::territory::TerritoryHostEvent;
 use crate::vehicles::OrdnanceKind;
 
 /// `CS_LEVEL_START_TIME`.
@@ -164,8 +165,7 @@ fn team_switch_is_a_switchteam_death_into_limbo_and_planted_dynamite_survives() 
     assert!(
         !host
             .pending_territory_events
-            .iter()
-            .any(|e| e == "player_died:0"),
+            .contains(&TerritoryHostEvent::PlayerDied { client_num: 0 }),
         "a team switch costs no Conquest ticket"
     );
 

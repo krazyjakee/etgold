@@ -1,7 +1,7 @@
 //! `CG_ScanForCrosshairEntity`: the player, vehicle or constructible under the crosshair.
 //!
 //! On ETGold Worlds (`.egw`) the trace reaches across the whole world (#173) and Native
-//! drivable vehicles (`ET_VEHICLE`) report their display name and hull health (#175).
+//! drivable vehicles (`ET_VEHICLE`) report their name, hull health (#175) and friendly crew.
 
 use bevy::prelude::*;
 use etgold_cgame::bg_public::PW_OPS_DISGUISED;
@@ -10,8 +10,8 @@ use etgold_cgame::{
     MAX_CLIENTS, PlayerClass as CgClass, SkillCategory, Team as CgTeam,
 };
 use etgold_net::{
-    NATIVE_MAX_CLIENTS, PlayerState, Snapshot, VehicleNetState, decode_entity_vehicle_def_id,
-    decode_player_vehicle_seat,
+    EntityState, NATIVE_MAX_CLIENTS, PlayerState, Snapshot, VehicleNetState,
+    decode_entity_vehicle_def_id, decode_player_vehicle_seat,
 };
 use etgold_physics::contents::{CONTENTS_BODY, CONTENTS_ITEM, CONTENTS_SOLID};
 use etgold_physics::{
@@ -21,6 +21,7 @@ use etgold_physics::{
 use super::{ET_CONSTRUCTIBLE_MARKER, ET_MOVER, ET_PLAYER, VIEWLOCK_MEDIC, ui_class, ui_team};
 use crate::bridge::ClientGameSession;
 use crate::ui::state::CrosshairTarget;
+use crate::ui::vehicle_hud::vehicle_crew_name;
 use crate::ui::{HudViewModel, PlayerClass, Team};
 
 /// `CG_ScanForCrosshairEntity` trace length.
@@ -48,23 +49,35 @@ fn crosshair_range(clipmap: Option<&ClipMap>) -> f32 {
     }
 }
 
-/// Native drivable vehicle (`ET_VEHICLE`) under the crosshair, friend or foe: the definition's
-/// display name and the networked hull health / max health (`density` / `origin2[0]`).
+/// Hull identity and health are public. Crew names follow the viewer's team.
 fn crosshair_vehicle_target(
+    hud_team: Team,
     state: &CGameState,
-    ent: &InterpolatedEntity,
+    es: &EntityState,
 ) -> Option<CrosshairTarget> {
-    let net = VehicleNetState::from_entity_state(&ent.state)?;
-    let spec = decode_entity_vehicle_def_id(&ent.state)
-        .and_then(|id| state.vehicle_defs.get_spec(VehicleDefId(id)));
-    let name = spec
-        .map(|s| s.display_name.as_str())
-        .filter(|n| !n.is_empty())?;
-    let spec_max_health = spec.map_or(0, |s| s.max_health);
-    let max_health = net.max_health.max(spec_max_health).max(1);
+    let net = VehicleNetState::from_entity_state(es)?;
+    let spec = decode_entity_vehicle_def_id(es)
+        .and_then(|id| state.vehicle_defs.get_spec(VehicleDefId(id)))
+        .filter(|s| !s.display_name.is_empty())?;
+    let max_health = net.max_health.max(spec.max_health).max(1);
+    // A captured vehicle keeps its spawn team. Only identify known teammates by slot.
+    let mut vehicle_crew = Vec::new();
+    if !net.destroyed && hud_team != Team::Spectator {
+        for seat in &spec.seats {
+            let Some(&Some(slot)) = net.occupants.get(usize::from(seat.index)) else {
+                continue;
+            };
+            let player = state.players.get(&i32::from(slot));
+            if player.is_some_and(|p| ui_team(p.team) == hud_team) {
+                let name = vehicle_crew_name(slot, player).into_owned();
+                vehicle_crew.push((seat.label.clone(), name));
+            }
+        }
+    }
     Some(CrosshairTarget {
-        client_num: ent.number,
-        name: name.to_owned(),
+        client_num: net.entity_num,
+        name: spec.display_name.clone(),
+        vehicle_crew,
         health: net.health.clamp(0, max_health),
         max_health,
         class: PlayerClass::Soldier,
@@ -151,6 +164,7 @@ fn crosshair_player_target(
             return Some(CrosshairTarget {
                 client_num: client,
                 name: "Disguised Enemy!".to_owned(),
+                vehicle_crew: Vec::new(),
                 health: 0,
                 max_health: 0,
                 class: ui_class(p.class),
@@ -189,6 +203,7 @@ fn crosshair_player_target(
     Some(CrosshairTarget {
         client_num: client,
         name: shown.name,
+        vehicle_crew: Vec::new(),
         health,
         max_health: max_health.max(health),
         class: ui_class(shown.class),
@@ -267,6 +282,7 @@ pub fn scan_crosshair_target(
             Some(CrosshairTarget {
                 client_num: ent.number,
                 name: name.to_owned(),
+                vehicle_crew: Vec::new(),
                 health: ent.state.dl_intensity.clamp(0, 255),
                 max_health: 255,
                 class: PlayerClass::Soldier,
@@ -279,7 +295,7 @@ pub fn scan_crosshair_target(
             if spectator && !shoutcaster {
                 return None;
             }
-            crosshair_vehicle_target(state, ent)
+            crosshair_vehicle_target(hud_team, state, &ent.state)
         }
         ET_CONSTRUCTIBLE_MARKER => {
             if spectator {
@@ -292,6 +308,7 @@ pub fn scan_crosshair_target(
             Some(CrosshairTarget {
                 client_num: ent.number,
                 name: name.to_owned(),
+                vehicle_crew: Vec::new(),
                 health: 0,
                 max_health: 0,
                 class: PlayerClass::Soldier,
@@ -376,7 +393,6 @@ pub(super) fn disguise_identity(
 mod tests {
     use super::*;
     use etgold_cgame::PlayerInfo;
-    use etgold_net::EntityState;
 
     #[test]
     fn crosshair_scan_identifies_native_player_slots_64_to_127() {
@@ -492,6 +508,52 @@ mod tests {
         assert_eq!(target.health, 240);
         assert_eq!(target.max_health, spec.max_health.max(600));
         assert!(!target.is_player);
+        assert!(target.vehicle_crew.is_empty());
+    }
+
+    #[test]
+    fn vehicle_crew_follows_occupied_seats_and_player_teams_after_capture() {
+        let mut state = CGameState::new();
+        for (slot, info) in [(75, r"\n\^2River\t\2"), (0, r"\n\Stone\t\2")] {
+            state.players.insert(
+                slot,
+                PlayerInfo::parse_configstring(slot, info).expect("crew member"),
+            );
+        }
+        let mut tank = VehicleNetState {
+            entity_num: 300,
+            team_num: 1,
+            health: 240,
+            seat_count: 2,
+            ..Default::default()
+        };
+        tank.occupants[0] = Some(75);
+        tank.occupants[1] = Some(0);
+        let crew = |team, net: &VehicleNetState| {
+            crosshair_vehicle_target(team, &state, &net.to_entity_state(1000, 0))
+                .expect("tank")
+                .vehicle_crew
+        };
+        assert_eq!(
+            crew(Team::Allies, &tank),
+            [
+                ("Driver / Cannon".to_owned(), "River".to_owned()),
+                ("Top MG".to_owned(), "Stone".to_owned()),
+            ]
+        );
+        assert!(crew(Team::Axis, &tank).is_empty());
+        assert!(crew(Team::Spectator, &tank).is_empty());
+
+        tank.occupants[0] = None;
+        tank.occupants[1] = Some(75);
+        assert_eq!(
+            crew(Team::Allies, &tank),
+            [("Top MG".to_owned(), "River".to_owned())]
+        );
+        tank.occupants[0] = Some(99); // No player info to establish a team.
+        assert_eq!(crew(Team::Allies, &tank).len(), 1);
+        tank.destroyed = true;
+        assert!(crew(Team::Allies, &tank).is_empty());
     }
 
     #[test]

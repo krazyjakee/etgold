@@ -334,8 +334,6 @@ impl ClassManager {
         let limits = self.effective_limits(team, demand.stage_index);
         let allowed = |c: BotClass| !limits.rule(c).is_at_or_above_max(roster.count(c));
 
-        // 1. Urgent objective demand: prioritize Engineer for build/plant/defuse and Medic for
-        //    heavy casualties when below immediate coverage.
         let need_eng = demand.needs_build_or_repair || demand.needs_plant_or_defuse;
         if need_eng && roster.engineer == 0 && allowed(BotClass::Engineer) {
             return BotClass::Engineer;
@@ -344,8 +342,6 @@ impl ClassManager {
             return BotClass::Medic;
         }
 
-        // 2. Enforce explicit `Server.MinClassCount` minimums, breaking ties by objective demand
-        //    and largest deficit.
         let mut best_min: Option<(f32, BotClass)> = None;
         for class in BotClass::ALL {
             if !allowed(class) {
@@ -376,7 +372,6 @@ impl ClassManager {
             return class;
         }
 
-        // 3. Objective demand boosts even when explicit `min` was not configured.
         if need_eng && roster.engineer < 2 && roster.total() >= 2 && allowed(BotClass::Engineer) {
             return BotClass::Engineer;
         }
@@ -394,7 +389,6 @@ impl ClassManager {
             return BotClass::Soldier;
         }
 
-        // 4. Honor profile preferred class if allowed and baseline Medic/Engineer coverage exists.
         if let Some(pref) = preferred
             && allowed(pref)
             && (roster.medic > 0 || !allowed(BotClass::Medic) || pref == BotClass::Medic)
@@ -403,7 +397,6 @@ impl ClassManager {
             return pref;
         }
 
-        // 5. Fallback to canonical W:ET balanced ratios filtered by `max` caps.
         if roster.medic == 0 && allowed(BotClass::Medic) {
             return BotClass::Medic;
         }
@@ -482,7 +475,6 @@ impl ClassManager {
         let mut without_self = *roster;
         without_self.remove(current_class);
 
-        // 1. Current class exceeds its hard cap (e.g. stage changed or a human took the slot).
         if limits
             .rule(current_class)
             .exceeds_max(roster.count(current_class))
@@ -500,8 +492,6 @@ impl ClassManager {
             return None;
         }
 
-        // 2. Switch if any allowed class is below its explicit `min` quota or an urgent
-        //    Engineer/Medic/Covert objective currently has zero coverage.
         let need_eng = demand.needs_build_or_repair || demand.needs_plant_or_defuse;
         let urgent_deficit = (need_eng
             && without_self.engineer == 0

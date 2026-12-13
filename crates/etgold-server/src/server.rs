@@ -141,10 +141,6 @@ const FORWARD_SPAWN_WORK_RADIUS: f32 = 256.0;
 const FORWARD_SPAWN_BUILD_PCT_PER_SEC: f32 = 25.0;
 /// Construction progress (%) applied per `construct_spawn` command step.
 const FORWARD_SPAWN_COMMAND_STEP_PCT: f32 = 25.0;
-/// Internal bridge channel key for receiving territory events from `NativeVehicleGameHost`.
-const TERRITORY_HOST_EVENT_KEY: &str = "__etgold_territory_event";
-/// Internal bridge query prefix for syncing per-client territory spawn/supply state.
-const TERRITORY_CLIENT_SYNC_PREFIX: &str = "etgold_territory_client:";
 
 /// Complete Protocol 84 / ETGold dedicated server (`etgold-ded` engine).
 pub struct DedicatedServer {
@@ -180,7 +176,7 @@ pub struct DedicatedServer {
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
-    pb_host: Box<dyn crate::punkbuster::PunkBusterServerHost>,
+    pb_host: crate::punkbuster::PunkBusterServerHost,
     fingerprints: FingerprintStore,
     fingerprint_matcher: FingerprintMatcher,
     fingerprint_store_path: Option<PathBuf>,
@@ -415,6 +411,7 @@ impl DedicatedServer {
             bot_cvar_overrides,
             pure_manifest,
             mode: initial_mode,
+            egw_max_clients: None,
             effective_etgold_message,
             startup_warnings,
             server_id: 1,
@@ -446,8 +443,7 @@ impl DedicatedServer {
         };
         state.sync_info_configstrings();
 
-        let mut pb_host =
-            crate::punkbuster::DefaultPunkBusterServerHost::new(state.config.sv_punkbuster);
+        let mut pb_host = crate::punkbuster::PunkBusterServerHost::new(state.config.sv_punkbuster);
         let pb_roots: Vec<&std::path::Path> = [
             state.config.fs_homepath.as_path(),
             state.config.fs_basepath.as_path(),
@@ -455,7 +451,7 @@ impl DedicatedServer {
         .into_iter()
         .filter(|p| !p.as_os_str().is_empty())
         .collect();
-        crate::punkbuster::PunkBusterServerHost::refresh_discovery(&mut pb_host, &pb_roots);
+        pb_host.refresh_discovery(&pb_roots);
 
         Ok(Self {
             transport,
@@ -485,7 +481,7 @@ impl DedicatedServer {
             suspicion: SuspicionTracker::default(),
             demo_buffer,
             admin_review: AdminReviewState::new(),
-            pb_host: Box::new(pb_host),
+            pb_host,
             fingerprints,
             fingerprint_matcher,
             fingerprint_store_path,

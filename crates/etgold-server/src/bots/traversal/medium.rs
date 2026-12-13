@@ -461,13 +461,6 @@ impl WaterTraversalState {
         self.surfacing_for_air = false;
     }
 
-    /// Returns `true` when currently latched into low-breath surfacing hysteresis.
-    #[inline]
-    #[must_use]
-    pub const fn is_surfacing_for_air(&self) -> bool {
-        self.surfacing_for_air
-    }
-
     /// Evaluate water navigation state for one tick.
     pub fn step(&mut self, input: &WaterStepInput) -> WaterStepOutput {
         let suppress_non_waterproof_fire =

@@ -1,5 +1,5 @@
 use etgold_net::{
-    EntityState, PlayerState, VehicleNetState, decode_entity_vehicle_seat,
+    EntityState, NATIVE_MAX_CLIENTS, PlayerState, VehicleNetState, decode_entity_vehicle_seat,
     decode_player_vehicle_seat,
 };
 use etgold_physics::{
@@ -197,8 +197,13 @@ pub fn build_vehicle_hud_with_registry(
         .seats
         .iter()
         .map(|s| {
-            let occ = net.occupants.get(usize::from(s.index)).copied().flatten();
             let is_local = s.index == binding.seat_index;
+            let mut occ = net.occupants.get(usize::from(s.index)).copied().flatten();
+            // The seat binding can arrive before the hull reports the local occupant.
+            if is_local && occ.is_none() && (0..NATIVE_MAX_CLIENTS as i32).contains(&ps.client_num)
+            {
+                occ = Some(ps.client_num as u8);
+            }
             VehicleHudSeat {
                 index: s.index,
                 label: s.label.clone(),

@@ -123,9 +123,24 @@ pub(in crate::showcase) fn site(id: &str) -> Site {
         .unwrap_or_else(|| sites().remove(0))
 }
 
+/// Carried with a plot through placement retries so skipped neighbours never
+/// change a household's occupation, furnishing programme or exterior fittings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::showcase) enum Household {
+    Baker,
+    Tailor,
+    Evacuees,
+    Billet,
+    Dairy,
+    AidPost,
+    Weaver,
+    Office,
+}
+
 /// Placed building / structure.
 #[derive(Debug, Clone)]
 pub(in crate::showcase) struct Plot {
+    pub(in crate::showcase) household: Option<Household>,
     pub(in crate::showcase) kind: PropKind,
     pub(in crate::showcase) center: Vec2,
     pub(in crate::showcase) yaw_deg: f32,
@@ -409,6 +424,7 @@ pub(super) fn place_all_plots(t: &mut Terrain) {
         let face = -team_sign;
         let yaw_front = if face > 0.0 { 90.0 } else { -90.0 };
         let place = |kind, x: f32, y: f32, yaw: f32| Plot {
+            household: None,
             kind,
             center: Vec2::new(cx + face * x, y),
             yaw_deg: yaw,

@@ -87,6 +87,7 @@ const ENTS: &str = r#"
 "#;
 
 struct MiniBridge {
+    script: Option<&'static str>,
     world: EgwCollisionWorld,
     configstrings: HashMap<u16, String>,
 }
@@ -95,6 +96,7 @@ impl MiniBridge {
     fn new(world: EgwCollisionWorld) -> Self {
         Self {
             world,
+            script: None,
             configstrings: HashMap::new(),
         }
     }
@@ -110,8 +112,12 @@ impl GameEngineBridge for MiniBridge {
     fn cvar_integer(&self, _name: &str) -> i32 {
         0
     }
-    fn cvar_string(&self, _name: &str) -> String {
-        String::new()
+    fn cvar_string(&self, name: &str) -> String {
+        if self.script.is_some() && name == "mapname" {
+            "fixture".into()
+        } else {
+            String::new()
+        }
     }
     fn argc(&self) -> usize {
         0
@@ -181,11 +187,12 @@ impl GameEngineBridge for MiniBridge {
     fn fs_get_file_list(&self, _dir: &str, _ext: &str) -> Vec<String> {
         Vec::new()
     }
-    fn fs_open_read(&mut self, _path: &str) -> Option<(i32, i32)> {
-        None
+    fn fs_open_read(&mut self, path: &str) -> Option<(i32, i32)> {
+        let script = self.script?;
+        (path == "maps/fixture.script").then_some((1, script.len() as i32))
     }
-    fn fs_read(&mut self, _handle: i32, _len: usize) -> Vec<u8> {
-        Vec::new()
+    fn fs_read(&mut self, _handle: i32, len: usize) -> Vec<u8> {
+        self.script.unwrap_or_default().bytes().take(len).collect()
     }
     fn fs_close(&mut self, _handle: i32) {}
     fn link_entity(&mut self, entity: LinkedEntity) {
@@ -305,7 +312,7 @@ fn player_with_yaw(origin: Vec3, team: EntityTeam, pitch: f32, yaw: f32) -> Nati
 
 #[test]
 fn parses_speakers_hurts_and_locations_with_et_defaults() {
-    let parsed = parse_world_entities(ENTS, 3);
+    let parsed = parse_world_entities(ENTS, 3, &Default::default());
     assert_eq!(
         parsed.speakers.len(),
         2,
@@ -335,7 +342,7 @@ fn parses_speakers_hurts_and_locations_with_et_defaults() {
 #[test]
 fn activator_flag_forced_for_client_relative_noise() {
     let ents = r#"{ "classname" "target_speaker" "origin" "0 0 0" "noise" "*falling1.wav" }"#;
-    let parsed = parse_world_entities(ents, 1);
+    let parsed = parse_world_entities(ents, 1, &Default::default());
     assert_eq!(
         parsed.speakers[0].spawnflags & SPEAKER_ACTIVATOR,
         SPEAKER_ACTIVATOR
@@ -412,7 +419,7 @@ fn game_manager_reports_full_supply_without_mines() {
 fn location_for_picks_the_closest_named_location() {
     let mut host = NativeVehicleGameHost::new();
     assert_eq!(host.location_for(Vec3::ZERO), None);
-    host.world_ents.locations = parse_world_entities(ENTS, 1).locations;
+    host.world_ents.locations = parse_world_entities(ENTS, 1, &Default::default()).locations;
     assert_eq!(host.location_for(Vec3::new(60.0, 0.0, 0.0)), Some("Bridge"));
     assert_eq!(
         host.location_for(Vec3::new(-300.0, 0.0, 0.0)),
@@ -947,4 +954,118 @@ fn misc_commandmap_marker_publishes_oid_configstrings_and_toggles() {
     host.world_ents_shutdown(&mut bridge);
     assert!(bridge.get_configstring(CS_OID_TRIGGERS + slot0).is_empty());
     assert!(bridge.get_configstring(CS_OID_DATA + slot0).is_empty());
+}
+
+#[test]
+fn scripted_checkpoint_changes_flag_animation_and_forward_spawns_on_touch() {
+    use crate::game_abi::GameHost;
+    let ents = r#"
+        { "classname" "worldspawn" }
+        { "classname" "team_WOLF_checkpoint" "scriptname" "post" "origin" "0 0 0" }
+        { "classname" "team_CTF_bluespawn" "origin" "-500 0 0" "spawnflags" "3" }
+        { "classname" "team_CTF_bluespawn" "origin" "100 0 0" "targetname" "front" }
+        { "classname" "team_CTF_redspawn" "origin" "500 0 0" "spawnflags" "3" }
+        { "classname" "team_CTF_redspawn" "origin" "120 0 0" "targetname" "front" "spawnflags" "3" }
+    "#;
+    let mut bridge = MiniBridge::new(world_with_models(vec![], vec![], ents));
+    bridge.script = Some(
+        "post { trigger allied_capture { setstate front default }\ntrigger axis_capture { setstate front default } }",
+    );
+    let mut host = host_with_pool();
+    host.init(0, 1, false, &mut bridge).unwrap();
+    let pole = |host: &NativeVehicleGameHost| {
+        host.snapshot_entities()
+            .into_iter()
+            .find(|e| e.e_type == 18)
+            .expect("flagpole")
+    };
+    let initial = pole(&host);
+    assert_eq!((initial.team_num, initial.frame), (1, 3));
+    assert_eq!(
+        bridge.get_configstring(64 + initial.modelindex as u16),
+        "models/multiplayer/flagpole/flagpole.md3"
+    );
+    assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, -500.);
+    assert_eq!(host.pick_spawn_for(0, EntityTeam::Axis).0.x, 120.);
+    host.players
+        .insert(0, player(Vec3::Z * 42., EntityTeam::Allies, 0.));
+    host.objectives_frame(50, &mut bridge);
+    assert_eq!(pole(&host).number, initial.number);
+    assert_eq!(pole(&host).frame, 4);
+    assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, 100.);
+    assert_eq!(host.pick_spawn_for(0, EntityTeam::Axis).0.x, 500.);
+    host.players
+        .insert(0, player(Vec3::Z * 42., EntityTeam::Axis, 0.));
+    host.objectives_frame(100, &mut bridge);
+    assert_eq!(pole(&host).frame, 3);
+    assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, -500.);
+}
+
+#[test]
+fn bsp_construction_swaps_markers_and_collision_and_preserves_fixed_supports() {
+    let ents = r#"
+        { "classname" "script_mover" "model" "*1" "scriptname" "support" "origin" "250 0 0" }
+        { "classname" "script_mover" "model" "*2" "scriptname" "moving" }
+        { "classname" "func_constructible" "model" "*3" "spawnflags" "8" "targetname" "deck" }
+        { "classname" "trigger_objective_info" "target" "deck" "origin" "0 0 0" }
+        { "classname" "misc_gamemodel" "targetname" "materials" "model" "models/crate.md3" "origin" "0 40 0" }
+        { "classname" "func_static" "scriptname" "unused" "model" "*4" }
+        { "classname" "misc_mg42" "targetname" "fixture" "origin" "300 0 0" }
+    "#;
+    let model = inline_box_model([-20., -20., 0.], [20., 20., 10.]);
+    let mut bridge = MiniBridge::new(world_with_models(vec![], vec![model; 4], ents));
+    bridge.script = Some(
+        r#"
+        moving { spawn { wait 100 } }
+        unused { spawn { remove } }
+        deck {
+            trigger setup {
+                setstate materials default
+                setstate fixture invisible
+            }
+            built final {
+                setstate materials invisible
+                setstate fixture default
+            }
+        }
+    "#,
+    );
+    let mut host = host_with_pool();
+    host.objectives_init(ents, 0, &mut bridge);
+    host.mg42_init(ents, 0, &mut bridge);
+    host.world_ents_init(ents, 0, &mut bridge);
+    let check = |host: &NativeVehicleGameHost, bridge: &MiniBridge, built: bool| {
+        let states = host.world_ent_states();
+        let has_brush = |index| {
+            states
+                .iter()
+                .any(|e| e.e_type == ET_MOVER && e.modelindex == index)
+        };
+        assert!(has_brush(1));
+        assert!(!has_brush(2) && !has_brush(4));
+        assert_eq!(has_brush(3), built);
+        assert_eq!(states.iter().any(|e| e.e_type == 19), !built);
+        assert_eq!(!host.mg42_entity_states().is_empty(), built);
+        let hit = bridge.trace(
+            Vec3::Z * 50.,
+            Vec3::NEG_Z * 50.,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            ENTITYNUM_NONE,
+            MASK_SOLID,
+            false,
+        );
+        assert_eq!(hit.fraction < 1., built);
+    };
+    check(&host, &bridge, false);
+    host.objectives
+        .contribute_build(0, EntityTeam::Allies, 30_000, 30_000)
+        .unwrap();
+    host.sync_emplacement_visibility(&mut bridge);
+    host.world_ents_frame(30_000, &mut bridge);
+    check(&host, &bridge, true);
+    assert!(host.objectives.destroy(0, EntityTeam::Axis));
+    host.sync_emplacement_visibility(&mut bridge);
+    host.world_ents_frame(30_050, &mut bridge);
+    check(&host, &bridge, false);
 }

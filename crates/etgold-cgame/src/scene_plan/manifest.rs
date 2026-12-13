@@ -67,7 +67,7 @@ pub fn format_scene_shot_toml(name: &str, pos: Vec3, look: Vec3, fov: Option<f32
 
 impl ScenePlan {
     /// Formats `<out>/manifest.tsv` ready to pass directly to
-    /// `cargo run -p etgold-client --example ab_diff -- diff <out>/manifest.tsv --out <dir>`.
+    /// `cargo run -p etgold-client-lib --example ab_diff -- diff <out>/manifest.tsv --out <dir>`.
     ///
     /// - Shots with 2 variants emit one `label\tpath_a\tpath_b` row (in sorted variant order,
     ///   e.g. `off` vs `on`).

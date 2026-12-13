@@ -53,7 +53,7 @@ fn cardinals_agree_with_map_projection() {
 fn compass_honors_cg_hud_scale() {
     let mut reg = etgold_cvar::CvarRegistry::new();
     let _ = reg.register_f32("cg_hudScale", 1.25, etgold_cvar::CvarFlags::ARCHIVE);
-    let scale = compass_hud_scale(&reg, None);
+    let scale = crate::ui::resolve_hud_scale(&reg, None);
     assert!((scale - 1.25).abs() < 1e-4);
     let vs_default = VirtualScreen::new(1920.0, 1080.0, 1.0);
     let vs_scaled = VirtualScreen::new(1920.0, 1080.0, scale);

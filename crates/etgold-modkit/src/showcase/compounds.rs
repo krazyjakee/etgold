@@ -19,6 +19,7 @@
 //! spawns avoid them.
 
 mod decor;
+mod frontages;
 mod furniture;
 mod interiors;
 mod planner;
@@ -260,6 +261,9 @@ pub(super) fn compound_slots(t: &Terrain, site_id: &str) -> CompoundSlots {
 /// Emit every compound wall as a world brush and keep scatter out of the inner yards.
 pub(super) fn emit_brushes(t: &Terrain, out: &mut String, keep_out: &mut Vec<(Vec2, f32)>) {
     let _ = writeln!(out, "// capture-site compounds");
+    for plot in &t.plots {
+        frontages::emit(plot, out);
+    }
     for c in &t.compounds {
         for w in &c.walls {
             super::push_ground_wall(t, out, &w.obb, w.height, w.style.shaders());

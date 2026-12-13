@@ -35,6 +35,7 @@ pub use install::{
     Environment, Install, Target, clean_previous, clean_previous_in, developer_build, install,
     installer_args, plan, plan_in, restart, restart_command, run_installer,
 };
+pub use net::is_loopback_http;
 pub use session::{Phase, Updater};
 
 /// Environment variable [`restart`] sets on the replacement process: the pid of the session

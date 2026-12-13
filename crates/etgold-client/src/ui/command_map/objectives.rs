@@ -544,13 +544,34 @@ pub fn resolve_territory_objective(
     None
 }
 
+/// Quantized distance key `(rounded_value_bits, is_feet)` matching [`format_map_distance`].
+#[must_use]
+pub fn map_distance_cache_key(units: f32, draw_unit: i32) -> (u32, bool) {
+    let d = units.max(0.0);
+    let feet = draw_unit == 2;
+    let rounded = (d * if feet { UNIT_TO_FEET } else { UNIT_TO_METER }).round();
+    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+    (normalized.to_bits(), feet)
+}
+
+/// Writes the human-readable map distance (`cg_drawUnit`: `2` = feet, otherwise metres) into `out`
+/// without allocating when `out` already has capacity.
+pub fn write_map_distance(out: &mut String, units: f32, draw_unit: i32) {
+    use std::fmt::Write as _;
+
+    out.clear();
+    let d = units.max(0.0);
+    if draw_unit == 2 {
+        let _ = write!(out, "{:.0}ft", (d * UNIT_TO_FEET).round());
+    } else {
+        let _ = write!(out, "{:.0}m", (d * UNIT_TO_METER).round());
+    }
+}
+
 /// Human-readable map distance for compass captions (`cg_drawUnit`: `2` = feet, otherwise metres).
 #[must_use]
 pub fn format_map_distance(units: f32, draw_unit: i32) -> String {
-    let d = units.max(0.0);
-    if draw_unit == 2 {
-        format!("{:.0}ft", (d * UNIT_TO_FEET).round())
-    } else {
-        format!("{:.0}m", (d * UNIT_TO_METER).round())
-    }
+    let mut out = String::new();
+    write_map_distance(&mut out, units, draw_unit);
+    out
 }

@@ -7,7 +7,7 @@
 //! [`CompassMapMaterial`]), requiring zero `bevy_egui` work during pure gameplay.
 //!
 //! `MapZoomIn` / `MapZoomOut` change `cg_automapZoom`, `ToggleAutoMap` hides it, and holding
-//! `+mapexpand` slides in the north-up expanded automap (drawn on demand in
+//! `+mapexpand` opens a centred north-up map with temporary wheel zoom and drag panning (drawn in
 //! `EguiPrimaryContextPass`). Without a levelshot the map falls back to a dark disc with icons
 //! only; without mapcoords it uses a spawn / objective bounding box.
 
@@ -29,10 +29,9 @@ pub use math::{
     AUTOMAP_ICON_SIZE, CARDINALS, COMPASS_CARDINAL_POINTS, COMPASS_DECOR,
     COMPASS_POINT_TOWARD_NORTH, COMPASS_SQUARE, CompassRect, EXPANDED_SIZE,
     active_capture_zone_bar_rect, active_capture_zone_bar_rect_stacked, bevy_priority_accent_color,
-    bevy_team_color, compass_arrow_rotation_rad, compass_caption_rect, compass_hud_scale,
-    compass_icon_draw_order, compass_outer_inner_rects, compass_pass_flags,
-    compass_pulse_ring_sample, compass_screen_angle, compass_shape_clamp, compass_shape_contains,
-    compass_shape_contains_disc, heading_deg, screen_dir, truncate_caption,
+    bevy_team_color, compass_arrow_rotation_rad, compass_caption_rect, compass_icon_draw_order,
+    compass_outer_inner_rects, compass_pass_flags, compass_screen_angle, compass_shape_clamp,
+    compass_shape_contains, compass_shape_contains_disc, heading_deg, screen_dir, truncate_caption,
 };
 
 /// Bevy plugin for the native HUD compass minimap and on-demand expanded automap.

@@ -36,7 +36,7 @@ mkdir -p "$OUT/report"
   -- --preset "$PRESET" --width "$WIDTH" --height "$HEIGHT"
 
 if [[ -s "$OUT/manifest.tsv" ]] && grep -qvE '^[[:space:]]*(#|$)' "$OUT/manifest.tsv"; then
-  (cd "$ROOT_DIR" && cargo run -q $CARGO_PROFILE -p etgold-client --example ab_diff -- \
+  (cd "$ROOT_DIR" && cargo run -q $CARGO_PROFILE -p etgold-client-lib --example ab_diff -- \
     diff "$OUT/manifest.tsv" --out "$OUT/report" --thumb 426 --label-rows)
   echo "==> Diff contact sheet: $OUT/report/contact_sheet.png"
 fi

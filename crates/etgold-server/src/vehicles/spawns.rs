@@ -457,6 +457,13 @@ pub(in crate::vehicles) fn referenced_pad_def_ids(
 /// `info_player_deathmatch`) from a map entity lump string.
 #[must_use]
 pub fn parse_player_spawns(entity_string: &str) -> Vec<PlayerSpawnDef> {
+    parse_spawns_with_checkpoints(entity_string, Default::default())
+}
+
+pub(super) fn parse_spawns_with_checkpoints(
+    entity_string: &str,
+    mut checkpoints: std::collections::HashMap<String, String>,
+) -> Vec<PlayerSpawnDef> {
     let mut out = Vec::new();
     let blocks = parse_entity_blocks(entity_string);
     let flags = |p: &std::collections::HashMap<String, String>| {
@@ -471,7 +478,6 @@ pub fn parse_player_spawns(entity_string: &str) -> Vec<PlayerSpawnDef> {
     // multiple markers. Associate its center once so choosing the insertion
     // doesn't silently move part of the spawn wave to a different group.
     let mut centers = std::collections::HashMap::<String, (Vec3, usize)>::new();
-    let mut checkpoints = std::collections::HashMap::new();
     let mut gated = std::collections::HashSet::new();
     for e in &blocks {
         let Some(class) = e.get("classname") else {

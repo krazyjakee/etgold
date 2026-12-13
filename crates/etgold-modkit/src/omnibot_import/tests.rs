@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use etgold_nav::way::{WayConnection, WayWaypoint};
+use glam::Vec3;
 
 use super::*;
 

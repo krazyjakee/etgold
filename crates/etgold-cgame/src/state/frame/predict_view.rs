@@ -95,10 +95,7 @@ impl CGameRuntime {
 
         // `CG_Trace` / `CG_PointContents` see the solid entities too (doors, tanks, moving
         // water), not just the static world.
-        let view_world = CompositeWorld {
-            clipmap,
-            entities: &self.dynamic_colliders_scratch,
-        };
+        let view_world = CompositeWorld::with_collider_index(clipmap, &self.dynamic_collider_index);
         self.crouch_eye_in_water = mortar_crouch_eye_in_water(snap_ps, &view_world);
 
         // Weapon selection bookkeeping and event-driven auto-switching.
@@ -298,7 +295,7 @@ impl CGameRuntime {
             demo_playback: self.demo_playback,
             viewlock_target,
         };
-        let mut view = self.view.calc_view(&view_input, Some(&view_world));
+        let mut view = self.view.calc_view_indexed(&view_input, Some(&view_world));
 
         // Native drivable vehicles: tracked armoured drivers (tanks) get a third-person chase
         // camera behind the hull by default (toggleable to first-person gunner optic via `weapalt`

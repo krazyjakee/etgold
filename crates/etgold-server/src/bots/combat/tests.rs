@@ -1,5 +1,11 @@
+use etgold_physics::bg_classes::{
+    WP_GPG40, WP_KAR98, WP_KNIFE, WP_LUGER, WP_MP40, WP_PANZERFAUST, WP_STEN,
+};
+use glam::Vec3;
+
 use super::*;
-use crate::bots::perception::BotPosture;
+use crate::bots::locomotion::{BotDifficulty, BotMoveSkill};
+use crate::bots::perception::{BotPosture, PerceivedTarget};
 
 fn sample_target(dist: f32, visible: bool) -> PerceivedTarget {
     PerceivedTarget {

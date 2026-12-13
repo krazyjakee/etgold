@@ -11,7 +11,7 @@ use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
 use crate::ui::virtual_screen::VirtualScreen;
 
 use super::super::commands::FireteamUiState;
-use super::super::overlay::{fireteam_hud_scale, fireteam_sprite_z_offset};
+use super::super::overlay::fireteam_sprite_z_offset;
 use super::super::{ET_PLAYER, FireteamTable, MAX_FIRETEAM_MEMBERS, fireteam_of, parse_color};
 use super::layout::{FireteamProceduralArt, FireteamSpriteEntities, FireteamSpritesRoot};
 
@@ -103,7 +103,7 @@ pub(in crate::ui::fireteam) fn update_fireteam_sprites_system(
         .single()
         .map_or((1920.0, 1080.0), |w| (w.width(), w.height()));
     let inv = 1.0 / ui_scale.as_deref().map_or(1.0, |s| s.0).max(0.01);
-    let hud_scale = fireteam_hud_scale(&cvars.0, hud.as_deref());
+    let hud_scale = crate::ui::resolve_hud_scale(&cvars.0, hud.as_deref());
     let vs = VirtualScreen::new(win_w, win_h, hud_scale);
     let ts = (vs.scale / 2.0).clamp(0.6, 2.0);
     let size = 14.0 * ts * inv;

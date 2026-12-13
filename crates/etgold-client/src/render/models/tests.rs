@@ -1252,6 +1252,40 @@ fn static_mesh_uses_render_world_u16_indices_and_gates_tangents() {
 }
 
 #[test]
+fn baked_building_colors_stay_static_and_foliage_weights_stay_white() {
+    use crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT;
+
+    let eval = sample_eval_triangle();
+    let mut prim = etgold_models::GlbPrimitive {
+        node_name: Some("etg_baked_wall".to_owned()),
+        mesh_name: None,
+        material: None,
+        positions: eval.positions,
+        normals: eval.normals,
+        uvs: eval.uvs,
+        colors: Some(vec![[0.6, 0.7, 0.8, 0.0]; 3]),
+        indices: vec![0, 1, 2],
+    };
+    let wall = glb_primitive_to_bevy_mesh_with_tangents(&prim, false);
+    assert!(wall.attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT).is_none());
+    assert!(matches!(
+        wall.attribute(Mesh::ATTRIBUTE_COLOR),
+        Some(VertexAttributeValues::Float32x4(colors)) if colors[0] == [0.6, 0.7, 0.8, 1.0]
+    ));
+
+    prim.node_name = Some("leaves".to_owned());
+    let leaves = glb_primitive_to_bevy_mesh_with_tangents(&prim, false);
+    assert!(matches!(
+        leaves.attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT),
+        Some(VertexAttributeValues::Float32(weights)) if weights[0] == 0.6
+    ));
+    assert!(matches!(
+        leaves.attribute(Mesh::ATTRIBUTE_COLOR),
+        Some(VertexAttributeValues::Float32x4(colors)) if colors[0] == [1.0; 4]
+    ));
+}
+
+#[test]
 fn model_material_needs_tangents_only_for_normal_or_pom_maps() {
     let mut std_mats = Assets::<StandardMaterial>::default();
     let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();

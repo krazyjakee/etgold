@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 from typing import Iterable
 
+from town import SHOPS, Shop
 from tunnel_portals import CELL, LARGE, PORTALS, Portal
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -328,6 +329,60 @@ def airstrip_brushes(x0, y0, x1, y1, z):
         out.append(prism_brush_y(874, z, -6144 - r * 0.62, -6144 + r * 0.62,
                                  [(x, mid - r), (xx, end - rr), (xx, end + rr), (x, mid + r)],
                                  TEX_RUST if i % 2 == 0 else TEX_LIME))
+    return out
+
+
+def shop_details(shop: Shop, z: float) -> list[str]:
+    """Fittings keyed to the joists, rail, counter and shelves of build_shop_house."""
+    out = []
+
+    def part(x0, y0, z0, x1, y1, z1, material):
+        out.append(box_brush(*shop.point(x0, y0), z + z0,
+                             *shop.point(x1, y1), z + z1, material))
+
+    # Each fitting is supported by the shared counter (top +52) or a shelf.
+    if shop.use == "grocer":
+        for x, height in ((-108, 13), (-80, 8), (-52, 17)):
+            part(x, 13, 52, x + 24, 31, 52 + height, TEX_PLANK)
+        for h in (25, 49, 73):
+            part(-21, 102, h, 5, 116, h + 15, TEX_SANDBAG)
+        # Sun blind bound up under the eaves.
+        part(-145, -114, 222, 3, -104, 236, TEX_LIME)
+        for x in (-123, -16):
+            part(x, -116, 220, x + 4, -102, 237, TEX_TEAK)
+    elif shop.use == "post":
+        # Sorting slots, stacked letters and a bound parcel.
+        for x in (-9, 9):
+            for h in (25, 49, 73):
+                part(x, 101, h, x + 2, 117, h + 21, TEX_PLANK)
+        part(-120, 12, 52, -92, 32, 67, TEX_SANDBAG)
+        part(-110, 11, 52, -107, 33, 69, TEX_BOARDS)
+        part(-56, 14, 52, -33, 30, 56, TEX_LIME)
+        # Slatted screen at the closed end of the upper veranda.
+        for h in range(172, 236, 10):
+            part(153, -122, h, 158, -80, h + 6, TEX_TEAK)
+    elif shop.use == "dispensary":
+        # Whitewashed rain hood with paired brackets.
+        part(-146, -172, 105, 146, -130, 112, TEX_LIME)
+        for x in (-137, 125):
+            part(x, -157, 98, x + 12, -124, 105, TEX_BOARDS)
+        for x in (-95, -83, -71):
+            part(x, 20, 52, x + 8, 28, 64, TEX_LIME)
+            part(x + 1, 21, 64, x + 7, 27, 67, TEX_METAL_DARK)
+    elif shop.use == "repair":
+        # Staggered replacement panels over the east wall and a rusted drip rail.
+        for i, h in enumerate((80, 98, 90)):
+            part(160, -63 + i * 30, 12, 164, -34 + i * 30, h, TEX_TIN)
+        part(160, -68, 98, 170, 30, 104, TEX_RUST)
+        part(-101, 14, 52, -63, 30, 65, TEX_RUST)
+        part(-103, 12, 65, -61, 32, 68, TEX_METAL_DARK)
+    else:
+        # Bedding hung out over the rail. Keep the full balcony door clear.
+        for x, drop in ((-139, 48), (65, 32)):
+            part(x, -132, 166 - drop, x + 60, -128, 169, TEX_LIME)
+            part(x, -128, 166, x + 60, -120, 169, TEX_LIME)
+        part(-75, 12, 52, -38, 32, 56, TEX_BOARDS)
+        part(-72, 14, 56, -41, 30, 58, TEX_LIME)
     return out
 
 
@@ -815,6 +870,8 @@ def build_map() -> str:
     z_shrine = site_z(9200, -2800, 480.0)
     world_brushes.extend(stairs_brushes_x(8000, 8700, -2864, -2736, ground_z(8000, -2800, 240.0), z_shrine, 16, TEX_STONE))
 
+    for shop in SHOPS:
+        world_brushes.extend(shop_details(shop, footprint_max_z(shop.x, shop.y, 160, 128)))
     world_brushes.extend(settlement_brushes(z_town, z_civil, z_shrine, ground_z))
 
     # Tunnel 5: Nenengua Road Seven Shelter Caves — embedded into the South (-Y) basalt cliff
@@ -1266,15 +1323,36 @@ def build_map() -> str:
         ("burlap_sack_stack", 240, -100, 90),
         ("supply_crate", 0, -100, 0),
     ]
-    SHOP_HOUSE_G_INT = [
-        ("burlap_sack_stack", -104, -34, 15),
-        ("burlap_sack_stack", 24, -34, 90),
-        ("supply_crate", -40, 64, 0),
-    ]
-    SHOP_HOUSE_F2_INT = [
-        ("officer_desk_set", -84, 72, 180),
-        ("bunker_bunk_bed", 16, 84, 0),
-    ]
+    # The open bay right of the counter leads to both the stairs and back
+    # door. Upstairs, keep the east landing and central balcony route open.
+    shop_rooms = {
+        "grocer": ([("burlap_sack_stack", -112, -38, 0)],
+                   [("wooden_shelving_goods", -108, 105, 0),
+                    ("hospital_iron_bed", -126, 4, 90)]),
+        "post": ([("filing_cabinet_steel", -134, -45, 0)],
+                 [("tunnel_switchboard_desk", -99, 96, 0),
+                  ("filing_cabinet_steel", 40, 99, 0)]),
+        "dispensary": ([("medicine_cabinet", -139, -40, 90)],
+                       [("hospital_iron_bed", -100, 86, 0),
+                        ("medical_screen", -99, 44, 0),
+                        ("medicine_cabinet", 45, 105, 0)]),
+        "repair": ([("burlap_sack_stack", -113, -34, 0)],
+                   [("workshop_bench", -94, 98, 0),
+                    ("wooden_shelving_goods", -137, -14, 90)]),
+        "lodging": ([("filing_cabinet_steel", -134, -36, 90)],
+                    [("hospital_iron_bed", -108, 96, 0),
+                     ("hospital_iron_bed", -108, -42, 0),
+                     ("medical_screen", -108, 2, 0)]),
+        "cove": ([("burlap_sack_stack", -108, -34, 0)],
+                 [("officer_desk_set", -94, 92, 0), ("bunker_bunk_bed", 12, 90, 0)]),
+    }
+
+    def add_shop(shop: Shop):
+        bz = add_building("models/dublonisland/buildings/jp_shop_house.glb",
+                          shop.x, shop.y, 160, 128, yaw=shop.yaw, lod1_dist=3584)
+        for level, items in zip((16, 132), shop_rooms[shop.use], strict=True):
+            add_interior(shop.x, shop.y, bz, shop.yaw, level, items)
+
     SCHOOL_INT = [
         ("officer_desk_set", 0, 72, 180),
         ("wooden_shelving_goods", -248, 98, 180),
@@ -1309,16 +1387,8 @@ def build_map() -> str:
     add_prop("models/dublonisland/props/seaplane_wreck_jake.glb", -8800, -16750, ground_z(-8800, -16750, z_apron), yaw=35, lod1_dist=3584)
 
     # Dublon Town & Kinchubu Naval Waterfront: Shop Houses, Warehouses, School & Catholic Church
-    for bx, by, byaw in (
-        (600, -4400, 0),
-        (1400, -4000, 0),
-        (2200, -4400, 0),
-        (800, -5100, 180),
-        (2200, -5100, 180),
-    ):
-        bz = add_building("models/dublonisland/buildings/jp_shop_house.glb", bx, by, 160, 128, yaw=byaw, lod1_dist=3584)
-        add_interior(bx, by, bz, byaw, 16.0, SHOP_HOUSE_G_INT)
-        add_interior(bx, by, bz, byaw, 132.0, SHOP_HOUSE_F2_INT)
+    for shop in SHOPS:
+        add_shop(shop)
     bz = add_building("models/dublonisland/buildings/jp_school_municipal.glb", 0, -4600, 320, 144, yaw=0)
     add_interior(0, -4600, bz, 0, 24.0, SCHOOL_INT)
     bz = add_building("models/dublonisland/buildings/dublon_catholic_church.glb", 3000, -4800, 256, 144, yaw=0)
@@ -1377,9 +1447,7 @@ def build_map() -> str:
     # Comms Ridge Concrete Admin Bunker & Roro IJA 52nd Div HQ Village Compound
     bz = add_building("models/dublonisland/buildings/ijn_seaplane_hq.glb", -1000, 1280, 288, 192, yaw=0)
     add_interior(-1000, 1280, bz, 0, 24.0, SEAPLANE_HQ_INT)
-    bz = add_building("models/dublonisland/buildings/jp_shop_house.glb", -11800, 6360, 160, 128, yaw=0, lod1_dist=3584)
-    add_interior(-11800, 6360, bz, 0, 16.0, SHOP_HOUSE_G_INT)
-    add_interior(-11800, 6360, bz, 0, 132.0, SHOP_HOUSE_F2_INT)
+    add_shop(Shop("cove", -11800, 6360, 0))
     bz = add_building("models/dublonisland/buildings/jp_navy_warehouse.glb", -11150, 5800, 160, 384, yaw=90)
     add_interior(-11150, 5800, bz, 90, 16.0, WAREHOUSE_INT)
 
@@ -1897,7 +1965,9 @@ def build_map() -> str:
 
     # Axis Defense Spawns (Stage 1 Forward + Axis HQ Citadel & Hospital Bastion)
     add_spawn_cluster(entities, "team_CTF_redspawn", -4400, 17400, None, 270, count=24, spacing=96, cols=6, extra={"stage": "1"}, comment="Axis HQ Command Citadel Spawns", ground_fn=ground_z)
-    add_spawn_cluster(entities, "team_CTF_redspawn", 15400, -1100, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Nenengua AA Garrison Spawns", ground_fn=ground_z)
+    # Centre both rows in the east-west aisle between the pits. The old centre column
+    # spawned under the net at (15350, -1150), facing straight into a corner post.
+    add_spawn_cluster(entities, "team_CTF_redspawn", 15048, -1150, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Nenengua AA Garrison Spawns", ground_fn=ground_z)
     add_spawn_cluster(entities, "team_CTF_redspawn", 10800, 15800, None, 225, count=8, spacing=96, cols=4, extra={"stage": "1"}, comment="Axis Naval Hospital Garrison Spawns", ground_fn=ground_z)
 
     # Intermission Scenic Camera (overlooking Mwanon Bay, Causeway & Island-in-the-Sea)
@@ -2019,7 +2089,7 @@ def build_map() -> str:
         (-9400, -13020, z_cav, 270), (-9000, -13020, z_cav, 270),  # Allies Cavern HQ north wall -> face South (270)
         (-11280, -16200, None, 0),       # East of Seaplane HQ exterior -> face East (0, away from HQ wall)
         (-6400, -9400, None, 270),       # Oil Depot courtyard -> face South
-        (-3600, -10400, 64.0, 270),      # Main Fuel Dock pier -> face South
+        (-3704, -10320, 64.0, 0),        # Main Fuel Dock west edge, facing east clear of the central MG
         (1200, -4700, None, 270),        # Dublon Town Square -> face South
         (2640, -4780, None, 180),        # West exterior of Catholic Church -> face West (180, away from church wall)
         (6200, -1340, None, 90),         # North exterior of Civil Hospital -> face North (90, away from hospital wall)

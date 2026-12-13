@@ -109,8 +109,16 @@ impl NativeVehicleGameHost {
         self.mg42.gun_model = Self::register_model_index(engine, MG42_GUN_MODEL);
         self.mg42.base_model = Self::register_model_index(engine, MG42_BASE_MODEL);
         for (idx, def) in defs.iter().take(MAX_MG42S).enumerate() {
-            let gun = Mg42::from_spawn(idx, def, level_time);
-            if let Some(linked) = gun.linked_base() {
+            let mut gun = Mg42::from_spawn(idx, def, level_time);
+            gun.gate = self.objectives.bsp.visibility.get(&def.targetname).cloned();
+            gun.visible = gun.gate.as_ref().is_none_or(|(id, built)| {
+                self.objectives
+                    .get(id)
+                    .is_some_and(|o| o.is_built() == *built)
+            });
+            if gun.visible
+                && let Some(linked) = gun.linked_base()
+            {
                 engine.link_entity(linked);
             }
             self.mg42.guns.push(gun);
@@ -119,6 +127,36 @@ impl NativeVehicleGameHost {
             count = self.mg42.guns.len(),
             "spawned misc_mg42 emplacements"
         );
+    }
+
+    /// Scripted nests exist only while their construction is present.
+    pub(super) fn sync_emplacement_visibility(&mut self, engine: &mut dyn GameEngineBridge) {
+        for idx in 0..self.mg42.guns.len() {
+            let gun = &self.mg42.guns[idx];
+            let Some((id, built)) = &gun.gate else {
+                continue;
+            };
+            let visible = self
+                .objectives
+                .get(id)
+                .is_some_and(|o| o.is_built() == *built);
+            if visible == gun.visible {
+                continue;
+            }
+            if visible {
+                if let Some(linked) = gun.linked_base() {
+                    engine.link_entity(linked);
+                }
+            } else {
+                if let Some(base) = gun.base_entity {
+                    engine.unlink_entity(base);
+                }
+                if gun.gunner.is_some() {
+                    self.mg42_release(idx, true, engine.collision_world());
+                }
+            }
+            self.mg42.guns[idx].visible = visible;
+        }
     }
 
     /// Unlink and forget every emplacement.
@@ -164,6 +202,7 @@ impl NativeVehicleGameHost {
         self.mg42
             .guns
             .iter()
+            .filter(|g| g.visible)
             .map(|g| {
                 let center_angles = g.centerangles();
                 let yaw = center_angles.y.to_radians();
@@ -209,6 +248,9 @@ impl NativeVehicleGameHost {
         }
         let mut best: Option<AimTarget> = None;
         for (index, g) in self.mg42.guns.iter().enumerate() {
+            if !g.visible {
+                continue;
+            }
             let (mins, maxs) = g.gun_box();
             let gun_t = ray_aabb_distance(eye, dir, mins, maxs, max_dist);
             let base_t = g
@@ -748,7 +790,7 @@ impl NativeVehicleGameHost {
         };
         let mut hits = Vec::new();
         for (idx, g) in self.mg42.guns.iter().enumerate() {
-            if g.destroyed {
+            if !g.visible || g.destroyed {
                 continue;
             }
             let (mut mins, mut maxs) = g.gun_box();

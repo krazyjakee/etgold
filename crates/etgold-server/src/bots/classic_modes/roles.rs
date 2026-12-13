@@ -241,13 +241,6 @@ impl RoleManager {
         Self::default()
     }
 
-    /// Set the fallback `RolePriorityBonus` used when no matching [`RoleQuota`] specifies one.
-    pub fn set_default_priority_bonus(&mut self, bonus: f32) {
-        if bonus.is_finite() {
-            self.default_priority_bonus = bonus.clamp(0.0, 1.5);
-        }
-    }
-
     /// Fallback `RolePriorityBonus`.
     #[inline]
     #[must_use]
@@ -273,15 +266,6 @@ impl RoleManager {
         }
     }
 
-    /// Remove all configured quotas for `team`.
-    pub fn clear_team_quotas(&mut self, team: BotTeam) {
-        match team {
-            BotTeam::Axis => self.axis_quotas.clear(),
-            BotTeam::Allies => self.allies_quotas.clear(),
-            BotTeam::Spectator => {}
-        }
-    }
-
     /// Slice of configured quotas for `team`.
     #[must_use]
     pub fn quotas_for(&self, team: BotTeam) -> &[RoleQuota] {
@@ -289,39 +273,6 @@ impl RoleManager {
             BotTeam::Axis => &self.axis_quotas,
             BotTeam::Allies => &self.allies_quotas,
             BotTeam::Spectator => &[],
-        }
-    }
-
-    /// Explicitly assign `mask` to `client_num` on `team`.
-    pub fn set_bot_role(&mut self, client_num: usize, team: BotTeam, mask: BotRoleMask) {
-        if mask.is_empty() {
-            self.assignments.remove(&client_num);
-        } else {
-            self.assignments.insert(client_num, (team, mask));
-        }
-    }
-
-    /// Add role bits to `client_num` without clearing existing bits.
-    pub fn add_bot_role(&mut self, client_num: usize, team: BotTeam, mask: BotRoleMask) {
-        if mask.is_empty() {
-            return;
-        }
-        self.assignments
-            .entry(client_num)
-            .and_modify(|(t, existing)| {
-                *t = team;
-                existing.insert(mask);
-            })
-            .or_insert((team, mask));
-    }
-
-    /// Clear specific role bits from `client_num`.
-    pub fn clear_bot_role(&mut self, client_num: usize, mask: BotRoleMask) {
-        if let Some((_, existing)) = self.assignments.get_mut(&client_num) {
-            existing.remove(mask);
-            if existing.is_empty() {
-                self.assignments.remove(&client_num);
-            }
         }
     }
 
@@ -378,7 +329,6 @@ impl RoleManager {
         sorted_bots.sort_by_key(|&(slot, _)| slot);
         sorted_bots.dedup_by_key(|(slot, _)| *slot);
 
-        // Snapshot previous valid assignments for this team before pruning stale entries.
         let prev_roles: HashMap<usize, BotRoleMask> = sorted_bots
             .iter()
             .filter_map(|&(slot, _)| {
@@ -389,7 +339,6 @@ impl RoleManager {
             })
             .collect();
 
-        // Clear all existing assignments for this team so disconnected/switched bots never linger.
         self.assignments.retain(|_, &mut (t, _)| t != team);
 
         let total_bots = sorted_bots.len();
@@ -401,7 +350,6 @@ impl RoleManager {
         let mut remaining = targets;
         let mut assigned: Vec<Option<usize>> = vec![None; total_bots];
 
-        // Pass 1: preserve existing valid role assignments to keep bots stable on their flank.
         for (bot_idx, &(slot, _)) in sorted_bots.iter().enumerate() {
             let Some(&prev_mask) = prev_roles.get(&slot) else {
                 continue;
@@ -416,7 +364,6 @@ impl RoleManager {
             }
         }
 
-        // Pass 2: match unassigned bots whose class fits a quota's `preferred_class`.
         for (q_idx, quota) in quotas.iter().enumerate() {
             let Some(pref_class) = quota.preferred_class else {
                 continue;
@@ -435,7 +382,6 @@ impl RoleManager {
             }
         }
 
-        // Pass 3: fill all remaining quota slots deterministically in round-robin order.
         let mut next_quota = 0usize;
         for slot_assignment in &mut assigned {
             if slot_assignment.is_some() {
@@ -468,7 +414,6 @@ fn compute_quota_targets(quotas: &[RoleQuota], total_bots: usize) -> Vec<usize> 
     let mut counts = vec![0usize; quotas.len()];
     let mut left = total_bots;
 
-    // 1. Honor guaranteed minimums first.
     for (i, q) in quotas.iter().enumerate() {
         if left == 0 {
             break;
@@ -483,7 +428,6 @@ fn compute_quota_targets(quotas: &[RoleQuota], total_bots: usize) -> Vec<usize> 
         return counts;
     }
 
-    // 2. Proportionally apportion remaining bots across uncapped quotas with positive ratio.
     let mut guard = 0usize;
     while left > 0 && guard <= quotas.len() {
         guard += 1;

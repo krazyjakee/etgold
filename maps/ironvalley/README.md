@@ -195,6 +195,22 @@ instance therefore gets a convex `SURF_NODRAW` hull brush like any other prop; t
 exist only during the build and are never packaged. Debris, barbed wire and the radar head are
 non-solid.
 
+### Household details and baked shade
+
+Westbrook assigns occupations in `showcase/compounds/sites.rs`. The planner carries each
+assignment with the successfully placed plot. The exterior fittings in `frontages.rs`
+and the furniture in `interiors.rs` use that same assignment. Kesselfeld retains its
+office and Hollow Farm runs a dairy. When moving a residential doorway, update the
+local trail offsets in `showcase/textures.rs` and the frontage clearances together.
+The grass mask, terrain blend and command map use the same wear field.
+
+After exporting a house, farmhouse, cottage or Dublon shop, run
+`blender -b --factory-startup --python-exit-code 1 -P tools/bake_building_shade.py`
+from the repository root. This updates both detail levels for all four buildings.
+Only draw nodes named `etg_baked_*` use linear RGB vertex tint. The bake samples the
+model's own geometry and the ground plane. Separate map furnishings and moving objects
+still rely on runtime shadows.
+
 ## Compiling with `etgold-modkit`
 
 `maps/ironvalley/` has no `pack.toml`: `etgold-modkit build` recognises it as a built-in

@@ -25,6 +25,7 @@ use super::{
 };
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::EntityTeam;
+use crate::territory::TerritoryHostEvent;
 use crate::vehicles::{CS_CHARGETIMES, DEATH_RESPAWN_LOCK_MS, VEHICLE_ENTER_RADIUS, weapon_slot};
 
 fn place(host: &mut NativeVehicleGameHost, cid: i32, origin: Vec3) {
@@ -126,11 +127,13 @@ fn grenade_splash_hurts_enemies_and_self_not_teammates_with_obituary_and_feedbac
         ),
         (1, 0, mods::MOD_GRENADE_LAUNCHER)
     );
-    assert!(
-        host.pending_territory_events
-            .iter()
-            .any(|e| e.starts_with("explosion:0:"))
-    );
+    assert!(host.pending_territory_events.iter().any(|e| matches!(
+        e,
+        TerritoryHostEvent::Explosion {
+            attacker_client_num: 0,
+            ..
+        }
+    )));
     // The kill feed reaches every client (`SVF_BROADCAST`).
     assert!(
         host.tracked_entities(1_000)
@@ -697,6 +700,10 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
         .map(|o| (o.origin, o.armed))
         .expect("dynamite placed");
     assert!(!charge.1);
+    let pending = host.bot_dynamite();
+    assert!(pending.armed.is_empty());
+    assert_eq!(pending.unarmed.len(), 1);
+    assert_eq!(pending.unarmed[0].1, charge.0);
     let stand = charge.0 + Vec3::new(-40.0, 0.0, 24.0);
     place(&mut host, 2, stand);
     let eye = stand + Vec3::new(0.0, 0.0, host.players[&2].pm_ps.view_height as f32);
@@ -717,6 +724,10 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
         .find(|o| o.spec.weapon == WP_DYNAMITE)
         .expect("dynamite");
     assert!(armed.armed && armed.fuse_at_ms == Some(36_000));
+    let observed = host.bot_dynamite();
+    assert!(observed.unarmed.is_empty());
+    assert_eq!(observed.armed.len(), 1);
+    assert_eq!(observed.armed[0].pos, armed.origin);
     // Step well clear before it blows.
     place(&mut host, 2, Vec3::new(-1_500.0, 0.0, 24.0));
     frames(&mut host, &mut bridge, 6_000, 36_050);

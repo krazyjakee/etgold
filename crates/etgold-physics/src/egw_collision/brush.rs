@@ -102,12 +102,13 @@ impl EgwClipModel {
 
     #[inline]
     pub(super) fn conservative_world_bounds(&self, origin: Vec3, angles_deg: Vec3) -> (Vec3, Vec3) {
-        if angles_deg == Vec3::ZERO {
-            (origin + self.mins, origin + self.maxs)
-        } else {
-            let ext = Vec3::splat(self.radius);
-            (origin - ext, origin + ext)
-        }
+        crate::spatial_util::conservative_world_bounds(
+            self.mins,
+            self.maxs,
+            self.radius,
+            origin,
+            angles_deg,
+        )
     }
 }
 

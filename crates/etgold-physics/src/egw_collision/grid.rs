@@ -312,34 +312,19 @@ impl SpatialGrid2D {
         max_x: f32,
         max_y: f32,
     ) -> Option<(usize, usize, usize, usize)> {
-        if self.cols == 0
-            || self.rows == 0
-            || !min_x.is_finite()
-            || !min_y.is_finite()
-            || !max_x.is_finite()
-            || !max_y.is_finite()
-            || max_x < self.origin_x
-            || min_x > self.max_x
-            || max_y < self.origin_y
-            || min_y > self.max_y
-        {
-            return None;
-        }
-        let max_c = (self.cols - 1) as f32;
-        let max_r = (self.rows - 1) as f32;
-        let c0 = ((min_x - self.origin_x) * self.inv_cell_size)
-            .floor()
-            .clamp(0.0, max_c) as usize;
-        let c1 = ((max_x - self.origin_x) * self.inv_cell_size)
-            .floor()
-            .clamp(0.0, max_c) as usize;
-        let r0 = ((min_y - self.origin_y) * self.inv_cell_size)
-            .floor()
-            .clamp(0.0, max_r) as usize;
-        let r1 = ((max_y - self.origin_y) * self.inv_cell_size)
-            .floor()
-            .clamp(0.0, max_r) as usize;
-        Some((c0, c1, r0, r1))
+        crate::spatial_util::grid_cell_range(
+            self.origin_x,
+            self.origin_y,
+            self.max_x,
+            self.max_y,
+            self.inv_cell_size,
+            self.cols,
+            self.rows,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        )
     }
 
     pub(super) fn point_cell(&self, px: f32, py: f32) -> Option<usize> {

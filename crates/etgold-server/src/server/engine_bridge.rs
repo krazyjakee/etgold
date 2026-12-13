@@ -1,425 +1,23 @@
+mod assets;
 mod cvars;
 mod fs_bridge;
+mod state;
 
-use std::collections::{HashMap, VecDeque};
-use std::fmt::Write as _;
-use std::fs;
-use std::net::SocketAddr;
 use std::time::Instant;
 
-use etgold_cvar::{CmdArgs, Cvar, CvarFlags, CvarRegistry, InfoString};
-use etgold_net::{EntityState, EtGoldServerMode, UserCmd, parse_userinfo_etgold};
+use etgold_cvar::{CmdArgs, Cvar, CvarFlags, InfoString};
+use etgold_net::{UserCmd, parse_userinfo_etgold};
 use etgold_physics::{CollisionWorld, LinkedEntity, TraceResult};
-use etgold_vfs::Vfs;
 use glam::Vec3;
 
 pub(super) use cvars::{register_server_cvars, sync_server_config_cvar};
+pub(super) use state::{GameHostPair, OobReplyCache, ServerState};
 
-use super::io_helpers::{
-    AsyncAppendLogWriter, LoadedTagFile, MAX_TAG_FILES, OpenGameFile, RegisteredSound,
-    parse_tag_file, parse_wav_duration_ms, split_console_commands,
-};
-use super::{
-    MAX_RCON_REDIRECT_BYTES, MAX_REGISTERED_SOUNDS, TERRITORY_CLIENT_SYNC_PREFIX,
-    TERRITORY_HOST_EVENT_KEY,
-};
-use crate::bots::BotCvarOverrides;
-use crate::bots::omnibot_compat::BotEngine;
+use super::MAX_RCON_REDIRECT_BYTES;
+use super::io_helpers::split_console_commands;
 use crate::client::{ClientSlotState, ServerClient};
-use crate::config::{CLASSIC_MAX_CLIENTS, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES, ServerConfig};
-use crate::game_abi::{GameEngineBridge, GameHost};
-use crate::map_load_cache::{DiscoverableMapsCache, InfoBroadcastCoalescer};
-use crate::pure::PureManifest;
-use crate::territory::TerritoryClientSync;
-use crate::vehicles::LoadedVehicleDefs;
-use crate::world::ServerWorld;
-
-/// Bounded inbox tapping `G_SEND_SERVER_COMMAND` and `G_SET_CONFIGSTRING` updates for
-/// [`crate::bots::classic_modes::ClassicWorldObserver`] (#217).
-#[derive(Debug, Default)]
-pub(super) struct BotObserverInbox {
-    last_server_id: i32,
-    server_commands: VecDeque<(String, i32)>,
-    configstrings: VecDeque<(u16, String, i32)>,
-}
-
-impl BotObserverInbox {
-    const MAX_SERVER_COMMANDS: usize = 256;
-    const MAX_CONFIGSTRINGS: usize = 512;
-
-    fn reset_if_server_changed(&mut self, server_id: i32) {
-        if self.last_server_id != server_id {
-            self.last_server_id = server_id;
-            self.server_commands.clear();
-            self.configstrings.clear();
-        }
-    }
-
-    pub(super) fn push_server_command(&mut self, server_id: i32, text: &str, level_time_ms: i32) {
-        if !is_bot_observable_server_command(text) {
-            return;
-        }
-        self.reset_if_server_changed(server_id);
-        if self.server_commands.len() >= Self::MAX_SERVER_COMMANDS {
-            self.server_commands.pop_front();
-        }
-        self.server_commands
-            .push_back((text.to_owned(), level_time_ms));
-    }
-
-    pub(super) fn push_configstring(
-        &mut self,
-        server_id: i32,
-        index: u16,
-        value: &str,
-        level_time_ms: i32,
-    ) {
-        self.reset_if_server_changed(server_id);
-        if self.configstrings.len() >= Self::MAX_CONFIGSTRINGS {
-            self.configstrings.pop_front();
-        }
-        self.configstrings
-            .push_back((index, value.to_owned(), level_time_ms));
-    }
-
-    pub(super) fn drain_for_server(&mut self, server_id: i32) -> BotObserverInboxDrain {
-        self.reset_if_server_changed(server_id);
-        (
-            self.configstrings.drain(..).collect(),
-            self.server_commands.drain(..).collect(),
-        )
-    }
-}
-
-pub(super) type BotObserverInboxDrain = (Vec<(u16, String, i32)>, Vec<(String, i32)>);
-
-fn is_bot_observable_server_command(text: &str) -> bool {
-    let verb = text.split_ascii_whitespace().next().unwrap_or("");
-    verb.eq_ignore_ascii_case("cpm")
-        || verb.eq_ignore_ascii_case("cp")
-        || verb.eq_ignore_ascii_case("bp")
-        || verb.eq_ignore_ascii_case("wm_announce")
-        || verb.eq_ignore_ascii_case("wm_announce_icon")
-        || verb.eq_ignore_ascii_case("chat")
-        || verb.eq_ignore_ascii_case("tchat")
-        || verb.eq_ignore_ascii_case("vchat")
-        || verb.eq_ignore_ascii_case("vtchat")
-        || verb.eq_ignore_ascii_case("cs")
-}
-
-/// Cached pre-formatted OOB `getinfo` / `getstatus` payload components, invalidated whenever
-/// serverinfo or connected player score/ping/name state changes.
-#[derive(Debug, Default)]
-pub(super) struct OobReplyCache {
-    pub(super) dirty: bool,
-    pub(super) info_base: String,
-    pub(super) status_info: String,
-    pub(super) status_players: String,
-}
-
-/// Pair of game hosts owned by [`super::DedicatedServer`], selected automatically per loaded map.
-pub(super) struct GameHostPair {
-    pub(super) classic: Box<dyn GameHost>,
-    pub(super) native: Box<dyn GameHost>,
-    pub(super) active: EtGoldServerMode,
-}
-
-impl std::fmt::Debug for GameHostPair {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GameHostPair")
-            .field("active", &self.active)
-            .finish_non_exhaustive()
-    }
-}
-
-impl GameHostPair {
-    pub(super) fn active(&self) -> &dyn GameHost {
-        match self.active {
-            EtGoldServerMode::Classic => self.classic.as_ref(),
-            EtGoldServerMode::Native => self.native.as_ref(),
-        }
-    }
-
-    pub(super) fn active_mut(&mut self) -> &mut dyn GameHost {
-        match self.active {
-            EtGoldServerMode::Classic => self.classic.as_mut(),
-            EtGoldServerMode::Native => self.native.as_mut(),
-        }
-    }
-}
-
-/// Mutable server state exposed to [`GameHost`] through [`GameEngineBridge`].
-pub(super) struct ServerState {
-    pub(super) config: ServerConfig,
-    pub(super) cvars: CvarRegistry,
-    pub(super) vfs: Vfs,
-    pub(super) world: ServerWorld,
-    pub(super) clients: Vec<Option<ServerClient>>,
-    /// `O(1)` lookup from `(client_addr, qport)` to client slot index.
-    pub(super) client_index: HashMap<(SocketAddr, u16), usize>,
-    /// Incremental count of `Connected | Primed | Active` client slots.
-    pub(super) active_client_count: usize,
-    /// Incremental count of live server-hosted bot slots.
-    pub(super) active_bot_count: usize,
-    /// Flat `entity_num`-indexed baseline table for zero-clone `write_snapshot_with_slice`.
-    pub(super) flat_baselines: Vec<EntityState>,
-    /// Cached formatted `getinfo`/`getstatus` OOB replies.
-    pub(super) oob_cache: OobReplyCache,
-    /// Lazily spawned background writer offloading `FS_APPEND_SYNC` disk appends.
-    pub(super) async_log_writer: Option<AsyncAppendLogWriter>,
-    /// Whether passive player fingerprinting & privacy notice are enabled
-    /// (`sv_fingerprintEnabled`).
-    pub(super) fingerprint_enabled: bool,
-    /// Whether high-confidence fingerprint matches auto-kick (`sv_fingerprintAutoKick`).
-    pub(super) fingerprint_auto_kick: bool,
-    /// Whether built-in server-side XP save is enabled (`sv_xpSave`).
-    pub(super) xpsave_enabled: bool,
-    /// Disconnect expiration window in seconds for built-in XP save (`sv_xpSaveMaxAge`, default
-    /// 86,400 = 24 hours).
-    pub(super) xpsave_max_age_secs: u64,
-    /// Set when `sv_xpSaveMaxAge` changes so `DedicatedServer` updates `xpsave`.
-    pub(super) xpsave_cvars_dirty: bool,
-    /// Set when `sv_demoRecord` or `sv_demoMaxMiB` changes so `DedicatedServer` syncs
-    /// `demo_buffer`.
-    pub(super) demo_cvars_dirty: bool,
-    /// Set when any `bot_*` or `omnibot_*` cvar changes so `DedicatedServer` syncs `bot_runtime`.
-    pub(super) bot_cvars_dirty: bool,
-    /// Active bot backend selection (`bot_engine`: `auto` | `native` | `omnibot`).
-    pub(super) bot_engine: BotEngine,
-    /// Tracks which `bot_*` cvars were explicitly set by the operator so explicit native
-    /// overrides always take precedence over `omni-bot.cfg` fallbacks.
-    pub(super) bot_cvar_overrides: BotCvarOverrides,
-    pub(super) pure_manifest: PureManifest,
-    pub(super) mode: EtGoldServerMode,
-    pub(super) effective_etgold_message: String,
-    pub(super) startup_warnings: Vec<String>,
-    pub(super) server_id: i32,
-    pub(super) snap_flag_server_bit: u8,
-    pub(super) checksum_feed: i32,
-    pub(super) level_time_ms: i32,
-    pub(super) started_at: Instant,
-    pub(super) cmd_args: CmdArgs,
-    pub(super) pending_console_cmds: VecDeque<String>,
-    pub(super) pending_drops: Vec<(usize, String)>,
-    pub(super) open_files: HashMap<i32, OpenGameFile>,
-    pub(super) next_file_handle: i32,
-    pub(super) tag_files: Vec<LoadedTagFile>,
-    pub(super) sounds: Vec<RegisteredSound>,
-    pub(super) vm_cvar_handles: Vec<String>,
-    pub(super) vm_cvar_index: HashMap<String, i32>,
-    pub(super) discoverable_maps_cache: DiscoverableMapsCache,
-    pub(super) info_broadcast_coalescer: InfoBroadcastCoalescer,
-    pub(super) rcon_redirect: Option<String>,
-    pub(super) master_dirty: bool,
-    pub(super) fatal_game_error: Option<String>,
-    pub(super) territory_client_sync: HashMap<i32, TerritoryClientSync>,
-    pub(super) territory_client_sync_dirty: Vec<i32>,
-    pub(super) pending_territory_host_events: Vec<String>,
-    /// `etgold_quicdl` systeminfo value while QuicDL runs on the game port.
-    pub(super) quicdl_offer: Option<String>,
-    /// Data-driven vehicle definitions loaded from VFS for the active map.
-    pub(super) vehicle_defs: LoadedVehicleDefs,
-    /// Queued `G_PB_STAT_REPORT` records emitted by `qagame` during the current tick.
-    pub(super) pending_pb_stat_reports: Vec<crate::punkbuster::PbStatReport>,
-    /// Bounded tap of `G_SEND_SERVER_COMMAND` / `G_SET_CONFIGSTRING` events for Classic bots.
-    pub(super) bot_observer_inbox: BotObserverInbox,
-}
-
-impl ServerState {
-    pub(super) const fn is_live_client_state(state: ClientSlotState) -> bool {
-        matches!(
-            state,
-            ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
-        )
-    }
-
-    pub(super) fn invalidate_oob_cache(&mut self) {
-        self.oob_cache.dirty = true;
-    }
-
-    pub(super) fn set_territory_client_sync(&mut self, cid: i32, sync: TerritoryClientSync) {
-        if self.territory_client_sync.get(&cid) == Some(&sync) {
-            return;
-        }
-        self.territory_client_sync.insert(cid, sync);
-        if !self.territory_client_sync_dirty.contains(&cid) {
-            self.territory_client_sync_dirty.push(cid);
-        }
-    }
-
-    pub(super) fn remove_territory_client_sync(&mut self, cid: i32) {
-        self.territory_client_sync.remove(&cid);
-        self.territory_client_sync_dirty.retain(|&id| id != cid);
-    }
-
-    pub(super) fn clear_territory_client_syncs(&mut self) {
-        self.territory_client_sync.clear();
-        self.territory_client_sync_dirty.clear();
-    }
-
-    pub(super) fn rebuild_flat_baselines(&mut self) {
-        let baselines = self.world.baselines();
-        let Some((&max_key, _)) = baselines.last_key_value() else {
-            self.flat_baselines.clear();
-            return;
-        };
-        let len = (usize::from(max_key) + 1).min(NATIVE_MAX_GENTITIES);
-        self.flat_baselines.clear();
-        self.flat_baselines.resize(len, EntityState::default());
-        for (&num, &ent) in baselines {
-            if let Some(slot) = self.flat_baselines.get_mut(usize::from(num)) {
-                *slot = ent;
-            }
-        }
-    }
-
-    pub(super) fn set_client_slot(&mut self, slot_idx: usize, client: ServerClient) {
-        if let Some(prev) = self.clients[slot_idx].take()
-            && Self::is_live_client_state(prev.state)
-        {
-            if !prev.is_bot
-                && self.client_index.get(&(prev.addr, prev.netchan.qport)) == Some(&slot_idx)
-            {
-                self.client_index.remove(&(prev.addr, prev.netchan.qport));
-            }
-            self.active_client_count = self.active_client_count.saturating_sub(1);
-            if prev.is_bot {
-                self.active_bot_count = self.active_bot_count.saturating_sub(1);
-            }
-        }
-        if Self::is_live_client_state(client.state) {
-            if !client.is_bot {
-                self.client_index
-                    .insert((client.addr, client.netchan.qport), slot_idx);
-            }
-            self.active_client_count = self.active_client_count.saturating_add(1);
-            if client.is_bot {
-                self.active_bot_count = self.active_bot_count.saturating_add(1);
-            }
-        }
-        self.clients[slot_idx] = Some(client);
-        self.invalidate_oob_cache();
-    }
-
-    pub(super) fn remove_client_slot(&mut self, slot_idx: usize) {
-        if let Some(prev) = self.clients[slot_idx].take()
-            && Self::is_live_client_state(prev.state)
-        {
-            if !prev.is_bot
-                && self.client_index.get(&(prev.addr, prev.netchan.qport)) == Some(&slot_idx)
-            {
-                self.client_index.remove(&(prev.addr, prev.netchan.qport));
-            }
-            self.active_client_count = self.active_client_count.saturating_sub(1);
-            if prev.is_bot {
-                self.active_bot_count = self.active_bot_count.saturating_sub(1);
-            }
-            self.invalidate_oob_cache();
-        }
-    }
-
-    pub(super) fn mark_client_zombie_in_index(
-        &mut self,
-        slot_idx: usize,
-        addr: SocketAddr,
-        qport: u16,
-        was_live: bool,
-    ) {
-        if self.client_index.get(&(addr, qport)) == Some(&slot_idx) {
-            self.client_index.remove(&(addr, qport));
-        }
-        if was_live {
-            self.active_client_count = self.active_client_count.saturating_sub(1);
-            self.invalidate_oob_cache();
-        }
-    }
-
-    pub(super) fn lookup_client_slot(&self, addr: SocketAddr, qport: u16) -> Option<usize> {
-        let &idx = self.client_index.get(&(addr, qport))?;
-        self.clients
-            .get(idx)
-            .and_then(Option::as_ref)
-            .is_some_and(|c| {
-                c.addr == addr && c.netchan.qport == qport && Self::is_live_client_state(c.state)
-            })
-            .then_some(idx)
-    }
-
-    pub(super) fn refresh_oob_cache(&mut self) {
-        if !self.oob_cache.dirty {
-            return;
-        }
-        self.oob_cache.info_base = self.build_info_response_info(None).to_wire_string();
-        self.oob_cache.status_info = self.build_serverinfo().to_wire_string();
-        self.oob_cache.status_players.clear();
-        for client in self.clients.iter().flatten() {
-            if !Self::is_live_client_state(client.state) {
-                continue;
-            }
-            let clean_name: String = client
-                .name()
-                .chars()
-                .filter(|c| !matches!(c, '"' | '\r' | '\n' | '\0'))
-                .collect();
-            let _ = writeln!(
-                self.oob_cache.status_players,
-                "{} {} \"{}\"",
-                client.score, client.ping_ms, clean_name
-            );
-        }
-        self.oob_cache.dirty = false;
-    }
-
-    pub(super) const fn active_client_count(&self) -> usize {
-        self.active_client_count
-    }
-
-    pub(super) const fn active_bot_count(&self) -> usize {
-        self.active_bot_count
-    }
-
-    pub(super) const fn human_client_count(&self) -> usize {
-        self.active_client_count
-            .saturating_sub(self.active_bot_count)
-    }
-
-    pub(super) fn effective_max_clients(&self) -> usize {
-        let cap = match self.mode {
-            EtGoldServerMode::Classic => CLASSIC_MAX_CLIENTS,
-            EtGoldServerMode::Native => NATIVE_MAX_CLIENTS,
-        };
-        self.config.max_clients.clamp(1, cap)
-    }
-
-    #[inline]
-    pub(super) const fn native_bots_enabled(&self) -> bool {
-        self.bot_engine.uses_native_runtime(self.mode)
-    }
-
-    /// Returns `true` when ETGold's built-in bot runtime owns a Classic `qagame` map and must
-    /// mask `omnibot_enable 0` (and reject `G_BOT_ALLOCATE_CLIENT`) on the `qagame` side so
-    /// C++ Omni-Bot never loads or competes for client slots.
-    #[inline]
-    pub(super) const fn masks_qagame_omnibot(&self) -> bool {
-        matches!(self.mode, EtGoldServerMode::Classic) && self.native_bots_enabled()
-    }
-
-    #[inline]
-    fn is_masked_omnibot_cvar(&self, name: &str) -> bool {
-        self.masks_qagame_omnibot() && name.eq_ignore_ascii_case("omnibot_enable")
-    }
-
-    #[inline]
-    fn vm_cvar_mod_count(&self, name: &str, raw_mod_count: u64) -> i32 {
-        let base = raw_mod_count as i32;
-        if name.eq_ignore_ascii_case("omnibot_enable") {
-            base.wrapping_mul(2)
-                .wrapping_add(i32::from(self.masks_qagame_omnibot()))
-        } else {
-            base
-        }
-    }
-}
+use crate::game_abi::GameEngineBridge;
+use crate::territory::{TerritoryClientSync, TerritoryHostEvent};
 
 impl GameEngineBridge for ServerState {
     fn print(&mut self, text: &str) {
@@ -993,37 +591,7 @@ impl GameEngineBridge for ServerState {
     }
 
     fn register_tag(&mut self, filename: &str) -> i32 {
-        let trimmed = filename.trim();
-        if trimmed.is_empty() {
-            return 0;
-        }
-        if let Some(pos) = self
-            .tag_files
-            .iter()
-            .position(|tf| tf.filename.eq_ignore_ascii_case(trimmed))
-        {
-            return (pos + 1) as i32;
-        }
-        if self.tag_files.len() >= MAX_TAG_FILES {
-            tracing::warn!(filename = trimmed, "MAX_TAG_FILES reached");
-            return 0;
-        }
-        let Ok(bytes) = self.vfs.read_bytes(trimmed) else {
-            tracing::debug!(
-                filename = trimmed,
-                "G_REGISTERTAG: .tag file not found in VFS"
-            );
-            return 0;
-        };
-        let Some(tags) = parse_tag_file(&bytes) else {
-            tracing::warn!(filename = trimmed, "G_REGISTERTAG: invalid TAG3 file");
-            return 0;
-        };
-        self.tag_files.push(LoadedTagFile {
-            filename: trimmed.to_owned(),
-            tags,
-        });
-        self.tag_files.len() as i32
+        self.register_tag_asset(filename)
     }
 
     fn get_tag(
@@ -1032,82 +600,19 @@ impl GameEngineBridge for ServerState {
         tag_file_num: i32,
         tag_name: &str,
     ) -> Option<([f32; 3], [[f32; 3]; 3])> {
-        let idx = usize::try_from(tag_file_num.checked_sub(1)?).ok()?;
-        let tf = self.tag_files.get(idx)?;
-        tf.tags
-            .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(tag_name))
-            .map(|t| (t.origin, t.axis))
+        self.get_tag_asset(tag_file_num, tag_name)
     }
 
     fn register_sound(&mut self, sample: &str, _compressed: bool) -> i32 {
-        let trimmed = sample.trim();
-        if trimmed.is_empty() {
-            return 0;
-        }
-        if let Some(pos) = self
-            .sounds
-            .iter()
-            .position(|s| s.name.eq_ignore_ascii_case(trimmed))
-        {
-            return (pos + 1) as i32;
-        }
-        if self.sounds.len() >= MAX_REGISTERED_SOUNDS {
-            tracing::warn!(sample = trimmed, "MAX_REGISTERED_SOUNDS reached");
-            return 0;
-        }
-
-        let read_sound = |path: &str| -> Option<Vec<u8>> {
-            self.resolve_home_file_path(path)
-                .filter(|p| p.is_file())
-                .and_then(|p| fs::read(p).ok())
-                .or_else(|| self.vfs.read_bytes(path).ok())
-                .or_else(|| self.vfs.read_discoverable_bytes(path).ok())
-        };
-        let bytes = read_sound(trimmed).or_else(|| {
-            if trimmed.to_ascii_lowercase().ends_with(".wav") {
-                None
-            } else {
-                read_sound(&format!("{trimmed}.wav"))
-            }
-        });
-        let length_ms = bytes
-            .as_deref()
-            .and_then(parse_wav_duration_ms)
-            .unwrap_or(0);
-        self.sounds.push(RegisteredSound {
-            name: trimmed.to_owned(),
-            length_ms,
-        });
-        self.sounds.len() as i32
+        self.register_sound_asset(sample)
     }
 
     fn get_sound_length(&self, sfx_handle: i32) -> i32 {
-        let Some(idx) = sfx_handle
-            .checked_sub(1)
-            .and_then(|v| usize::try_from(v).ok())
-        else {
-            return 0;
-        };
-        self.sounds.get(idx).map_or(0, |s| s.length_ms)
+        self.get_sound_length_asset(sfx_handle)
     }
 
-    fn cvar_set_description(&mut self, name: &str, description: &str) {
-        if name == TERRITORY_HOST_EVENT_KEY {
-            self.pending_territory_host_events
-                .push(description.to_owned());
-        }
-    }
-
-    fn vm_ext_get_value(&self, key: &str) -> Option<String> {
-        if let Some(cid_str) = key.strip_prefix(TERRITORY_CLIENT_SYNC_PREFIX) {
-            return cid_str
-                .parse::<i32>()
-                .ok()
-                .and_then(|cid| self.territory_client_sync.get(&cid))
-                .map(|sync| sync.encode());
-        }
-        <dyn GameEngineBridge>::default_vm_ext_get_value(key)
+    fn push_territory_host_event(&mut self, event: TerritoryHostEvent) {
+        self.pending_territory_host_events.push(event);
     }
 
     fn territory_client_sync(&self, client_num: i32) -> Option<TerritoryClientSync> {
@@ -1125,6 +630,10 @@ impl GameEngineBridge for ServerState {
             }
         }
         true
+    }
+
+    fn egw_max_clients(&self) -> Option<usize> {
+        self.egw_max_clients
     }
 
     fn collision_world(&self) -> &dyn CollisionWorld {

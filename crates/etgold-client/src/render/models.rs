@@ -5,8 +5,6 @@
 //! [`Transform`] instances so characters, weapons, heads, helmets, and backpacks cast real-time
 //! CSM shadows and sample the BSP lightgrid.
 
-use etgold_models::{glb_override_path, mesh_path_candidates};
-
 use crate::render::coords::ends_with_ignore_ascii_case;
 
 mod glb_override;
@@ -20,7 +18,7 @@ pub(crate) use glb_override::{
     GlbTextureRole, build_glb_standard_material, decode_glb_texture, glb_embedded_mime_hint,
 };
 pub use glb_override::{
-    ResolvedStaticModel, glb_parts_q3, glb_primitive_to_bevy_mesh,
+    ResolvedStaticModel, glb_override_available_in_vfs, glb_parts_q3, glb_primitive_to_bevy_mesh,
     glb_primitive_to_bevy_mesh_with_tangents, load_static_model_parts,
 };
 pub use materials::{
@@ -53,24 +51,4 @@ pub(crate) fn is_vertex_model_path(path: &str) -> bool {
 #[must_use]
 pub(crate) fn is_mds_model_path(path: &str) -> bool {
     ends_with_ignore_ascii_case(path, ".mds")
-}
-
-/// Returns `true` when `path` (`.md3`/`.mdc`) has a priority-eligible sibling `.glb` override
-/// in `vfs`, using O(1) VFS priority metadata without reading or parsing the `.glb` bytes.
-#[must_use]
-pub(crate) fn glb_override_available_in_vfs(vfs: &etgold_vfs::Vfs, path: &str) -> bool {
-    let Some(glb_path) = glb_override_path(path) else {
-        return false;
-    };
-    let Some([md3_path, mdc_path]) = mesh_path_candidates(path) else {
-        return false;
-    };
-    let Some(override_prio) = vfs.priority(&glb_path) else {
-        return false;
-    };
-    let highest_base = [md3_path.as_str(), mdc_path.as_str()]
-        .into_iter()
-        .filter_map(|p| vfs.priority(p))
-        .min_by_key(|p| p.rank());
-    highest_base.is_none_or(|base| override_prio.is_at_least(base))
 }

@@ -1,3 +1,4 @@
+use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use etgold_cgame::GameStateKind;
@@ -5,20 +6,43 @@ use glam::Vec2;
 
 use super::math::{
     CompassCvarCache, EXPANDED_SIZE, active_capture_zone_bar_rect_stacked, compass_pass_flags,
-    resolve_hud_scale, truncate_caption,
+    truncate_caption,
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::command_map::{
-    AutomapState, CommandMapData, LiveMapView, MapIcon, MapIconPriority, MapPaintOptions,
-    MapPaintScratch, MapProjection, MapShape, MapTextures, collect_map_icons_into,
+    AutomapState, CommandMapData, ExpandedView, LiveMapView, MapIcon, MapIconPriority,
+    MapPaintOptions, MapPaintScratch, MapShape, MapTextures, collect_map_icons_into,
     format_map_distance, objective_breathe_alpha, paint_active_capture_zone_bar,
     paint_map_background, paint_map_icons, primary_objective_summary, priority_accent_color,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
+use crate::ui::resolve_hud_scale_from_cvar;
 use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::egui_colors;
-use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
+use crate::ui::virtual_screen::VirtualScreen;
+
+fn navigate_map(ctx: &egui::Context, rect: egui::Rect, view: &mut ExpandedView, steps: f32) {
+    ctx.input(|input| {
+        let pointer = &input.pointer;
+        let hover = pointer.hover_pos().filter(|p| rect.contains(*p));
+        if pointer.primary_pressed() {
+            view.dragging = hover.is_some();
+        }
+        view.dragging &= pointer.primary_down();
+        let drag = if view.dragging && !pointer.primary_pressed() {
+            pointer.delta()
+        } else {
+            egui::Vec2::ZERO
+        };
+        let anchor = hover.unwrap_or(rect.center()) - rect.center();
+        view.navigate(
+            steps.clamp(-4.0, 4.0),
+            Vec2::new(anchor.x, anchor.y) / rect.width(),
+            Vec2::new(drag.x, drag.y) / rect.width(),
+        );
+    });
+}
 
 /// Per-frame state reused by [`render_compass_system`] for the on-demand `+mapexpand` automap.
 #[derive(Default)]
@@ -41,12 +65,13 @@ pub fn render_compass_system(
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
     hud: Option<Res<HudViewModel>>,
-    automap: Res<AutomapState>,
+    mut automap: ResMut<AutomapState>,
     data: Res<CommandMapData>,
     fireteams: Res<FireteamTable>,
     layout: Res<crate::ui::hud_layout::HudLayout>,
     mortar: Option<Res<crate::ui::hud_extras::MortarTracker>>,
     time: Option<Res<Time<Real>>>,
+    scroll: Option<Res<AccumulatedMouseScroll>>,
     mut cache: Local<CompassCache>,
 ) {
     if data.is_changed() {
@@ -87,7 +112,7 @@ pub fn render_compass_system(
         return;
     };
     let content = ctx.content_rect();
-    let hud_scale = resolve_hud_scale(cvar_cache.hud_scale, hud.as_deref());
+    let hud_scale = resolve_hud_scale_from_cvar(cvar_cache.hud_scale, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
 
@@ -125,29 +150,28 @@ pub fn render_compass_system(
     }
     let expanded_primary = primary_objective_summary(icons, live.origin.truncate());
 
-    let r = vs.to_screen(
-        VRect::new(
-            640.0 - EXPANDED_SIZE - 20.0,
-            20.0,
-            EXPANDED_SIZE,
-            EXPANDED_SIZE,
-        ),
-        HAnchor::Right,
-        VAnchor::Top,
-    );
     let header_h = vs.px(16.0).max(20.0);
-    let map_rect =
-        egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h));
-    let header_rect = egui::Rect::from_min_max(
-        egui::pos2(
-            map_rect.left(),
-            (map_rect.top() - header_h).max(content.top() + 2.0),
-        ),
-        egui::pos2(map_rect.right(), map_rect.top()),
-    );
-    let frame_rect = header_rect.union(map_rect);
+    let side = vs
+        .px(EXPANDED_SIZE)
+        .min(content.width() - 16.0)
+        .min(content.height() - 2.0 * header_h - 16.0)
+        .max(1.0);
+    let map_rect = egui::Rect::from_center_size(content.center(), egui::Vec2::splat(side));
+    let bar = egui::vec2(side, header_h);
+    let header_rect =
+        egui::Rect::from_min_size(map_rect.left_top() - egui::vec2(0.0, header_h), bar);
+    let footer_rect = egui::Rect::from_min_size(map_rect.left_bottom(), bar);
+    let frame_rect = header_rect.union(footer_rect);
 
-    let proj = MapProjection::full_map(
+    if ctx.current_pass_index() == 0
+        && !overlays.show_scoreboard
+        && !overlays.captures_cursor_or_keys()
+    {
+        // Read this frame's wheel only. The egui pass can sleep between map holds.
+        let steps = scroll.map_or(0.0, |s| crate::input::poll::wheel_steps(s.unit, s.delta.y));
+        navigate_map(ctx, map_rect, &mut automap.view, steps);
+    }
+    let proj = automap.view.projection(
         c,
         Vec2::new(map_rect.min.x, map_rect.min.y),
         Vec2::new(map_rect.width(), map_rect.height()),
@@ -164,6 +188,17 @@ pub fn render_compass_system(
         egui_colors::ET_HEADER_OLIVE,
     );
     let title_font = egui::FontId::proportional(vs.px(7.5).clamp(10.0, 14.0));
+    painter.rect_filled(footer_rect, 0.0, egui_colors::ET_HEADER_OLIVE);
+    painter.text(
+        footer_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        format!(
+            "Wheel to zoom   ·   Drag to pan   ·   {:.1}×",
+            automap.view.zoom
+        ),
+        title_font.clone(),
+        egui_colors::ET_TEXT_HOVER,
+    );
     let map_title = if data.map_name.is_empty() {
         "COMMAND MAP".to_owned()
     } else {

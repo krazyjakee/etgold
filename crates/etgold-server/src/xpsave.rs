@@ -14,13 +14,13 @@ use std::collections::{BinaryHeap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
 
 use etgold_physics::bg_classes::SK_NUM_SKILLS;
 use etgold_vfs::sha256_bytes;
 
-use crate::persistence::{ByteCursor, invalid_data, write_payload_atomic, write_str};
+use crate::persist::{
+    ByteCursor, CoalescingPersistWorker, invalid_data, write_bytes_atomic, write_str,
+};
 
 /// Default disconnect expiration window (24 hours = 86,400 seconds).
 pub const DEFAULT_XPSAVE_EXPIRY_SECS: u64 = 86_400;
@@ -543,7 +543,7 @@ impl XpSaveStore {
             .collect();
         ordered.sort_unstable_by_key(|(a, _)| *a);
         let payload = serialize_records_payload(ordered, self.records.len());
-        write_payload_atomic(path, &payload, "xpsave")
+        write_bytes_atomic(path, &payload)
     }
 
     /// Load a persisted XP save store from `path`, verifying the magic header, version, and
@@ -561,7 +561,7 @@ impl XpSaveStore {
             return Err(invalid_data("xpsave store checksum mismatch"));
         }
 
-        let mut cur = ByteCursor::new(body, "xpsave");
+        let mut cur = ByteCursor::new(body);
         if cur.read_bytes(4)? != STORE_MAGIC {
             return Err(invalid_data("invalid xpsave store magic"));
         }
@@ -638,41 +638,28 @@ struct PersistJob {
     records: Vec<(String, StoredXpEntry)>,
 }
 
-#[derive(Default)]
-struct PersistWorkerState {
-    pending: Option<PersistJob>,
-    queued_gen: u64,
-    completed_gen: u64,
-    writes_completed: u64,
-    shutdown: bool,
-}
-
 /// Coalescing background persistence worker for [`XpSaveStore`].
 ///
 /// Serializes snapshots and performs atomic temp-file + `sync_all` + `rename` writes on a
 /// dedicated thread so XP saves never block the 20 Hz server tick loop.
+#[derive(Debug)]
 pub struct XpSavePersistWorker {
-    shared: Arc<(Mutex<PersistWorkerState>, Condvar)>,
-    handle: Option<JoinHandle<()>>,
+    inner: CoalescingPersistWorker<PersistJob>,
 }
 
 impl XpSavePersistWorker {
     /// Spawn the background XP save persistence worker thread.
     #[must_use]
     pub fn spawn() -> Self {
-        let shared = Arc::new((Mutex::new(PersistWorkerState::default()), Condvar::new()));
-        let thread_shared = Arc::clone(&shared);
-        let handle = thread::Builder::new()
-            .name("etgold-xpsave-persist".to_owned())
-            .spawn(move || run_persist_worker(&thread_shared))
-            .ok();
-        Self { shared, handle }
+        Self {
+            inner: CoalescingPersistWorker::spawn("etgold-xpsave-persist", persist_job),
+        }
     }
 
     /// Snapshot `store` and enqueue an asynchronous atomic disk write to `path`, coalescing any
     /// older pending write that has not started yet.
     pub fn enqueue(&self, path: PathBuf, store: &XpSaveStore) {
-        if self.handle.is_none() {
+        if !self.inner.is_active() {
             if let Err(err) = store.save_to_path(&path) {
                 tracing::warn!(path = %path.display(), %err, "failed to persist xpsave store");
             }
@@ -683,98 +670,36 @@ impl XpSavePersistWorker {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let (lock, cvar) = &*self.shared;
-        let mut state = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.queued_gen = state.queued_gen.saturating_add(1);
-        state.pending = Some(PersistJob { path, records });
-        cvar.notify_one();
+        self.inner.enqueue(PersistJob { path, records });
     }
 
     /// Block until all previously enqueued writes have finished (used on clean server shutdown
     /// and in tests).
     pub fn flush(&self) {
-        if self.handle.is_none() {
-            return;
-        }
-        let (lock, cvar) = &*self.shared;
-        let mut state = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let target_gen = state.queued_gen;
-        while state.completed_gen < target_gen && !state.shutdown {
-            state = cvar
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        self.inner.flush();
     }
 
     /// Number of completed background writes (useful for tests/telemetry).
     #[cfg(test)]
     pub fn writes_completed(&self) -> u64 {
-        let (lock, _) = &*self.shared;
-        lock.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .writes_completed
+        self.inner.writes_completed()
     }
 }
 
-impl Drop for XpSavePersistWorker {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            let (lock, cvar) = &*self.shared;
-            {
-                let mut state = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.shutdown = true;
-                cvar.notify_all();
-            }
-            let _ = handle.join();
-        }
-    }
-}
-
-fn run_persist_worker(shared: &(Mutex<PersistWorkerState>, Condvar)) {
-    let (lock, cvar) = shared;
-    loop {
-        let (job, batch_gen) = {
-            let mut state = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while state.pending.is_none() && !state.shutdown {
-                state = cvar
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            match state.pending.take() {
-                Some(job) => (job, state.queued_gen),
-                None => break,
-            }
-        };
-
-        let mut ordered: Vec<(&str, &StoredXpEntry)> = job
-            .records
-            .iter()
-            .map(|(id, entry)| (id.as_str(), entry))
-            .collect();
-        ordered.sort_unstable_by_key(|(a, _)| *a);
-        let payload = serialize_records_payload(ordered, job.records.len());
-        if let Err(err) = write_payload_atomic(&job.path, &payload, "xpsave") {
-            tracing::warn!(
-                path = %job.path.display(),
-                %err,
-                "background xpsave persistence failed"
-            );
-        }
-
-        let mut state = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.completed_gen = state.completed_gen.max(batch_gen);
-        state.writes_completed = state.writes_completed.saturating_add(1);
-        cvar.notify_all();
+fn persist_job(job: PersistJob) {
+    let mut ordered: Vec<(&str, &StoredXpEntry)> = job
+        .records
+        .iter()
+        .map(|(id, entry)| (id.as_str(), entry))
+        .collect();
+    ordered.sort_unstable_by_key(|(a, _)| *a);
+    let payload = serialize_records_payload(ordered, job.records.len());
+    if let Err(err) = write_bytes_atomic(&job.path, &payload) {
+        tracing::warn!(
+            path = %job.path.display(),
+            %err,
+            "background xpsave persistence failed"
+        );
     }
 }
 

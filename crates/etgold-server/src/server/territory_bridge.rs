@@ -22,7 +22,7 @@ use crate::interest::EntityTeam;
 use crate::territory::{
     DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS, MatchOutcome, PlayerPresence,
     SpawnOptionKind, TerritoryClientSync, TerritoryConfig, TerritoryEngine, TerritoryEvent,
-    TerritoryMode, WinReason,
+    TerritoryHostEvent, TerritoryMode, WinReason,
 };
 use crate::vehicles::PC_ENGINEER;
 use crate::world_bounds::{BoundsPlayerObservation, WorldBoundsEvent};
@@ -720,27 +720,25 @@ impl super::DedicatedServer {
             return;
         }
         let level_time_ms = self.state.level_time_ms;
-        for raw in host_events {
-            if let Some(cid_str) = raw.strip_prefix("rally_consumed:")
-                && let Ok(cid) = cid_str.parse::<i32>()
-                && let Some(engine) = self.territory_engine.as_mut()
-            {
-                let _ = engine.consume_rally_spawn(cid, level_time_ms);
-            } else if let Some(cid_str) = raw.strip_prefix("player_died:")
-                && let Ok(cid) = cid_str.parse::<i32>()
-            {
-                let ps = self.hosts.active().client_player_state(cid);
-                let victim_team = team_from_player_state(&ps);
-                if let Some(engine) = self.territory_engine.as_mut() {
-                    engine.record_player_death(victim_team);
+        for event in host_events {
+            match event {
+                TerritoryHostEvent::RallyConsumed { client_num } => {
+                    if let Some(engine) = self.territory_engine.as_mut() {
+                        let _ = engine.consume_rally_spawn(client_num, level_time_ms);
+                    }
                 }
-            } else if let Some(rest) = raw.strip_prefix("pliers:") {
-                let mut parts = rest.split(':');
-                if let (Some(cid), Some(dt_secs)) = (
-                    parts.next().and_then(|s| s.parse::<i32>().ok()),
-                    parts.next().and_then(|s| s.parse::<f32>().ok()),
-                ) {
-                    let ps = self.hosts.active().client_player_state(cid);
+                TerritoryHostEvent::PlayerDied { client_num } => {
+                    let ps = self.hosts.active().client_player_state(client_num);
+                    let victim_team = team_from_player_state(&ps);
+                    if let Some(engine) = self.territory_engine.as_mut() {
+                        engine.record_player_death(victim_team);
+                    }
+                }
+                TerritoryHostEvent::PliersProgress {
+                    client_num,
+                    dt_secs,
+                } => {
+                    let ps = self.hosts.active().client_player_state(client_num);
                     let team = team_from_player_state(&ps);
                     let alive = is_player_alive_for_territory(&ps);
                     let is_engineer = i32::from(ps.stats[STAT_PLAYER_CLASS]) == PC_ENGINEER;
@@ -771,7 +769,7 @@ impl super::DedicatedServer {
                         )
                     {
                         self.hosts.active_mut().award_xp(
-                            cid,
+                            client_num,
                             1,
                             5.0,
                             "building a forward spawn",
@@ -779,29 +777,23 @@ impl super::DedicatedServer {
                         );
                     }
                 }
-            } else if let Some(rest) = raw.strip_prefix("spawn_gate:") {
-                // `command_post` objective gates from the Native host (S2).
-                if let Some((region_id, open)) = rest.rsplit_once(':')
-                    && let Some(engine) = self.territory_engine.as_mut()
-                {
-                    let _ = engine.set_region_spawn_gate(region_id, open == "1");
+                TerritoryHostEvent::SpawnGate { region_id, open } => {
+                    if let Some(engine) = self.territory_engine.as_mut() {
+                        let _ = engine.set_region_spawn_gate(&region_id, open);
+                    }
                 }
-            } else if let Some(rest) = raw.strip_prefix("explosion:") {
-                let mut parts = rest.split(':');
-                if let (Some(cid), Some(x), Some(y), Some(z), Some(radius), Some(damage)) = (
-                    parts.next().and_then(|s| s.parse::<i32>().ok()),
-                    parts.next().and_then(|s| s.parse::<f32>().ok()),
-                    parts.next().and_then(|s| s.parse::<f32>().ok()),
-                    parts.next().and_then(|s| s.parse::<f32>().ok()),
-                    parts.next().and_then(|s| s.parse::<f32>().ok()),
-                    parts.next().and_then(|s| s.parse::<i32>().ok()),
-                ) {
-                    let ps = self.hosts.active().client_player_state(cid);
+                TerritoryHostEvent::Explosion {
+                    attacker_client_num,
+                    origin,
+                    radius,
+                    damage,
+                } => {
+                    let ps = self.hosts.active().client_player_state(attacker_client_num);
                     let attacker_team = team_from_player_state(&ps);
                     self.apply_territory_explosion(
-                        cid,
+                        attacker_client_num,
                         attacker_team,
-                        Vec3::new(x, y, z),
+                        origin,
                         radius,
                         damage,
                     );

@@ -1,4 +1,5 @@
 use bevy::light::NotShadowReceiver;
+use bevy::mesh::Indices;
 
 use super::*;
 

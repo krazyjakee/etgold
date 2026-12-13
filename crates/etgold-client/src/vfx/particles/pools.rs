@@ -649,7 +649,6 @@ pub(super) fn emit_pooled_tracer(
     mesh: &Handle<Mesh>,
     shot: TracerShot,
 ) {
-    // 1. Prefer an expired (hidden) slot so steady gunfire reuses a small set of entities.
     let len = pool.entities.len();
     for offset in 0..len {
         let idx = (pool.cursor + offset) % len;
@@ -659,7 +658,6 @@ pub(super) fn emit_pooled_tracer(
         }
     }
 
-    // 2. Grow lazily up to `pool.capacity`.
     if pool.entities.len() < pool.capacity {
         let entity = shot.spawn(commands, mesh);
         pool.entities.push(entity);
@@ -667,7 +665,6 @@ pub(super) fn emit_pooled_tracer(
         return;
     }
 
-    // 3. Full and all active: reuse the oldest slot in place.
     let slot = pool.cursor;
     pool.cursor = (pool.cursor + 1) % pool.capacity;
     let entity = pool.entities[slot];
@@ -856,7 +853,6 @@ pub(super) fn emit_pooled_shell_casing(
     };
     let debris_full = |count: usize| combat_debris && count >= MAX_EXP_COMBAT_DEBRIS;
 
-    // 1. Prefer an expired (hidden) casing slot with the same archetype key.
     if let Some(idx) = pool.entries.iter().position(|entry| {
         entry.key == key
             && shells
@@ -877,7 +873,6 @@ pub(super) fn emit_pooled_shell_casing(
         commands.entity(entry.entity).try_despawn();
     }
 
-    // 2. Grow lazily up to `MAX_SHELL_CASINGS`.
     if pool.entries.len() < MAX_SHELL_CASINGS {
         if debris_full(*debris_count) {
             return;
@@ -891,7 +886,6 @@ pub(super) fn emit_pooled_shell_casing(
         return;
     }
 
-    // 3. Full: evict/reuse the oldest casing (FIFO).
     let Some(&oldest) = pool.entries.front() else {
         return;
     };

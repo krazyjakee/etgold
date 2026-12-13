@@ -12,7 +12,8 @@ use glam::Vec3;
 
 use super::airstrike::EV_MISSILE_FALLING;
 use super::projectiles::{
-    LiveOrdnance, MASK_MISSILESHOT, Motion, OrdnanceKind, Path, PlayerBody, REBASE_INTERVAL_MS,
+    LiveOrdnance, MASK_MISSILESHOT, Motion, OrdnanceKind, Path, ProjectileHitBody,
+    REBASE_INTERVAL_MS,
 };
 
 /// `MAX_MAP_SIZE`: sky re-entry traces and the world-space limit of a missile in the sky.
@@ -282,7 +283,7 @@ pub(in crate::vehicles) fn step_missile(
     o: &mut LiveOrdnance,
     now: i32,
     world: &dyn CollisionWorld,
-    bodies: &[PlayerBody],
+    bodies: &[ProjectileHitBody],
 ) -> Motion {
     let prev_ms = o.last_step_ms;
     o.last_step_ms = now;

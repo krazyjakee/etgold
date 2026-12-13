@@ -538,6 +538,7 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
         hazards: &[],
         pickups: &[],
         armed_dynamite: &[],
+        unarmed_dynamite: &[],
         team_landmines: (0, 0),
         map_objectives: &live_objs,
         capture_flags: &[],
@@ -583,7 +584,7 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
     );
 
     // 3. Once the Engineer arrives within close work range, `EngineerBrain` selects `WP_DYNAMITE`.
-    let close_players = vec![
+    let mut close_players = vec![
         make_player_obs(
             0,
             BotTeam::Allies,
@@ -606,6 +607,14 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
             &world,
         ),
     ];
+    // Start aligned so the motion controller doesn't suppress the interaction during a turn.
+    let engineer = &mut close_players[0];
+    let eye = engineer.origin + Vec3::Z * engineer.posture.eye_height();
+    let (pitch, yaw) = crate::bots::locomotion::look_angles_to(eye, far_win_pos);
+    engineer.view_angles = Vec3::new(pitch, yaw, 0.0);
+    engineer.ps.viewangles = engineer.view_angles;
+    engineer.weapon = WP_DYNAMITE as u8;
+    engineer.ps.weapon = WP_DYNAMITE;
     let close_ctx = BotWorldContext {
         tick: 1,
         level_time_ms: 1_050,
@@ -622,6 +631,44 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
         eng_action.cmd.weapon, WP_DYNAMITE as u8,
         "engineer should plant dynamite once within reach of the cross-map win objective"
     );
+
+    assert_ne!(
+        eng_action.cmd.buttons & etgold_net::buttons::BUTTON_ATTACK,
+        0
+    );
+
+    // The player state confirms the press. A held input would freeze the pmove delay.
+    let mut active = close_players.clone();
+    active[0].ps.weaponstate = etgold_physics::WeaponState::Firing as i32;
+    active[0].ps.weapon_delay = 200;
+    let pending_ctx = BotWorldContext {
+        tick: 2,
+        level_time_ms: 1_100,
+        players: &active,
+        ..close_ctx
+    };
+    let batch = runtime.step_tick(&pending_ctx, None, None);
+    let cmd = &batch.actions.iter().find(|a| a.slot_idx == 0).unwrap().cmd;
+    assert_eq!(cmd.weapon, WP_DYNAMITE as u8);
+    assert_eq!(cmd.buttons & etgold_net::buttons::BUTTON_ATTACK, 0);
+
+    // Ignore a closer enemy placement. Follow the friendly entity while recharging.
+    let mut placed = close_players.clone();
+    placed[0].ps.class_weapon_time = 1_300;
+    let unarmed = [
+        (BotTeam::Axis, placed[0].origin),
+        (BotTeam::Allies, far_win_pos - Vec3::X * 30.0),
+    ];
+    let placed_ctx = BotWorldContext {
+        tick: 3,
+        level_time_ms: 1_350,
+        players: &placed,
+        unarmed_dynamite: &unarmed,
+        ..pending_ctx
+    };
+    let batch = runtime.step_tick(&placed_ctx, None, None);
+    let cmd = &batch.actions.iter().find(|a| a.slot_idx == 0).unwrap().cmd;
+    assert_eq!(cmd.weapon, WP_PLIERS as u8);
 }
 
 #[test]

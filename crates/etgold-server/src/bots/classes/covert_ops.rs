@@ -203,8 +203,6 @@ impl CovertOpsBrain {
     pub fn step_full(&mut self, input: &CovertOpsSkillInput<'_>) -> ClassAction {
         let base = &input.base;
 
-        // 1. Active satchel placed: retreat past `SATCHEL_SAFE_DISTANCE`, verify FF safety, then
-        //    remotely detonate via `WP_SATCHEL_DET`.
         if let Some(satchel_pos) = base.active_satchel_pos {
             self.satchel_phase = SatchelPhase::RetreatingToDetonate;
             let dist = satchel_pos.distance(base.origin);
@@ -232,8 +230,6 @@ impl CovertOpsBrain {
             };
         }
 
-        // 2. Satchel sabotage objective: approach and toss `WP_SATCHEL` (allowed to blow disguise
-        //    when executing a primary sabotage objective).
         if let Some(target_pos) = base.satchel_target_pos {
             let dist = target_pos.distance(base.origin);
             if dist <= 160.0 {
@@ -263,7 +259,6 @@ impl CovertOpsBrain {
         }
         self.satchel_phase = SatchelPhase::Idle;
 
-        // 3. Disguised enemy-only team door (`func_door`) infiltration & team entry.
         if base.is_disguised
             && !input.disguise_blown
             && let Some(door) = input.team_door
@@ -283,7 +278,6 @@ impl CovertOpsBrain {
             };
         }
 
-        // 4. Steal enemy uniform from nearby downed corpse (gib with knife -> crouch `+activate`).
         if !base.is_disguised
             && !base.enemy_watching_close
             && let Some(corpse) = base.enemy_corpse
@@ -319,7 +313,6 @@ impl CovertOpsBrain {
             };
         }
 
-        // 5. Ballistic `SMOKEBOMB` cover throws onto contested plant/build/escort zones.
         if base.smoke_charge_ready {
             let smoke_target = input
                 .smoke_zone
@@ -342,13 +335,10 @@ impl CovertOpsBrain {
             }
         }
 
-        // 6. Disguise stealth discipline: hold fire near enemies unless compromised or executing a
-        //    cover-blowing objective above.
         if base.is_disguised && !base.took_damage_recently && !input.disguise_blown {
             return ClassAction::HoldFireStealth;
         }
 
-        // 7. Scoped Garand / K43 / FG42 marksmanship from configured `SNIPE` goals.
         if let Some(snipe) = input.snipe_spot
             && snipe.sniper_ammo > 0
             && let Some(scoped_wp) = scoped_variant_for_sniper(snipe.sniper_weapon)
@@ -387,7 +377,6 @@ impl CovertOpsBrain {
             };
         }
 
-        // 8. Binocular enemy landmine spotting.
         if let Some(scan_pos) = base.mine_scan_pos {
             return ClassAction::MoveAndUse {
                 target_pos: base.origin,

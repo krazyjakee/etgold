@@ -456,6 +456,23 @@ fn remote_crew_ride_the_interpolated_hull_and_hidden_seats_are_not_drawn() {
 }
 
 #[test]
+fn vehicle_hud_uses_bound_player_when_hull_occupancy_is_pending() {
+    let mut ps = seated_ps(1000, 1);
+    ps.client_num = 75;
+    let tank = VehicleNetState {
+        entity_num: 512,
+        health: 600,
+        seat_count: 2,
+        ..Default::default()
+    };
+    let hud = build_vehicle_hud(&ps, &[tank.to_entity_state(1000, 0)], 1000).expect("tank HUD");
+    assert_eq!(hud.seats[0].occupant_client, None);
+    assert!(!hud.seats[0].occupied);
+    assert_eq!(hud.seats[1].occupant_client, Some(75));
+    assert!(hud.seats[1].is_local_player);
+}
+
+#[test]
 fn vehicle_hud_camera_and_seated_pose_work_for_tank_and_truck() {
     let mut occ = [None; WIRE_MAX_VEHICLE_SEATS];
     occ[0] = Some(0);
@@ -494,6 +511,7 @@ fn vehicle_hud_camera_and_seated_pose_work_for_tank_and_truck() {
     assert_eq!(hud.local_seat_role, SeatRole::Gunner);
     assert_eq!(hud.seats.len(), 2);
     assert!(hud.seats[0].occupied);
+    assert_eq!(hud.seats[0].occupant_client, Some(0));
     assert!(hud.seats[1].is_local_player);
     assert!(hud.has_main_cannon && !hud.cannon_ready);
     assert!(hud.has_top_mg && hud.top_mg_heat_fraction > 0.2);

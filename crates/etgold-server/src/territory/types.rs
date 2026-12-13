@@ -552,23 +552,25 @@ pub struct TerritoryClientSync {
     pub preferred_spawn: Option<(Vec3, f32, bool)>,
 }
 
-impl TerritoryClientSync {
-    /// Legacy pipe-delimited string representation retained for `vm_ext_get_value` compatibility.
-    #[must_use]
-    pub fn encode(self) -> String {
-        match self.preferred_spawn {
-            Some((pos, yaw, is_rally)) => format!(
-                "{}|1|{}|{:.3}|{:.3}|{:.3}|{:.3}",
-                u8::from(self.supplied),
-                u8::from(is_rally),
-                pos.x,
-                pos.y,
-                pos.z,
-                yaw
-            ),
-            None => format!("{}|0|0|0|0|0|0", u8::from(self.supplied)),
-        }
-    }
+/// Typed event emitted by an in-process game host to the server's territory engine via
+/// [`crate::game_abi::GameEngineBridge::push_territory_host_event`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum TerritoryHostEvent {
+    /// Client consumed a squad rally spawn charge on respawn.
+    RallyConsumed { client_num: i32 },
+    /// Client suffered a combat death (counts toward Conquest ticket loss).
+    PlayerDied { client_num: i32 },
+    /// Engineer applied pliers work near a friendly forward spawn for `dt_secs` seconds.
+    PliersProgress { client_num: i32, dt_secs: f32 },
+    /// Objective-driven command post opened or closed a territory region's spawn gate.
+    SpawnGate { region_id: String, open: bool },
+    /// Explosive detonation that may damage enemy forward spawns or squad rally points.
+    Explosion {
+        attacker_client_num: i32,
+        origin: Vec3,
+        radius: f32,
+        damage: i32,
+    },
 }
 
 /// Reason a territory match ended.

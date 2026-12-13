@@ -75,12 +75,22 @@ pub(in crate::vehicles) struct FlameChunk {
     damage_at: i32,
 }
 
-/// Live flame chunks.
+/// Cached touchable player world AABB for a single `run_flames` tick.
+#[derive(Debug, Clone, Copy)]
+struct FlamePlayerBox {
+    client: i32,
+    mins: Vec3,
+    maxs: Vec3,
+}
+
+/// Live flame chunks and reusable per-tick collision scratch buffers.
 #[derive(Debug, Default)]
 pub(in crate::vehicles) struct FlameState {
     chunks: Vec<FlameChunk>,
     /// Level time of the previous run (`level.frameTime` for chunk growth).
     last_run_ms: Option<i32>,
+    touchable_scratch: Vec<FlamePlayerBox>,
+    bodies_scratch: Vec<i32>,
 }
 
 impl FlameState {
@@ -235,21 +245,58 @@ impl NativeVehicleGameHost {
         self.flames.last_run_ms = Some(level_time);
         if !self.flames.chunks.is_empty() {
             let mut chunks = std::mem::take(&mut self.flames.chunks);
-            chunks.retain_mut(|chunk| self.run_flamechunk(chunk, frame_ms, level_time, world));
+            let mut touchable = std::mem::take(&mut self.flames.touchable_scratch);
+            let mut bodies_scratch = std::mem::take(&mut self.flames.bodies_scratch);
+            touchable.clear();
+            let mut union_mins = Vec3::splat(f32::INFINITY);
+            let mut union_maxs = Vec3::splat(f32::NEG_INFINITY);
+            for (&client, p) in &self.players {
+                if !Self::flame_can_touch(p) {
+                    continue;
+                }
+                let o = p.wire_ps.origin;
+                let mins = o + p.pm_ps.mins;
+                let maxs = o + p.pm_ps.maxs;
+                union_mins = union_mins.min(mins);
+                union_maxs = union_maxs.max(maxs);
+                touchable.push(FlamePlayerBox { client, mins, maxs });
+            }
+            touchable.sort_unstable_by_key(|b| b.client);
+            let union_bounds = (!touchable.is_empty()).then_some((union_mins, union_maxs));
+
+            chunks.retain_mut(|chunk| {
+                self.run_flamechunk(
+                    chunk,
+                    frame_ms,
+                    level_time,
+                    world,
+                    &touchable,
+                    union_bounds,
+                    &mut bodies_scratch,
+                )
+            });
             // Chunks cannot be spawned while running, but keep any that were.
             chunks.append(&mut self.flames.chunks);
             self.flames.chunks = chunks;
+            touchable.clear();
+            self.flames.touchable_scratch = touchable;
+            bodies_scratch.clear();
+            self.flames.bodies_scratch = bodies_scratch;
         }
         self.run_afterburn(level_time, world);
     }
 
     /// `G_RunFlamechunk`. Returns `false` once the chunk is freed.
+    #[allow(clippy::too_many_arguments)]
     fn run_flamechunk(
         &mut self,
         chunk: &mut FlameChunk,
         frame_ms: i32,
         now: i32,
         world: &dyn CollisionWorld,
+        touchable: &[FlamePlayerBox],
+        union_bounds: Option<(Vec3, Vec3)>,
+        bodies_scratch: &mut Vec<i32>,
     ) -> bool {
         let dt = now.saturating_sub(chunk.tr_time).max(0) as f32 / 1000.0;
         let age = now.saturating_sub(chunk.timestamp);
@@ -287,18 +334,27 @@ impl NativeVehicleGameHost {
             tr.fraction * travel_len
         };
         let mut body_hit: Option<(i32, f32, Vec3)> = None;
-        if travel_len > 1e-4 {
-            let dir = travel / travel_len;
-            for (&cid, p) in &self.players {
-                if cid == chunk.owner || !Self::flame_can_touch(p) {
-                    continue;
-                }
-                let o = p.wire_ps.origin;
-                let (mins, maxs) = (o + p.pm_ps.mins - half, o + p.pm_ps.maxs + half);
-                if let Some((t, normal)) = ray_box(chunk.origin, dir, mins, maxs, world_t)
-                    && body_hit.is_none_or(|(_, best, _)| t < best)
-                {
-                    body_hit = Some((cid, t, normal));
+        if travel_len > 1e-4
+            && let Some((union_mins, union_maxs)) = union_bounds
+        {
+            let sweep_mins = chunk.origin.min(new_origin) - half;
+            let sweep_maxs = chunk.origin.max(new_origin) + half;
+            if crate::vehicles::aabb_overlaps(sweep_mins, sweep_maxs, union_mins, union_maxs) {
+                let dir = travel / travel_len;
+                for b in touchable {
+                    if b.client == chunk.owner {
+                        continue;
+                    }
+                    if let Some((t, normal)) =
+                        ray_box(chunk.origin, dir, b.mins - half, b.maxs + half, world_t)
+                        && body_hit.is_none_or(|(_, best, _)| t < best)
+                        && self
+                            .players
+                            .get(&b.client)
+                            .is_some_and(Self::flame_can_touch)
+                    {
+                        body_hit = Some((b.client, t, normal));
+                    }
                 }
             }
         }
@@ -325,7 +381,15 @@ impl NativeVehicleGameHost {
         // "Do damage to nearby entities, every 100ms".
         if chunk.damage_at <= now {
             chunk.damage_at = now.saturating_add(FRAMETIME_MS);
-            self.flame_damage(chunk, ignore, now, world);
+            self.flame_damage(
+                chunk,
+                ignore,
+                now,
+                world,
+                touchable,
+                union_bounds,
+                bodies_scratch,
+            );
         }
 
         if chunk.size < FLAME_START_MAX_SIZE {
@@ -342,33 +406,34 @@ impl NativeVehicleGameHost {
 
     /// `G_FlameDamage`: `G_BurnTarget` every body whose box meets the chunk's
     /// `radius * sqrt(2)` cube, except the one it just hit directly.
+    #[allow(clippy::too_many_arguments)]
     fn flame_damage(
         &mut self,
         chunk: &FlameChunk,
         ignore: Option<i32>,
         now: i32,
         world: &dyn CollisionWorld,
+        touchable: &[FlamePlayerBox],
+        union_bounds: Option<(Vec3, Vec3)>,
+        bodies_scratch: &mut Vec<i32>,
     ) {
+        let Some((union_mins, union_maxs)) = union_bounds else {
+            return;
+        };
         let reach = Vec3::splat(std::f32::consts::SQRT_2 * chunk.size);
         let (bmin, bmax) = (chunk.origin - reach, chunk.origin + reach);
-        let mut bodies: Vec<i32> = self
-            .players
-            .iter()
-            .filter(|&(&cid, p)| {
-                let o = p.wire_ps.origin;
-                Some(cid) != ignore
-                    && Self::flame_can_touch(p)
-                    && crate::vehicles::aabb_overlaps(
-                        bmin,
-                        bmax,
-                        o + p.pm_ps.mins,
-                        o + p.pm_ps.maxs,
-                    )
-            })
-            .map(|(&cid, _)| cid)
-            .collect();
-        bodies.sort_unstable();
-        for cid in bodies {
+        if !crate::vehicles::aabb_overlaps(bmin, bmax, union_mins, union_maxs) {
+            return;
+        }
+        bodies_scratch.clear();
+        for b in touchable {
+            if Some(b.client) != ignore
+                && crate::vehicles::aabb_overlaps(bmin, bmax, b.mins, b.maxs)
+            {
+                bodies_scratch.push(b.client);
+            }
+        }
+        for &cid in bodies_scratch.iter() {
             self.burn_target(chunk, cid, false, now, world);
         }
     }

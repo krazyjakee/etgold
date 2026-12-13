@@ -58,6 +58,8 @@ pub(super) const BASE_MAXS: Vec3 = Vec3::new(8.0, 8.0, 48.0);
 /// One `misc_mg42` parsed from the entity lump.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mg42SpawnDef {
+    /// Named map object, for construction script visibility.
+    pub targetname: String,
     /// Map `origin` (the gun sits 24 units above it, the tripod 24 below).
     pub origin: Vec3,
     /// Spawn angles (`angles`, or yaw from `angle`).
@@ -152,6 +154,9 @@ pub fn parse_mg42_spawns(entity_string: &str) -> Vec<Mg42SpawnDef> {
             .and_then(|s| s.trim().parse::<i64>().ok())
             .unwrap_or(0);
         out.push(Mg42SpawnDef {
+            targetname: props
+                .get("targetname")
+                .map_or_else(String::new, |s| s.to_ascii_lowercase()),
             origin,
             angles,
             harc,
@@ -192,6 +197,8 @@ fn stationary(base: Vec3) -> Trajectory {
 /// Server state of one emplacement (`misc_mg42` gun + `misc_mg42base` tripod).
 #[derive(Debug, Clone)]
 pub(super) struct Mg42 {
+    pub(super) gate: Option<(String, bool)>,
+    pub(super) visible: bool,
     pub(super) gun_entity: i32,
     pub(super) base_entity: Option<i32>,
     /// Gun origin (`s.pos.trBase`, map origin + 24).
@@ -236,6 +243,8 @@ impl Mg42 {
         apos.tr_type = TrajectoryType::LinearStop;
         apos.tr_type_raw = TrajectoryType::LinearStop as i32;
         Self {
+            gate: None,
+            visible: true,
             gun_entity,
             base_entity: (!def.no_tripod).then_some(gun_entity + 1),
             origin: def.origin + Vec3::new(0.0, 0.0, 24.0),
@@ -365,7 +374,7 @@ impl Mg42State {
     /// Networked gun and tripod entities.
     pub(super) fn entity_states(&self) -> Vec<EntityState> {
         let mut out = Vec::with_capacity(self.guns.len() * 2);
-        for g in &self.guns {
+        for g in self.guns.iter().filter(|g| g.visible) {
             let mut gun = EntityState {
                 number: g.gun_entity,
                 e_type: ET_MG42_BARREL,

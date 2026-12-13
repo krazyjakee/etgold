@@ -2,7 +2,7 @@ use glam::Vec2;
 
 use super::super::props::PropKind;
 use super::super::stock;
-use super::super::terrain::{Plot, watermill_site};
+use super::super::terrain::{Household, Plot, watermill_site};
 use super::planner::{Edge, Face, Frame, Line, Plan};
 use super::{Gen, Item, WallStyle};
 
@@ -89,16 +89,16 @@ pub(super) fn westbrook(p: &mut Plan<'_>) {
     use Face::{E, N, S, W};
     use PropKind::{Barn, Church, Cottage, Farmhouse, House};
     p.building(Church, -40.0, 760.0, S);
-    p.building(House, -960.0, 440.0, S);
-    p.building(Cottage, 940.0, 430.0, S);
+    p.dwelling(House, -960.0, 440.0, S, Household::Baker);
+    p.dwelling(Cottage, 940.0, 430.0, S, Household::AidPost);
     p.building(Barn, -1_030.0, 1_010.0, E);
-    p.building(Farmhouse, 1_010.0, 980.0, W);
+    p.dwelling(Farmhouse, 1_010.0, 980.0, W, Household::Dairy);
     // South side of the square (the lane leaves south-east between them).
-    p.building(House, -860.0, -440.0, N);
-    p.building(Cottage, -340.0, -420.0, N);
-    p.building(House, 760.0, -440.0, N);
-    p.building(Farmhouse, 1_180.0, -470.0, N);
-    p.building(Cottage, -1_120.0, -950.0, E);
+    p.dwelling(House, -860.0, -440.0, N, Household::Evacuees);
+    p.dwelling(Cottage, -340.0, -420.0, N, Household::Tailor);
+    p.dwelling(House, 760.0, -440.0, N, Household::Billet);
+    p.dwelling(Farmhouse, 1_180.0, -470.0, N, Household::Office);
+    p.dwelling(Cottage, -1_120.0, -950.0, E, Household::Weaver);
 
     // Churchyard: waist-high church-stone wall, square gate + three lychgates.
     p.ring(
@@ -170,7 +170,7 @@ pub(super) fn kesselfeld(p: &mut Plan<'_>) {
     p.capture = p.f.at(0.0, -520.0);
     use Face::{E, N, S, W};
     use PropKind::{Barn, Cottage, Farmhouse, Warehouse};
-    p.building(Farmhouse, 0.0, -1_080.0, N);
+    p.dwelling(Farmhouse, 0.0, -1_080.0, N, Household::Office);
     p.building(Barn, -470.0, -740.0, E);
     p.building(Cottage, 500.0, -650.0, W);
     p.building(Warehouse, -640.0, 520.0, S);
@@ -227,7 +227,7 @@ pub(super) fn hollow_farm(p: &mut Plan<'_>) {
     use PropKind::{Barn, Cottage, Farmhouse, House};
     p.building(Barn, -560.0, 560.0, E);
     p.building(Barn, 560.0, 560.0, W);
-    p.building(Farmhouse, 0.0, 1_000.0, S);
+    p.dwelling(Farmhouse, 0.0, 1_000.0, S, Household::Dairy);
     p.building(Cottage, -420.0, -430.0, N);
     p.building(House, 760.0, -440.0, N);
     p.building(Cottage, 1_150.0, 960.0, W);
@@ -367,6 +367,7 @@ pub(super) fn millford_w(p: &mut Plan<'_>) {
         v: u.perp(),
     };
     p.plots.push(Plot {
+        household: None,
         kind: mill_kind(),
         center: mill_c,
         yaw_deg: mill_yaw.to_degrees(),

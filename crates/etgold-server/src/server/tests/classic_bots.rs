@@ -1,5 +1,3 @@
-use std::sync::Mutex;
-
 use super::*;
 
 #[derive(Debug, Default)]
@@ -15,12 +13,12 @@ struct RecordedClassicQagame {
 
 struct RecordingClassicQagameHost {
     inner: BuiltinClassicGameHost,
-    log: Arc<Mutex<RecordedClassicQagame>>,
+    log: Arc<std::sync::Mutex<RecordedClassicQagame>>,
     team_overrides: HashMap<i32, EntityTeam>,
 }
 
 impl RecordingClassicQagameHost {
-    fn new(log: Arc<Mutex<RecordedClassicQagame>>) -> Self {
+    fn new(log: Arc<std::sync::Mutex<RecordedClassicQagame>>) -> Self {
         Self {
             inner: BuiltinClassicGameHost::new(Vec3::ZERO),
             log,
@@ -188,17 +186,6 @@ impl GameHost for RecordingClassicQagameHost {
     }
 }
 
-fn recording_server(cfg: ServerConfig) -> (DedicatedServer, Arc<Mutex<RecordedClassicQagame>>) {
-    let log = Arc::new(Mutex::new(RecordedClassicQagame::default()));
-    let server = DedicatedServer::bind_with_hosts(
-        cfg,
-        Box::new(RecordingClassicQagameHost::new(Arc::clone(&log))),
-        Box::new(NativeVehicleGameHost::new()),
-    )
-    .expect("bind");
-    (server, log)
-}
-
 #[test]
 fn classic_bot_engine_native_masks_omnibot_syncs_cfg_and_routes_commands() {
     use crate::bots::omnibot_compat::BotEngine;
@@ -223,7 +210,13 @@ fn classic_bot_engine_native_masks_omnibot_syncs_cfg_and_routes_commands() {
     cfg.fs_game = "legacy".to_owned();
     cfg.max_clients = 16;
 
-    let (mut server, log) = recording_server(cfg);
+    let log = Arc::new(std::sync::Mutex::new(RecordedClassicQagame::default()));
+    let mut server = DedicatedServer::bind_with_hosts(
+        cfg,
+        Box::new(RecordingClassicQagameHost::new(Arc::clone(&log))),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .expect("bind");
 
     let mut now = Instant::now();
     let _ = server.execute_console_command("set omnibot_enable 1", now);
@@ -324,9 +317,15 @@ fn classic_bot_engine_native_masks_omnibot_syncs_cfg_and_routes_commands() {
 fn classic_bot_engine_omnibot_and_auto_preserve_qagame_passthrough() {
     use crate::bots::omnibot_compat::BotEngine;
 
+    let log = Arc::new(std::sync::Mutex::new(RecordedClassicQagame::default()));
     let mut cfg = test_server_config();
     cfg.max_clients = 16;
-    let (mut server, log) = recording_server(cfg);
+    let mut server = DedicatedServer::bind_with_hosts(
+        cfg,
+        Box::new(RecordingClassicQagameHost::new(Arc::clone(&log))),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .expect("bind");
 
     let mut now = Instant::now();
     let _ = server.execute_console_command("set omnibot_enable 1", now);
@@ -482,9 +481,15 @@ fn classic_native_bots_emit_setspawnpt_to_qagame() {
     )
     .to_owned();
 
+    let log = Arc::new(std::sync::Mutex::new(RecordedClassicQagame::default()));
     let mut cfg = test_server_config();
     cfg.max_clients = 16;
-    let (mut server, log) = recording_server(cfg);
+    let mut server = DedicatedServer::bind_with_hosts(
+        cfg,
+        Box::new(RecordingClassicQagameHost::new(Arc::clone(&log))),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .expect("bind");
 
     let mut now = Instant::now();
     let _ = server.execute_console_command("set bot_engine native", now);
@@ -524,9 +529,15 @@ fn classic_native_bots_emit_setspawnpt_to_qagame() {
 
 #[test]
 fn classic_native_bots_survive_map_restart_and_map_rotations() {
+    let log = Arc::new(std::sync::Mutex::new(RecordedClassicQagame::default()));
     let mut cfg = test_server_config();
     cfg.max_clients = 16;
-    let (mut server, _) = recording_server(cfg);
+    let mut server = DedicatedServer::bind_with_hosts(
+        cfg,
+        Box::new(RecordingClassicQagameHost::new(Arc::clone(&log))),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .expect("bind");
 
     let mut now = Instant::now();
     let _ = server.execute_console_command("set bot_engine native", now);
@@ -560,14 +571,12 @@ fn classic_native_bots_survive_map_restart_and_map_rotations() {
 
     assert_four_balanced_bots(&server, "initial oasis");
 
-    // 1. In-place `map_restart` preserves roster and `P` / `omnibot_playing`.
     now += Duration::from_millis(50);
     server
         .perform_map_restart(now)
         .expect("map_restart on classic");
     assert_four_balanced_bots(&server, "after map_restart");
 
-    // 2. Classic -> Classic map rotation preserves roster and serverinfo.
     let goldrush = MapDescriptor::classic("goldrush");
     server
         .load_map_with_world(&goldrush, Box::new(IbspCollisionWorld::empty()))
@@ -575,7 +584,6 @@ fn classic_native_bots_survive_map_restart_and_map_rotations() {
     assert_eq!(server.mode(), EtGoldServerMode::Classic);
     assert_four_balanced_bots(&server, "after Classic->Classic rotation");
 
-    // 3. Classic -> Native -> Classic transitions preserve roster under `bot_engine native`.
     let ironvalley = MapDescriptor::native_world("ironvalley");
     server
         .load_map_with_world(&ironvalley, Box::new(IbspCollisionWorld::empty()))

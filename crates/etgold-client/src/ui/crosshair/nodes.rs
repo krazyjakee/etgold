@@ -308,8 +308,36 @@ impl CrosshairInfoCvars {
 pub(super) struct TargetMemory {
     target: Option<CrosshairTarget>,
     seen_ms: f64,
-    drawn: Option<(String, u8)>,
+    drawn_alpha: Option<u8>,
     cvars: CrosshairInfoCvars,
+}
+
+/// Grow upwards from the name so even a full transport leaves the bar and reticle clear.
+fn spawn_vehicle_crew(
+    parent: &mut ChildSpawnerCommands<'_>,
+    crew: &[(String, String)],
+    alpha: f32,
+) {
+    if crew.is_empty() {
+        return;
+    }
+    parent
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Percent(100.0),
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|rows| {
+            let px = et_textscale_to_virtual_px(0.20);
+            for (label, name) in crew {
+                let label = crate::ui::compass::truncate_caption(label, 18).replace('^', "^^");
+                let name = name.replace('^', "^^");
+                spawn_quake_text(rows, &format!("^3{label}  ^7{name}"), px, alpha);
+            }
+        });
 }
 
 fn apply_text_alpha_recursive(
@@ -373,10 +401,11 @@ pub(super) fn update_crosshair_info_system(
     let now = time.elapsed_secs_f64() * 1000.0;
     let memory = &mut *memory;
     memory.cvars.refresh(&cvars.0);
+    let mut text_changed = false;
     if let Some(t) = &hud.feedback.crosshair_target {
-        // Refresh in place; the name is only re-cloned when the target changes.
+        // A seat change can alter the text while the vehicle name stays the same.
         match &mut memory.target {
-            Some(m) if m.name == t.name => {
+            Some(m) if m.name == t.name && m.vehicle_crew == t.vehicle_crew => {
                 m.client_num = t.client_num;
                 m.health = t.health;
                 m.max_health = t.max_health;
@@ -385,7 +414,10 @@ pub(super) fn update_crosshair_info_system(
                 m.team = t.team;
                 m.is_player = t.is_player;
             }
-            slot => *slot = Some(t.clone()),
+            slot => {
+                *slot = Some(t.clone());
+                text_changed = true;
+            }
         }
         memory.seen_ms = now;
     }
@@ -400,22 +432,14 @@ pub(super) fn update_crosshair_info_system(
     let names = memory.cvars.names;
 
     // Name (`CG_DrawCrosshairNames`, white 75 %).
-    let wanted = alpha
+    let wanted_alpha = alpha
         .filter(|_| names)
-        .zip(memory.target.as_ref())
-        .map(|(a, t)| (t.name.as_str(), (a * 0.75 * 16.0).round() as u8));
-    let unchanged = match (&memory.drawn, wanted) {
-        (Some((old, old_q)), Some((new, q))) => old == new && *old_q == q,
-        (None, None) => true,
-        _ => false,
-    };
-    if !unchanged && let Ok(entity) = name_root.single() {
-        let same_name = match (&memory.drawn, wanted) {
-            (Some((old, _)), Some((new, _))) => old == new,
-            _ => false,
-        };
-        if same_name
-            && let Some((_, q)) = wanted
+        .map(|a| (a * 0.75 * 16.0).round() as u8);
+    if (text_changed || memory.drawn_alpha != wanted_alpha)
+        && let Ok(entity) = name_root.single()
+    {
+        if !text_changed
+            && let Some(q) = wanted_alpha
             && children_q.get(entity).is_ok()
         {
             apply_text_alpha_recursive(entity, f32::from(q) / 16.0, &children_q, &mut fade_text_q);
@@ -423,14 +447,16 @@ pub(super) fn update_crosshair_info_system(
             if children_q.get(entity).is_ok() {
                 commands.entity(entity).despawn_related::<Children>();
             }
-            if let Some((name, q)) = wanted {
+            if let (Some(target), Some(q)) = (&memory.target, wanted_alpha) {
                 let px = et_textscale_to_virtual_px(0.25);
+                let opacity = f32::from(q) / 16.0;
                 commands.entity(entity).with_children(|p| {
-                    spawn_quake_text(p, &format!("^7{name}"), px, f32::from(q) / 16.0);
+                    spawn_quake_text(p, &format!("^7{}", target.name), px, opacity);
+                    spawn_vehicle_crew(p, &target.vehicle_crew, opacity);
                 });
             }
         }
-        memory.drawn = wanted.map(|(name, q)| (name.to_owned(), q));
+        memory.drawn_alpha = wanted_alpha;
     }
 
     // Health bar (`CG_DrawCrosshairHealthBar`): only shown when target has a health bar

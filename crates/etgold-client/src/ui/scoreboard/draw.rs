@@ -63,14 +63,7 @@ impl SbIcons {
     }
 
     fn class(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
-        let idx = match class {
-            PlayerClass::Soldier => 0,
-            PlayerClass::Medic => 1,
-            PlayerClass::Engineer => 2,
-            PlayerClass::FieldOps => 3,
-            PlayerClass::CovertOps => 4,
-        };
-        self.classes[idx]
+        self.classes[class.index()]
     }
 
     fn rank(&self, rank: u8) -> Option<(egui::TextureId, egui::Vec2)> {

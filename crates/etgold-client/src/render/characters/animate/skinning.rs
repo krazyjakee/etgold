@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bevy::camera::primitives::Frustum;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use etgold_models::animscript::{ANIMFL_REVERSED, movetype};
+use etgold_models::animscript::ANIMFL_REVERSED;
 use etgold_models::{CharacterAnimations, LerpFrame, SkeletonPose, angles_to_axis};
 
 use super::attachments::{
@@ -14,7 +14,7 @@ use super::attachments::{
     resolve_native_tier_settings, should_disable_rig_shadows, should_use_player_impostor,
     update_head_attachments,
 };
-use super::pose_eval::{PoseEvalJob, evaluate_pose_jobs};
+use super::pose_eval::{PoseEvalJob, PoseJobBuffers, evaluate_pose_jobs};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::hardware_profile::HardwareProfileState;
@@ -26,6 +26,7 @@ use crate::render::characters::budget::{
     select_nearest_entities,
 };
 use crate::render::characters::gpu_skin::{MdmBonePaletteAtlas, MdmSkinnedMaterial};
+use crate::render::characters::locomotion::PlayerClips;
 use crate::render::characters::seated_pose::seated_legs_anim;
 use crate::render::characters::{
     CharacterAnimState, CharacterPreview, CharacterRig, DEFAULT_SWING_SPEED, EF_DEAD, EF_HEADSHOT,
@@ -53,6 +54,8 @@ pub struct CharacterSkinScratch {
     pub(super) normals: Vec<glam::Vec3>,
     pub(super) lod_indices: Vec<u32>,
     pose_jobs: Vec<PoseEvalJob>,
+    /// Recycled heap buffers for [`PoseEvalJob`] across frames (capped at 64 entries).
+    pose_job_pool: Vec<PoseJobBuffers>,
     /// `(cg.time, sub_ms)` of the previous live frame (`cg.frametime` source with sub-ms
     /// precision).
     pub(super) last_cg_time: Option<(i32, f32)>,
@@ -90,6 +93,7 @@ impl Default for CharacterSkinScratch {
             normals: Vec::new(),
             lod_indices: Vec::new(),
             pose_jobs: Vec::new(),
+            pose_job_pool: Vec::new(),
             last_cg_time: None,
             smooth_candidates: Vec::new(),
             smooth_selected: Vec::new(),
@@ -107,6 +111,12 @@ impl Default for CharacterSkinScratch {
 }
 
 impl CharacterSkinScratch {
+    fn recycle_pose_job(&mut self, job: PoseEvalJob) {
+        if self.pose_job_pool.len() < 64 {
+            self.pose_job_pool.push(job.into_buffers());
+        }
+    }
+
     pub(super) fn impostor_mesh_and_material(
         &mut self,
         team: i32,
@@ -439,9 +449,10 @@ pub fn animate_characters_system(
             rig.last_headshot = Some(headshot);
         }
 
-        let legs_def = anims.get(state.legs_anim);
-        let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
-        let idle = legs_def.is_none_or(|a| a.movetype & idle_bits != 0);
+        // Resolve missing network animations before the idle freeze and turn-shuffle checks.
+        // Use the same smoothed velocity for clip selection and playback rate.
+        state.update_smoothed_velocity(frametime_ms);
+        let clips = PlayerClips::resolve(state, anims, ch.script.as_ref());
         // Never freeze moving living skeletal rigs into gliding statues, and never freeze a dead
         // skeletal rig before its death clip has settled onto a lying-down pose (otherwise a body
         // that dies or enters view beyond `freeze_distance` freezes upright on frame 0 of
@@ -450,7 +461,8 @@ pub fn animate_characters_system(
             && dead_part_settled(anims, &state.legs, state.legs_anim)
             && dead_part_settled(anims, &state.torso, state.torso_anim);
         let pose_anim_lod = if anim_lod == CharacterAnimLod::Frozen
-            && ((dead && !dead_settled) || (!dead && !idle && !anim_budget.impostor_silhouette))
+            && ((dead && !dead_settled)
+                || (!dead && !clips.idle && !anim_budget.impostor_silhouette))
         {
             CharacterAnimLod::Throttled
         } else {
@@ -495,8 +507,7 @@ pub fn animate_characters_system(
             stages::advance_rig_angles_and_anims(
                 state,
                 ch,
-                idle,
-                legs_def,
+                clips,
                 swing_speed,
                 frametime_ms,
                 now_ms,
@@ -568,17 +579,16 @@ pub fn animate_characters_system(
         let pose_changed = ragdoll_dirty || (key_changed && cadence_ready);
         if pose_changed {
             let lod_fraction = f32::from(pose_key.lod_q) / LOD_FRACTION_STEPS;
-            let cpu_surface_indices = if ragdoll_owns {
-                Vec::new()
-            } else {
-                rig.surfaces
-                    .iter()
-                    .filter_map(|s| match s.mode {
+            let mut bufs = scratch.pose_job_pool.pop().unwrap_or_default();
+            bufs.cpu_surface_indices.clear();
+            bufs.bone_matrices.clear();
+            if !ragdoll_owns {
+                bufs.cpu_surface_indices
+                    .extend(rig.surfaces.iter().filter_map(|s| match s.mode {
                         RigSurfaceMode::Cpu { .. } => Some(s.index),
                         RigSurfaceMode::Gpu { .. } => None,
-                    })
-                    .collect()
-            };
+                    }));
+            }
             scratch.pose_jobs.push(PoseEvalJob {
                 entity,
                 character: Arc::clone(&rig.character),
@@ -597,9 +607,10 @@ pub fn animate_characters_system(
                 body_origin,
                 head_angles,
                 torso_angles,
-                cpu_surface_indices,
-                bone_matrices: Vec::new(),
-                cpu_surfaces: Vec::new(),
+                cpu_surface_indices: bufs.cpu_surface_indices,
+                bone_matrices: bufs.bone_matrices,
+                cpu_surfaces: bufs.cpu_surfaces,
+                cpu_surface_pool: bufs.cpu_surface_pool,
                 ok: false,
             });
         } else {
@@ -621,28 +632,27 @@ pub fn animate_characters_system(
     // Phase 3: write GPU bone palettes (zero `Assets<Mesh>::get_mut`) or CPU fallback meshes,
     // swap discrete LOD handles, and update skeletal tag attachments.
     let mut pose_jobs = std::mem::take(&mut scratch.pose_jobs);
-    for job in pose_jobs.drain(..) {
-        if !job.ok {
-            continue;
+    for mut job in pose_jobs.drain(..) {
+        if job.ok
+            && let Ok((_, mut state, mut rig, _, _, _, _)) = rigs.get_mut(job.entity)
+        {
+            stages::apply_pose_job_to_rig(
+                &mut job,
+                &mut state,
+                &mut rig,
+                now_ms,
+                now_ms_f64,
+                frametime_ms,
+                clock.as_deref(),
+                clip,
+                scratch,
+                &mut bone_atlas,
+                &mut meshes,
+                &mut transforms,
+                &mut mesh_handles,
+            );
         }
-        let Ok((_, mut state, mut rig, _, _, _, _)) = rigs.get_mut(job.entity) else {
-            continue;
-        };
-        stages::apply_pose_job_to_rig(
-            job,
-            &mut state,
-            &mut rig,
-            now_ms,
-            now_ms_f64,
-            frametime_ms,
-            clock.as_deref(),
-            clip,
-            scratch,
-            &mut bone_atlas,
-            &mut meshes,
-            &mut transforms,
-            &mut mesh_handles,
-        );
+        scratch.recycle_pose_job(job);
     }
     scratch.pose_jobs = pose_jobs;
 

@@ -493,13 +493,41 @@ pub fn decode_cached_texture(
     })
 }
 
-fn read_bounded_file(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+/// Reads a bounded regular file from disk (rejecting missing, undersized, or oversized files
+/// before allocating).
+pub(crate) fn read_bounded_file(
+    path: &Path,
+    min_bytes: usize,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
     let meta = std::fs::metadata(path).ok()?;
-    let min_bytes = (TEXTURE_CACHE_HEADER_BYTES + TEXTURE_CACHE_CHECKSUM_BYTES) as u64;
-    if !meta.is_file() || meta.len() < min_bytes || meta.len() > max_bytes as u64 {
+    if !meta.is_file() || meta.len() < min_bytes as u64 || meta.len() > max_bytes as u64 {
         return None;
     }
     std::fs::read(path).ok().filter(|b| b.len() <= max_bytes)
+}
+
+/// Atomically writes `bytes` to `path` via a unique sibling `<ext_prefix>.tmp.<pid>.<seq>` file
+/// and `rename`, creating parent directories as needed and cleaning up the temp file on error.
+pub(crate) fn write_file_atomic(
+    path: &Path,
+    tmp_ext_prefix: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path =
+        path.with_extension(format!("{tmp_ext_prefix}.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp_path, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Loads and validates a cached texture mip chain from a known `.etx` file path.
@@ -508,7 +536,8 @@ pub fn load_cached_texture_at_path(
     path: &Path,
     expected_key_digest: [u8; 16],
 ) -> Option<CachedTextureEntry> {
-    let bytes = read_bounded_file(path, MAX_TEXTURE_CACHE_FILE_BYTES)?;
+    let min_bytes = TEXTURE_CACHE_HEADER_BYTES + TEXTURE_CACHE_CHECKSUM_BYTES;
+    let bytes = read_bounded_file(path, min_bytes, MAX_TEXTURE_CACHE_FILE_BYTES)?;
     let decoded = decode_cached_texture(&bytes, Some(expected_key_digest));
     if decoded.is_none() {
         tracing::warn!(
@@ -547,8 +576,6 @@ pub fn save_cached_texture_slice(
     flags: u32,
     data: &[u8],
 ) -> std::io::Result<PathBuf> {
-    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
     let digest = key.digest_128();
     let hex = format_digest_hex(&digest);
     let path = cache_dir.join(&hex[..2]).join(format!("{hex}.etx"));
@@ -569,16 +596,7 @@ pub fn save_cached_texture_slice(
             "processed texture cache entry invalid or exceeds size cap",
         ));
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = path.with_extension(format!("etx.tmp.{}.{seq}", std::process::id()));
-    std::fs::write(&tmp_path, &bytes)?;
-    if let Err(err) = std::fs::rename(&tmp_path, &path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
+    write_file_atomic(&path, "etx", &bytes)?;
     Ok(path)
 }
 

@@ -192,6 +192,21 @@ impl ViewState {
         view_origin: Vec3,
         world: Option<&CompositeWorld<'_>>,
     ) -> (f32, f32, bool) {
+        self.calc_fov_with(
+            input,
+            third_person,
+            view_origin,
+            world.map(ViewWorld::Composite),
+        )
+    }
+
+    pub(super) fn calc_fov_with(
+        &mut self,
+        input: &ViewInput<'_>,
+        third_person: bool,
+        view_origin: Vec3,
+        world: Option<ViewWorld<'_, '_>>,
+    ) -> (f32, f32, bool) {
         self.update_zoom(input, third_person);
         let ps = input.ps;
         let snap = input.snap_ps;
@@ -249,9 +264,7 @@ impl ViewState {
 
         // `CG_PointContents(vieworg, -1)`: the world and brush entities (moving water).
         let underwater = world.is_some_and(|w| {
-            PmoveWorld::point_contents(w, view_origin)
-                & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)
-                != 0
+            w.point_contents(view_origin) & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA) != 0
         });
         if underwater {
             let phase = input.time as f32 / 1000.0 * WAVE_FREQUENCY * 2.0 * PI;

@@ -31,8 +31,6 @@ pub mod protocol;
 pub mod server_cmd;
 pub mod server_msg;
 pub mod snapshot;
-#[cfg(any(test, feature = "load-test-swarm"))]
-pub mod swarm;
 pub mod systeminfo;
 pub mod territory;
 pub mod transport;
@@ -144,13 +142,6 @@ pub use snapshot::{
     InlineAreaMask, ServerEvent, ServerMessage, Snapshot, SnapshotHistory, parse_download,
     parse_gamestate, parse_packet_entities, parse_server_message, write_download_block,
     write_gamestate, write_snapshot, write_snapshot_with_slice,
-};
-#[cfg(any(test, feature = "load-test-swarm"))]
-pub use swarm::{
-    DEFAULT_ACTIVATE_PULSE_TICKS, DEFAULT_SWARM_TICK_MS, LoadTestSwarm, MAX_SWARM_CLIENTS,
-    SwarmBehavior, SwarmClient, SwarmConfig, SwarmStats, SwarmVehicleConfig, SwarmVehicleContext,
-    SwarmVehicleRole, VEHICLE_TYPE_TANK, VEHICLE_TYPE_TRANSPORT_TRUCK, generate_scripted_usercmd,
-    generate_vehicle_usercmd,
 };
 pub use systeminfo::{
     CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY,

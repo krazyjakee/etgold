@@ -61,6 +61,7 @@ mod pages;
 mod panels;
 mod parse;
 mod progress;
+mod stats_page;
 mod window;
 
 pub use parse::{
@@ -77,6 +78,7 @@ use pages::*;
 use panels::*;
 use parse::*;
 use progress::*;
+use stats_page::*;
 use window::*;
 
 /// `GT_WOLF_CAMPAIGN`.

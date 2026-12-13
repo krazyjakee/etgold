@@ -46,7 +46,6 @@ etgold-bsp.workspace = true
 etgold-cvar.workspace = true
 etgold-net.workspace = true
 etgold-shader.workspace = true
-firewheel.workspace = true
 glam.workspace = true
 image.workspace = true
 zip.workspace = true

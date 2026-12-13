@@ -12,10 +12,10 @@ pub fn refresh_loadout_for_selection(limbo: &mut LimboViewModel, state: Option<&
     }
     if let Some(s) = state {
         let avail = LimboAvailability::compute(s, limbo);
-        if avail.classes[class_index(limbo.selected_class)].disabled
+        if avail.classes[limbo.selected_class.index()].disabled
             && let Some(fallback_class) = PlayerClass::ALL
                 .into_iter()
-                .find(|&c| !avail.classes[class_index(c)].disabled)
+                .find(|&c| !avail.classes[c.index()].disabled)
         {
             limbo.selected_class = fallback_class;
             limbo.secondary_manually_set = false;
@@ -65,7 +65,7 @@ pub fn deploy_blocker_reason(
     }
     let s = state?;
     let limbo_avail = LimboAvailability::compute(s, limbo);
-    let class_lim = limbo_avail.classes[class_index(limbo.selected_class)];
+    let class_lim = limbo_avail.classes[limbo.selected_class.index()];
     if class_lim.disabled {
         return Some(match class_lim.max {
             Some(max) => format!(

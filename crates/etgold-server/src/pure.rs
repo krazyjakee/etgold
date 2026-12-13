@@ -626,18 +626,15 @@ impl ClientDownload {
                     )
                 };
 
-                match data_res {
-                    Ok(data) => {
-                        *next_block = block_idx + 1;
-                        *last_send_at = Some(now);
-                        Ok(DownloadMessage::Block(DownloadBlock {
-                            block: block_idx as u16,
-                            total_size: (block_idx == 0).then_some(self.total_size),
-                            data,
-                        }))
-                    }
-                    Err(err_msg) => Err(err_msg),
-                }
+                data_res.map(|data| {
+                    *next_block = block_idx + 1;
+                    *last_send_at = Some(now);
+                    DownloadMessage::Block(DownloadBlock {
+                        block: block_idx as u16,
+                        total_size: (block_idx == 0).then_some(self.total_size),
+                        data,
+                    })
+                })
             }
         };
 

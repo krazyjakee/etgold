@@ -54,8 +54,8 @@ use panels::{
 };
 pub use selection::{LimboAvailability, limit_badge, sync_limbo_from_server, weapon_limit};
 pub(crate) use selection::{
-    cg_class, cg_team, class_fallback_badge, class_index, fit_image_size, selected_team_fill,
-    team_egui_color, weapon_number_in_game,
+    cg_class, cg_team, class_fallback_badge, fit_image_size, selected_team_fill, team_egui_color,
+    weapon_number_in_game,
 };
 
 /// Tactical grid column headers along the top edge of the offline Command Map (`A`–`H`).
@@ -175,14 +175,7 @@ impl LimboIcons {
 
     #[must_use]
     pub(crate) fn class_icon(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
-        let idx = match class {
-            PlayerClass::Soldier => 0,
-            PlayerClass::Medic => 1,
-            PlayerClass::Engineer => 2,
-            PlayerClass::FieldOps => 3,
-            PlayerClass::CovertOps => 4,
-        };
-        self.classes[idx]
+        self.classes[class.index()]
     }
 
     #[must_use]

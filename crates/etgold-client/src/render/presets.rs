@@ -6,6 +6,8 @@ use bevy::prelude::*;
 use etgold_cvar::{CvarFlags, CvarRegistry};
 
 use super::image_quality::BrightnessSettings;
+use super::visual_lab::GraduatedEnhancements;
+use crate::ui::GraphicsPreset;
 
 mod apply;
 mod sync;
@@ -105,6 +107,50 @@ pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPrese
         let _ = cvars.set_with_flags("r_textureVramBudgetMb", "0", CvarFlags::ARCHIVE);
     }
     super::visual_lab::write_graduated_visual_lab_cvars(cvars, preset);
+}
+
+impl GraphicsPreset {
+    /// Determines whether the preset-controlled graphics options and graduated `ET Gold`
+    /// enhancements match `ET Gold`, `Classic`, or a `Custom` combination.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn detect(
+        shadow_quality: i32,
+        ssao: bool,
+        bloom_intensity: f32,
+        anti_aliasing: RenderAntiAliasing,
+        water_quality: i32,
+        particle_quality: i32,
+        texture_streaming: bool,
+        texture_vram_budget_mb: u32,
+        graduated: GraduatedEnhancements,
+    ) -> Self {
+        if shadow_quality == 3
+            && !ssao
+            && bloom_intensity.abs() < 0.005
+            && anti_aliasing == RenderAntiAliasing::Fxaa
+            && water_quality == 2
+            && particle_quality == 3
+            && texture_streaming
+            && texture_vram_budget_mb == 0
+            && graduated == GraduatedEnhancements::et_gold()
+        {
+            Self::EtGold
+        } else if shadow_quality == 0
+            && !ssao
+            && bloom_intensity.abs() < 0.005
+            && anti_aliasing == RenderAntiAliasing::Off
+            && water_quality == 0
+            && particle_quality == 0
+            && !texture_streaming
+            && texture_vram_budget_mb == 0
+            && graduated == GraduatedEnhancements::classic()
+        {
+            Self::Classic
+        } else {
+            Self::Custom
+        }
+    }
 }
 
 /// Selectable visual quality presets for ETGold's hybrid renderer.

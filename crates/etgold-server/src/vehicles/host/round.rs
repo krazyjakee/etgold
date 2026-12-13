@@ -35,9 +35,7 @@ use etgold_physics::{CollisionWorld, EntityFlags, PmType};
 use glam::Vec3;
 
 pub(in crate::vehicles) use map_vote::IntermissionMapVote;
-use map_vote::{
-    MAX_MAP_HISTORY, build_imvotetally_command, sanitize_map_candidate, winning_map_vote,
-};
+use map_vote::{MAX_MAP_HISTORY, build_imvotetally_command, winning_map_vote};
 
 use super::NativeVehicleGameHost;
 use super::follow::FollowState;
@@ -231,7 +229,7 @@ fn territory_active(engine: &dyn GameEngineBridge) -> bool {
 }
 
 /// `wm_setwinner`: `CS_MULTI_MAPWINNER`.
-fn set_map_winner(engine: &mut dyn GameEngineBridge, winner: Option<EntityTeam>) {
+pub(super) fn set_map_winner(engine: &mut dyn GameEngineBridge, winner: Option<EntityTeam>) {
     let w = match winner {
         Some(EntityTeam::Axis) => "0",
         Some(EntityTeam::Allies) => "1",
@@ -485,7 +483,8 @@ impl NativeVehicleGameHost {
         self.votes.init_native_vote_cvars(engine);
         let sessions = std::mem::take(&mut self.round.sessions);
         let mut map_history = std::mem::take(&mut self.round.map_history);
-        if !restart && let Some(cur) = sanitize_map_candidate(&engine.cvar_string("mapname")) {
+        if !restart && let Some(cur) = etgold_vfs::sanitize_map_stem(&engine.cvar_string("mapname"))
+        {
             map_history.push(cur);
             if map_history.len() > MAX_MAP_HISTORY {
                 let excess = map_history.len() - MAX_MAP_HISTORY;

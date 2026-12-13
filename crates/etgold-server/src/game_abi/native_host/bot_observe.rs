@@ -90,13 +90,13 @@ pub(super) fn extract_shared_entities(located: LocatedGameData) -> Vec<ObservedS
     out
 }
 
-/// Classify live armed `WP_DYNAMITE` charges from ABI-stable [`ObservedSharedEntity`] records.
+/// Classify live `WP_DYNAMITE` entities from ABI-stable [`ObservedSharedEntity`] records.
 #[must_use]
-pub(crate) fn classify_armed_dynamite(
+pub(crate) fn classify_dynamite(
     entities: &[ObservedSharedEntity],
     level_time_ms: i32,
-) -> Vec<ArmedDynamite> {
-    let mut out = Vec::new();
+) -> crate::bots::BotDynamite {
+    let mut out = crate::bots::BotDynamite::default();
     for obs in entities {
         if !obs.linked {
             continue;
@@ -108,7 +108,9 @@ pub(crate) fn classify_armed_dynamite(
         // In W:ET / ET:Legacy `G_InitMissile` / `weapon_dynamite`, armed dynamite encodes owning
         // team in `team_num` (`1` = Axis, `2` = Allies), whereas unarmed dynamite adds `+4`
         // (`5` / `6`).
-        if !(1..4).contains(&es.team_num) {
+        if matches!(es.team_num, 5 | 6) {
+            out.unarmed
+                .push((BotTeam::from_et_team(es.team_num - 4), obs.world_center()));
             continue;
         }
         let planter_team = BotTeam::from_et_team(es.team_num);
@@ -123,7 +125,7 @@ pub(crate) fn classify_armed_dynamite(
         } else {
             (DYNAMITE_FUSE_MS / 2) as u32
         };
-        out.push(ArmedDynamite {
+        out.armed.push(ArmedDynamite {
             goal_id: 0,
             planter_team,
             pos: obs.world_center(),
@@ -555,10 +557,14 @@ mod tests {
             shared_ent(gunner),
         ];
 
-        let dyns = classify_armed_dynamite(&ents, 18_000);
-        assert_eq!(dyns.len(), 1);
-        assert_eq!(dyns[0].planter_team, BotTeam::Allies);
-        assert_eq!(dyns[0].fuse_remaining_ms, 22_000);
+        let dyns = classify_dynamite(&ents, 18_000);
+        assert_eq!(dyns.armed.len(), 1);
+        assert_eq!(dyns.armed[0].planter_team, BotTeam::Allies);
+        assert_eq!(dyns.armed[0].fuse_remaining_ms, 22_000);
+        assert_eq!(
+            dyns.unarmed,
+            [(BotTeam::Allies, Vec3::new(120.0, 200.0, 32.0))]
+        );
 
         let smokes = classify_smoke_clouds(&ents);
         assert_eq!(smokes.len(), 1);

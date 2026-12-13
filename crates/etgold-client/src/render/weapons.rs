@@ -261,6 +261,13 @@ pub struct WeaponAssetCache {
 }
 
 impl WeaponAssetCache {
+    /// Returns `true` when this cache is already synchronized to `vfs` (allowing callers to avoid
+    /// mutably dereferencing `ResMut<WeaponAssetCache>` on steady frames).
+    #[must_use]
+    pub fn is_synced_with_vfs(&self, vfs: &Arc<Vfs>) -> bool {
+        Arc::as_ptr(vfs) as usize == self.vfs_id
+    }
+
     /// Drops cached weapons when the mounted VFS's active pak set changes, while preserving CPU
     /// weapon/model/skin caches across VFS rebuilds with identical active paks.
     pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {

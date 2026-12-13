@@ -494,6 +494,27 @@ impl EgwWorldRenderState {
         self.quadtree_camera = None;
     }
 
+    /// Returns `true` when [`Self::sync_budget_for_settings_tier_and_limits`] would mutate budget
+    /// or sync fields (used to avoid triggering `ResMut<EgwWorldRenderState>` on steady frames).
+    #[must_use]
+    pub(super) fn budget_needs_sync(
+        &self,
+        render_settings: Option<&RenderSettings>,
+        tier: Option<HardwareTier>,
+        limits: ServerViewLimits,
+    ) -> bool {
+        if let Some(tier) = tier {
+            let preset = render_settings.map(|s| s.preset);
+            let lod_scale = render_settings.map(|s| s.lod_distance_scale);
+            self.synced_tier != Some(tier)
+                || self.synced_preset != preset
+                || self.synced_lod_scale != lod_scale
+                || self.server_view_limits != limits
+        } else {
+            self.server_view_limits != limits
+        }
+    }
+
     /// Synchronize [`Self::budget`] from [`RenderSettings::native_tier_settings`] (when `tier` is
     /// present) and active server-enforced [`ServerViewLimits`] (`sv_minViewDist`, `sv_fogDist`).
     pub fn sync_budget_for_settings_tier_and_limits(

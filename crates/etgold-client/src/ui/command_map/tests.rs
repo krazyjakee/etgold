@@ -98,6 +98,72 @@ fn automap_centres_player_and_points_view_up() {
 }
 
 #[test]
+fn expanded_view_anchors_zoom_and_keeps_the_map_in_bounds() {
+    let coords = oasis();
+    let size = Vec2::splat(500.0);
+    let mut view = ExpandedView::default();
+    let anchor = Vec2::new(0.25, -0.125);
+    let pointer = (Vec2::splat(0.5) + anchor) * size;
+    let point = view
+        .projection(&coords, Vec2::ZERO, size)
+        .screen_to_world(pointer);
+    view.navigate(3.0, anchor, Vec2::ZERO);
+    let project = |v: ExpandedView| {
+        v.projection(&coords, Vec2::ZERO, size)
+            .world_to_screen(point)
+    };
+    assert!(project(view).distance(pointer) < 0.001);
+    view.navigate(0.0, Vec2::ZERO, Vec2::X * 0.1);
+    assert!(project(view).distance(pointer + Vec2::X * 50.0) < 0.001);
+    view.navigate(100.0, anchor, Vec2::splat(100.0));
+    assert_eq!(view.zoom, 16.0);
+    let proj = view.projection(&coords, Vec2::ZERO, size);
+    assert!(proj.world_to_screen(coords.mins).length() < 0.001);
+    view.navigate(-100.0, anchor, Vec2::ZERO);
+    assert_eq!(view, ExpandedView::default());
+}
+
+#[test]
+fn map_release_resets_only_the_expanded_view() {
+    let mut app = App::new();
+    app.init_resource::<AutomapState>()
+        .init_resource::<CvarStore>()
+        .add_message::<LocalCommandEvent>()
+        .add_systems(Startup, register_automap_system)
+        .add_systems(Update, handle_automap_commands_system);
+    let command = |app: &mut App, command: &str| {
+        app.world_mut()
+            .write_message(LocalCommandEvent(etgold_cvar::CmdArgs::tokenize(command)));
+        app.update();
+    };
+    command(&mut app, "+mapexpand");
+    let zoom = app
+        .world()
+        .resource::<CvarStore>()
+        .0
+        .get_f32("cg_automapZoom");
+    command(&mut app, "MapZoomIn");
+    {
+        let mut map = app.world_mut().resource_mut::<AutomapState>();
+        assert!(map.view.zoom > 1.0);
+        map.view.dragging = true;
+        map.view.navigate(0.0, Vec2::ZERO, Vec2::X);
+    }
+    command(&mut app, "-mapexpand");
+    assert_eq!(
+        *app.world().resource::<AutomapState>(),
+        AutomapState::default()
+    );
+    assert_eq!(
+        app.world()
+            .resource::<CvarStore>()
+            .0
+            .get_f32("cg_automapZoom"),
+        zoom
+    );
+}
+
+#[test]
 fn zoom_steps_are_clamped() {
     assert!((adjust_automap_zoom(5.0, true) - 6.0).abs() < 1e-4);
     assert!((adjust_automap_zoom(6.0, false) - 5.0).abs() < 1e-4);
@@ -303,6 +369,36 @@ fn circle_outline_lut_matches_direct_trig() {
             egui::pos2(10.0, 20.0) + egui::vec2(a.cos(), a.sin()) * 30.0
         );
     }
+}
+
+#[test]
+fn medic_marker_tracks_active_class_and_preserves_special_icons() {
+    use map_entity_type as me;
+    let mut state = CGameState::new();
+    let live = LiveMapView {
+        team: CgTeam::Allies,
+        ..default()
+    };
+    state.apply_configstring(etgold_cgame::CS_PLAYERS + 3, r"n\Doc\t\2\c\1");
+    state.map_entities.push(ent(me::PLAYER, live.team, 3));
+    let mut icons = collect_map_icons(&state, &live, &[], false, false);
+    assert!(icons[0].medic);
+    collect_map_icons_into(&mut icons, &state, &live, &[3], false, true);
+    assert!(icons[0].medic);
+    assert_eq!(icons[0].kind, MapIconKind::FireteamMate);
+    for kind in [
+        me::PLAYER_REVIVE,
+        me::PLAYER_OBJECTIVE,
+        me::NATIVE_RADAR_CONTACT,
+    ] {
+        state.map_entities[0].kind = kind;
+        collect_map_icons_into(&mut icons, &state, &live, &[3], false, true);
+        assert!(!icons[0].medic);
+    }
+    state.map_entities[0].kind = me::PLAYER;
+    state.apply_configstring(etgold_cgame::CS_PLAYERS + 3, r"n\Doc\t\2\c\2\lc\1");
+    collect_map_icons_into(&mut icons, &state, &live, &[], false, false);
+    assert!(!icons[0].medic);
 }
 
 #[test]

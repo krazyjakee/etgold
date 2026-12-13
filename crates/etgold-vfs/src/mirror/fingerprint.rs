@@ -166,8 +166,7 @@ pub fn inspect_pk3(path: &Path) -> Result<Pk3Fingerprint, VfsError> {
 
     let (mut inner, sha256) = archive.into_inner().finish_hash()?;
     if has_duplicate_names {
-        // Mirror inspection limits unique names above, preserving all duplicate CRCs.
-        crc_bytes = collect_central_dir_crc_bytes(&mut inner, cd_start, None)?;
+        crc_bytes = collect_central_dir_crc_bytes(&mut inner, cd_start)?;
     }
     let checksum = com_block_checksum(&crc_bytes) as i32;
     Ok(Pk3Fingerprint {

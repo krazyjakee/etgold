@@ -32,8 +32,7 @@ pub(in crate::ui) fn render_pack_info(ui: &mut egui::Ui) {
 }
 
 pub(in crate::ui) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {
-    let slot = &pack.hd;
-    if let Some(job) = &slot.job {
+    if let Some(job) = &pack.job {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
         if job.cancel.load(Ordering::Relaxed) {
             ui.label(tr("Cancelling download…"));
@@ -65,10 +64,10 @@ pub(in crate::ui) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures)
                 job.cancel.store(true, Ordering::Relaxed);
             }
         }
-    } else if slot.pending_edit.is_some() {
+    } else if pack.pending_edit.is_some() {
         ui.label(tr("Finishing texture pack changes…"));
     }
-    if let Some(error) = &slot.error {
+    if let Some(error) = &pack.error {
         ui.colored_label(egui_colors::ACCENT_CRIMSON, error);
     }
 }
@@ -93,7 +92,7 @@ pub(in crate::ui) fn render_options(
         let status = pack_status(home);
         let outdated = has_outdated_installed_pak(home);
         let has_download = has_configured_release();
-        if pack.hd.job.is_none() {
+        if pack.job.is_none() {
             match status {
                 PackStatus::Missing => {
                     ui.label(tr("Not installed"));

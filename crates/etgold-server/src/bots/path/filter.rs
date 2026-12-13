@@ -76,6 +76,17 @@ impl BotTeam {
         }
     }
 
+    /// Dense two-team array index (`Axis -> 0`, `Allies -> 1`, `Spectator -> None`).
+    #[inline]
+    #[must_use]
+    pub const fn team_index(self) -> Option<usize> {
+        match self {
+            Self::Axis => Some(0),
+            Self::Allies => Some(1),
+            Self::Spectator => None,
+        }
+    }
+
     /// Parse a human/console team token (`axis`/`r`/`1`, `allies`/`b`/`2`, `spec`/`s`/`3`).
     #[must_use]
     pub fn parse(token: &str) -> Option<Self> {

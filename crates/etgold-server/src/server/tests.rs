@@ -1,39 +1,57 @@
+mod anticheat_and_pb;
 mod bot_parity;
+mod bots;
 mod classic_bots;
-mod client_state;
-mod connections;
-mod console;
+mod commands;
 mod downloads;
-mod map_loading;
-mod native_bots;
+mod handshake;
+mod map_change;
 mod snapshots;
 mod territory;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use etgold_bsp::EgwManifest;
+use etgold_bsp::{EgwManifest, EgwNavMesh};
 use etgold_cvar::{CvarFlags, InfoString};
 use etgold_net::{
-    CS_SYSTEMINFO, ClientEvent, ConnectionState, ETGOLD_CLIENT_VERSION, ETGOLD_USERINFO_KEY,
-    EntityState, EtGoldCapabilities, EtGoldServerMode, MAX_PACKETLEN, NetClient, NetClientConfig,
-    OobPacket, PlayerState, UdpTransport, UdpTransportConfig, UserCmd, build_connect_packet,
-    build_getchallenge, build_getinfo, format_etgold_userinfo, parse_challenge_response,
-    parse_info_response, parse_oob_packet,
+    CS_SYSTEMINFO, ClientEvent, ConnectionState, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY,
+    ETGOLD_USERINFO_KEY, EntityState, EtGoldCapabilities, EtGoldServerMode, MAX_PACKETLEN,
+    MAX_RELIABLE_COMMANDS, NetClient, NetClientConfig, OobPacket, PlayerState, ProtocolProfile,
+    SNAPFLAG_NOT_ACTIVE, SV_ETGOLD_MAPS_KEY, ServerPrint, UdpTransport, UdpTransportConfig,
+    UserCmd, build_connect_packet, build_getchallenge, build_getinfo, build_getstatus,
+    build_oob_print_reply, build_rcon, format_etgold_userinfo, parse_challenge_response,
+    parse_info_response, parse_oob_packet, parse_status_response,
 };
-use etgold_physics::{EgwCollisionWorld, IbspCollisionWorld, PERS_TEAM};
+use etgold_physics::{EgwCollisionWorld, IbspCollisionWorld, PERS_TEAM, PmType, STAT_HEALTH};
 use glam::Vec3;
 
+use super::engine_bridge::ServerState;
+use super::io_helpers::{chunk_rcon_output, current_unix_epoch_secs, server_version_string};
 use super::*;
+use crate::challenge::CHALLENGE_MIN_INTERVAL;
 use crate::client::{ClientSlotState, ServerClient};
-use crate::config::{DEFAULT_ETGOLD_REQUIRED_MESSAGE, MapDescriptor, ServerConfig};
+use crate::config::{
+    CLASSIC_MAX_GENTITIES, DEFAULT_ETGOLD_REQUIRED_MESSAGE, MapDescriptor, ServerConfig,
+};
 use crate::error::ServerError;
+use crate::fingerprint::{FingerprintStore, PRIVACY_DISCLOSURE_NOTICE};
 use crate::game_abi::{
-    BuiltinClassicGameHost, GameEngineBridge, GameHost, HostCombatEvent, SnapshotEntityEntry,
+    BuiltinClassicGameHost, GameEngineBridge, GameHost, HostCombatEvent, SVF_BROADCAST,
+    SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT, SnapshotEntityEntry,
+    qagame_library_candidates,
 };
 use crate::interest::{EntityTeam, TrackedEntity};
-use crate::vehicles::{NativeVehicleGameHost, VehicleSoundEvent};
+use crate::pure::{MAX_DOWNLOAD_WINDOW, PureManifest};
+use crate::territory::{
+    GT_WOLF_TERRITORY, MatchOutcome, NATIVE_FIRETEAM_NAMES_AXIS, TerritoryHostEvent, TerritoryMode,
+    WinReason,
+};
+use crate::timing::CommandTimingVerdict;
+use crate::vehicles::{NativeVehicleGameHost, VehicleSoundEvent, VehicleSoundKind};
+use crate::xpsave::{DEFAULT_XPSAVE_EXPIRY_SECS, XpSaveStore};
 
 fn native_etgold_userinfo() -> String {
     format_etgold_userinfo(
@@ -52,197 +70,78 @@ fn test_server_config() -> ServerConfig {
     }
 }
 
-struct MockVisibilityHost {
-    entries: Vec<SnapshotEntityEntry>,
-    view_client_num: i32,
-    score: i16,
-    callback_deny_ent: i32,
+fn build_test_pcm_wav(sample_rate: u32, channels: u16, bits: u16, data_bytes: usize) -> Vec<u8> {
+    let byte_rate = sample_rate * u32::from(channels) * u32::from(bits / 8);
+    let block_align = channels * (bits / 8);
+    let riff_size = (36 + data_bytes) as u32;
+    let mut out = Vec::with_capacity(44 + data_bytes);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+    out.resize(44 + data_bytes, 0);
+    out
 }
 
-impl GameHost for MockVisibilityHost {
-    fn init(
-        &mut self,
-        _level_time: i32,
-        _random_seed: i32,
-        _restart: bool,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn shutdown(&mut self, _restart: bool, _engine: &mut dyn GameEngineBridge) {}
-    fn client_connect(
-        &mut self,
-        _client_num: i32,
-        _first_time: bool,
-        _is_bot: bool,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<Option<String>, ServerError> {
-        Ok(None)
-    }
-    fn client_begin(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn client_userinfo_changed(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn client_disconnect(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn client_command(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn client_think(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn run_frame(
-        &mut self,
-        _level_time: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn console_command(&mut self, engine: &mut dyn GameEngineBridge) -> Result<bool, ServerError> {
-        if engine.argv(0).eq_ignore_ascii_case("gprint_test") {
-            engine.print("captured from qagame\n");
-            return Ok(true);
-        }
-        Ok(false)
-    }
-    fn client_player_state(&self, _client_num: i32) -> PlayerState {
-        let mut ps = PlayerState {
-            client_num: self.view_client_num,
-            ..PlayerState::default()
-        };
-        ps.persistant[0] = self.score;
-        ps
-    }
-    fn snapshot_entities(&self) -> Vec<EntityState> {
-        self.entries.iter().map(|e| e.entity).collect()
-    }
-    fn snapshot_entities_with_meta(&self) -> Vec<SnapshotEntityEntry> {
-        self.entries.clone()
-    }
-    fn snapshot_callback_ext(
-        &mut self,
-        entity_num: i32,
-        _view_client_num: i32,
-        _real_client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> bool {
-        entity_num != self.callback_deny_ent
-    }
-}
-
-struct MockNativeInterestHost {
-    tracked: Vec<TrackedEntity>,
-    sounds: Vec<VehicleSoundEvent>,
-    combat: Vec<HostCombatEvent>,
-    observer_ps: PlayerState,
-}
-
-impl GameHost for MockNativeInterestHost {
-    fn init(
-        &mut self,
-        _level_time: i32,
-        _random_seed: i32,
-        _restart: bool,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn shutdown(&mut self, _restart: bool, _engine: &mut dyn GameEngineBridge) {}
-    fn client_connect(
-        &mut self,
-        _client_num: i32,
-        _first_time: bool,
-        _is_bot: bool,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<Option<String>, ServerError> {
-        Ok(None)
-    }
-    fn client_begin(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn client_userinfo_changed(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn client_disconnect(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn client_command(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn client_think(
-        &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn run_frame(
-        &mut self,
-        _level_time: i32,
-        _engine: &mut dyn GameEngineBridge,
-    ) -> Result<(), ServerError> {
-        Ok(())
-    }
-    fn console_command(&mut self, _engine: &mut dyn GameEngineBridge) -> Result<bool, ServerError> {
-        Ok(false)
-    }
-    fn client_player_state(&self, client_num: i32) -> PlayerState {
-        let mut ps = self.observer_ps.clone();
-        ps.client_num = client_num;
-        ps.persistant[PERS_TEAM] = if client_num == 0 { 1 } else { 2 };
-        ps
-    }
-    fn snapshot_entities(&self) -> Vec<EntityState> {
-        self.tracked.iter().map(|t| t.state).collect()
-    }
-    fn tracked_entities(&self) -> Vec<TrackedEntity> {
-        self.tracked.clone()
-    }
-    fn last_sound_events(&self) -> Vec<VehicleSoundEvent> {
-        self.sounds.clone()
-    }
-    fn drain_combat_events(&mut self) -> Vec<HostCombatEvent> {
-        std::mem::take(&mut self.combat)
-    }
+fn write_stored_pk3_file(path: &Path, entry_name: &str, data: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let crc = etgold_vfs::crc32_bytes(data);
+    let name_bytes = entry_name.as_bytes();
+    let mut out = Vec::new();
+    // Local file header
+    out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // stored
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name_bytes);
+    out.extend_from_slice(data);
+    let cd_offset = out.len() as u32;
+    // Central directory header
+    out.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(name_bytes);
+    let cd_size = (out.len() as u32) - cd_offset;
+    // End of central directory
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    fs::write(path, out).unwrap();
 }
 
 fn client_queued_commands(client: &ServerClient) -> Vec<String> {
@@ -269,28 +168,55 @@ fn make_active_native_client(slot: usize, name: &str, port: u16, now: Instant) -
     client
 }
 
-fn empty_world(name: &str, world_mins: [f32; 3], world_maxs: [f32; 3]) -> EgwManifest {
-    EgwManifest {
-        version: etgold_bsp::EGW_FORMAT_VERSION,
-        name: name.to_owned(),
-        world_mins,
-        world_maxs,
-        navmesh_path: None,
-        grass_mask_path: None,
-        entity_string: String::new(),
-        territory_links: Vec::new(),
-        interior_lightmaps: Vec::new(),
-        sun: Default::default(),
-        probe_volume: None,
-        command_map: None,
-        tiles: Vec::new(),
-        instances: Vec::new(),
-        collision_brushes: Vec::new(),
-        inline_models: Vec::new(),
-        portal_areas: Vec::new(),
-        bsp_prefabs: Vec::new(),
-        territories: Vec::new(),
-        materials: Vec::new(),
-        grass_layers: Vec::new(),
+fn connect_native_client_with_guid(
+    server: &mut DedicatedServer,
+    name: &str,
+    guid: &str,
+    now: &mut Instant,
+) -> (NetClient, i32) {
+    let mut client_cfg = NetClientConfig::default();
+    client_cfg.userinfo.set("name", name).unwrap();
+    client_cfg.userinfo.set("cl_guid", guid).unwrap();
+    client_cfg
+        .userinfo
+        .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
+        .unwrap();
+    let mut client = NetClient::bind_ephemeral(client_cfg).expect("bind client");
+    client.connect(server.local_addr()).expect("connect");
+
+    let mut got_snapshot = false;
+    let mut active = false;
+    for step in 0i32..40 {
+        *now += Duration::from_millis(50);
+        server.tick(50, *now).expect("server tick");
+        for ev in client.poll().expect("client poll") {
+            if let ClientEvent::Snapshot(snap) = ev
+                && snap.valid
+            {
+                got_snapshot = true;
+            }
+        }
+        let server_active = usize::try_from(client.client_num())
+            .ok()
+            .and_then(|s| server.state.clients.get(s))
+            .and_then(Option::as_ref)
+            .is_some_and(|c| c.state == ClientSlotState::Active);
+        if got_snapshot && server_active {
+            active = true;
+            break;
+        }
+        if client.state() >= ConnectionState::Primed {
+            let cmd = UserCmd {
+                server_time: server.state.level_time_ms.saturating_add((step + 1) * 50),
+                ..Default::default()
+            };
+            client.push_usercmd(cmd);
+            let _ = client.send_packet(false);
+        }
     }
+    assert!(active, "native client '{name}' should reach Active state");
+    let slot = client.client_num();
+    (client, slot)
 }
+
+use snapshots::{MockNativeInterestHost, MockVisibilityHost};

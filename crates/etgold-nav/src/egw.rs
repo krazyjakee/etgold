@@ -15,9 +15,10 @@ use etgold_physics::{
 use glam::Vec3;
 
 use crate::config::{
-    BakeDeadline, CellSpan, DEFAULT_NAV_TILE_SIZE, DIR_OFFSETS, DIR_OPPOSITE, MASK_HAZARD_CONTENTS,
-    MASK_WALKABLE_SOLID, MAX_LAYERS_PER_COLUMN, NavBakeConfig, TileGridSpec,
+    BakeDeadline, CellSpan, DEFAULT_NAV_TILE_SIZE, MASK_HAZARD_CONTENTS, MASK_WALKABLE_SOLID,
+    MAX_LAYERS_PER_COLUMN, NavBakeConfig, TileGridSpec,
 };
+use crate::grid::{SpanLinkMode, connect_span_neighbors};
 use crate::offmesh::{collect_egw_ladder_offmesh_links, collect_step_and_drop_offmesh_links};
 use crate::poly_builder::{
     build_portal_links, build_tiles_from_spans, compute_clearance_and_vehicle_flags,
@@ -172,16 +173,35 @@ pub fn bake_egw_navmesh_with_cutouts_and_road_surface(
     }
 
     deadline.check().map_err(|e| e.to_string())?;
+    let pair_needs_clearance = |gx, gy, nx, ny, wx, wy, nwx, nwy| {
+        pair_overlaps_any_brush(
+            bake_manifest,
+            &tile_brushes,
+            &grid,
+            gx,
+            gy,
+            nx,
+            ny,
+            wx,
+            wy,
+            nwx,
+            nwy,
+            config.agent_radius,
+        )
+    };
     connect_span_neighbors(
         &world,
-        bake_manifest,
-        &tile_brushes,
         &grid,
         global_cols,
         global_rows,
         config,
+        deadline,
+        SpanLinkMode::DirectOnly {
+            pair_needs_clearance: &pair_needs_clearance,
+        },
         &mut columns,
-    );
+    )
+    .map_err(|e| e.to_string())?;
 
     deadline.check().map_err(|e| e.to_string())?;
     compute_clearance_and_vehicle_flags(
@@ -258,10 +278,8 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
     let mut min_z = f32::INFINITY;
     let mut max_z = f32::NEG_INFINITY;
 
-    let mut default_tile_size = manifest
-        .tiles
-        .first()
-        .map_or(DEFAULT_NAV_TILE_SIZE, |tile| tile.tile_size);
+    let mut tile_origin_anchor: Option<[f32; 2]> = None;
+    let mut default_tile_size = DEFAULT_NAV_TILE_SIZE;
 
     for tile in &manifest.tiles {
         min_x = min_x.min(tile.origin_xy[0]);
@@ -270,7 +288,17 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
         max_y = max_y.max(tile.origin_xy[1] + tile.tile_size);
         min_z = min_z.min(tile.min_z);
         max_z = max_z.max(tile.max_z);
-        default_tile_size = default_tile_size.min(tile.tile_size);
+        match tile_origin_anchor {
+            None => {
+                tile_origin_anchor = Some(tile.origin_xy);
+                default_tile_size = tile.tile_size;
+            }
+            Some(ref mut anchor) => {
+                anchor[0] = anchor[0].min(tile.origin_xy[0]);
+                anchor[1] = anchor[1].min(tile.origin_xy[1]);
+                default_tile_size = default_tile_size.min(tile.tile_size);
+            }
+        }
     }
 
     let has_tiles = !manifest.tiles.is_empty();
@@ -311,7 +339,17 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
     };
     let tile_size = config.tile_size.unwrap_or(auto_tile_size).max(64.0);
 
-    let origin_xy = [min_x, min_y];
+    let origin_xy = if let Some(anchor) = tile_origin_anchor {
+        let shift_x = ((anchor[0] - min_x) / tile_size).ceil().max(0.0);
+        let shift_y = ((anchor[1] - min_y) / tile_size).ceil().max(0.0);
+        [
+            anchor[0] - shift_x * tile_size,
+            anchor[1] - shift_y * tile_size,
+        ]
+    } else {
+        [min_x, min_y]
+    };
+
     let span_x = (max_x - origin_xy[0]).max(tile_size);
     let span_y = (max_y - origin_xy[1]).max(tile_size);
     Some(TileGridSpec::fit_budget(
@@ -777,126 +815,6 @@ fn in_any_door_volume(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn connect_span_neighbors(
-    world: &EgwCollisionWorld,
-    manifest: &EgwManifest,
-    tile_brushes: &[Vec<usize>],
-    grid: &TileGridSpec,
-    global_cols: usize,
-    global_rows: usize,
-    config: &NavBakeConfig,
-    columns: &mut [Vec<CellSpan>],
-) {
-    let sin_max = (1.0 - config.min_walk_normal * config.min_walk_normal)
-        .max(0.0)
-        .sqrt();
-    let max_slope_tan = sin_max / config.min_walk_normal;
-    let max_slope_dz = config.max_step_height + grid.cell_size * max_slope_tan + 2.0;
-
-    for gy in 0..global_rows {
-        let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
-        for gx in 0..global_cols {
-            let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
-            let idx_a = gy * global_cols + gx;
-            if columns[idx_a].is_empty() {
-                continue;
-            }
-            for dir in [1_usize, 2_usize] {
-                let (dx, dy) = DIR_OFFSETS[dir];
-                let nx = gx as isize + dx;
-                let ny = gy as isize + dy;
-                if nx < 0 || ny < 0 || nx >= global_cols as isize || ny >= global_rows as isize {
-                    continue;
-                }
-                let nx = nx as usize;
-                let ny = ny as usize;
-                let idx_b = ny * global_cols + nx;
-                if columns[idx_b].is_empty() {
-                    continue;
-                }
-                let nwx = grid.origin_xy[0] + (nx as f32 + 0.5) * grid.cell_size;
-                let nwy = grid.origin_xy[1] + (ny as f32 + 0.5) * grid.cell_size;
-                let pair_has_brush = pair_overlaps_any_brush(
-                    manifest,
-                    tile_brushes,
-                    grid,
-                    gx,
-                    gy,
-                    nx,
-                    ny,
-                    wx,
-                    wy,
-                    nwx,
-                    nwy,
-                    config.agent_radius,
-                );
-
-                let a_count = columns[idx_a].len();
-                let opp = DIR_OPPOSITE[dir];
-
-                for sa in 0..a_count {
-                    let span_a = &columns[idx_a][sa];
-                    let mut best_sb: Option<(usize, f32)> = None;
-                    for (sb, span_b) in columns[idx_b].iter().enumerate() {
-                        if span_b.neighbors[opp].is_some() {
-                            continue;
-                        }
-                        if !spans_vertically_connectable(
-                            span_a,
-                            span_b,
-                            nwx - wx,
-                            nwy - wy,
-                            config.max_step_height,
-                            max_slope_dz,
-                        ) {
-                            continue;
-                        }
-                        let dz = (span_a.z - span_b.z).abs();
-                        if best_sb.is_none_or(|(_, best_dz)| dz < best_dz) {
-                            best_sb = Some((sb, dz));
-                        }
-                    }
-
-                    if let Some((sb, _)) = best_sb {
-                        let span_a = &columns[idx_a][sa];
-                        let span_b = &columns[idx_b][sb];
-                        let passable = !pair_has_brush
-                            || horizontal_step_clear(
-                                world, wx, wy, nwx, nwy, span_a, span_b, config,
-                            );
-                        if passable {
-                            columns[idx_a][sa].neighbors[dir] = Some(sb);
-                            columns[idx_b][sb].neighbors[opp] = Some(sa);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub(crate) fn spans_vertically_connectable(
-    a: &CellSpan,
-    b: &CellSpan,
-    dx: f32,
-    dy: f32,
-    step_h: f32,
-    max_slope_dz: f32,
-) -> bool {
-    let dz = (b.z - a.z).abs();
-    if dz <= step_h + 0.5 {
-        return true;
-    }
-    if dz > max_slope_dz {
-        return false;
-    }
-    let pred_b_from_a = a.z - (a.normal.x * dx + a.normal.y * dy) / a.normal.z.max(0.1);
-    let pred_a_from_b = b.z + (b.normal.x * dx + b.normal.y * dy) / b.normal.z.max(0.1);
-    let err = (b.z - pred_b_from_a).abs().min((a.z - pred_a_from_b).abs());
-    err <= step_h + 0.5
-}
-
-#[allow(clippy::too_many_arguments)]
 fn pair_overlaps_any_brush(
     manifest: &EgwManifest,
     tile_brushes: &[Vec<usize>],
@@ -941,56 +859,5 @@ fn pair_overlaps_any_brush(
             }
         }
     }
-    false
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn horizontal_step_clear(
-    world: &dyn CollisionWorld,
-    wx: f32,
-    wy: f32,
-    nwx: f32,
-    nwy: f32,
-    a: &CellSpan,
-    b: &CellSpan,
-    config: &NavBakeConfig,
-) -> bool {
-    let r = (config.agent_radius - 1.0).max(1.0);
-    let min_h = if ((a.area_flags | b.area_flags) & NAV_AREA_PRONE) != 0 {
-        config.agent_prone_height
-    } else {
-        config.agent_crouch_height
-    };
-    let test_h = (min_h - 4.0).max(8.0);
-    let mins = Vec3::new(-r, -r, 0.0);
-    let maxs = Vec3::new(r, r, test_h);
-
-    let direct = world.box_trace(
-        Vec3::new(wx, wy, a.rest_z + 1.5),
-        Vec3::new(nwx, nwy, b.rest_z + 1.5),
-        mins,
-        maxs,
-        0,
-        MASK_WALKABLE_SOLID,
-    );
-    if !direct.start_solid && !direct.all_solid && direct.fraction >= 1.0 {
-        return true;
-    }
-
-    if (a.rest_z - b.rest_z).abs() <= config.max_step_height + 2.0 {
-        let hi_z = a.rest_z.max(b.rest_z) + 1.5;
-        let stepped = world.box_trace(
-            Vec3::new(wx, wy, hi_z),
-            Vec3::new(nwx, nwy, hi_z),
-            mins,
-            maxs,
-            0,
-            MASK_WALKABLE_SOLID,
-        );
-        if !stepped.start_solid && !stepped.all_solid && stepped.fraction >= 1.0 {
-            return true;
-        }
-    }
-
     false
 }

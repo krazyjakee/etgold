@@ -235,6 +235,38 @@ For HTTP, mirror your `<fs_game>/*.pk3` files under `<sv_wwwBaseURL>/<fs_game>/`
 
 UDP block downloads send 1 KiB blocks with up to 48 unacknowledged blocks per client (ET:Legacy's window). One client can reach about 1 MiB/s at low ping (48 KiB per server frame); higher pings get less, because acknowledgements are read once per frame.
 
+### 3.5 Class and weapon limits on 128-slot worlds
+
+An `.egw` world with `sv_maxclients 128` applies these limits as soon as the map loads.
+Each team has its own pool of slots shared by humans and bots. Smaller servers and BSP maps
+keep their existing rules.
+
+| Class or primary weapon | Slots per team | Server setting |
+| --- | ---: | --- |
+| Field Ops | 6 | `team_maxFieldops` |
+| Covert Ops | 8 | `team_maxCovertops` |
+| Medic | 16 | `team_maxMedics` |
+| Engineer | 16 | `team_maxEngineers` |
+| Mortar or Granatwerfer | 3 | `team_maxMortars` |
+| Flamethrower | 3 | `team_maxFlamers` |
+| Panzerfaust or Bazooka | 4 | `team_maxPanzers` |
+| Mobile MG42 or Mobile Browning | 8 | `team_maxMg42s` |
+| Engineer rifle grenades | 8 | `team_maxRiflegrenades` |
+
+Soldier with the standard SMG is always available. With the defaults, at least 18 players
+on a full 64-player side will be Soldiers. The Field Ops limit reduces how many players
+can call in fire support at once.
+
+Set an integer before loading or restarting the map, for example `set team_maxFieldops 4`.
+Use `0` to disable a choice or `-1` to remove its limit. Values outside `-1..128`
+and non-integer values use the defaults above.
+
+The join and limbo menus show how many other teammates have each choice. A player
+reserves both their current and next-spawn choices, counting once when they match.
+An enemy weapon picked up from the ground uses the same slot as its friendly equivalent.
+Spectators hold no slots. If a teammate takes the last slot before a request arrives,
+the server keeps the player's previous team and loadout.
+
 ---
 
 ## 4. Server-Side Anti-Cheat & Replay Review Workflow
@@ -419,6 +451,42 @@ Keep the external installation intact for comparison. To restore Classic Omni-Bo
 For Rust bot data, use matching map stems such as `glider.way`, `glider_goals.gm` and `glider.gm`. The loader checks `maps/`, `nav/`, `omni-bot/et/nav/` and the game directory. It can read a sibling `legacy/omni-bot/et/nav/` installation under the base or home root. Put operator overrides in `maps/<map>.bot.toml`. A `[[spot]]` can set `route_for = "the Main Entrance"` to offer its position as an intermediate route alongside the direct approach. Without an imported goal table or operator hints, stock maps use bundled opening and defense priorities. BSP discovery and navigation baking also work without companion files.
 
 Check `bot show_scripts` after the first tick. A loaded GameMonkey script can change goals while the declarative stage stays at zero. On Glider, inspect `bot show_goals BUILD_*` before and after the Hopper Pump repair. The Allied glider crates should become available after the repair. Use a fresh round for gameplay comparisons. The interpreter supports a subset of GameMonkey, and the hosted game's objective adapter handles selected construction, destruction, checkpoint and delivery events. Scripted movers, map-specific victory rules and complete round parity still need verification.
+
+### Finding bot stalls in hosted matches
+
+Run the ignored `hosted_bot_activity` test with a local installation containing `etmain/`.
+Each map gets a fresh loopback host, temporary home, real collision and AI ticks, and a
+simulated clock. The test needs no client, graphics device or human player. For a quick
+Battery run, use the following command from the workspace root.
+
+```sh
+ETGOLD_PROBE_ROOT=/path/to/installation ETGOLD_PROBE_MAPS=battery \
+  cargo test --release -p etgold-server --lib hosted_bot_activity -- --ignored --nocapture
+```
+
+Omit `ETGOLD_PROBE_MAPS` for the six stock maps or supply a comma-separated list of map stems.
+Use the same packages and bot data when comparing revisions. The default run measures 90
+seconds of active play at 20 Hz with seven bots. Set `ETGOLD_PROBE_SECONDS` (1–3600),
+`ETGOLD_PROBE_FPS` (20 or 40) and `ETGOLD_PROBE_BOTS` (2–64) to change the workload.
+
+- A `stationary` event marks one continuous stop. The default threshold is 4000 ms
+  (`ETGOLD_PROBE_STALL_MS`). Moving 48 units horizontally or 72 vertically resets the timer.
+  Death, limbo, riding and mounted play break the window.
+- Compare `command_ms` with the threshold. Sustained input with nearby slots suggests
+  crowding. Inspect `ground_normal`, `start_solid`, position and waypoint for terrain
+  problems. Low input can mean a missing goal or an intentional wait. Coordinates are
+  Z-up and `elapsed` is simulated milliseconds. These observations alone cannot prove a cause.
+- `mission` records changes to the bot stage, flags, available objectives (position,
+  building team, then Axis and Allies destruction eligibility) and carried items.
+  The summary reports the outcome and simulated seconds per wall-clock second.
+
+The test requires every bot to move. Set `ETGOLD_PROBE_MAX_STOPS` to enforce a per-map
+limit including intentional stops. Add `ETGOLD_PROBE_WINNER=allies` or `axis` to require
+an actual round result. For example, combine `ETGOLD_PROBE_MAPS=battery`,
+`ETGOLD_PROBE_SECONDS=1200` and `ETGOLD_PROBE_WINNER=allies` to investigate whether the
+attackers finish. An unfinished round fails that check. The hosted adapter supports
+Battery's final objective, checkpoint and selected construction transitions. Other scripts
+can still require unsupported actions, including moving escorts.
 
 ### Reproducing the map checks
 

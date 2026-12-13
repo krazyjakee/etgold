@@ -39,8 +39,8 @@ pub use navmesh::{
     NAV_AREA_DYNAMIC_GATE, NAV_AREA_GATE_ID_MASK, NAV_AREA_GATE_ID_SHIFT, NAV_AREA_JUMP_PAD,
     NAV_AREA_KNOWN_MASK, NAV_AREA_LADDER, NAV_AREA_MINEABLE, NAV_AREA_OUTDOOR, NAV_AREA_PRONE,
     NAV_AREA_ROAD_VEHICLE, NAV_AREA_STAIR, NAV_AREA_TELEPORT, NAV_AREA_WALKABLE, NAV_AREA_WATER,
-    NavLink, NavMeshError, NavOffMeshLink, NavPoly, NavPolyRef, NavTile, aabb_distance_squared,
-    closest_point_on_poly, nav_area_gate_id, nav_area_with_gate_id,
+    NavLink, NavMeshError, NavOffMeshLink, NavPoly, NavPolyRef, NavTile, NavTileWindow,
+    aabb_distance_squared, closest_point_on_poly, nav_area_gate_id, nav_area_with_gate_id,
 };
 pub use parser::BspMap;
 pub use patch::{
@@ -133,7 +133,6 @@ mod tests {
     fn build_full_synthetic_bsp() -> Vec<u8> {
         let mut b = SyntheticBspBuilder::new();
 
-        // 0: Entities (including trailing NUL, comment, worldspawn with gridsize, inline model entity)
         let entities_text = concat!(
             "// synthetic test map\n",
             "{\n",
@@ -155,7 +154,6 @@ mod tests {
         );
         b.set_lump(LumpKind::Entities, entities_text.as_bytes().to_vec());
 
-        // 1: Shaders (2 entries, 72 bytes each)
         let mut shaders = Vec::new();
         write_fixed_str(&mut shaders, "textures/common/caulk", 64);
         shaders.extend_from_slice(&0x80_i32.to_le_bytes());
@@ -165,84 +163,73 @@ mod tests {
         shaders.extend_from_slice(&0x01_i32.to_le_bytes());
         b.set_lump(LumpKind::Shaders, shaders);
 
-        // 2: Planes (1 splitting plane at x = 0: normal = +X, dist = 0)
+        // Splitting plane at x = 0 (+X -> leaf 0 / cluster 0, -X -> leaf 1 / cluster 1).
         let mut planes = Vec::new();
         push_vec3(&mut planes, Vec3::X);
         planes.extend_from_slice(&0.0_f32.to_le_bytes());
         b.set_lump(LumpKind::Planes, planes);
 
-        // 3: Nodes (1 root node splitting x >= 0 -> leaf 0 (-1), x < 0 -> leaf 1 (-2))
         let mut nodes = Vec::new();
-        nodes.extend_from_slice(&0_i32.to_le_bytes()); // plane 0
-        nodes.extend_from_slice(&(-1_i32).to_le_bytes()); // child[0] = leaf 0
-        nodes.extend_from_slice(&(-2_i32).to_le_bytes()); // child[1] = leaf 1
+        nodes.extend_from_slice(&0_i32.to_le_bytes());
+        nodes.extend_from_slice(&(-1_i32).to_le_bytes());
+        nodes.extend_from_slice(&(-2_i32).to_le_bytes());
         push_ivec3(&mut nodes, [-64, -64, 0]);
         push_ivec3(&mut nodes, [64, 64, 128]);
         b.set_lump(LumpKind::Nodes, nodes);
 
-        // 4: Leaves (2 leaves: cluster 0 on +X side, cluster 1 on -X side)
         let mut leaves = Vec::new();
-        // Leaf 0
-        leaves.extend_from_slice(&0_i32.to_le_bytes()); // cluster 0
-        leaves.extend_from_slice(&0_i32.to_le_bytes()); // area 0
+        leaves.extend_from_slice(&0_i32.to_le_bytes());
+        leaves.extend_from_slice(&0_i32.to_le_bytes());
         push_ivec3(&mut leaves, [0, -64, 0]);
         push_ivec3(&mut leaves, [64, 64, 128]);
-        leaves.extend_from_slice(&0_i32.to_le_bytes()); // first_leaf_face
-        leaves.extend_from_slice(&1_i32.to_le_bytes()); // num_leaf_faces
-        leaves.extend_from_slice(&0_i32.to_le_bytes()); // first_leaf_brush
-        leaves.extend_from_slice(&1_i32.to_le_bytes()); // num_leaf_brushes
-        // Leaf 1
-        leaves.extend_from_slice(&1_i32.to_le_bytes()); // cluster 1
-        leaves.extend_from_slice(&0_i32.to_le_bytes()); // area 0
+        leaves.extend_from_slice(&0_i32.to_le_bytes());
+        leaves.extend_from_slice(&1_i32.to_le_bytes());
+        leaves.extend_from_slice(&0_i32.to_le_bytes());
+        leaves.extend_from_slice(&1_i32.to_le_bytes());
+        leaves.extend_from_slice(&1_i32.to_le_bytes());
+        leaves.extend_from_slice(&0_i32.to_le_bytes());
         push_ivec3(&mut leaves, [-64, -64, 0]);
         push_ivec3(&mut leaves, [0, 64, 128]);
-        leaves.extend_from_slice(&1_i32.to_le_bytes()); // first_leaf_face
-        leaves.extend_from_slice(&1_i32.to_le_bytes()); // num_leaf_faces
-        leaves.extend_from_slice(&0_i32.to_le_bytes()); // first_leaf_brush
-        leaves.extend_from_slice(&1_i32.to_le_bytes()); // num_leaf_brushes
+        leaves.extend_from_slice(&1_i32.to_le_bytes());
+        leaves.extend_from_slice(&1_i32.to_le_bytes());
+        leaves.extend_from_slice(&0_i32.to_le_bytes());
+        leaves.extend_from_slice(&1_i32.to_le_bytes());
         b.set_lump(LumpKind::Leaves, leaves);
 
-        // 5: LeafFaces
         let mut leaf_faces = Vec::new();
         leaf_faces.extend_from_slice(&0_i32.to_le_bytes());
         leaf_faces.extend_from_slice(&1_i32.to_le_bytes());
         b.set_lump(LumpKind::LeafFaces, leaf_faces);
-
-        // 6: LeafBrushes
         b.set_lump(LumpKind::LeafBrushes, 0_i32.to_le_bytes().to_vec());
 
-        // 7: Models (*0 worldspawn with 2 faces, *1 inline brush model with 1 face)
+        // Model 0 bounds [-64..64, -64..64, 0..128] -> 3x3x2 = 18-cell lightgrid at [64,64,128].
         let mut models = Vec::new();
-        // Model 0: bounds [-64..64, -64..64, 0..128] -> grid 3x3x2 = 18 cells at [64,64,128]
         push_vec3(&mut models, Vec3::new(-64.0, -64.0, 0.0));
         push_vec3(&mut models, Vec3::new(64.0, 64.0, 128.0));
-        models.extend_from_slice(&0_i32.to_le_bytes()); // first_face
-        models.extend_from_slice(&2_i32.to_le_bytes()); // num_faces
-        models.extend_from_slice(&0_i32.to_le_bytes()); // first_brush
-        models.extend_from_slice(&1_i32.to_le_bytes()); // num_brushes
-        // Model 1: inline brush model *1
+        models.extend_from_slice(&0_i32.to_le_bytes());
+        models.extend_from_slice(&2_i32.to_le_bytes());
+        models.extend_from_slice(&0_i32.to_le_bytes());
+        models.extend_from_slice(&1_i32.to_le_bytes());
         push_vec3(&mut models, Vec3::new(0.0, 0.0, 0.0));
         push_vec3(&mut models, Vec3::new(16.0, 32.0, 64.0));
-        models.extend_from_slice(&2_i32.to_le_bytes()); // first_face
-        models.extend_from_slice(&1_i32.to_le_bytes()); // num_faces
-        models.extend_from_slice(&0_i32.to_le_bytes()); // first_brush
-        models.extend_from_slice(&0_i32.to_le_bytes()); // num_brushes
+        models.extend_from_slice(&2_i32.to_le_bytes());
+        models.extend_from_slice(&1_i32.to_le_bytes());
+        models.extend_from_slice(&0_i32.to_le_bytes());
+        models.extend_from_slice(&0_i32.to_le_bytes());
         b.set_lump(LumpKind::Models, models);
 
-        // 8: Brushes (1 brush)
         let mut brushes = Vec::new();
-        brushes.extend_from_slice(&0_i32.to_le_bytes()); // first_side
-        brushes.extend_from_slice(&1_i32.to_le_bytes()); // num_sides
-        brushes.extend_from_slice(&0_i32.to_le_bytes()); // shader_num
+        brushes.extend_from_slice(&0_i32.to_le_bytes());
+        brushes.extend_from_slice(&1_i32.to_le_bytes());
+        brushes.extend_from_slice(&0_i32.to_le_bytes());
         b.set_lump(LumpKind::Brushes, brushes);
 
-        // 9: BrushSides (1 brush side, 8 bytes)
         let mut brush_sides = Vec::new();
-        brush_sides.extend_from_slice(&0_i32.to_le_bytes()); // plane_num
-        brush_sides.extend_from_slice(&0_i32.to_le_bytes()); // shader_num
+        brush_sides.extend_from_slice(&0_i32.to_le_bytes());
+        brush_sides.extend_from_slice(&0_i32.to_le_bytes());
         b.set_lump(LumpKind::BrushSides, brush_sides);
 
-        // 10: DrawVerts (3 verts for triangle + 9 verts for a 3x3 Bezier patch = 12 verts)
+        // 3 planar triangle verts + 9 control points for a 3x3 curved patch.
         let mut draw_verts = Vec::new();
         let tri = [
             (Vec3::new(0.0, 0.0, 0.0), Vec2::new(0.0, 0.0)),
@@ -256,7 +243,6 @@ mod tests {
             push_vec3(&mut draw_verts, Vec3::Z);
             draw_verts.extend_from_slice(&[255, 255, 255, 255]);
         }
-        // 3x3 curved patch control points (indices 3..12)
         for r in 0..3 {
             for c in 0..3 {
                 let x = (c as f32) * 32.0;
@@ -271,21 +257,18 @@ mod tests {
         }
         b.set_lump(LumpKind::DrawVerts, draw_verts);
 
-        // 11: DrawIndexes (3 indices for planar face)
         let mut draw_indexes = Vec::new();
         for idx in [0_i32, 1, 2] {
             draw_indexes.extend_from_slice(&idx.to_le_bytes());
         }
         b.set_lump(LumpKind::DrawIndexes, draw_indexes);
 
-        // 12: Fogs (1 fog volume, 72 bytes)
         let mut fogs = Vec::new();
         write_fixed_str(&mut fogs, "textures/skies/sd_siwafog", 64);
         fogs.extend_from_slice(&0_i32.to_le_bytes());
         fogs.extend_from_slice(&(-1_i32).to_le_bytes());
         b.set_lump(LumpKind::Fogs, fogs);
 
-        // 13: Faces (3 faces: Planar, Patch, Mesh/Foliage)
         let mut faces = Vec::new();
         let push_face = |buf: &mut Vec<u8>,
                          shader_num: i32,
@@ -297,37 +280,35 @@ mod tests {
                          pw: i32,
                          ph: i32| {
             buf.extend_from_slice(&shader_num.to_le_bytes());
-            buf.extend_from_slice(&0_i32.to_le_bytes()); // fog_num
+            buf.extend_from_slice(&0_i32.to_le_bytes());
             buf.extend_from_slice(&face_type.to_le_bytes());
             buf.extend_from_slice(&first_vert.to_le_bytes());
             buf.extend_from_slice(&num_verts.to_le_bytes());
             buf.extend_from_slice(&first_index.to_le_bytes());
             buf.extend_from_slice(&num_indexes.to_le_bytes());
-            buf.extend_from_slice(&0_i32.to_le_bytes()); // lightmap_num
-            buf.extend_from_slice(&0_i32.to_le_bytes()); // lightmap_x
-            buf.extend_from_slice(&0_i32.to_le_bytes()); // lightmap_y
-            buf.extend_from_slice(&128_i32.to_le_bytes()); // lightmap_width
-            buf.extend_from_slice(&128_i32.to_le_bytes()); // lightmap_height
-            push_vec3(buf, Vec3::ZERO); // lightmap_origin
-            push_vec3(buf, Vec3::X); // lightmap_vecs[0]
-            push_vec3(buf, Vec3::Y); // lightmap_vecs[1]
-            push_vec3(buf, Vec3::Z); // lightmap_vecs[2]
+            buf.extend_from_slice(&0_i32.to_le_bytes());
+            buf.extend_from_slice(&0_i32.to_le_bytes());
+            buf.extend_from_slice(&0_i32.to_le_bytes());
+            buf.extend_from_slice(&128_i32.to_le_bytes());
+            buf.extend_from_slice(&128_i32.to_le_bytes());
+            push_vec3(buf, Vec3::ZERO);
+            push_vec3(buf, Vec3::X);
+            push_vec3(buf, Vec3::Y);
+            push_vec3(buf, Vec3::Z);
             buf.extend_from_slice(&pw.to_le_bytes());
             buf.extend_from_slice(&ph.to_le_bytes());
         };
-        push_face(&mut faces, 1, 1, 0, 3, 0, 3, 0, 0); // face 0: Planar (worldspawn)
-        push_face(&mut faces, 1, 2, 3, 9, 0, 0, 3, 3); // face 1: Patch 3x3 (worldspawn)
-        push_face(&mut faces, 0, 5, 0, 3, 0, 3, 0, 0); // face 2: Foliage (inline *1)
+        push_face(&mut faces, 1, 1, 0, 3, 0, 3, 0, 0);
+        push_face(&mut faces, 1, 2, 3, 9, 0, 0, 3, 3);
+        push_face(&mut faces, 0, 5, 0, 3, 0, 3, 0, 0);
         b.set_lump(LumpKind::Faces, faces);
 
-        // 14: Lightmaps (1 slab = 49152 bytes filled with RGB(12, 34, 56))
         let mut lm = Vec::with_capacity(LIGHTMAP_BYTES);
         for _ in 0..(LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT) {
             lm.extend_from_slice(&[12, 34, 56]);
         }
         b.set_lump(LumpKind::Lightmaps, lm);
 
-        // 15: LightGrid (3x3x2 = 18 cells)
         let mut lg = Vec::with_capacity(18 * strides::LIGHT_GRID);
         for _ in 0..18 {
             // ambient=(64, 128, 255), directed=(255, 128, 0), lat=0, lng=0 (+Z)
@@ -335,11 +316,10 @@ mod tests {
         }
         b.set_lump(LumpKind::LightGrid, lg);
 
-        // 16: VisData (2 clusters, vec_size = 1 byte each)
-        // Cluster 0 sees {0, 1} = 0b0000_0011; Cluster 1 sees only {1} = 0b0000_0010.
+        // Cluster 0 sees {0, 1}; cluster 1 sees only {1}.
         let mut vis = Vec::new();
-        vis.extend_from_slice(&2_i32.to_le_bytes()); // num_vecs
-        vis.extend_from_slice(&1_i32.to_le_bytes()); // vec_size
+        vis.extend_from_slice(&2_i32.to_le_bytes());
+        vis.extend_from_slice(&1_i32.to_le_bytes());
         vis.push(0b0000_0011);
         vis.push(0b0000_0010);
         b.set_lump(LumpKind::VisData, vis);
@@ -355,7 +335,6 @@ mod tests {
         assert_eq!(bsp.header.magic, BSP_MAGIC);
         assert_eq!(bsp.header.version, BSP_VERSION);
 
-        // Lump 0: Entities
         assert_eq!(bsp.entities.len(), 3);
         let ws = bsp.worldspawn().expect("worldspawn present");
         assert_eq!(ws.get("message"), Some("Test Oasis"));
@@ -372,7 +351,6 @@ mod tests {
         assert_eq!(spawn.origin(), Some(Vec3::new(-32.0, 0.0, 16.0)));
         assert_eq!(spawn.angles(), Some(Vec3::new(0.0, 180.0, 0.0)));
 
-        // Lumps 1..15 counts and values
         assert_eq!(bsp.shaders.len(), 2);
         assert_eq!(bsp.shaders[0].name, "textures/common/caulk");
         assert_eq!(bsp.shaders[0].surface_flags, 0x80);
@@ -394,13 +372,11 @@ mod tests {
         assert_eq!(bsp.faces[1].face_type, FaceType::Patch);
         assert_eq!(bsp.faces[2].face_type, FaceType::Foliage);
 
-        // Lightmaps
         assert_eq!(bsp.lightmaps.len(), 1);
         assert_eq!(bsp.lightmaps[0].pixel(0, 0), Some([12, 34, 56]));
         assert_eq!(bsp.lightmaps[0].pixel(127, 127), Some([12, 34, 56]));
         assert_eq!(bsp.lightmaps[0].pixel(128, 0), None);
 
-        // LightGrid dimensions & sampling
         assert_eq!(bsp.light_grid.bounds, [3, 3, 2]);
         assert_eq!(bsp.light_grid.cells.len(), 18);
         let sample = bsp.sample_lightgrid(Vec3::new(10.0, -5.0, 64.0));
@@ -410,7 +386,6 @@ mod tests {
         assert!((sample.directed.x - 1.0).abs() < 1e-4);
         assert!((sample.direction - Vec3::Z).length() < 1e-5);
 
-        // Submodel extraction (*0 vs *1)
         let ws_model = bsp.worldspawn_model().expect("worldspawn model");
         assert!(ws_model.is_worldspawn);
         assert_eq!(ws_model.face_range, 0..2);
@@ -423,7 +398,6 @@ mod tests {
         assert_eq!(bsp.model_faces(1).map(<[BspFace]>::len), Some(1));
         assert!(bsp.model_faces(99).is_none());
 
-        // BSP tree traversal & PVS bitvector queries
         assert_eq!(bsp.find_leaf(Vec3::new(10.0, 0.0, 32.0)), 0);
         assert_eq!(bsp.point_cluster(Vec3::new(10.0, 0.0, 32.0)), 0);
         assert_eq!(bsp.find_leaf(Vec3::new(-10.0, 0.0, 32.0)), 1);
@@ -437,7 +411,6 @@ mod tests {
         assert!(bsp.is_cluster_visible(-1, 0));
         assert!(bsp.is_cluster_visible(1, -1));
 
-        // Tessellate Patch face directly from map
         let patch = bsp
             .tessellate_face(1, DEFAULT_PATCH_SUBDIVISIONS)
             .expect("patch face tessellates");
@@ -449,17 +422,14 @@ mod tests {
 
     #[test]
     fn rejects_corrupt_and_truncated_inputs_without_panicking() {
-        // Truncated header
         let err = BspMap::parse(&[0_u8; 32]).expect_err("short header must error");
         assert!(matches!(err, BspError::TruncatedHeader { .. }));
 
-        // Bad magic
         let mut b = SyntheticBspBuilder::new();
         b.magic = *b"RBSP";
         let err = BspMap::parse(&b.build()).expect_err("wrong magic must error");
         assert!(matches!(err, BspError::InvalidMagic { .. }));
 
-        // Unsupported version (e.g. Q3A v46)
         let mut b = SyntheticBspBuilder::new();
         b.version = 46;
         let err = BspMap::parse(&b.build()).expect_err("v46 must error");
@@ -471,9 +441,7 @@ mod tests {
             }
         ));
 
-        // Out-of-bounds lump directory entry
         let mut raw = SyntheticBspBuilder::new().build();
-        // Corrupt Shaders lump offset to exceed file length.
         let shader_dir = 8 + LumpKind::Shaders.index() * 8;
         raw[shader_dir..shader_dir + 4].copy_from_slice(&999_999_i32.to_le_bytes());
         raw[shader_dir + 4..shader_dir + 8].copy_from_slice(&72_i32.to_le_bytes());
@@ -486,7 +454,6 @@ mod tests {
             }
         ));
 
-        // Negative lump offset
         let mut raw = SyntheticBspBuilder::new().build();
         let plane_dir = 8 + LumpKind::Planes.index() * 8;
         raw[plane_dir..plane_dir + 4].copy_from_slice(&(-16_i32).to_le_bytes());
@@ -499,7 +466,6 @@ mod tests {
             }
         ));
 
-        // Non-divisible stride
         let mut b = SyntheticBspBuilder::new();
         b.set_lump(LumpKind::Planes, vec![0_u8; 17]);
         let err = BspMap::parse(&b.build()).expect_err("bad stride must error");
@@ -512,17 +478,15 @@ mod tests {
             }
         ));
 
-        // Truncated VisData payload
         let mut b = SyntheticBspBuilder::new();
         let mut bad_vis = Vec::new();
         bad_vis.extend_from_slice(&10_i32.to_le_bytes());
         bad_vis.extend_from_slice(&4_i32.to_le_bytes());
-        bad_vis.extend_from_slice(&[0_u8; 12]); // needs 40 bytes, only 12 present
+        bad_vis.extend_from_slice(&[0_u8; 12]);
         b.set_lump(LumpKind::VisData, bad_vis);
         let err = BspMap::parse(&b.build()).expect_err("truncated visdata must error");
         assert!(matches!(err, BspError::InvalidVisData { .. }));
 
-        // Malformed entity block
         let mut b = SyntheticBspBuilder::new();
         b.set_lump(
             LumpKind::Entities,

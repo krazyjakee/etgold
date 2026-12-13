@@ -6,17 +6,16 @@ use std::fs;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
 
 use etgold_vfs::sha256_bytes;
-
-use crate::persistence::{ByteCursor, invalid_data, write_payload_atomic, write_str};
 
 use super::matcher::{FingerprintMatcher, MatchBreakdown, MatchConfidence};
 use super::signals::{
     ClockSkewSignal, HandshakeSignal, IdentityHints, InputSignatureSignal, NetworkSignal,
     PlayerFingerprint,
+};
+use crate::persist::{
+    ByteCursor, CoalescingPersistWorker, invalid_data, write_bytes_atomic, write_opt_str, write_str,
 };
 
 /// Default per-server fingerprint retention period (90 days).
@@ -409,7 +408,7 @@ impl FingerprintStore {
         });
 
         let payload = serialize_records_payload(ordered.iter().copied(), ordered.len());
-        write_payload_atomic(path, &payload, "fingerprints")
+        write_bytes_atomic(path, &payload)
     }
 
     /// Load a persisted [`FingerprintStore`] from `path`, verifying the file magic, version,
@@ -429,7 +428,7 @@ impl FingerprintStore {
             return Err(invalid_data("fingerprint store checksum mismatch"));
         }
 
-        let mut cur = ByteCursor::new(&raw[..body_len], "fingerprint");
+        let mut cur = ByteCursor::new(&raw[..body_len]);
         if cur.read_bytes(4)? != STORE_MAGIC {
             return Err(invalid_data("fingerprint store bad magic"));
         }
@@ -581,31 +580,15 @@ struct PersistSnapshot {
     records: Vec<(String, StoredFingerprint)>,
 }
 
-struct PersistQueueState {
-    pending: Option<PersistSnapshot>,
-    submitted_gen: u64,
-    completed_gen: u64,
-    writes_completed: u64,
-    shutdown: bool,
-}
-
 /// Bounded single-thread background persistence worker for [`FingerprintStore`].
 ///
 /// Rapid dirty updates overwrite the single pending slot so snapshots coalesce automatically
 /// without unbounded queue growth. Sorting, serialization, SHA-256 checksumming, `sync_all`, and
 /// atomic temp-file rename all execute off the server tick thread. Dropping the worker flushes
 /// the latest pending snapshot and joins the thread cleanly.
+#[derive(Debug)]
 pub struct FingerprintPersistWorker {
-    shared: Arc<(Mutex<PersistQueueState>, Condvar)>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl std::fmt::Debug for FingerprintPersistWorker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FingerprintPersistWorker")
-            .field("active", &self.handle.is_some())
-            .finish()
-    }
+    inner: CoalescingPersistWorker<PersistSnapshot>,
 }
 
 impl FingerprintPersistWorker {
@@ -613,37 +596,15 @@ impl FingerprintPersistWorker {
     /// back to synchronous [`FingerprintStore::save_to_path`] so updates are never lost.
     #[must_use]
     pub fn spawn() -> Self {
-        let shared = Arc::new((
-            Mutex::new(PersistQueueState {
-                pending: None,
-                submitted_gen: 0,
-                completed_gen: 0,
-                writes_completed: 0,
-                shutdown: false,
-            }),
-            Condvar::new(),
-        ));
-        let worker_shared = Arc::clone(&shared);
-        let handle = match thread::Builder::new()
-            .name("etgold-fp-persist".to_owned())
-            .spawn(move || persist_worker_loop(worker_shared))
-        {
-            Ok(handle) => Some(handle),
-            Err(err) => {
-                tracing::warn!(
-                    %err,
-                    "failed to spawn fingerprint persistence thread; falling back to sync saves"
-                );
-                None
-            }
-        };
-        Self { shared, handle }
+        Self {
+            inner: CoalescingPersistWorker::spawn("etgold-fp-persist", persist_snapshot),
+        }
     }
 
     /// Snapshot `store` and queue it for background atomic persistence at `path`, coalescing with
     /// any not-yet-started snapshot so rapid dirty updates never pile up.
     pub fn enqueue(&self, path: PathBuf, store: &FingerprintStore) {
-        if self.handle.is_none() {
+        if !self.inner.is_active() {
             if let Err(err) = store.save_to_path(&path) {
                 tracing::warn!(
                     path = %path.display(),
@@ -653,106 +614,40 @@ impl FingerprintPersistWorker {
             }
             return;
         }
-
         let records: Vec<(String, StoredFingerprint)> = store
             .records
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let (lock, cvar) = &*self.shared;
-        let mut state = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.pending = Some(PersistSnapshot { path, records });
-        state.submitted_gen = state.submitted_gen.saturating_add(1);
-        cvar.notify_all();
+        self.inner.enqueue(PersistSnapshot { path, records });
     }
 
     /// Block until all previously enqueued snapshots have finished persisting to disk.
     pub fn flush(&self) {
-        if self.handle.is_none() {
-            return;
-        }
-        let (lock, cvar) = &*self.shared;
-        let mut state = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let target_gen = state.submitted_gen;
-        while state.completed_gen < target_gen && !state.shutdown {
-            state = cvar
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        self.inner.flush();
     }
 
     #[cfg(test)]
     pub(super) fn completed_writes(&self) -> u64 {
-        let (lock, _) = &*self.shared;
-        lock.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .writes_completed
+        self.inner.writes_completed()
     }
 }
 
-impl Drop for FingerprintPersistWorker {
-    fn drop(&mut self) {
-        let (lock, cvar) = &*self.shared;
-        {
-            let mut state = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.shutdown = true;
-            cvar.notify_all();
-        }
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-fn persist_worker_loop(shared: Arc<(Mutex<PersistQueueState>, Condvar)>) {
-    let (lock, cvar) = &*shared;
-    loop {
-        let (snapshot, batch_gen) = {
-            let mut state = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            loop {
-                if let Some(snapshot) = state.pending.take() {
-                    let snapshot_gen = state.submitted_gen;
-                    break (snapshot, snapshot_gen);
-                }
-                if state.shutdown {
-                    return;
-                }
-                state = cvar
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-        };
-
-        let PersistSnapshot { path, mut records } = snapshot;
-        records.sort_by(|a, b| {
-            a.1.last_touch
-                .cmp(&b.1.last_touch)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        let payload =
-            serialize_records_payload(records.iter().map(|(k, v)| (k.as_str(), v)), records.len());
-        if let Err(err) = write_payload_atomic(&path, &payload, "fingerprints") {
-            tracing::warn!(
-                path = %path.display(),
-                %err,
-                "background fingerprint store persistence failed"
-            );
-        }
-
-        let mut state = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.completed_gen = state.completed_gen.max(batch_gen);
-        state.writes_completed = state.writes_completed.saturating_add(1);
-        cvar.notify_all();
+fn persist_snapshot(snapshot: PersistSnapshot) {
+    let PersistSnapshot { path, mut records } = snapshot;
+    records.sort_by(|a, b| {
+        a.1.last_touch
+            .cmp(&b.1.last_touch)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let payload =
+        serialize_records_payload(records.iter().map(|(k, v)| (k.as_str(), v)), records.len());
+    if let Err(err) = write_bytes_atomic(&path, &payload) {
+        tracing::warn!(
+            path = %path.display(),
+            %err,
+            "background fingerprint store persistence failed"
+        );
     }
 }
 
@@ -787,7 +682,11 @@ where
         }
         payload.push(u8::from(fp.network.vpn_or_hosting_asn));
         write_str(&mut payload, &fp.handshake.ja3_hash, MAX_PERSISTED_STR_LEN);
-        write_opt_str(&mut payload, fp.handshake.etgold_key.as_deref());
+        write_opt_str(
+            &mut payload,
+            fp.handshake.etgold_key.as_deref(),
+            MAX_PERSISTED_STR_LEN,
+        );
         match fp.clock_skew {
             Some(cs) => {
                 payload.push(1);
@@ -806,13 +705,21 @@ where
             }
             None => payload.push(0),
         }
-        write_opt_str(&mut payload, fp.identity.et_guid.as_deref());
+        write_opt_str(
+            &mut payload,
+            fp.identity.et_guid.as_deref(),
+            MAX_PERSISTED_STR_LEN,
+        );
         let name_count = fp.identity.names.len().min(MAX_PERSISTED_NAMES);
         payload.extend_from_slice(&(name_count as u16).to_le_bytes());
         for name in fp.identity.names.iter().take(name_count) {
             write_str(&mut payload, name, MAX_PERSISTED_STR_LEN);
         }
-        write_opt_str(&mut payload, fp.identity.auth_account.as_deref());
+        write_opt_str(
+            &mut payload,
+            fp.identity.auth_account.as_deref(),
+            MAX_PERSISTED_STR_LEN,
+        );
         payload.extend_from_slice(&fp.last_seen_epoch_secs.to_le_bytes());
         match fp.ban_expires_epoch_secs {
             Some(exp) => {
@@ -833,14 +740,4 @@ where
     let checksum = sha256_bytes(&payload);
     payload.extend_from_slice(&checksum);
     payload
-}
-
-fn write_opt_str(out: &mut Vec<u8>, s: Option<&str>) {
-    match s {
-        Some(val) => {
-            out.push(1);
-            write_str(out, val, MAX_PERSISTED_STR_LEN);
-        }
-        None => out.push(0),
-    }
 }

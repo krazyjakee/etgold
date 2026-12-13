@@ -1,6 +1,4 @@
-//! Dramatic exploded-vehicle wreck visuals: charred armor shards, twisted ribs, glowing molten
-//! breach core, blown-off turret & collapsed wheel poses, roaring fire emitters, billowing black
-//! smoke columns, and flickering firelight attached to destroyed `ET_VEHICLE` rigs.
+//! Destroyed `ET_VEHICLE` wreck geometry, poses, fire/smoke emitters, and firelight.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
@@ -87,7 +85,7 @@ pub struct WreckFireLight {
     pub phase: f32,
 }
 
-/// Animates [`WreckFireLight`] intensities each frame for organic roaring flames.
+/// Animates [`WreckFireLight`] intensities each frame.
 pub fn tick_wreck_fire_lights_system(
     time: Res<Time>,
     mut lights: Query<(&mut PointLight, &WreckFireLight)>,
@@ -117,8 +115,7 @@ fn wreck_signed(entity_num: i32, salt: u32) -> f32 {
     ((x & 0x00FF_FFFF) as f32 / (1u32 << 23) as f32) - 1.0
 }
 
-/// Applies a dramatic collapsed-suspension slump and asymmetric list to a destroyed vehicle hull
-/// [`Transform`] in Bevy Y-up space.
+/// Applies collapsed-suspension drop and list to a destroyed vehicle hull [`Transform`] (Bevy Y-up).
 #[must_use]
 pub(super) fn apply_wreck_hull_slump(
     mut hull: Transform,
@@ -141,12 +138,7 @@ pub(super) fn apply_wreck_hull_slump(
     hull
 }
 
-/// Computes a dramatic blown-off / dislodged turret pose in hull-local Bevy Y-up space.
-///
-/// - Full turreted tanks (`full_turret == true`, e.g. Churchill): turret pops sideways/aft off the
-///   turret ring and cants steeply so the burning breach beneath is clearly visible.
-/// - Casemate / limited-arc gun mounts (`full_turret == false`, e.g. Jagdpanther): cannon barrel
-///   slumps nose-down and twisted off-axis.
+/// Computes a dislodged turret or slumped cannon pose in hull-local Bevy Y-up space.
 #[must_use]
 pub(super) fn wreck_turret_transform(
     entity_num: i32,
@@ -221,12 +213,8 @@ pub(super) fn wreck_wheel_transform(
     })
 }
 
-/// Attaches dramatic 3D wreck dressing (jagged torn armor shards, twisted structural ribs, glowing
-/// molten ember breach core, roaring fire emitters, towering black smoke plume, and flickering
-/// firelight) as children of a destroyed vehicle `root`.
-///
-/// Because every entity is parented via `ChildOf(root)`, respawning the vehicle automatically
-/// cleans up every piece of wreck geometry, fire, smoke, and light with zero leaks.
+/// Attaches wreck meshes, fire/smoke emitters, and firelight as children of a destroyed vehicle
+/// `root` (cleaned up automatically when `root` despawns).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn attach_vehicle_wreck_dressing(
     commands: &mut Commands,
@@ -279,7 +267,6 @@ pub(super) fn attach_vehicle_wreck_dressing(
     let breach_r = (hull_w * 0.28).clamp(12.0, 34.0);
     let plate_scale = (hull_w / 100.0).clamp(0.55, 1.45);
 
-    // 1. Glowing molten ember slag mounds inside the blown-open breach & engine cavity.
     for (idx, (center, r_mul)) in [
         (primary_bevy + Vec3::new(0.0, 2.0, 0.0), 1.0_f32),
         (
@@ -308,7 +295,6 @@ pub(super) fn attach_vehicle_wreck_dressing(
         ));
     }
 
-    // 2. Jagged torn & peeled-back blackened armor / sheet-metal shards around the breach.
     const SHARD_COUNT: usize = 7;
     for i in 0..SHARD_COUNT {
         let frac = i as f32 / SHARD_COUNT as f32;
@@ -347,7 +333,6 @@ pub(super) fn attach_vehicle_wreck_dressing(
         ));
     }
 
-    // 3. Twisted blackened structural ribs / beams jutting out of the ruptured hull & deck.
     const RIB_COUNT: usize = 5;
     for i in 0..RIB_COUNT {
         let base = if i < 3 { primary_bevy } else { secondary_bevy };
@@ -385,7 +370,6 @@ pub(super) fn attach_vehicle_wreck_dressing(
         ));
     }
 
-    // 4. Scattered charred wreckage debris resting beside the hull on the ground.
     for i in 0..3usize {
         let s1 = wreck_signed(entity_num, 190 + i as u32);
         let s2 = wreck_signed(entity_num, 200 + i as u32);
@@ -419,7 +403,6 @@ pub(super) fn attach_vehicle_wreck_dressing(
         ));
     }
 
-    // 5. Flickering warm fiery PointLight illuminating the charred hull and surrounding ground.
     let base_intensity = if is_tracked_tank {
         420_000.0
     } else {
@@ -442,8 +425,6 @@ pub(super) fn attach_vehicle_wreck_dressing(
         ChildOf(root),
     ));
 
-    // 6. Persistent roaring fire emitters (`presets.fx.fire`) and towering dark smoke column
-    //    (`SortedSmokeEmitter::burning_tank`).
     if let Some(presets) = vfx_presets {
         let depth_mat = soft_depth.and_then(SoftParticleDepth::material);
         let (fire_fx, use_soft) = if depth_mat.is_some() {
@@ -485,7 +466,6 @@ pub(super) fn attach_vehicle_wreck_dressing(
             }
         }
 
-        // Tall, dense dark soot smoke column rising high above the burning wreck.
         let mut smoke_spec = smoke_fairness_spec(vfx_quality, SmokeKind::BurningTank);
         smoke_spec.spawn_rate *= 1.35;
         smoke_spec.particle_size *= plate_scale.clamp(0.75, 1.25);

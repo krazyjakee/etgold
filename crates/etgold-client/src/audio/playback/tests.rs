@@ -8,10 +8,20 @@ use std::sync::Arc;
 use super::buffered::{BUFFERED_SOUND_FALLBACK_MS, MAX_BUFFERED_SOUND_SCRIPTS};
 use super::spawn::streamed_wav_sample;
 use super::*;
-use crate::audio::buses::{EffectsBusPool, EffectsSpatialPool, VoiceBusPool};
+use crate::audio::buses::{
+    EffectsBusPool, EffectsSpatialPool, MAX_SPATIAL_SPAWNS_PER_FRAME, VoiceBusPool,
+    linear_to_seedling_volume,
+};
 use crate::audio::cache::SoundCache;
-use crate::audio::scripts::parse_sound_scripts;
+use crate::audio::channels::et_distance_attenuation;
+use crate::audio::reverb::EnclosureCache;
+use crate::audio::scripts::{AudioRng, parse_sound_scripts};
 use crate::audio::stream::test_pcm_wav;
+use crate::audio::voice::VoiceChatLists;
+use crate::render::MapCollision;
+use bevy_seedling::prelude::{
+    SampleEffects, SamplePlayer, SamplePriority, SpatialBasicNode, SpatialListener3D, VolumeNode,
+};
 
 #[test]
 fn repetitive_sfx_get_subtle_pitch_variation() {

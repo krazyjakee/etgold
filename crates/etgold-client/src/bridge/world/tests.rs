@@ -1022,6 +1022,16 @@ fn local_body_only_in_third_person_and_scaled_models() {
 }
 
 #[test]
+fn stationary_mg_clips_close_geometry_only_in_first_person() {
+    use crate::render::viewmodel::LIVE_CAMERA_NEAR;
+
+    assert_eq!(live_camera_near(EF_MG42_ACTIVE, false), 3.0);
+    assert_eq!(live_camera_near(EF_MG42_ACTIVE, true), LIVE_CAMERA_NEAR);
+    assert_eq!(live_camera_near(EF_MOUNTEDTANK, false), LIVE_CAMERA_NEAR);
+    assert_eq!(live_camera_near(0, false), LIVE_CAMERA_NEAR);
+}
+
+#[test]
 fn projection_prefers_cgame_fov_y() {
     assert!((projection_fov_y_rad(90.0, 73.74, 16.0 / 9.0).to_degrees() - 73.74).abs() < 1e-4);
     let fallback = projection_fov_y_rad(90.0, 0.0, 4.0 / 3.0).to_degrees();

@@ -30,6 +30,7 @@ use super::ragdoll::RagdollSlot;
 mod animate;
 mod budget;
 mod gpu_skin;
+mod locomotion;
 mod seated_pose;
 mod spawn;
 

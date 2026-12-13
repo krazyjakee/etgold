@@ -1,7 +1,11 @@
+mod admin_cmds;
 mod authoring;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
+mod compat_sync;
+mod diag_cmds;
+mod status;
 
 use std::time::Instant;
 
@@ -384,7 +388,7 @@ impl super::DedicatedServer {
         let smoke_clouds = self.hosts.active().bot_smoke_clouds();
         let hazards = self.hosts.active().bot_world_hazards();
         let pickups = self.hosts.active().bot_world_pickups();
-        let armed_dynamite = self.hosts.active().bot_armed_dynamite();
+        let dynamite = self.hosts.active().bot_dynamite();
         let map_objectives = self.hosts.active().bot_map_objectives();
         let capture_flags = self.hosts.active().bot_capture_flags();
         let carryable_tasks = self.hosts.active().bot_carryable_tasks();
@@ -398,7 +402,7 @@ impl super::DedicatedServer {
                 self.state.level_time_ms,
                 &shared_entities,
                 &players,
-                &armed_dynamite,
+                &dynamite.armed,
                 self.state.world.navmesh(),
             );
         }
@@ -434,7 +438,8 @@ impl super::DedicatedServer {
                 smoke_clouds: &smoke_clouds,
                 hazards: &hazards,
                 pickups: &pickups,
-                armed_dynamite: &armed_dynamite,
+                armed_dynamite: &dynamite.armed,
+                unarmed_dynamite: &dynamite.unarmed,
                 team_landmines,
                 map_objectives: &map_objectives,
                 capture_flags: &capture_flags,

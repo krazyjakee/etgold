@@ -8,14 +8,13 @@
 //! - Local user-supplied `<home|base>/pb/` PunkBuster client library status (`ClientPbStatus`).
 
 use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_bridge32::sha256_file_hex;
-use etgold_cgame::{BinaryArch, NativeBridgeTrustPolicy, TrustDecision, inspect_binary_arch};
+use etgold_cgame::{NativeBridgeTrustPolicy, TrustDecision};
+use etgold_vfs::binary_arch::{BinaryArch, inspect_file_arch};
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::ForwardToServerCommand;
@@ -230,17 +229,6 @@ impl ClientPbStatus {
             ),
         }
     }
-}
-
-fn inspect_file_arch(path: &Path) -> BinaryArch {
-    let Ok(mut f) = File::open(path) else {
-        return BinaryArch::Unknown;
-    };
-    let mut header = vec![0u8; 4096];
-    let Ok(n) = f.read(&mut header) else {
-        return BinaryArch::Unknown;
-    };
-    inspect_binary_arch(&header[..n])
 }
 
 /// Plugin registering silEnT/N!tmod intermission map voting, bridge trust-consent modal, and

@@ -14,13 +14,9 @@ use glam::Vec3;
 use crate::bg_public::EF_PATH_LINK;
 use etgold_cvar::atof;
 
-/// `MAX_SPLINE_PATHS`.
 pub const MAX_SPLINE_PATHS: usize = 512;
-/// `MAX_PATH_CORNERS`.
 pub const MAX_PATH_CORNERS: usize = 512;
-/// `MAX_SPLINE_CONTROLS`.
 pub const MAX_SPLINE_CONTROLS: usize = 4;
-/// `MAX_SPLINE_SEGMENTS`.
 pub const MAX_SPLINE_SEGMENTS: usize = 16;
 
 /// Upper bound on spline hops while walking a path, so circular tracks or broken maps can never
@@ -30,11 +26,9 @@ const MAX_SPLINE_HOPS: usize = 4 * MAX_SPLINE_PATHS;
 /// One straight piece of a spline (`splineSegment_t`), used by `TR_LINEAR_PATH`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SplineSegment {
-    /// `start`.
     pub start: Vec3,
     /// `v_norm`: unit direction.
     pub v_norm: Vec3,
-    /// `length`.
     pub length: f32,
 }
 
@@ -44,7 +38,6 @@ pub struct SplineSegment {
 pub struct SplinePath {
     /// `point.name` (`targetname`).
     pub name: String,
-    /// `point.origin`.
     pub origin: Vec3,
     /// `strTarget`: name of the next spline node.
     pub target: String,
@@ -57,7 +50,6 @@ pub struct SplinePath {
     pub next: Option<usize>,
     /// Index of the previous node (`prev`).
     pub prev: Option<usize>,
-    /// `segments[MAX_SPLINE_SEGMENTS]`.
     pub segments: [SplineSegment; MAX_SPLINE_SEGMENTS],
     /// `length` (`BG_SplineLength`), `0` without a resolved target.
     pub length: f32,

@@ -5,8 +5,6 @@ use glam::Vec2;
 
 use crate::ui::command_map::{AUTOMAP_ZOOM_DEFAULT, MapIcon, MapIconKind, MapIconPriority};
 use crate::ui::hud::HudAnchor;
-pub use crate::ui::hud::overlay_hud_scale as compass_hud_scale;
-pub(super) use crate::ui::hud::resolve_hud_scale;
 use crate::ui::theme;
 use crate::ui::virtual_screen::VirtualScreen;
 
@@ -42,9 +40,6 @@ pub(super) const PRIMARY_CARDINALS: [(&str, f32); 4] =
 
 /// Initial pooled native icon slots pre-spawned at startup (grown lazily if exceeded).
 pub(super) const COMPASS_ICON_POOL_INITIAL: usize = 48;
-
-/// Largest `radius_factor` returned by [`compass_pulse_ring_sample`].
-pub(super) const PULSE_RING_MAX: f32 = 0.58 + 1.05;
 
 /// Title shown on the header tab above the compass objective caption.
 pub(super) const OBJECTIVE_CAPTION_TITLE: &str = "NEXT OBJECTIVE";
@@ -229,23 +224,6 @@ pub fn compass_icon_draw_order(icon: &MapIcon) -> i32 {
         MapIconKind::SpawnFlag => 1,
         _ => 0,
     }
-}
-
-/// Expanding radar-ring sample `(radius_factor, alpha)` matching `command_map::paint`.
-#[must_use]
-pub fn compass_pulse_ring_sample(now_secs: f64, urgent: bool) -> (f32, f32) {
-    let freq = if urgent { 0.85 } else { 0.45 };
-    let t = if now_secs.is_finite() {
-        now_secs.max(0.0)
-    } else {
-        0.0
-    };
-    let phase = (t * freq).fract() as f32;
-    let ease = 1.0 - (1.0 - phase).powi(2);
-    let radius_factor = 0.58 + ease * 1.05;
-    let max_alpha = if urgent { 0.65 } else { 0.50 };
-    let alpha = (1.0 - phase).powi(2) * max_alpha;
-    (radius_factor, alpha)
 }
 
 /// Bevy team accent colour matching `command_map::team_color`.

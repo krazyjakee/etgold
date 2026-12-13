@@ -21,13 +21,12 @@
 mod pool;
 mod presets;
 mod render;
+mod sightline;
+mod spawn;
 #[cfg(test)]
 mod tests;
 
-pub use pool::{
-    MAX_SORTED_SMOKE_PARTICLES, SmokeSightlinePuff, SortedSmokePool, simulate_sorted_smoke_system,
-    smoke_puffs_transmittance,
-};
+pub use pool::{MAX_SORTED_SMOKE_PARTICLES, SortedSmokePool, simulate_sorted_smoke_system};
 pub use presets::{
     SmokeAtlas, SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleCurve,
     StagedParticleSpec,
@@ -37,4 +36,7 @@ pub use render::{
     SORTED_SMOKE_SHADER_HANDLE, SORTED_SMOKE_SHADER_SOURCE, SortedSmokeMaterial,
     SortedSmokeRenderer, SortedSmokeUniform, build_sorted_smoke_meshes_system,
     init_sorted_smoke_renderer_system,
+};
+pub use sightline::{
+    SmokeSightlineCluster, SmokeSightlineIndex, SmokeSightlinePuff, smoke_puffs_transmittance,
 };

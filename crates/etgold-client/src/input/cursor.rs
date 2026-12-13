@@ -117,6 +117,7 @@ pub struct CursorRestart(pub bool);
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cursor_grab_system(
     menu_pad: Option<Res<crate::ui::controller_nav::MenuPad>>,
+    automap: Option<Res<crate::ui::command_map::AutomapState>>,
     state: Res<InputState>,
     settings: Res<InputSettings>,
     mut restart: ResMut<CursorRestart>,
@@ -138,7 +139,7 @@ pub(super) fn cursor_grab_system(
         current_mode.is_some() && last_window_mode.is_some() && *last_window_mode != current_mode;
     *last_window_mode = current_mode;
 
-    let capture = state.capture_gameplay_input && focused;
+    let capture = state.capture_gameplay_input && focused && !automap.is_some_and(|m| m.expanded);
     let entered_capture = capture && !*was_captured;
     *was_captured = capture;
 
@@ -374,6 +375,20 @@ mod tests {
         app.world_mut()
             .resource_mut::<InputState>()
             .capture_gameplay_input = true;
+        app.update();
+        let locked = app.world().get::<CursorOptions>(win).unwrap();
+        assert_eq!(locked.grab_mode, CursorGrabMode::Locked);
+        assert!(!locked.visible);
+
+        // The held map owns the pointer while the keyboard stays in gameplay.
+        use crate::ui::command_map::AutomapState;
+        app.init_resource::<AutomapState>();
+        app.world_mut().resource_mut::<AutomapState>().expanded = true;
+        app.update();
+        let released = app.world().get::<CursorOptions>(win).unwrap();
+        assert_eq!(released.grab_mode, CursorGrabMode::None);
+        assert!(released.visible);
+        app.world_mut().resource_mut::<AutomapState>().expanded = false;
         app.update();
         let locked = app.world().get::<CursorOptions>(win).unwrap();
         assert_eq!(locked.grab_mode, CursorGrabMode::Locked);

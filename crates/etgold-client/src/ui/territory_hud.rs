@@ -18,7 +18,6 @@ use etgold_cgame::{GameStateKind, Team as CgTeam, TerritoryPreset};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::command_map::{objective_breathe_alpha, territory_owner_color};
-use crate::ui::hud::resolve_hud_scale;
 use crate::ui::hud_layout::HudLayout;
 use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::egui_colors;
@@ -797,7 +796,7 @@ pub fn render_territory_status_system(
         return;
     };
     let content = ctx.content_rect();
-    let hud_scale = resolve_hud_scale(cache.hud_scale, hud.as_deref());
+    let hud_scale = crate::ui::resolve_hud_scale_from_cvar(cache.hud_scale, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let Some(strip_rect) = territory_status_strip_rect(content, &vs, &layout) else {
         return;

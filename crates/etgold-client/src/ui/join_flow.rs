@@ -29,9 +29,9 @@ use crate::i18n::{tr, tr_fmt, tr_n, tr_noop};
 use crate::ui::debriefing::DebriefingState;
 use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::limbo::{
-    LimboAvailability, LimboIcons, cg_class, cg_team, class_fallback_badge, class_index,
-    fit_image_size, limit_badge, selected_team_fill, sync_limbo_from_server, team_egui_color,
-    weapon_limit, weapon_number_in_game,
+    LimboAvailability, LimboIcons, cg_class, cg_team, class_fallback_badge, fit_image_size,
+    limit_badge, selected_team_fill, sync_limbo_from_server, team_egui_color, weapon_limit,
+    weapon_number_in_game,
 };
 use crate::ui::state::{
     LimboActionEvent, LimboViewModel, PlayerClass, ServerGame, Team, UiOverlays, UiScreen,
@@ -589,7 +589,7 @@ impl JoinFlowState {
     ) -> bool {
         if let Some(s) = state {
             let avail = LimboAvailability::compute(s, limbo);
-            let limit = avail.classes[class_index(class)];
+            let limit = avail.classes[class.index()];
             if limit.disabled && limbo.selected_class != class {
                 return false;
             }

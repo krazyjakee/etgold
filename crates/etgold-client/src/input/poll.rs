@@ -23,6 +23,14 @@ const PIXELS_PER_WHEEL_NOTCH: f32 = 15.0;
 /// Most wheel notches fired in one frame.
 const MAX_WHEEL_NOTCHES: i32 = 4;
 
+/// Fractional wheel steps, shared by bound commands and the expanded map.
+pub(crate) fn wheel_steps(unit: MouseScrollUnit, delta_y: f32) -> f32 {
+    match unit {
+        MouseScrollUnit::Line => delta_y,
+        MouseScrollUnit::Pixel => delta_y / PIXELS_PER_WHEEL_NOTCH,
+    }
+}
+
 /// Turns [`AccumulatedMouseScroll`] into discrete wheel notches: one per line, or one per
 /// [`PIXELS_PER_WHEEL_NOTCH`] pixels, carrying sub-notch remainders over (and dropping them when
 /// the direction flips) so smooth touchpad or high-resolution scrolling does not fire a wheel
@@ -38,10 +46,7 @@ impl WheelNotches {
         if !delta_y.is_finite() || delta_y == 0.0 {
             return 0;
         }
-        let notches = match unit {
-            MouseScrollUnit::Line => delta_y,
-            MouseScrollUnit::Pixel => delta_y / PIXELS_PER_WHEEL_NOTCH,
-        };
+        let notches = wheel_steps(unit, delta_y);
         if self.remainder != 0.0 && self.remainder.signum() != notches.signum() {
             self.remainder = 0.0;
         }
@@ -68,6 +73,7 @@ pub(super) struct ConsoleKeyContext<'w, 's> {
     /// Hold-to-view scoreboard steals scroll wheel / PageUp / PageDown without dropping gameplay
     /// capture (so movement stays live and releasing `Tab` still sends `-scores`).
     overlays: Option<Res<'w, crate::ui::UiOverlays>>,
+    automap: Option<Res<'w, crate::ui::command_map::AutomapState>>,
     /// Intermission debriefing hides the live Tab scoreboard.
     debriefing: Option<Res<'w, crate::ui::debriefing::DebriefingState>>,
     /// `cl_consoleKeys` parsed once per cvar generation.
@@ -177,7 +183,15 @@ pub(super) fn poll_input_system(
     // device deltas and gamepads may still arrive on some platforms.
     let focused = windows.iter().next().is_none_or(|w| w.focused);
     let capture = state.capture_gameplay_input && focused;
-    let mouse_active = capture && settings.mouse_enabled();
+    // The map takes only the mouse. Keep movement and all key-up events live, including
+    // the release of a mouse button bound to +mapexpand. Binds execute later this frame.
+    let map_mouse = console_ctx.automap.as_ref().is_some_and(|m| m.expanded)
+        || bind_keys.keys.get_just_pressed().any(|&code| {
+            binds
+                .get(InputKey::Key(code))
+                .is_some_and(|b| b.trim().eq_ignore_ascii_case("+mapexpand"))
+        });
+    let mouse_active = capture && settings.mouse_enabled() && !map_mouse;
     if mouse_active != tracker.active {
         // Capture / focus transition: drop stale motion and `m_filter` history so nothing
         // from before a menu or Alt-Tab leaks into the view, and re-centre afresh.
@@ -240,11 +254,13 @@ pub(super) fn poll_input_system(
             .get_just_released()
             .map(|&c| InputKey::Key(c)),
     );
-    pressed.extend(
-        mouse_buttons
-            .get_just_pressed()
-            .map(|&b| InputKey::Mouse(b).canonical()),
-    );
+    if !map_mouse {
+        pressed.extend(
+            mouse_buttons
+                .get_just_pressed()
+                .map(|&b| InputKey::Mouse(b).canonical()),
+        );
+    }
     released.extend(
         mouse_buttons
             .get_just_released()
@@ -254,7 +270,7 @@ pub(super) fn poll_input_system(
     // While the Tab scoreboard is held open, the wheel scrolls the player list instead of firing
     // gameplay wheel binds (`weapnext` / `weapprev` / `+moveup`).
     let scoreboard_scroll = console_ctx.scoreboard_scroll_active();
-    let notches = if capture && !scoreboard_scroll {
+    let notches = if capture && !scoreboard_scroll && !map_mouse {
         tracker.wheel.feed(mouse_scroll.unit, mouse_scroll.delta.y)
     } else {
         tracker.wheel.reset();
@@ -457,6 +473,32 @@ mod tests {
 
     fn toggles(sent: &[String]) -> usize {
         sent.iter().filter(|c| *c == "toggleconsole").count()
+    }
+
+    #[test]
+    fn expanded_map_takes_mouse_but_keeps_movement_and_release() {
+        let mut app = poll_app();
+        app.init_resource::<crate::ui::command_map::AutomapState>();
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseMotion>()
+            .delta = Vec2::splat(42.0);
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseScroll>()
+            .delta = Vec2::Y * 30.0;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        let sent = key_frame(&mut app, &[(KeyCode::KeyG, true)]);
+        assert_eq!(sent, [r#"+mapexpand "G""#]);
+        app.world_mut()
+            .resource_mut::<crate::ui::command_map::AutomapState>()
+            .expanded = true;
+        let sent = key_frame(&mut app, &[(KeyCode::KeyW, true), (KeyCode::KeyG, false)]);
+        assert_eq!(sent, [r#"+forward "W""#, r#"-mapexpand "G""#]);
+        assert_eq!(
+            app.world().resource::<InputState>().pending_mouse,
+            Vec2::ZERO
+        );
     }
 
     #[test]
