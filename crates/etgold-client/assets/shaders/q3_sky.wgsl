@@ -782,7 +782,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // Grade the sky before mixing so the ridgeline and opaque fog agree.
         let elevation = normalize(in.world_position.xyz - view.world_position).y;
         let clear = 0.78 * smoothstep(0.20, 0.88, elevation);
-        color = vec4<f32>(mix(sky.fog.rgb, color.rgb, clear), 1.0);
+        color = vec4<f32>(mix(color.rgb, sky.fog.rgb, (1.0 - clear) * sky.fog.a), 1.0);
     }
 
 @if(TONEMAP_IN_SHADER) {

@@ -607,6 +607,11 @@ pub fn finish_loading_system(
     {
         return;
     }
+    session.link.norddal_coach_model = bsp
+        .entities
+        .iter()
+        .find(|ent| ent.get("targetname") == Some("norddal_car2"))
+        .and_then(|ent| ent.inline_model_index());
     session.link.clipmap = Some(
         reused_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches))),
     );

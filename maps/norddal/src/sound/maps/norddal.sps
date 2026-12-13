@@ -4,7 +4,7 @@ speakerScript {
         noise "sound/norddal/polar.wav"
         looped "on"
         broadcast "global"
-        volume 52
+        volume 76
     }
 
     // Exposed spans and the high lookout catch stronger gusts.

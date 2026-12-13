@@ -594,6 +594,14 @@ impl NativePlayer {
         self.spawn_origin = origin;
         self.moved_since_spawn = false;
         self.limbo_weapon_tossed = false;
+        // ClientSpawn starts a new movement and animation history even if the
+        // loadout selects the same model. Keep command time and event sequences.
+        self.pm_ps.ext = Default::default();
+        self.pm_ps.weap_anim = etgold_physics::weapon::WEAP_IDLE1;
+        self.pm_ps.bob_cycle = 0;
+        self.wire_ps.bob_cycle = 0;
+        self.pm_ps.leanf = 0.;
+        self.wire_ps.leanf = 0.;
         self.pm_ps.pm_type = PmType::Normal;
         self.pm_ps.pm_flags = PmFlags::empty();
         self.pm_ps.pm_time = 0;

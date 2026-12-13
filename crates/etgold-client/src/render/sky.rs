@@ -569,6 +569,7 @@ pub fn update_sky_system(
     loaded_map: Option<Res<LoadedMapAssets>>,
     map_fog: Option<Res<crate::vfx::MapFogSettings>>,
     fog_state: Option<Res<super::fog::GlobalFogState>>,
+    session: Option<Res<crate::bridge::ClientGameSession>>,
     main_cameras: Query<
         (&Transform, Option<&Projection>),
         (
@@ -721,7 +722,13 @@ pub fn update_sky_system(
         set_flag(&mut new_flags, SKY_FLAG_BLIZZARD, blizzard);
         let new_fog = if has_sky_fog {
             p_ref.fog
-        } else if clear_fog || cvars.fast_sky || blizzard {
+        } else if blizzard {
+            let strength = session
+                .as_deref()
+                .and_then(crate::bridge::norddal::displayed_storm)
+                .unwrap_or(1.);
+            view_fog_linear.unwrap_or(Vec4::ZERO).with_w(strength)
+        } else if clear_fog || cvars.fast_sky {
             view_fog_linear.unwrap_or(Vec4::ZERO)
         } else {
             Vec4::ZERO

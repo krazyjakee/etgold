@@ -930,6 +930,10 @@ fn norddal_compass_shows_reverse_opportunities_and_destination() {
     live.team = CgTeam::Axis;
     let icons = collect_map_icons(&state, &live, &[], false, false);
     assert_eq!(icons[0].label, "Retake train");
+    assert_eq!(icons[0].world, Vec2::new(20000., -9472.));
+    live.train_origin = Some(Vec3::new(19993.5, -9472., 1792.));
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    assert_eq!(icons[0].world, Vec2::new(19993.5, -9472.));
 }
 
 #[test]
@@ -943,6 +947,15 @@ fn norddal_local_objectives_show_progress_actions_and_warnings() {
         922,
         "norddal 0 0 0 0 hud 6 45 22016 -9472 signalling 0 0 hut-contested",
     );
+    assert_eq!(
+        norddal_briefing(&state, CgTeam::Axis),
+        Some("sound/norddal/hq_hall.wav")
+    );
+    assert_eq!(
+        norddal_briefing(&state, CgTeam::Allies),
+        Some("sound/norddal/hq_hut.wav")
+    );
+    assert_eq!(norddal_briefing(&state, CgTeam::Spectator), None);
     let capture = norddal_prompt(&state, CgTeam::Axis, hall).unwrap();
     assert_eq!(capture.seconds, Some(9));
     assert_eq!(capture.progress, Some(0.4));
@@ -960,6 +973,12 @@ fn norddal_local_objectives_show_progress_actions_and_warnings() {
     assert!(norddal_prompt(&state, CgTeam::Allies, lookout).is_none());
     state.apply_configstring(922, "norddal 0 0 6000 0 hud 15 45 22016 -9472 waiting 0 0");
     state.server_time_ms = 1200;
+    for team in [CgTeam::Axis, CgTeam::Allies] {
+        assert_eq!(
+            norddal_briefing(&state, team),
+            Some("sound/norddal/hq_slide.wav")
+        );
+    }
     let warning = norddal_prompt(&state, CgTeam::Allies, hut).unwrap();
     assert!(warning.urgent);
     assert_eq!(warning.seconds, Some(5));

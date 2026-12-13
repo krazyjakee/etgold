@@ -20,6 +20,23 @@ fn all_weapons_have_valid_definitions_and_roundtrip_ids() {
 }
 
 #[test]
+fn respawn_with_same_model_starts_a_fresh_run_cycle() {
+    let mut ps = PlayerState {
+        weapon: WeaponId::Sten.as_i32(),
+        velocity: Vec3::X * 300.,
+        ..Default::default()
+    };
+    let mut vm = ViewModelState::new(WeaponId::Sten, 90.);
+    vm.update(&ps, 0.05, Vec2::ONE, 90.);
+    vm.on_fire();
+    ps.persistant[PERS_SPAWN_COUNT] += 1;
+    vm.update(&ps, 0.01, Vec2::ZERO, 90.);
+    let mut fresh = ViewModelState::new(WeaponId::Sten, 90.);
+    fresh.update(&ps, 0.01, Vec2::ZERO, 90.);
+    assert_eq!(vm, fresh);
+}
+
+#[test]
 fn viewmodel_recoil_scoped_fov_and_unarmed_clearing_behave_accurately() {
     let ps = PlayerState {
         weapon: WeaponId::Sten.as_i32(),

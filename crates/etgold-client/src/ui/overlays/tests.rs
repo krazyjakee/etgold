@@ -53,6 +53,24 @@ fn cursor_hint_icons_match_et_legacy() {
 }
 
 #[test]
+fn use_actions_share_the_hand_and_locked_doors_keep_the_lock() {
+    use etgold_cgame::cursor_hints::*;
+    let hand = cursor_hint_icon(HINT_ACTIVATE);
+    for hint in [
+        HINT_DOOR,
+        HINT_DOOR_ROTATING,
+        HINT_BUTTON,
+        HINT_MG42,
+        HINT_TANK,
+        HINT_UNIFORM,
+        HINT_WEAPON,
+    ] {
+        assert_eq!(cursor_hint_icon(hint), hand);
+    }
+    assert_ne!(cursor_hint_icon(HINT_DOOR_LOCKED), hand);
+}
+
+#[test]
 fn cursor_hint_progress_fills_and_fades() {
     assert_eq!(cursor_hint_progress(0), None);
     assert_eq!(cursor_hint_progress(255), Some(1.0));

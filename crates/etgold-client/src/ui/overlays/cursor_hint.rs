@@ -44,18 +44,15 @@ pub const fn cursor_hint_icon(hint_type: i32) -> HintIcon {
     let paths: &'static [&'static str] = match hint_type {
         HINT_NONE | HINT_FORCENONE => return HintIcon::None,
         HINT_COMPLETED => return HintIcon::Keep,
-        HINT_DOOR => &["gfx/2d/doorHint"],
-        HINT_DOOR_ROTATING => &["gfx/2d/doorRotateHint", "gfx/2d/doorHint"],
+        HINT_ACTIVATE | HINT_DOOR | HINT_DOOR_ROTATING | HINT_MG42 | HINT_BUTTON | HINT_TANK
+        | HINT_UNIFORM | HINT_WEAPON => &["gfx/2d/legacy_usableHint", "gfx/2d/usableHint"],
         HINT_DOOR_LOCKED | HINT_DOOR_ROTATING_LOCKED | HINT_NO_DARM_FIRST_REVIVE => {
             &["gfx/2d/legacy_lockedhint", "gfx/2d/lockedhint"]
         }
-        HINT_MG42 => &["gfx/2d/mg42Hint", "gfx/2d/usableHint"],
         HINT_BREAKABLE => &["gfx/2d/legacy_breakableHint", "gfx/2d/breakableHint"],
         HINT_BREAKABLE_DYNAMITE | HINT_DYNAMITE => &["gfx/2d/dynamiteHint"],
-        HINT_TANK => &["gfx/2d/tankHint", "gfx/2d/usableHint"],
         HINT_SATCHELCHARGE => &["gfx/2d/satchelchargeHint", "gfx/2d/satchelHint"],
         HINT_CONSTRUCTIBLE | HINT_BUILD => &["gfx/2d/buildHint"],
-        HINT_UNIFORM => &["gfx/2d/uniformHint"],
         HINT_LANDMINE => &["gfx/2d/landmineHint"],
         HINT_CHAIR => &["gfx/2d/legacy_notUsableHint", "gfx/2d/notUsableHint"],
         HINT_HEALTH => &[
@@ -65,17 +62,7 @@ pub const fn cursor_hint_icon(hint_type: i32) -> HintIcon {
         ],
         HINT_KNIFE => &["gfx/2d/knifeHint"],
         HINT_LADDER => &["gfx/2d/ladderHint"],
-        HINT_BUTTON => &[
-            "gfx/2d/legacy_buttonHint",
-            "gfx/2d/buttonHint",
-            "gfx/2d/usableHint",
-        ],
         HINT_WATER => &["gfx/2d/waterHint"],
-        HINT_WEAPON => &[
-            "gfx/2d/legacy_weaponHint",
-            "gfx/2d/weaponHint",
-            "gfx/2d/usableHint",
-        ],
         HINT_AMMO => &[
             "gfx/2d/legacy_ammoHint",
             "gfx/2d/ammoHint",
@@ -89,7 +76,7 @@ pub const fn cursor_hint_icon(hint_type: i32) -> HintIcon {
         HINT_DISARM => &["gfx/2d/legacy_disarmHint", "gfx/2d/disarmHint"],
         HINT_REVIVE => &["gfx/2d/reviveHint"],
         HINT_RESTRICTED => &["gfx/2d/friendlycross"],
-        // HINT_ACTIVATE, HINT_BAD_USER and anything unknown.
+        // HINT_BAD_USER and anything unknown.
         _ => &["gfx/2d/legacy_usableHint", "gfx/2d/usableHint"],
     };
     HintIcon::Paths(paths)

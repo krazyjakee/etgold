@@ -33,6 +33,8 @@ pub struct MapPlane {
     pub dist: f32,
     /// Material or shader path referenced by this face.
     pub shader: String,
+    /// Optional Q3 contents / surface flags / value triplet, surface flags only.
+    pub surface_flags: u32,
     /// Texture projection of this face in texel units (`None` when the face line carries no
     /// usable Quake 3 / Valve 220 texture parameters).
     pub tex: Option<TexProjection>,
@@ -435,7 +437,18 @@ fn parse_brush(lexer: &mut MapLexer<'_>, start_line: usize) -> Result<MapBrush, 
                     return Err(format!("line {face_line}: non-finite brush plane"));
                 }
 
+                // Valve axes are kept separately, leaving rotation and two scales.
+                let projection_len = if valve.is_empty() { 5 } else { 3 };
+                let surface_flags = match plain.get(projection_len..) {
+                    Some([_, flags, _])
+                        if (0.0..=f64::from(u32::MAX)).contains(flags) && flags.fract() == 0.0 =>
+                    {
+                        *flags as u32
+                    }
+                    _ => 0,
+                };
                 planes.push(MapPlane {
+                    surface_flags,
                     normal,
                     dist,
                     shader,

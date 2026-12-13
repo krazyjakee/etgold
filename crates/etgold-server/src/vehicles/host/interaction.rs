@@ -73,11 +73,11 @@ fn apply_seat_aim_limits_and_sync(player: &mut NativePlayer, limits: Option<Seat
 }
 
 impl NativeVehicleGameHost {
-    pub fn try_enter_nearest_vehicle(
-        &mut self,
+    fn nearest_available_seat(
+        &self,
         client_num: i32,
         world: &dyn CollisionWorld,
-    ) -> Option<PlayerVehicleSeat> {
+    ) -> Option<(usize, u8)> {
         let (origin, viewheight, team, already_seated, alive) = {
             let p = self.players.get(&client_num)?;
             (
@@ -118,7 +118,15 @@ impl NativeVehicleGameHost {
             }
         }
 
-        let (v_idx, _, seat_idx) = best?;
+        best.map(|(idx, _, seat)| (idx, seat))
+    }
+
+    pub fn try_enter_nearest_vehicle(
+        &mut self,
+        client_num: i32,
+        world: &dyn CollisionWorld,
+    ) -> Option<PlayerVehicleSeat> {
+        let (v_idx, seat_idx) = self.nearest_available_seat(client_num, world)?;
         let vehicle = &mut self.vehicles[v_idx];
         vehicle.occupants[usize::from(seat_idx)] = Some(client_num);
         if seat_idx == 0 {
@@ -529,8 +537,6 @@ impl NativeVehicleGameHost {
                 let center_dist = origin.distance(v.move_state.origin);
                 let within_repair =
                     hull_dist <= VEHICLE_REPAIR_REACH || center_dist <= VEHICLE_REPAIR_RADIUS;
-                let within_enter =
-                    hull_dist <= VEHICLE_ENTER_REACH || center_dist <= VEHICLE_ENTER_RADIUS;
 
                 if player_class == PC_ENGINEER
                     && weapon == WP_PLIERS
@@ -543,13 +549,14 @@ impl NativeVehicleGameHost {
                     hint_val = ((v.health as f32 / v.spec.max_health.max(1) as f32) * 255.0)
                         .round()
                         .clamp(1.0, 255.0) as i32;
-                } else if !v.is_destroyed()
-                    && self.can_team_enter_vehicle(v, team)
-                    && v.first_free_seat().is_some()
-                    && within_enter
-                {
-                    hint = HINT_ACTIVATE;
                 }
+            }
+            if hint == HINT_NONE
+                && (self.world_ents.norddal_can_use(client_num)
+                    || self.can_activate_drop(client_num, self.last_frame_time, world)
+                    || self.nearest_available_seat(client_num, world).is_some())
+            {
+                hint = HINT_ACTIVATE;
             }
         }
 

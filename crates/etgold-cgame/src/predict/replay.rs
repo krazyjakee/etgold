@@ -185,6 +185,19 @@ impl PredictionState {
         let following = pm_flags.contains(PmFlags::FOLLOW) || self.config.demo_playback;
         let is_spectator_team = i32::from(authoritative_ps.persistant[PERS_TEAM]) == TEAM_SPECTATOR
             || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Spectator);
+        // The first command after a new spawn must not replay the previous life's
+        // recoil, posture or bob phase, even when the spawn flag came and went
+        // between snapshots. A revive without a new spawn count keeps its history.
+        let new_life = !following
+            && !is_spectator_team
+            && !dead
+            && self
+                .last_spawn_count
+                .is_some_and(|previous| previous != authoritative_ps.persistant[PERS_SPAWN_COUNT]);
+        if new_life {
+            self.latest_ext = PmoveExt::default();
+            self.ext_history.fill(self.latest_ext);
+        }
         let etmain_ext_reset = !game.is_legacy()
             && ((self.last_snapshot_dead && !dead) || (respawned && !self.last_snapshot_respawned));
         if etmain_ext_reset {
@@ -550,6 +563,7 @@ impl PredictionState {
         let full_predict_from = current - CMD_BACKUP as i32 + 1;
         if optimize {
             if teleported
+                || new_life
                 || self.stats.exceeded_cmd_backup
                 || etmain_ext_reset
                 || sidearm_ext_changed

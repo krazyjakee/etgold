@@ -313,6 +313,25 @@ fn territory_compile_input(map_text: String) -> WorldCompileInput {
 }
 
 #[test]
+fn river_slick_flag_does_not_leak_to_other_faces() {
+    let mut map = String::from("{\n\"classname\" \"worldspawn\"\n");
+    push_axis_box_brush(&mut map, [-64., -64., -32.], [64., 64., 0.], "ice");
+    map.push_str("}\n");
+    let map = map.replace(
+        "( 64 -64 0 ) ice 0 0 0 1 1",
+        "( 64 -64 0 ) ice 0 0 0 1 1 0 2 0",
+    );
+    let compiled = compile_world(&territory_compile_input(map)).unwrap();
+    let planes = &compiled.manifest.collision_brushes[0].planes;
+    for plane in planes {
+        assert_eq!(
+            plane.surface_flags & etgold_physics::SURF_SLICK != 0,
+            plane.normal[2] > 0.99
+        );
+    }
+}
+
+#[test]
 fn textured_world_brushes_emit_a_surface_companion() {
     let map = r#"
 {

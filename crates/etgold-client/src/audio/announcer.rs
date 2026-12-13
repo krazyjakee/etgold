@@ -24,6 +24,8 @@ pub enum AnnouncerCue {
     Fight,
     /// Reinforcement warning (`CHAN_LOCAL_SOUND`).
     ReinforceWarning,
+    /// A local, team-specific mission briefing from the map pack.
+    Objective(&'static str),
 }
 
 impl AnnouncerCue {
@@ -33,6 +35,7 @@ impl AnnouncerCue {
         match self {
             Self::Prepare => PREPARE_SOUND,
             Self::Fight => FIGHT_SOUND,
+            Self::Objective(path) => path,
             Self::ReinforceWarning => REINFORCE_WARNING_SOUND,
         }
     }

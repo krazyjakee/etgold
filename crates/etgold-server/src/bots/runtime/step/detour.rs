@@ -302,7 +302,24 @@ pub(super) fn find_wall_detour(
                     }
                     steps_left -= steps;
                     let fwd_dir = to_t / d_t;
-                    if let Some(beyond) = walk_far(world, p, fwd_dir, probe_dist) {
+                    // A patient just behind a thin wall leaves no room for a diagonal
+                    // turn. Cross the end of the wall squarely, then turn back.
+                    let around_corner = || {
+                        let depth = (target - p).truncate().dot(-n);
+                        if !(32.0..=192.0).contains(&depth) {
+                            return None;
+                        }
+                        let cost = ((depth + d_t) / STEP).ceil() as i32 + 2;
+                        if cost > steps_left {
+                            return None;
+                        }
+                        steps_left -= cost;
+                        let beyond = walk_far(world, p, -n, depth)?;
+                        direct_walk_clear(world, beyond, target).then_some(beyond)
+                    };
+                    if let Some(beyond) =
+                        walk_far(world, p, fwd_dir, probe_dist).or_else(around_corner)
+                    {
                         // Prefer the shorter way round; tie-break on remaining distance to the target.
                         let cost = walked + d_t * 0.25;
                         if best.is_none_or(|(c, _)| cost < c) {

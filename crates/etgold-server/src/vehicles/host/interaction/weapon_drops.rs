@@ -268,19 +268,46 @@ impl NativeVehicleGameHost {
         now: i32,
         world: &dyn CollisionWorld,
     ) -> bool {
-        let Some((eye, angles)) = self
+        let Some(entity_num) = self.targeted_drop(client, world).map(|d| d.entity_num) else {
+            return false;
+        };
+        self.pickup_weapon_drop(client, entity_num, now, world);
+        true
+    }
+
+    pub(super) fn can_activate_drop(
+        &self,
+        client: i32,
+        now: i32,
+        world: &dyn CollisionWorld,
+    ) -> bool {
+        let Some(drop) = self.targeted_drop(client, world) else {
+            return false;
+        };
+        self.players.get(&client).is_some_and(|p| {
+            owns_weapon(p.pm_ps.weapons, drop.weapon)
+                || self.can_swap_drop(client, p, drop.weapon, now)
+        })
+    }
+
+    fn can_swap_drop(&self, client: i32, p: &NativePlayer, weapon: i32, now: i32) -> bool {
+        now.saturating_sub(p.drop_weapon_ms) >= WEAPON_SWAP_COOLDOWN_MS
+            && !weapon_has_type(p.pm_ps.weapon, WEAPON_TYPE_SET)
+            && can_pickup_weapon(p, weapon)
+            && self.weapon_refusal(client, p.team, weapon).is_none()
+    }
+
+    fn targeted_drop(&self, client: i32, world: &dyn CollisionWorld) -> Option<&DroppedWeapon> {
+        let (eye, angles) = self
             .players
             .get(&client)
             .filter(|p| !p.spectator && p.health > 0 && p.seat.is_none())
             .map(|p| {
                 let eye = p.pm_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.view_height as f32);
                 (eye, p.pm_ps.view_angles)
-            })
-        else {
-            return false;
-        };
+            })?;
         if self.ordnance.weapon_drops.is_empty() || !eye.is_finite() || !angles.is_finite() {
-            return false;
+            return None;
         }
         let (forward, _, _) = angle_vectors(angles);
         let tr = world.trace_world_and_entities(
@@ -293,21 +320,15 @@ impl NativeVehicleGameHost {
             false,
         );
         let reach = CH_ACTIVATE_DIST * tr.fraction.clamp(0.0, 1.0);
-        let target = self
-            .ordnance
+        self.ordnance
             .weapon_drops
             .iter()
             .filter_map(|d| {
                 let (mins, maxs) = (d.origin + ITEM_MINS, d.origin + ITEM_MAXS);
-                ray_aabb_distance(eye, forward, mins, maxs, reach).map(|dist| (dist, d.entity_num))
+                ray_aabb_distance(eye, forward, mins, maxs, reach).map(|dist| (dist, d))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, entity_num)| entity_num);
-        let Some(entity_num) = target else {
-            return false;
-        };
-        self.pickup_weapon_drop(client, entity_num, now, world);
-        true
+            .map(|(_, drop)| drop)
     }
 
     /// `Pickup_Weapon` of the dropped weapon `entity_num` by `client`; returns whether it was
@@ -345,11 +366,7 @@ impl NativeVehicleGameHost {
             }
             pickup_feedback(p, drop.weapon);
         } else {
-            if now.saturating_sub(p.drop_weapon_ms) < WEAPON_SWAP_COOLDOWN_MS
-                || weapon_has_type(p.pm_ps.weapon, WEAPON_TYPE_SET)
-                || !can_pickup_weapon(p, drop.weapon)
-                || self.weapon_refusal(client, p.team, drop.weapon).is_some()
-            {
+            if !self.can_swap_drop(client, p, drop.weapon, now) {
                 return false;
             }
             let primary = primary_weapon_of(p);

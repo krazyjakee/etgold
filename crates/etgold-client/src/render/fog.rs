@@ -863,12 +863,27 @@ pub fn sync_global_fog_system(
     if request.is_some() {
         fog.bypass_change_detection().pending_transition_ms = None;
     }
-    let scene = transitioned_scene_fog(
+    let mut scene = transitioned_scene_fog(
         &mut state,
         fog.scene_fog(),
         request,
         super::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time),
     );
+    // Norddal has no base fog to lerp from. Advance a front from beyond the
+    // valley and withdraw it before the server clears the five-minute storm.
+    if fog.server.is_some()
+        && let Some(strength) = session
+            .as_deref()
+            .and_then(crate::bridge::norddal::displayed_storm)
+        && let Some(FogSpec {
+            mode: FogMode::Linear { start, end },
+            ..
+        }) = &mut scene
+    {
+        let clear = (1. - strength).powi(3);
+        *start += (48_000. - *start) * clear;
+        *end += (64_000. - *end) * clear;
+    }
     let Some(mut map_fog) = map_fog else {
         return;
     };

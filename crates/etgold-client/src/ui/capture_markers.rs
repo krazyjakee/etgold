@@ -145,6 +145,7 @@ pub fn render_capture_markers_system(
     cvars: Res<CvarStore>,
     time: Option<Res<Time<Real>>>,
     mut cvar_cache: Local<CaptureMarkerCvarCache>,
+    coaches: Query<&Transform, With<crate::bridge::norddal::MiddleCoach>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
         (
@@ -162,14 +163,14 @@ pub fn render_capture_markers_system(
         overlays.show_limbo,
         overlays.show_scoreboard,
         state.match_info.game_state == GameStateKind::Intermission,
-        state.territory.is_active(),
+        state.territory.is_active() || crate::bridge::norddal::scene_string(state).is_some(),
         cvar_cache.draw_2d,
         cvar_cache.draw_markers,
     ) {
         return;
     }
     let points = state.territory.capture_points();
-    if points.is_empty() {
+    if points.is_empty() && coaches.is_empty() {
         return;
     }
     let Some((camera, cam_tf)) = cameras
@@ -199,6 +200,30 @@ pub fn render_capture_markers_system(
         egui::Order::Background,
         egui::Id::new("etgold_capture_point_markers"),
     ));
+
+    // Follow the interpolated coach in the same frame as the camera.
+    if let Ok(coach) = coaches.single()
+        && let Some(label) = crate::ui::command_map::train_label(
+            state,
+            CgTeam::from_i32(i32::from(ps.persistant[etgold_physics::pmove::PERS_TEAM])),
+        )
+    {
+        let origin = crate::render::coords::bevy_to_et_pos(coach.translation);
+        let dist_alpha = distance_fade_alpha(origin.distance(viewer_origin));
+        if dist_alpha > 0.01
+            && let Ok(vp) = camera.world_to_viewport(cam_tf, capture_marker_world_pos(origin))
+        {
+            let pos = viewport_to_egui_pos(vp, target_scale, pixels_per_point);
+            let alpha = dist_alpha * center_screen_fade_alpha(pos, screen_center, min_dim, zooming);
+            painter.text(
+                pos,
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::monospace(11.0),
+                scale_alpha(egui_colors::TEXT_PARCHMENT, alpha),
+            );
+        }
+    }
 
     for pt in points {
         if !pt.origin.is_finite() {

@@ -142,7 +142,6 @@ impl Plugin for EtBridgePlugin {
                     master::poll_master_refresh_system,
                     download_frame_system,
                     render_sync::sync_server_render_state_system,
-                    norddal::sync_scene,
                     lifecycle::sync_connection_ui_system,
                     auto_actions::intermission_autoscreenshot_system,
                     lifecycle::handle_connection_ui_actions_system.before(CmdSystems::Execute),
@@ -170,6 +169,7 @@ impl Plugin for EtBridgePlugin {
                     net_loop::route_cgame_output_system,
                     viewmodels::sync_view_models_system,
                     world::sync_live_entities_system,
+                    norddal::sync_scene,
                     world::spin_offline_brushes_system,
                     world::sync_live_camera_system,
                 )

@@ -11,7 +11,7 @@ use etgold_bsp::{
     MAX_EGW_PLANES_PER_BRUSH, parse_vec3,
 };
 use etgold_physics::{
-    CONTENTS_PLAYERCLIP, CONTENTS_SOLID, CONTENTS_WATER, SURF_LADDER, SURF_NODRAW,
+    CONTENTS_PLAYERCLIP, CONTENTS_SOLID, CONTENTS_WATER, SURF_LADDER, SURF_NODRAW, SURF_SLICK,
 };
 use glam::Vec3;
 
@@ -858,6 +858,8 @@ fn map_brush_to_egw_shifted(brush: &MapBrush, origin_offset: Vec3) -> EgwCollisi
             } else {
                 0
             };
+            // Honour explicit slick faces without inferring movement from a texture name.
+            flags |= p.surface_flags & SURF_SLICK;
             if is_ladder_shader(&p.shader) {
                 flags |= SURF_LADDER | SURF_NODRAW;
             }

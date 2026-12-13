@@ -454,6 +454,7 @@ pub fn run_announcer(
     mut state: ResMut<AnnouncerState>,
     mut out: MessageWriter<AnnouncerEvent>,
     mut was_connected: Local<bool>,
+    mut briefing: Local<ObjectiveRadio>,
 ) {
     let (Some(frame), Some(session)) = (frame, session) else {
         return;
@@ -462,6 +463,7 @@ pub fn run_announcer(
         if *was_connected {
             *was_connected = false;
             state.reset();
+            *briefing = ObjectiveRadio::default();
         }
         return;
     }
@@ -499,6 +501,58 @@ pub fn run_announcer(
     for cue in state.step(&input) {
         out.write(AnnouncerEvent(cue));
     }
+    if let Some(cue) = briefing.step(&session, &input) {
+        out.write(AnnouncerEvent(cue));
+    }
+}
+
+#[derive(Default)]
+pub struct ObjectiveRadio {
+    last: Option<(i32, i16, &'static str)>,
+    play_at: Option<i32>,
+}
+
+impl ObjectiveRadio {
+    fn step(
+        &mut self,
+        session: &ClientGameSession,
+        input: &AnnouncerInput,
+    ) -> Option<AnnouncerCue> {
+        use etgold_cgame::bg_public::PERS_SPAWN_COUNT;
+        use etgold_physics::pmove::STAT_HEALTH;
+
+        if !input.announcer || input.game_state != etgold_cgame::GameStateKind::Playing {
+            *self = Self::default();
+            return None;
+        }
+        let ps = &session.cgame.interpolator.snap()?.player_state;
+        if ps.client_num != session.cgame.state.local_client_num || ps.stats[STAT_HEALTH] <= 0 {
+            self.play_at = None;
+            return None;
+        }
+        let st = &session.cgame.state;
+        let path = crate::ui::command_map::norddal_briefing(st, input.local_team)?;
+        let key = (input.level_start_ms, ps.persistant[PERS_SPAWN_COUNT], path);
+        let now = input.cg_time_ms;
+        if self.last != Some(key) {
+            // Allow the opening fight cue to finish. Replace stale orders if the phase
+            // changes while waiting. The avalanche warning always takes precedence.
+            let delay = if path.ends_with("hq_slide.wav") {
+                0
+            } else if self.last.is_none_or(|k| (k.0, k.1) != (key.0, key.1)) {
+                1500
+            } else {
+                250
+            };
+            self.play_at = Some(now.saturating_add(delay));
+            self.last = Some(key);
+        }
+        if now < self.play_at? {
+            return None;
+        }
+        self.play_at = None;
+        Some(AnnouncerCue::Objective(path))
+    }
 }
 
 /// Plays announcer cues locally (`CHAN_ANNOUNCER` / `CHAN_LOCAL_SOUND`).
@@ -514,7 +568,11 @@ pub fn play_announcer_events(
         sounds.write(PlaySoundEvent::Entity {
             entity_num: LOCAL_SOUND_ENTITY,
             channel,
-            flags: SoundFlags::NONE,
+            flags: if matches!(cue, AnnouncerCue::Objective(_)) {
+                SoundFlags::CUTOFF_ALL
+            } else {
+                SoundFlags::NONE
+            },
             path: cue.sound().to_owned(),
             origin: None,
             volume: 1.0,

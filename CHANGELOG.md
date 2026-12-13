@@ -7,12 +7,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Changed
 
+- Norddal announces the current team objective on spawn and when it changes. A light wind crosses the valley, and the frozen river is slippery.
+- Norddal’s avalanche rolls down the slope with a radio warning, nearby cracking ice and a quieter rumble in the distance. Snow and fog build and clear gradually.
+- Usable objects share a hand prompt. Only the telegraph hut has a telegraph set on Norddal.
 - Dublon Island’s comms tunnel starts dry. The sluice now floods only the generator hall, keeping the entrances clear and cutting down on splashing.
 - Iron Valley, Dublon Island and Norddal now use framed black-and-white map previews in the style of the original maps.
 - Norddal’s blizzard lasts five minutes. The night sky fades into the snow at the horizon.
 
 ### Fixed
 
+- Bots request health and ammunition once per shortage. Medics look for a way around walls before trying to revive a teammate.
+- Reset first-person movement and animation on respawn to prevent shaking while running.
+- Norddal’s train badges and compass marker follow the moving coach smoothly.
 - Engineer bots no longer run back and forth at the edge of the blast radius when trying to defuse dynamite.
 - Players can stand on both broken halves of Dublon Island’s Kuchua Causeway and its side walls.
 - Smoothed Norddal’s distant train and mounted view, and fixed the train stalling when a rider takes a mounted seat.

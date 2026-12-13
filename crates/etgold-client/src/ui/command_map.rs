@@ -36,7 +36,8 @@ mod objectives;
 mod paint;
 mod projection;
 
-pub(in crate::ui) use icons::norddal::{MissionPrompt, norddal_prompt};
+pub(crate) use icons::norddal::norddal_briefing;
+pub(in crate::ui) use icons::norddal::{MissionPrompt, norddal_prompt, train_label};
 pub use icons::{LiveMapView, MapIcon, MapIconKind, MapIconPriority, collect_map_icons_into};
 pub use objectives::{
     PrimaryObjectiveSummary, TerritoryDirective, TerritoryObjectiveTarget, format_map_distance,

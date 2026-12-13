@@ -51,6 +51,8 @@ pub struct ViewModelState {
     pub crosshair_spread_radius: f32,
     /// Alternating sign for horizontal yaw recoil kick.
     recoil_side_sign: f32,
+    #[serde(default)]
+    life: Option<(i32, i16)>,
 }
 
 impl Default for ViewModelState {
@@ -84,6 +86,7 @@ impl ViewModelState {
             },
             crosshair_spread_radius: 4.0,
             recoil_side_sign: 1.0,
+            life: None,
         }
     }
 
@@ -184,6 +187,11 @@ impl ViewModelState {
         let dt_ms = (dt * 1000.0).round() as i32;
 
         let ps_weapon = weapon_id_or_mod_fallback_for(game, ps.weapon).unwrap_or(WeaponId::None);
+        let life = (ps.client_num, ps.persistant[PERS_SPAWN_COUNT]);
+        if self.life.is_some_and(|previous| previous != life) {
+            *self = Self::new(ps_weapon, base_fov_deg);
+        }
+        self.life = Some(life);
         if ps_weapon != self.active_weapon {
             self.on_weapon_switch(ps_weapon);
         }

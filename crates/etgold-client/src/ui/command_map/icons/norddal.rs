@@ -37,7 +37,10 @@ pub(in crate::ui) fn norddal_prompt(
     team: CgTeam,
     origin: Vec3,
 ) -> Option<MissionPrompt> {
-    let mission = Mission::read(crate::bridge::norddal::scene_string(state)?)?;
+    let mission = Mission::read(
+        crate::bridge::norddal::scene_string(state)?,
+        state.local_client_num,
+    )?;
     mission.prompt(team, origin, state.server_time_ms)
 }
 
@@ -48,6 +51,7 @@ pub(super) struct Mission<'a> {
     moving: bool,
     train_hint: Option<&'a str>,
     phase: &'a str,
+    local_courier: Option<bool>,
     dropped: Option<Vec2>,
     return_at: i32,
     countdown: i32,
@@ -67,7 +71,7 @@ fn position(fields: &mut std::str::SplitAsciiWhitespace<'_>) -> Option<Vec2> {
 }
 
 impl<'a> Mission<'a> {
-    pub(super) fn read(scene: &'a str) -> Option<Self> {
+    pub(super) fn read(scene: &'a str, local_client: i32) -> Option<Self> {
         let (prefix, hud) = scene.split_once(" hud ")?;
         let mut fields = prefix.split_ascii_whitespace();
         let _storm = fields.next()?;
@@ -82,6 +86,7 @@ impl<'a> Mission<'a> {
         let moving = hud.next()? == "1";
         let return_at = hud.next().and_then(|v| v.parse().ok()).unwrap_or(0);
         let mut train_hint = None;
+        let mut local_courier = None;
         let mut hall_contested = false;
         let mut hut_contested = false;
         let mut camp_contested = false;
@@ -91,7 +96,14 @@ impl<'a> Mission<'a> {
                 "hut-contested" => hut_contested = true,
                 "camp-contested" => camp_contested = true,
                 "board" | "station" | "siding" | "bridgehead" => train_hint = Some(hint),
-                _ => {}
+                _ => {
+                    if let Some(id) = hint.strip_prefix("courier=")
+                        && let Ok(id) = id.parse::<i32>()
+                        && id >= 0
+                    {
+                        local_courier = Some(id == local_client);
+                    }
+                }
             }
         }
         let dropped = match phase {
@@ -106,6 +118,7 @@ impl<'a> Mission<'a> {
             moving,
             train_hint,
             phase,
+            local_courier,
             dropped,
             return_at,
             countdown,
@@ -114,6 +127,41 @@ impl<'a> Mission<'a> {
             hall_contested,
             hut_contested,
             camp_contested,
+        })
+    }
+
+    pub(in crate::ui::command_map) fn briefing(
+        &self,
+        team: CgTeam,
+        now: i32,
+    ) -> Option<&'static str> {
+        let axis = team == CgTeam::Axis;
+        if !axis && team != CgTeam::Allies {
+            return None;
+        }
+        Some(if self.slide > now {
+            "sound/norddal/hq_slide.wav"
+        } else if self.countdown > now {
+            if axis {
+                "sound/norddal/hq_cancel.wav"
+            } else {
+                "sound/norddal/hq_guard.wav"
+            }
+        } else if axis {
+            if self.station < 15 {
+                "sound/norddal/hq_hall.wav"
+            } else {
+                "sound/norddal/hq_escort.wav"
+            }
+        } else {
+            match self.phase {
+                "ready" => "sound/norddal/hq_orders.wav",
+                "dropped" => "sound/norddal/hq_recover.wav",
+                "carried" if self.local_courier == Some(false) => "sound/norddal/hq_cover.wav",
+                "carried" => "sound/norddal/hq_carry.wav",
+                "delivered" => "sound/norddal/hq_start.wav",
+                _ => "sound/norddal/hq_hut.wav",
+            }
         })
     }
 
@@ -195,6 +243,21 @@ impl<'a> Mission<'a> {
         None
     }
 
+    fn train_action(&self, team: CgTeam) -> &'static str {
+        let axis = team == CgTeam::Axis;
+        match (axis, self.moving, self.train_hint) {
+            (true, true, Some("station" | "siding" | "bridgehead")) => "Retake train",
+            (false, true, Some("station")) => "Back to station",
+            (false, true, Some("siding")) => "Back to siding",
+            (false, true, Some("bridgehead")) => "Back to bridgehead",
+            (false, false, Some("board")) => "Board to reverse",
+            (true, true, _) => "Escort train",
+            (true, false, _) => "Board train",
+            (false, true, _) => "Stop train",
+            (false, false, _) => "Guard train",
+        }
+    }
+
     pub(super) fn append(
         &self,
         out: &mut Vec<MapIcon>,
@@ -237,18 +300,13 @@ impl<'a> Mission<'a> {
                 );
             }
         } else {
-            let action = match (axis, self.moving, self.train_hint) {
-                (true, true, Some("station" | "siding" | "bridgehead")) => "Retake train",
-                (false, true, Some("station")) => "Back to station",
-                (false, true, Some("siding")) => "Back to siding",
-                (false, true, Some("bridgehead")) => "Back to bridgehead",
-                (false, false, Some("board")) => "Board to reverse",
-                (true, true, _) => "Escort train",
-                (true, false, _) => "Board train",
-                (false, true, _) => "Stop train",
-                (false, false, _) => "Guard train",
-            };
-            mark(self.train, Primary, action, None);
+            let action = self.train_action(live.team);
+            mark(
+                live.train_origin.map_or(self.train, |pos| pos.truncate()),
+                Primary,
+                action,
+                None,
+            );
         }
 
         let hut = HUT.centre.truncate();
@@ -308,4 +366,27 @@ impl<'a> Mission<'a> {
             mark(CAMP.centre.truncate(), Urgent, action, None);
         }
     }
+}
+
+pub(crate) fn norddal_briefing(
+    state: &etgold_cgame::CGameState,
+    team: CgTeam,
+) -> Option<&'static str> {
+    Mission::read(
+        crate::bridge::norddal::scene_string(state)?,
+        state.local_client_num,
+    )?
+    .briefing(team, state.server_time_ms)
+}
+
+pub(in crate::ui) fn train_label(
+    state: &etgold_cgame::CGameState,
+    team: CgTeam,
+) -> Option<&'static str> {
+    let mission = Mission::read(
+        crate::bridge::norddal::scene_string(state)?,
+        state.local_client_num,
+    )?;
+    (mission.station == 15 && mission.countdown <= state.server_time_ms)
+        .then(|| mission.train_action(team))
 }

@@ -124,6 +124,14 @@ impl BotRuntime {
                 };
                 let mut action = medic.step(&input);
                 if !medic.track_patient(obs.origin, ctx.level_time_ms) {
+                    // A voice request for this same casualty must respect the cooldown.
+                    if let Some(patient) = medic.patient
+                        && brain.pending_human_assist.is_some_and(|(pos, _)| {
+                            pos.distance_squared(patient.pos) <= 96.0 * 96.0
+                        })
+                    {
+                        brain.pending_human_assist = None;
+                    }
                     brain.foot_goal_ms = i32::MIN / 2;
                     if let Some(agent) = self.manager.agent_mut(slot) {
                         agent.goal = None;
@@ -139,17 +147,32 @@ impl BotRuntime {
                         aim_override: Some(aim),
                         ..
                     } = &mut action
-                    && *attack
                 {
-                    // Range alone can put the medic into a permanent stationary hold behind
-                    // a rock. Route around it to the patient instead of stopping on our side.
+                    // A standoff point can be on the wrong side of a wall, already
+                    // inside waypoint tolerance. Route to the patient until the final
+                    // approach is clear. Include linked doors and moving brushes.
                     let eye = obs.origin + Vec3::Z * obs.posture.eye_height();
-                    let tr = ctx
-                        .world
-                        .box_trace(eye, *aim, Vec3::ZERO, Vec3::ZERO, 0, MASK_SHOT);
+                    let tr = ctx.world.trace_world_and_entities(
+                        eye,
+                        *aim,
+                        Vec3::ZERO,
+                        Vec3::ZERO,
+                        slot as i32,
+                        etgold_physics::MASK_SOLID,
+                        false,
+                    );
                     if tr.start_solid || tr.all_solid || tr.fraction < 1.0 {
                         *attack = false;
                         *crouch = false;
+                        *target_pos = patient.pos;
+                    } else if !*attack
+                        && (obs.origin.distance_squared(patient.pos) > 160.0 * 160.0
+                            || !super::detour::direct_walk_clear(
+                                ctx.world,
+                                obs.origin,
+                                *target_pos,
+                            ))
+                    {
                         *target_pos = patient.pos;
                     }
                 }

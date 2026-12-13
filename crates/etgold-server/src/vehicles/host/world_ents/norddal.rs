@@ -148,6 +148,14 @@ enum Dispatch {
     Delivered,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UseAction {
+    Start,
+    Cancel,
+    Light,
+    Avalanche,
+}
+
 #[derive(Debug, Default, Clone)]
 pub(in crate::vehicles) struct Scenario {
     train: [usize; 4],
@@ -167,6 +175,7 @@ pub(in crate::vehicles) struct Scenario {
     last_tick: Option<i32>,
     ending: Option<(EntityTeam, i32)>,
     activations: HashSet<i32>,
+    usable: HashSet<i32>,
     last_scene: String,
     spawn_state: Option<(bool, bool, bool, bool)>,
 }
@@ -224,6 +233,28 @@ impl Scenario {
         }
     }
 
+    // The hand hint and the Use button must agree about ownership and prerequisites.
+    fn use_action(&self, a: Actor, now: i32, held: bool) -> Option<UseAction> {
+        if a.office() && self.dispatch == Dispatch::Delivered {
+            return match (a.team, self.deadline) {
+                (Allies, None) => Some(UseAction::Start),
+                (Axis, Some(at)) if now < at => Some(UseAction::Cancel),
+                _ => None,
+            };
+        }
+        if a.team == Allies && a.camp() && held && !self.fire {
+            return Some(UseAction::Light);
+        }
+        if a.team == Axis
+            && self.station == STATION_MS
+            && self.slide_at.is_none()
+            && a.inside(LOOKOUT, Vec3::new(132., 100., 72.))
+        {
+            return Some(UseAction::Avalanche);
+        }
+        None
+    }
+
     fn advance(&mut self, now: i32, actors: &[Actor], distance: f32) -> Vec<&'static str> {
         let dt = now
             .saturating_sub(self.last_tick.replace(now).unwrap_or(now))
@@ -272,39 +303,36 @@ impl Scenario {
                 }
             }
         }
-        // An expired timer cannot be cancelled on its completion tick.
-        if self.dispatch == Dispatch::Delivered {
-            if let Some(at) = self.deadline {
-                if now < at
-                    && actors
-                        .iter()
-                        .any(|a| a.office() && a.team == Axis && a.activate)
-                {
-                    self.deadline = None;
-                    cues.push("bell");
-                }
-            } else if actors
-                .iter()
-                .any(|a| a.office() && a.team == Allies && a.activate)
-            {
-                self.deadline = Some(now.saturating_add(COUNTDOWN_MS));
-                cues.push("bell");
-            }
-        }
         let held = control(actors, Actor::camp, Allies);
-        if !self.fire && held && allied().any(|a| a.camp() && a.activate) {
+        // Evaluate simultaneous presses against the same state. In particular, Axis
+        // cannot cancel a timer that Allies only started on this tick.
+        let pressed = |action| {
+            actors
+                .iter()
+                .any(|a| a.activate && self.use_action(*a, now, held) == Some(action))
+        };
+        let start = pressed(UseAction::Start);
+        let cancel = pressed(UseAction::Cancel);
+        let light = pressed(UseAction::Light);
+        let avalanche = pressed(UseAction::Avalanche);
+        if start || cancel {
+            self.deadline = start.then(|| now.saturating_add(COUNTDOWN_MS));
+            cues.push("bell");
+        }
+        if light {
             self.fire = true;
             cues.push("fire");
         }
         self.camp = self.fire && held;
-        if self.station == STATION_MS
-            && self.slide_at.is_none()
-            && actors.iter().any(|a| {
-                a.team == Axis && a.activate && a.inside(LOOKOUT, Vec3::new(132., 100., 72.))
-            })
-        {
+        if avalanche {
             self.slide_at = Some(now.saturating_add(WARNING_MS));
             cues.push("rumble");
+        }
+        self.usable.clear();
+        for &actor in actors {
+            if self.use_action(actor, now, held).is_some() {
+                self.usable.insert(actor.id);
+            }
         }
         if let Some(at) = self.slide_at {
             if now >= at && !self.buried {
@@ -398,6 +426,10 @@ impl Scenario {
         }
         if contested(Actor::camp) {
             hud.push_str(" camp-contested");
+        }
+        // Distinguish delivery from securing the office without broadcasting a moving position.
+        if let Dispatch::Carried(id, _) = self.dispatch {
+            hud.push_str(&format!(" courier={id}"));
         }
         hud
     }
@@ -498,6 +530,12 @@ impl WorldEntState {
         }
     }
 
+    pub(in crate::vehicles) fn norddal_can_use(&self, id: i32) -> bool {
+        self.scenario
+            .as_ref()
+            .is_some_and(|s| s.ending.is_none() && s.usable.contains(&id))
+    }
+
     pub(in crate::vehicles) fn norddal_use(&mut self, id: i32) {
         if let Some(s) = &mut self.scenario {
             s.activations.insert(id);
@@ -554,6 +592,7 @@ impl NativeVehicleGameHost {
         };
         if engine.cvar_string("gamestate").trim().parse::<i32>().ok() != Some(GS_PLAYING) {
             s.activations.clear();
+            s.usable.clear();
             self.world_ents.scenario = Some(s);
             return;
         }
@@ -956,9 +995,9 @@ mod tests {
         s.dispatch = Dispatch::Carried(2, HUT);
         s.velocity = TRAIN_SPEED;
         s.distance = 90.;
-        assert_eq!(s.hud(&[]), "hud 15 90 21920 -9472 carried 1 0");
+        assert_eq!(s.hud(&[]), "hud 15 90 21920 -9472 carried 1 0 courier=2");
         s.blocked = true;
-        assert!(s.hud(&[]).ends_with("carried 0 0"));
+        assert!(s.hud(&[]).ends_with("carried 0 0 courier=2"));
     }
 
     #[test]
@@ -1025,8 +1064,14 @@ mod tests {
         lookout.activate = true;
         s.advance(0, &[lookout], START);
         assert_eq!(s.slide_at, None);
+        assert!(s.usable.is_empty());
         s.station = STATION_MS;
-        s.advance(100, &[lookout], START);
+        lookout.activate = false;
+        s.advance(50, &[lookout], START);
+        assert!(s.usable.contains(&lookout.id));
+        lookout.activate = true;
+        assert!(s.advance(100, &[lookout], START).contains(&"rumble"));
+        assert!(s.usable.is_empty());
         s.advance(5099, &[lookout], START);
         assert!(!s.buried && !s.storm);
         assert!(s.advance(5100, &[], START).contains(&"drift"));

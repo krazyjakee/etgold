@@ -275,6 +275,8 @@ pub struct LiveMapView {
     pub players: HashMap<i32, (Vec3, Option<f32>)>,
     /// Exact native drivable vehicle origins / hull yaws (`ET_VEHICLE`), keyed by entity number.
     pub vehicles: HashMap<i32, (Vec3, f32)>,
+    /// Smooth position when the train is present in this client's snapshot.
+    pub train_origin: Option<Vec3>,
     /// Live objective indicator entity positions (`ET_*_INDICATOR`), `(e_type, origin)`.
     pub indicators: Vec<(i32, Vec3)>,
     /// Live armed dynamite positions (`ET_MISSILE`, `WeaponId::Dynamite`, `effect1_time != 0`).
@@ -289,6 +291,7 @@ impl LiveMapView {
         let ps = cg.prediction.predicted_player_state();
         self.players.clear();
         self.vehicles.clear();
+        self.train_origin = None;
         self.indicators.clear();
         self.armed_dynamite.clear();
         self.players.extend(
@@ -299,6 +302,15 @@ impl LiveMapView {
         );
         for e in cg.interpolated_entities() {
             match e.e_type {
+                etgold_cgame::bg_public::ET_MOVER
+                    if session
+                        .link
+                        .norddal_coach_model
+                        .is_some_and(|model| usize::try_from(e.state.modelindex) == Ok(model))
+                        && e.origin.is_finite() =>
+                {
+                    self.train_origin = Some(e.origin);
+                }
                 ET_PLAYER => {
                     self.players
                         .insert(e.client_num, (e.origin, Some(e.angles.y)));
@@ -368,7 +380,8 @@ pub fn collect_map_icons_into(
     include_objectives: bool,
 ) {
     let spectator = matches!(live.team, CgTeam::Spectator | CgTeam::Free);
-    let mission = crate::bridge::norddal::scene_string(state).and_then(norddal::Mission::read);
+    let mission = crate::bridge::norddal::scene_string(state)
+        .and_then(|scene| norddal::Mission::read(scene, state.local_client_num));
     let primary_oids = if mission.is_some() {
         0
     } else {

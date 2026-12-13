@@ -129,6 +129,18 @@ pub fn sync_viewmodel_system(
         .interpolator
         .snap()
         .map_or(ps, |s| &s.player_state);
+    // The model cache can survive a death or a follow switch. Its animation clock,
+    // muzzle flash and posture history belong to one life, even with the same model.
+    let life = (
+        ps.client_num,
+        ps.persistant[etgold_cgame::bg_public::PERS_SPAWN_COUNT],
+    );
+    if rig.life.replace(life) != Some(life) {
+        rig.lerp = Default::default();
+        rig.fired_ms = None;
+        rig.prone_crawl = Default::default();
+        rig.spectated_mounted = None;
+    }
     let draw_gun = if let Some(c) = cvars.as_deref() {
         let cvar_gen = c.0.generation();
         if scratch.last_cvar_gen != Some(cvar_gen) {

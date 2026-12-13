@@ -412,6 +412,51 @@ def install_ambience():
     return installed
 
 
+def build_avalanche():
+    """A slab breaking loose, a five-second descent and a long powder tail."""
+    glacier = "Sonniss.com - GDC 2017 - Game Audio Bundle/Mattia Cellotto - Glacier Ice/"
+    crack = load_real(glacier + "Ice,Block,Crack,Distant,Medium_03.wav", 0, 5, SAMPLE_RATE)
+    impact = load_real(glacier + "Iceberg,Designed,Impact,Crack,Shatter,Huge_08.wav",
+                       0, 8, SAMPLE_RATE)
+    rubble = load_real("Sonniss.com - GDC 2018 - Game Audio Bundle/"
+                       "Soundrangers - Foley Elements Rocks, Dirt And Stone/rockslide_02.wav",
+                       0, 6, SAMPLE_RATE)
+    if any(s is None or not len(s) for s in (crack, impact, rubble)):
+        return
+
+    t = clock(13)
+    rng = np.random.default_rng(19400416)
+    roar = np.zeros_like(t)
+    for cutoff, gain in ((105, 0.26), (420, 0.13), (2800, 0.055)):
+        filt = butter(2, (32, cutoff), "bandpass", fs=SAMPLE_RATE, output="sos")
+        bed = sosfilt(filt, rng.standard_normal(len(t)))
+        roar += gain * bed / bed.std()
+    roar *= np.interp(t, [0, 1, 3.7, 5, 6.5, 9, 13], [0, .18, .65, 1, .8, .27, 0])
+
+    def layer(recording, start, speed, level):
+        offset = round(start * SAMPLE_RATE)
+        sample = np.arange(0, len(recording), speed)[:len(t) - offset]
+        grain = np.interp(sample, np.arange(len(recording)), recording)
+        grain[-min(len(grain), 2205):] *= np.linspace(1, 0, min(len(grain), 2205))
+        roar[offset:offset + len(grain)] += grain * level / max(.001, np.max(np.abs(grain)))
+
+    layer(crack, 0, .88, .8)
+    layer(impact, .44, .68, .7)
+    for i in range(8):
+        layer(rubble, 1.1 + i * .65, rng.uniform(.48, .9), .16 + .16 * np.sin(i * .45))
+    layer(impact, 4.9, .85, .95)
+    # A diffuse, quiet valley echo stays audible everywhere. The spatial layer
+    # carries the attack and falling debris only as far as the surrounding hills.
+    mix = np.tanh(roar * 1.4)
+    low = butter(3, 180, "lowpass", fs=SAMPLE_RATE, output="sos")
+    echo = sosfilt(low, mix)
+    for delay, gain in ((.29, .46), (.74, .26)):
+        gap = round(delay * SAMPLE_RATE)
+        echo[gap:] += gain * echo[:-gap].copy()
+    write("rumble", echo, fade_samples=600, peak=.24)
+    write("slide_close", mix, fade_samples=300, peak=.90)
+
+
 def generate():
     OUT.mkdir(exist_ok=True, parents=True)
     installed = install_real_train_sounds() | install_ambience()
@@ -430,7 +475,8 @@ def generate():
     crackle = RNG.random(t.shape) ** 560
     write("fire", air(t, 650) * 0.19 + crackle * air(t, 6200))
     t = clock(5)
-    write("rumble", (air(t, 136) + 0.24 * air(t, 1100)) * np.minimum(1, t / 3))
+    RNG.standard_normal(2 * len(t))
+    build_avalanche()
     t = clock(7)
     crash = np.maximum(0, t - 1.6)
     write(

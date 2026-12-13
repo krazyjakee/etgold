@@ -138,6 +138,7 @@ pub struct ViewModelRig {
     /// Previously built viewmodels by `(weapon, team, shader_variant)`, hidden under the root:
     /// switching back re-shows it instead of rebuilding its meshes and materials.
     pub(super) cached: std::collections::HashMap<ViewModelKey, ViewModelContent>,
+    pub(super) life: Option<(i32, i16)>,
     pub(super) lerp: WeapLerpFrame,
     pub(super) fired_ms: Option<i32>,
     /// Spectated set-weapon `mountedWeaponAngles` initialized once from `snap.viewangles`.

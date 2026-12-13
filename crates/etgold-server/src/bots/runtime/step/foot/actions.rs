@@ -23,7 +23,6 @@ use crate::bots::path::BotTeam;
 use crate::bots::perception::{BotPosture, PerceivedTarget};
 use crate::bots::runtime::BotRuntime;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
-use crate::bots::squad::VoiceMacro;
 use crate::bots::vehicles::{AntiArmorDecision, evaluate_infantry_vs_vehicle};
 
 /// Posture, weapon, aim, and button overrides produced by class brain / hazard / vehicle logic
@@ -448,9 +447,7 @@ impl BotRuntime {
             tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
         }
 
-        if !combat_aim_active
-            && let Some(brain) = self.brains.get_mut(&slot)
-        {
+        if !combat_aim_active && let Some(brain) = self.brains.get_mut(&slot) {
             brain.aim.sync_angles(obs.view_angles);
         }
 
@@ -463,14 +460,8 @@ impl BotRuntime {
             tick_out.cmd.buttons &= !buttons::BUTTON_ATTACK;
         }
 
-        let voice_macro = if obs.health > 0 && obs.health < (obs.max_health * 45) / 100 {
-            Some(VoiceMacro::NeedMedic)
-        } else if obs.ammo_fraction < 0.15 {
-            Some(VoiceMacro::NeedAmmo)
-        } else {
-            None
-        };
-        if let Some(macro_kind) = voice_macro
+        if obs.alive
+            && let Some(macro_kind) = self.brains.get(&slot).and_then(|b| b.requests.next())
             && let Some(cmd) = self.try_emit_voice_macro(
                 slot,
                 agent_team,
@@ -482,6 +473,12 @@ impl BotRuntime {
             )
         {
             tick_out.client_commands.push(cmd.to_owned());
+            // A team cooldown may defer a request. Only latch a call that got through.
+            self.brains
+                .entry(slot)
+                .or_default()
+                .requests
+                .sent(macro_kind);
         }
     }
 }

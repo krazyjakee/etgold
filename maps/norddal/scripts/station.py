@@ -52,7 +52,7 @@ def bench(layout, x, y, z):
 
 
 def desk(layout, x, y, z, hero_telegraph=False):
-    """Shift ledger, loose slips, a receiver (or hero telegraph prop) and lamp on the work surface."""
+    """Shift ledger, loose slips, filing trays (or the hut telegraph) and lamp on the work surface."""
     b = layout.box
     b(x, y, z, x + 94, y + 32, z + 32, "timber")
     b(x - 2, y - 1, z + 32, x + 96, y + 33, z + 36, "freight")
@@ -64,10 +64,13 @@ def desk(layout, x, y, z, hero_telegraph=False):
     else:
         b(x + 6, y + 8, z + 36, x + 30, y + 24, z + 40, "saddle")
         b(x + 9, y + 7, z + 40, x + 26, y + 21, z + 41, "drift")
-        b(x + 37, y + 7, z + 36, x + 65, y + 24, z + 40, "soot")
-        for u in (x + 43, x + 58):
-            layout.world.append(drum("y", u, y + 8, z + 47, 8, 7, "brass"))
-        b(x + 39, y + 21, z + 40, x + 62, y + 23, z + 44, "iron")
+        # Open-front wooden in-tray with a stack of waybills and a leather folio.
+        b(x + 37, y + 5, z + 36, x + 67, y + 27, z + 38, "timber")
+        for u in (x + 37, x + 65):
+            b(u, y + 5, z + 38, u + 2, y + 27, z + 47, "timber")
+        b(x + 39, y + 25, z + 38, x + 65, y + 27, z + 47, "timber")
+        b(x + 40, y + 6, z + 38, x + 64, y + 24, z + 42, "drift")
+        b(x + 41, y + 4, z + 42, x + 62, y + 23, z + 44, "saddle")
         lantern(layout, x + 81, y + 14, z + 36, 0.66)
 
 

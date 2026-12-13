@@ -70,9 +70,15 @@ telegraph hut, listen for “CQ NORDDAL BRU” in Morse from the desk by the
 north wall.
 
 The [ambient speaker script](src/sound/maps/norddal.sps) plays in Explore Map
-and on live servers. Wind rises over the trestle and through the trees around
+and on live servers. A light wind blows throughout the valley. Wind rises over the trestle and through the trees around
 the starting areas. Listen for the steel creaking below the deck, cracking
-ice along the river and meltwater in the cave.
+ice along the river and meltwater in the cave. The frozen river surface has
+the same slick movement as Railway. The avalanche plays a low rumble everywhere.
+The louder cracks and falling debris fade with distance from the slope.
+Snow and fog ease in and out over the first and last twelve seconds of the storm.
+
+With the announcer enabled, HQ calls out your team's current objective when
+you spawn and when the task changes. The avalanche warning takes priority.
 
 ## Routes
 
@@ -120,6 +126,16 @@ recorded cues also needs FFmpeg and the Sonniss GDC 2017, 2018, 2019,
 2020, 2023 and 2024 libraries under `/mnt/assets/SFX`. The generator keeps
 the packaged recordings when those source files are unavailable. See
 [`sounds.py`](scripts/sounds.py) for the recording names, edits and credits.
+The eleven HQ calls use Piper's [Northern English male voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/northern_english_male/medium)
+trained on [OpenSLR 83](https://www.openslr.org/83/) ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)).
+[The radio script](scripts/briefings.py) synthesizes original lines and adds
+band limiting, saturation and squelch. To regenerate these clips, install
+`piper-tts` and pass the path to the model with its matching JSON file alongside.
+
+```sh
+python3 -B maps/norddal/scripts/briefings.py /path/to/en_GB-northern_english_male-medium.onnx
+```
+
 The signs and fictional newspaper use
 DejaVu Sans Bold and DejaVu Serif Bold.
 

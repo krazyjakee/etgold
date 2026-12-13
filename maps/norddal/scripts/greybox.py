@@ -17,7 +17,7 @@ ROCK = "granite"
 SNOW = "drift"
 
 
-def brush(x0, y0, bottom, x1, y1, top, material, *, rise=0, crossfall=0, roof_pitch=0):
+def brush(x0, y0, bottom, x1, y1, top, material, *, rise=0, crossfall=0, roof_pitch=0, slick=False):
     """Six clockwise Quake planes. Rise and crossfall translate the two far edges."""
     texture = "textures/norddal/" + material
     if material == "trigger":
@@ -37,7 +37,11 @@ def brush(x0, y0, bottom, x1, y1, top, material, *, rise=0, crossfall=0, roof_pi
     a, b, c, d = corners(bottom, crossfall)
     e, f, g, _ = corners(top, crossfall + roof_pitch)
     faces = [(a, c, e), (b, f, d), (a, e, b), (c, d, g), (a, b, c), (e, g, f)]
-    return "{\n" + "".join(f"{u} {v} {w} {texture} 0 0 0 0.5 0.5\n" for u, v, w in faces) + "}"
+    # Q3 contents / surface flags / value. Only the walking face gets SURF_SLICK.
+    return "{\n" + "".join(
+        f"{u} {v} {w} {texture} 0 0 0 0.5 0.5{' 0 2 0' if slick and i == 5 else ''}\n"
+        for i, (u, v, w) in enumerate(faces)
+    ) + "}"
 
 
 def rotated_box(cx, cy, z0, z1, hx, hy, yaw_deg, material):
@@ -328,7 +332,7 @@ class Layout:
     def gallery(self):
         box = self.box
         for (a, z), (b, h) in zip(ICE_PROFILE, ICE_PROFILE[1:]):
-            box(-ICE_WIDTH, a, z - 32, ICE_WIDTH, b, z, "ice", crossfall=h - z)
+            box(-ICE_WIDTH, a, z - 32, ICE_WIDTH, b, z, "ice", crossfall=h - z, slick=True)
         self.location("Frozen fjord", 0, 0, 0)
 
         passage(self, entity, brush)

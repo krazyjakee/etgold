@@ -12,9 +12,9 @@ use glam::Vec3;
 
 use super::parse::{
     CommandMapMarkerDef, EXPLOSIVE_DYNAMITE_ONLY, EXPLOSIVE_START_INVIS, EXPLOSIVE_TANK,
-    ExplosiveDef, HURT_ONCE, MARKER_START_OFF, PushTriggerDef, RELAY_RANDOM, SPEAKER_LOOPED_OFF,
-    SPEAKER_LOOPED_ON, STATIC_START_INVIS, StaticBrushDef, TRIGGER_ALLIED_ONLY, TRIGGER_AXIS_ONLY,
-    TriggerVolumeDef, compute_jump_pad_velocity,
+    ExplosiveDef, HURT_ONCE, MARKER_START_OFF, PushTriggerDef, RELAY_RANDOM, SPEAKER_GLOBAL,
+    SPEAKER_LOOPED_OFF, SPEAKER_LOOPED_ON, STATIC_START_INVIS, StaticBrushDef, TRIGGER_ALLIED_ONLY,
+    TRIGGER_AXIS_ONLY, TriggerVolumeDef, compute_jump_pad_velocity,
 };
 use super::{
     CS_OID_DATA, CS_OID_TRIGGERS, CS_SHADERS, ET_EXPLOSIVE, ET_MOVER, ET_OID_TRIGGER, FRAMETIME_MS,
@@ -460,7 +460,7 @@ impl NativeVehicleGameHost {
                 }
             }
 
-            let mut speaker_oneshots: Vec<(Vec3, i32, bool)> = Vec::new();
+            let mut speaker_oneshots = Vec::new();
             for s in &mut self.world_ents.speakers {
                 if !s.def.targetname.eq_ignore_ascii_case(&target_name) {
                     continue;
@@ -468,16 +468,19 @@ impl NativeVehicleGameHost {
                 if s.def.spawnflags & (SPEAKER_LOOPED_ON | SPEAKER_LOOPED_OFF) != 0 {
                     s.looping = !s.looping;
                 } else if s.noise_index > 0 {
-                    speaker_oneshots.push((
-                        s.def.origin,
-                        s.noise_index,
-                        speaker_broadcast(s.def.spawnflags),
-                    ));
+                    speaker_oneshots.push((s.def.origin, s.noise_index, s.def.spawnflags));
                 }
             }
-            for (origin, noise, broadcast) in speaker_oneshots {
-                let es = temp_event_state(0, origin, EV_GENERAL_SOUND, noise);
-                if broadcast {
+            for (origin, noise, flags) in speaker_oneshots {
+                // NO_PVS expands delivery only. GLOBAL also bypasses spatial attenuation.
+                const EV_GLOBAL_SOUND: i32 = 52;
+                let event = if flags & SPEAKER_GLOBAL != 0 {
+                    EV_GLOBAL_SOUND
+                } else {
+                    EV_GENERAL_SOUND
+                };
+                let es = temp_event_state(0, origin, event, noise);
+                if speaker_broadcast(flags) {
                     let _ = self.ordnance.spawn_broadcast_event(es, now);
                 } else {
                     let _ = self.ordnance.spawn_temp_event(es, now);

@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use bevy_hanabi::{EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings};
 
 use super::ClientGameSession;
+use crate::audio::PlaySoundEvent;
 use crate::render::bsp_loader::{InlineBrushModel, LoadedMapAssets};
 use crate::render::coords::et_to_bevy_pos;
 use crate::vfx::particles::VfxEffectPresets;
@@ -12,6 +13,30 @@ use crate::vfx::sprites::VfxSpriteTextures;
 use crate::vfx::{SceneWeatherOverride, WeatherKind};
 
 const CS_SCENE: u16 = 922;
+
+/// Anchor the projected train badge to the same interpolated pose as the coach lamps.
+#[derive(Component)]
+pub(crate) struct MiddleCoach;
+
+pub(crate) fn storm_strength(end: i32, now: i32) -> f32 {
+    if end <= 0 {
+        return 0.;
+    }
+    let remaining = end.saturating_sub(now).clamp(0, 300_000);
+    let t = ((300_000 - remaining).min(remaining) as f32 / 12_000.).min(1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Use the round clock for both horizons and world fog, including late joins.
+pub(crate) fn displayed_storm(session: &ClientGameSession) -> Option<f32> {
+    let state = &session.cgame.state;
+    let end = scene_string(state)?
+        .split_ascii_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    Some(storm_strength(end, state.server_time_ms))
+}
 
 pub(crate) fn scene_string(state: &etgold_cgame::CGameState) -> Option<&str> {
     let slot = i32::from(CS_SCENE - etgold_cgame::objectives::CS_STRINGS);
@@ -24,12 +49,35 @@ pub(super) fn scenario_active(state: &etgold_cgame::CGameState) -> bool {
     scene_string(state).is_some()
 }
 
+/// Keep the global valley echo playing everywhere. Add the sharp debris as a
+/// spatial layer so the mixer tracks the listener throughout the descent.
+pub(super) fn nearby_slide(
+    state: &etgold_cgame::CGameState,
+    cue: &PlaySoundEvent,
+) -> Option<PlaySoundEvent> {
+    let PlaySoundEvent::Global { path, volume, bus } = cue else {
+        return None;
+    };
+    if path != "sound/norddal/rumble.wav" || !scenario_active(state) {
+        return None;
+    }
+    Some(PlaySoundEvent::Spatial {
+        path: "sound/norddal/slide_close.wav".into(),
+        // nd_rumble in maps/norddal/scripts/railway.py.
+        pos: et_to_bevy_pos(glam::Vec3::new(5632., 5376., 1700.)),
+        volume: *volume,
+        max_distance: 10_000.,
+        bus: *bus,
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Scene {
     train_model: Option<usize>,
     coach_models: [Option<usize>; 3],
     coaches: [Option<Entity>; 3],
     span_model: Option<usize>,
+    drift_model: Option<usize>,
     package: Option<Entity>,
     train: Option<Entity>,
     yard: Option<Entity>,
@@ -265,11 +313,13 @@ pub(super) struct SceneAssets<'w> {
     presets: Option<Res<'w, VfxEffectPresets>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_scene(
     mut commands: Commands,
     session: Res<ClientGameSession>,
     map: Option<Res<LoadedMapAssets>>,
-    brushes: Query<(&InlineBrushModel, &Transform)>,
+    frame: Res<super::LiveFrame>,
+    mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility)>,
     mut scene: Local<Scene>,
     mut assets: SceneAssets,
     weather: Option<ResMut<SceneWeatherOverride>>,
@@ -279,6 +329,7 @@ pub(super) fn sync_scene(
         scene.train_model = None;
         scene.coach_models = [None; 3];
         scene.span_model = None;
+        scene.drift_model = None;
     } else if let Some(map) = &map
         && (map.is_changed() || scene.train_model.is_none())
         && let Some(bsp) = &map.bsp
@@ -292,6 +343,7 @@ pub(super) fn sync_scene(
         scene.train_model = model("norddal_loco");
         scene.coach_models = ["norddal_car1", "norddal_car2", "norddal_car3"].map(model);
         scene.span_model = model("nd_span");
+        scene.drift_model = model("nd_drift");
     }
     if !active
         && scene.yard.is_none()
@@ -306,11 +358,7 @@ pub(super) fn sync_scene(
     {
         return;
     }
-    let now = session
-        .cgame
-        .interpolator
-        .snap()
-        .map_or(0, |snap| snap.server_time);
+    let now = frame.cg_time_ms;
     let mut fields = session
         .net
         .as_ref()
@@ -329,14 +377,12 @@ pub(super) fn sync_scene(
     let camp = value();
     let slide_at = value();
     let countdown = value();
-    let storm = live && storm_end > now;
-    let desired_snow = if !active {
-        None
-    } else if storm {
-        Some(2.0_f32)
+    let strength = if live {
+        storm_strength(storm_end, now)
     } else {
-        Some(0.45_f32)
+        0.
     };
+    let desired_snow = active.then_some(0.45 + 1.55 * strength);
     if desired_snow != scene.snow_intensity
         && let Some(mut weather) = weather
     {
@@ -376,8 +422,8 @@ pub(super) fn sync_scene(
     let placement = |idx| {
         brushes
             .iter()
-            .find(|(b, _)| b.model_index == idx)
-            .map(|(_, t)| *t)
+            .find(|(b, _, _)| b.model_index == idx)
+            .map(|(_, t, _)| *t)
     };
     toggle(
         &mut commands,
@@ -445,6 +491,9 @@ pub(super) fn sync_scene(
             coach.is_some(),
             Vec3::ZERO,
             |cmd, root| {
+                if i == 1 {
+                    cmd.entity(root).insert(MiddleCoach);
+                }
                 for x in [-160., 0., 156.] {
                     lamp(cmd, root, Vec3::new(x, 111., 0.), 31_000_000., 210.);
                 }
@@ -543,7 +592,7 @@ pub(super) fn sync_scene(
     toggle(
         &mut commands,
         &mut scene.slide,
-        live && slide_at > now,
+        live && (slide_at > now || (storm_end > now && storm_end.saturating_sub(now) > 297_000)),
         Vec3::ZERO,
         |cmd, root| {
             for i in -3..=3 {
@@ -559,7 +608,7 @@ pub(super) fn sync_scene(
     );
     if let Some(id) = scene.slide {
         let t = (slide_at.saturating_sub(now) as f32 / 5000.).clamp(0., 1.);
-        let crest = glam::Vec3::new(5160. + 1320. * t, 5500. + 1600. * t, 1560. + 850. * t);
+        let crest = glam::Vec3::new(5440. + 1040. * t, 4930. + 2170. * t, 1620. + 790. * t);
         commands
             .entity(id)
             .insert(Transform::from_translation(et_to_bevy_pos(crest)));
@@ -578,4 +627,56 @@ pub(super) fn sync_scene(
             }
         },
     );
+    // Reveal the actual deposited mesh under the powder front. It remains passable
+    // until the server sweeps occupants onto the solid bank at the warning deadline.
+    if live
+        && (slide_at > 0 || slide_at == -1)
+        && let Some(model) = scene.drift_model
+    {
+        let t = (slide_at.saturating_sub(now) as f32 / 3500.).clamp(0., 1.);
+        let buried = t * t * (3. - 2. * t);
+        for (brush, mut pose, mut visibility) in &mut brushes {
+            if brush.model_index == model {
+                pose.translation = Vec3::Y * (-1600. * buried);
+                *visibility = Visibility::Inherited;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{nearby_slide, storm_strength};
+    use crate::audio::{AudioBus, PlaySoundEvent, et_distance_gain};
+
+    #[test]
+    fn avalanche_debris_fades_out_before_the_distant_spawns() {
+        let mut state = etgold_cgame::CGameState::new();
+        let echo = PlaySoundEvent::Global {
+            path: "sound/norddal/rumble.wav".into(),
+            volume: 1.,
+            bus: AudioBus::Effects,
+        };
+        assert!(nearby_slide(&state, &echo).is_none());
+        state.match_info.map_name = "norddal".into();
+        state.apply_configstring(922, "norddal 0 0 6000 0 hud 15 45 22016 -9472 waiting 0 0");
+        let Some(PlaySoundEvent::Spatial { max_distance, .. }) = nearby_slide(&state, &echo) else {
+            panic!("missing nearby debris");
+        };
+        assert_eq!(et_distance_gain(0., max_distance), 1.);
+        let halfway = et_distance_gain(5000., max_distance);
+        assert!(halfway > 0. && halfway < 1.);
+        assert_eq!(et_distance_gain(15_000., max_distance), 0.);
+    }
+
+    #[test]
+    fn blizzard_fades_at_both_ends_of_the_round_clock_interval() {
+        let strength = |now| storm_strength(305_000, now);
+        assert_eq!(strength(5_000), 0.);
+        assert_eq!(strength(11_000), 0.5);
+        assert_eq!(strength(17_000), 1.);
+        assert_eq!(strength(299_000), 0.5);
+        assert_eq!(strength(305_000), 0.);
+        assert_eq!(storm_strength(0, 0), 0.);
+    }
 }

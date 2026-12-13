@@ -73,6 +73,22 @@ fn swimmer_finds_a_low_landing_beside_a_high_bank() {
 }
 
 #[test]
+fn detour_turns_squarely_for_a_patient_flush_against_the_far_side() {
+    let mut map = test_map();
+    map.collision_brushes = vec![
+        solid_box(Vec3::new(-512., -512., -64.), Vec3::new(512., 512., 0.)),
+        solid_box(Vec3::new(20., -90., 0.), Vec3::new(28., 90., 112.)),
+    ];
+    let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
+    let medic = Vec3::new(0., 0., 24.);
+    let patient = Vec3::new(48., 0., 24.);
+    assert!(!direct_walk_clear(&world, medic, patient));
+    let path = find_wall_detour(&world, medic, patient).expect("route around wall");
+    assert!(path[0].y.abs() > 107.);
+    assert!(direct_walk_clear(&world, *path.last().unwrap(), patient));
+}
+
+#[test]
 fn grounded_probes_climb_a_step_and_detour_around_a_rock() {
     let mut map = test_map();
     map.collision_brushes = vec![
