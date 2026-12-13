@@ -15,8 +15,11 @@ night lighting. Preserve value differences in the shadows.
 | A · ballast | `#383941` → `#695F59` | Rail bed and churned yard entrances |
 | Ice vault | `#244564` → `#91C5D9` | Folded blue seams, pale lip, dark interior bends |
 | GPU grass | `#786F60` → `#ACA18C` | Sparse dry sedge poking through sheltered edges only |
-| Spruce canopy | `#172B33` → `#3B5353` | Tiered bough cards with separate snow caps |
+| Spruce canopy | `#172B33` → `#3B5353` | Tiered boughs with separate snow caps |
 | Spruce / birch trunks | `#423931` → `#685947` / `#929496` → `#C6C8C7` | Group birch by the water |
+| Scots pine | `#192E2E` → `#3E554A` | Open crowns above the spruce |
+| Juniper | `#1D3538` → `#46605A` | Low, snow-dusted branches |
+| Willow / heather | `#47382D` → `#7D634D` / `#363A2E` → `#6A5C46` | Bare twigs and ground cover |
 | Steel / concrete | `#222934` → `#49515A` / `#646974` → `#929398` | Riveted steel towers, pale feet and west fort |
 | Depot / canvas | `#51382C` → `#906D4B` / `#494A37` → `#837554` | Sawn logs, olive tents |
 | Coach / locomotive | `#203732` → `#405348` / `#191D24` → `#383940` | Bottle-green boards, soot-black boiler |

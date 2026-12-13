@@ -1,4 +1,8 @@
-"""Norddal in id Tech 3 units. Every tile and mask is a slice of one south-up grid."""
+"""Large-scale Norddal alpine terrain (65,536 x 65,536 u, 4x4 tiles, 64 u spacing).
+
+Generates 16 seamless 257x257 16-bit heightfields, 16 RGBA splats, grass mask,
+and layered forest/birch/shrub/exclusion masks around the S-curve mountain railway.
+"""
 
 from pathlib import Path
 
@@ -6,84 +10,96 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import gaussian_filter, map_coordinates
 
+from track import (
+    C2_X, C2_Y, C4_X, C4_Y, EAST, RAIL, TOTAL_TRAVEL, WEST, sample_centerline,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 TERRAIN = ROOT / "terrain"
 MASKS = ROOT / "src/maps/norddal"
 CELL = 64
-EXTENT = 16384
-MIN_Z, MAX_Z = -512, 4608
+EXTENT = 32768  # 65,536 x 65,536 u across 4x4 tiles of 16,384 u
+TILES = 4
+MIN_Z, MAX_Z = -512, 5120
 AXIS = np.arange(-EXTENT, EXTENT + 1, CELL)
 X, Y = np.meshgrid(AXIS, AXIS)
 
-# x, y, finished floor, inward Y sign. Each portal removes one row of six cells.
-SOUTH = (3584, -2560, 512, 1)
-NORTH = (3072, -640, 640, -1)
+# Natural ice tunnel on east side of frozen fjord river (south -> north dogleg).
+SOUTH = (3584, -3584, 512, 1)
+NORTH = (3072, -1152, 640, -1)
 MOUTH = 192
-BEND = -1600
-# The ice overlaps the snowbanks. Its visible edge follows the snow surface.
-ICE_WIDTH = 1344
-ICE_PROFILE = [(-6656, 0), (3584, 0), (4608, 64), (6592, 64)]
-RAIL = 1792
-WEST, EAST = -2880, 2880
+BEND = -2368
 
-# Centre, half extents and snow height. Hard edges belong to the rail abutments.
+# Frozen fjord channel runs N-S under Norddalsbrua.
+ICE_WIDTH = 1600
+ICE_PROFILE = [(-14336, 0), (5120, 0), (7168, 64), (12800, 64)]
+
+# Key alpine landmark pads: (cx, cy, half_x, half_y, z).
+# Ticket hall & woodshed sit at the East Station terminus; Alpine siding & water tower
+# sit along the mountain cliff-ledge bend; Barracks & West fort guard the Narvik tunnel.
 PADS = {
-    "Barracks": (-6144, 1024, 512, 384, 1664),
-    "West fort": (-4096, 640, 384, 384, RAIL),
-    "Telegraph hut": (1792, 4608, 384, 320, 512),
-    "Watch hut": (4096, -768, 256, 192, 1664),
-    "Tent camp": (4352, -4096, 640, 448, 576),
-    "Snow shed": (4608, 2816, 384, 256, 1536),
-    "Avalanche lookout": (4864, 5760, 256, 256, 2304),
-    "Water tower": (5888, 384, 384, 320, RAIL),
-    "Siding": (6464, 320, 256, 256, RAIL),
-    "Ticket hall": (8192, -448, 1216, 448, RAIL),
-    "Woodshed": (11264, -1024, 512, 384, 1856),
+    "Barracks": (-9728, 1536, 512, 384, 1664),
+    "West fort": (-5120, 1024, 384, 384, RAIL),
+    "Telegraph hut": (2048, 6656, 384, 320, 512),
+    "Watch hut": (4096, -896, 256, 192, 1664),
+    "Tent camp": (8448, -10496, 640, 448, 640),
+    "Snow shed": (6144, 3584, 384, 256, 1536),
+    "Avalanche lookout": (6656, 7424, 256, 256, 2432),
+    "Water tower": (10816, -4608, 384, 320, RAIL),
+    "Siding": (10176, -3456, 256, 256, RAIL),
+    "Ticket hall": (21632, -9920, 1216, 448, RAIL),
+    "Woodshed": (24832, -10496, 512, 384, 1856),
 }
 
-# Graded trail centre lines. Level lead-ins at the edges of building pads keep
-# their transitions independent of pad size. Forks share a control point.
+# Graded trail network linking every spawn, outpost, bend, river approach and bridgehead.
 TRAILS = [
-    # West fort, snow road and covered descent from the barracks.
-    [(-6144, 1024, 1664), (-5632, 1024, 1664), (-4480, 640, 1792), (-4096, 0, 1792)],
-    [(-6144, 1408, 1664), (-5376, 2688, 1420), (-3968, 3456, 1088)],
-    [(-4096, 1024, 1792), (-3200, 2176, 1430), (-3968, 3456, 1088),
-     (-2688, 4416, 576), (-1280, 4608, 64), (-512, 4608, 64),
-     (448, 4608, 160), (1408, 4608, 512)],
-    # Quarry switchback to the ice.
-    [(WEST, 0, RAIL), (-3392, -384, RAIL), (-4224, -1600, 1360),
-     (-3008, -2688, 840), (-1536, -2112, 300), (-704, -2688, 0)],
-    # Snow shed bypass, direct road below the lookout, and high traverse.
-    [(1792, 4288, 512), (2240, 2944, 960), (3328, 2304, 1280),
-     (4224, 2816, 1536), (4608, 2816, 1536), (4992, 2816, 1536),
-     (5696, 1792, 1712), (5888, 704, RAIL)],
-    [(2176, 4608, 512), (3712, 4160, 1000), (5184, 3776, 1392),
-     (5696, 1792, 1712)],
-    [(4992, 2816, 1536), (5184, 3776, 1392), (5824, 4544, 1856), (4864, 5504, 2304)],
-    [(5120, 5760, 2304), (7040, 4992, 2176), (8384, 3136, 1970),
-     (8256, 384, RAIL)],
-    [(3328, 2304, 1280), (2880, 1344, 1536), (3072, 384, RAIL)],
-    [(2240, 2944, 960), (1600, 1792, 544), (768, 896, 0)],
-    # Station and woodshed each get a southern approach to the camp.
-    [(9216, -448, RAIL), (10752, -1024, 1856)],
-    [(11264, -1408, 1856), (10368, -3776, 1504), (8256, -5056, 1120),
-     (6208, -4864, 768), (4992, -4096, 576)],
-    [(8192, -1024, 1574), (7360, -2432, 1344), (6208, -3456, 976),
-     (4992, -4096, 576)],
-    # Both ends of the gallery have a route back down to the frozen channel.
-    [(3712, -4096, 576), (3584, -3072, 512), SOUTH[:3]],
-    [(3584, -3072, 512), (2560, -3456, 320), (768, -3776, 0)],
-    [NORTH[:3], (2624, -576, 640), (2112, -896, 384), (768, -1280, 0)],
-    [NORTH[:3], (3520, -576, 640), (3584, -1088, 792), (4032, -1216, 944),
-     (4864, -1856, 1152),
-     (6016, -1216, 1472), (5120, -640, 1600), (4352, -768, 1664)],
-    [(4096, -576, 1664), (4096, -256, RAIL)],
+    # West barracks -> West fort -> Bridge west end -> Narvik approach.
+    [(-9728, 1536, 1664), (-8960, 1536, 1664), (-5760, 1024, RAIL), (-5120, 0, RAIL)],
+    [(-9728, 1920, 1664), (-7680, 4096, 1280), (-4864, 5632, 920)],
+    # West fort -> North snow road across frozen river narrows -> Telegraph hut.
+    [(-5120, 1408, RAIL), (-4096, 3328, 1344), (-4864, 5632, 920),
+     (-3072, 6656, 448), (-1408, 6656, 64), (-384, 6656, 64),
+     (640, 6656, 192), (1664, 6656, 512)],
+    # West quarry switchback down to frozen fjord ice.
+    [(WEST, 0, RAIL), (-3584, -448, RAIL), (-4608, -2048, 1280),
+     (-3200, -3584, 768), (-1792, -2816, 288), (-896, -3584, 0)],
+    # Telegraph hut -> Snow shed bypass -> East bridgehead & North mountain bend.
+    [(2048, 6336, 512), (2816, 4608, 960), (4352, 3328, 1344),
+     (5760, 3584, 1536), (6144, 3584, 1536), (6528, 3584, 1536),
+     (7168, 1792, 1728), (5888, 384, RAIL)],
+    # Direct north road beneath Avalanche lookout (buried when Axis trigger slide).
+    [(2432, 6656, 512), (4608, 5632, 1024), (6656, 4864, 1408),
+     (7168, 1792, 1728)],
+    # High traverse up to Avalanche lookout and down toward the mountain bend.
+    [(6528, 3584, 1536), (6656, 4864, 1408), (7808, 5888, 1920), (6656, 7168, 2432)],
+    [(6912, 7424, 2432), (9216, 6400, 2240), (10752, 3328, 2048),
+     (10496, -896, RAIL), (10176, -3200, RAIL)],
+    [(4352, 3328, 1344), (3584, 1792, 1536), (3456, 384, RAIL)],
+    [(2816, 4608, 960), (1792, 2688, 480), (896, 1280, 0)],
+    # Mountain bend siding & water tower links along Segment 3.
+    [(10176, -3456, RAIL), (10816, -4608, RAIL)],
+    [(10816, -4928, RAIL), (11264, -6400, 1664), (10240, -8704, 1120), (9088, -10496, 640)],
+    # East Station -> Woodshed & southern valley routes to Tent camp.
+    [(22848, -9920, RAIL), (24320, -10496, 1856)],
+    [(24832, -10880, 1856), (22528, -13312, 1472), (17408, -13824, 1120),
+     (12800, -12544, 832), (9088, -10496, 640)],
+    [(21632, -10496, 1574), (18944, -12032, 1344), (14336, -11776, 960),
+     (9088, -10496, 640)],
+    # Tent camp -> Ice tunnel south mouth & frozen fjord river.
+    [(7808, -10496, 640), (5632, -7936, 576), (3584, -4608, 512), SOUTH[:3]],
+    [(5632, -7936, 576), (3072, -7680, 320), (896, -7168, 0)],
+    [(3584, -4608, 512), (2304, -4608, 256), (896, -4864, 0)],
+    # Ice tunnel north mouth -> river and switchback up to East Watch hut & bridgehead.
+    [NORTH[:3], (2432, -1152, 640), (1792, -1536, 352), (896, -1920, 0)],
+    [NORTH[:3], (3584, -1152, 640), (3712, -1664, 832), (4352, -1792, 1024),
+     (5248, -2304, 1280), (6016, -1408, 1504), (5120, -768, 1600), (4352, -896, 1664)],
+    [(4096, -704, 1664), (4096, -256, RAIL)],
 ]
 
 
 def smooth(a, b, value):
-    t = np.clip((value - a) / (b - a), 0, 1)
-    return t * t * (3 - 2 * t)
+    t = np.clip((value - a) / (b - a), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
 
 
 def relief(rng, spacing):
@@ -93,41 +109,88 @@ def relief(rng, spacing):
 
 
 def trail_surface():
-    """Blend grades across switchback mitres, with a flat cross-section on straights."""
+    """Blend graded trails cleanly across switchbacks."""
     distance = np.full(X.shape, np.inf)
     weight = np.zeros(X.shape)
     total = np.zeros(X.shape)
     for trail in TRAILS:
         for (x, y, z), (u, v, h) in zip(trail, trail[1:]):
             dx, dy = u - x, v - y
-            t = np.clip(((X - x) * dx + (Y - y) * dy) / (dx**2 + dy**2), 0, 1)
+            denom = dx * dx + dy * dy
+            if denom < 1e-6:
+                continue
+            t = np.clip(((X - x) * dx + (Y - y) * dy) / denom, 0.0, 1.0)
             d = np.hypot(X - x - t * dx, Y - y - t * dy)
             distance = np.minimum(distance, d)
-            w = np.exp(-(d / 112)**2)
+            w = np.exp(-((d / 128.0) ** 2))
             total += w * (z + t * (h - z))
             weight += w
     return distance, total / np.maximum(weight, 1e-18)
 
 
+def railway_distance():
+    """Distance from every grid point to the curved/straight railway centerline."""
+    # Sample segments densely; exclude the open trestle span (WEST < X < EAST on Segment 5).
+    pts = sample_centerline(s_min=-3584.0, s_max=TOTAL_TRAVEL + 4608.0, step=192.0)
+    dist_all = np.full(X.shape, np.inf)
+    dist_ground = np.full(X.shape, np.inf)
+    for (s0, x0, y0, _), (s1, x1, y1, _) in zip(pts, pts[1:]):
+        dx, dy = x1 - x0, y1 - y0
+        denom = dx * dx + dy * dy
+        if denom < 1e-6:
+            continue
+        t = np.clip(((X - x0) * dx + (Y - y0) * dy) / denom, 0.0, 1.0)
+        d = np.hypot(X - x0 - t * dx, Y - y0 - t * dy)
+        dist_all = np.minimum(dist_all, d)
+        mx = 0.5 * (x0 + x1)
+        my = 0.5 * (y0 + y1)
+        # Skip the open bridge chasm (X in (WEST, EAST), Y near 0) to preserve the river gorge.
+        if not (WEST < mx < EAST and abs(my) < 400.0):
+            dist_ground = np.minimum(dist_ground, d)
+    return dist_all, dist_ground
+
+
 def rectangle(cx, cy, half_x, half_y):
-    return np.hypot(np.maximum(abs(X - cx) - half_x, 0), np.maximum(abs(Y - cy) - half_y, 0))
+    return np.hypot(np.maximum(np.abs(X - cx) - half_x, 0.0), np.maximum(np.abs(Y - cy) - half_y, 0.0))
 
 
 def landscape():
     rng = np.random.default_rng(19400414)
-    broad, spine, crags, snow = [relief(rng, s) for s in (4096, 1792, 576, 160)]
-    rim = smooth(0, 5500, np.maximum.reduce((-X - 6200, X - 11000, abs(Y) - 5200)))
-    bank = abs(X - 160 * np.sin(Y / 890) - 85 * crags)
-    valley = smooth(640, 3840 + 240 * spine, bank)
-    rock = 1780 + 310 * broad + 205 * spine + 84 * crags + 18 * snow
-    hills = 3600 + 400 * broad + 420 * (0.6 - abs(spine)) + 130 * crags + 35 * snow
-    height = (1 - rim) * valley * rock + rim * hills
+    broad, spine, crags, snow = [relief(rng, s) for s in (6144, 2304, 768, 192)]
 
-    # First shape broad cuts. Later diffuse the shoulders without moving the road.
+    # Outer alpine amphitheatre mountain ring framing the entire 65,536 u terrain.
+    rim = smooth(
+        0.0,
+        9500.0,
+        np.maximum.reduce((-X - 12500.0, X - 24800.0, Y - 11500.0, -Y - 13800.0)),
+    )
+    # Deep N-S fjord river gorge along X ~ 0.
+    bank = np.abs(X - 240.0 * np.sin(Y / 1350.0) - 110.0 * crags)
+    valley = smooth(768.0, 4480.0 + 320.0 * spine, bank)
+
+    base_rock = 1760.0 + 320.0 * broad + 210.0 * spine + 90.0 * crags + 20.0 * snow
+    outer_peaks = 3950.0 + 540.0 * broad + 480.0 * (0.65 - np.abs(spine)) + 160.0 * crags + 40.0 * snow
+    height = (1.0 - rim) * valley * base_rock + rim * outer_peaks
+
+    # Granite peaks inside the two bends.
+    # 1. Katterat Peak (inside South Mountain Bend near C2 = (15360, -4864))
+    r_katterat = np.hypot((X - (C2_X + 640.0)) * 0.95, (Y - (C2_Y + 512.0)) * 1.05)
+    katterat = 2150.0 * (1.0 - smooth(700.0, 4200.0, r_katterat)) * (0.88 + 0.16 * crags)
+    # 2. Mount Norddal Spur (inside North Mountain Bend near C4 = (4570, -4608))
+    r_norddal = np.hypot((X - (C4_X + 1280.0)) * 1.05, (Y - (C4_Y - 1024.0)) * 0.92)
+    norddal_peak = 1850.0 * (1.0 - smooth(600.0, 3800.0, r_norddal)) * (0.88 + 0.18 * crags)
+    # 3. Northern ridge behind Avalanche lookout.
+    r_avalanche = np.hypot((X - 7424.0) * 0.72, (Y - 9600.0) * 1.0)
+    avalanche_ridge = 1450.0 * (1.0 - smooth(800.0, 4400.0, r_avalanche))
+    height += katterat + norddal_peak + avalanche_ridge
+
+    # Broad trail cuts before locking railway & building pads.
     distance, grade = trail_surface()
-    height += (grade - height) * (1 - smooth(128, 800, distance))
-    fixed = distance <= 144
+    height += (grade - height) * (1.0 - smooth(144.0, 896.0, distance))
+    fixed = distance <= 160.0
     height = np.where(fixed, grade, height)
+
+    # Lock building pads.
     pad = np.full(X.shape, np.inf)
 
     def lock(mask, z):
@@ -137,77 +200,110 @@ def landscape():
     for cx, cy, hx, hy, z in PADS.values():
         d = rectangle(cx, cy, hx, hy)
         pad = np.minimum(pad, d)
-        lock(d == 0, z)
+        lock(d == 0.0, z)
 
-    rail = ((X >= -6912) & (X <= WEST)) | ((X >= EAST) & (X <= 10240))
-    lock(rail & (abs(Y) <= 256), RAIL)
-    lock((abs(X) >= 2880) & (abs(X) <= 3456) & (abs(Y) <= 448), RAIL)
-    # Keep the stair flights out in free air, beside the south girder.
-    lock((abs(X) == 2816) & (abs(Y) <= 448), 1376)
-    lock((abs(X) == 2560) & (abs(Y) <= 448), 1088)
-    for x in (-1728, 1728):
-        lock(rectangle(x, 0, 192, 256) == 0, 448)
+    # Flat, unobstructed forward spawns away from hut furnishings and yard carts.
+    for x, y, hx, hy, z in ((20032, -9920, 384, 256, RAIL), (3648, -896, 256, 192, 1664)):
+        d = rectangle(x, y, hx, hy)
+        pad = np.minimum(pad, d)
+        lock(d == 0.0, z)
 
+    # Lock the rail shelf after blending the shoulders.
+    rail_all, rail_ground = railway_distance()
+    # Smooth mountain cut & embankment shoulders leading into the curved rail shelf.
+    height += (RAIL - height) * (1.0 - smooth(288.0, 1216.0, rail_ground)) * (~fixed)
+    lock(rail_ground <= 288.0, RAIL)
+    # Wide abutment decks at both bridge ends.
+    lock((np.abs(X) >= 2880.0) & (np.abs(X) <= 3584.0) & (np.abs(Y) <= 448.0), RAIL)
+    # Keep bridge inspection stairs cleanly in free air beside south girder.
+    under_stairs = (np.abs(X) >= 1920) & (np.abs(X) <= 2816) & (np.abs(Y) <= 448)
+    gorge = np.interp(np.abs(X), [1920, 2560, 2816], [448, 1088, 1376])
+    lock(under_stairs, gorge[under_stairs])
+    for x in (-1728.0, 1728.0):
+        lock(rectangle(x, 0.0, 192.0, 256.0) == 0.0, 448.0)
+
+    # Leave an apron around each portal, aligned to the rail shelf.
+    lock(rectangle(-5440, 0, 384, 320) == 0, RAIL)
+
+    # Frozen fjord river channel.
     ice = np.interp(Y, *zip(*ICE_PROFILE))
-    upstream = smooth(3456, 4608, Y)
-    centre = 156 * np.sin(Y / 690) - 460 * upstream
-    width = 628 + 96 * np.cos(Y / 438) - 224 * upstream
-    edge = abs(X - centre) - width + 44 * crags + 15 * snow
-    edge = np.minimum(edge, abs(X) - 720 + np.maximum(0, abs(Y) - 320))
-    river = (edge < 196) & (abs(Y) <= 6208)
-    shore = ice - 8 + 24 * smooth(-48, 196, edge)
+    upstream = smooth(4608.0, 6656.0, Y)
+    centre = 220.0 * np.sin(Y / 1080.0) - 520.0 * upstream
+    width = 768.0 + 128.0 * np.cos(Y / 680.0) - 240.0 * upstream
+    edge = np.abs(X - centre) - width + 52.0 * crags + 18.0 * snow
+    edge = np.minimum(edge, np.abs(X) - 780.0 + np.maximum(0.0, np.abs(Y) - 384.0))
+    river = (edge < 224.0) & (Y >= -13824.0) & (Y <= 12288.0)
+    shore = ice - 8.0 + 24.0 * smooth(-48.0, 224.0, edge)
     lock(river, shore[river])
-    # Bury both lateral edges so no vertical ice face is exposed at low points.
-    margin = (abs(X) >= ICE_WIDTH-64) & (abs(X) <= ICE_WIDTH+64) & (abs(Y) <= 6592)
-    lock(margin, np.maximum(height[margin], ice[margin]+6))
+    margin = (np.abs(X) >= ICE_WIDTH - 64.0) & (np.abs(X) <= ICE_WIDTH + 64.0) & (Y >= -14336.0) & (Y <= 12800.0)
+    lock(margin, np.maximum(height[margin], ice[margin] + 6.0))
 
-    # Cellar toe opens one cell south of the station platform.
-    lock((abs(X - 8192) <= 448) & (Y >= -1088) & (Y <= -896), 1574)
-    lock((abs(X - 8192) <= 448) & (Y == -832), RAIL)
+    # Station cellar toe opening south of Norddal Ticket hall.
+    tx, ty = 21632.0, -9920.0
+    lock((np.abs(X - tx) <= 448.0) & (Y >= ty - 640.0) & (Y <= ty - 448.0), 1574.0)
+    lock((np.abs(X - tx) <= 448.0) & (Y == ty - 384.0), RAIL)
 
-    # Cover the entire dogleg, including the corners of the offset chamber.
+    # Natural ice tunnel dogleg cover (east side of river).
     for x, y, z, inward in (SOUTH, NORTH):
         depth = (Y - y) * inward
-        cover = (abs(X - x) <= 256) & (depth >= CELL) & ((BEND - Y) * inward >= -256)
-        lock(cover, np.maximum(1088, height[cover]))
-        lock((abs(X - x) <= MOUTH + CELL) & (depth == CELL), 1088)
-        lock((abs(X - x) <= MOUTH + CELL) & (depth <= 0) & (depth >= -128), z - 2)
-    lock(rectangle(3328, BEND, 512, 192) == 0, 1152)
+        cover = (np.abs(X - x) <= 256.0) & (depth >= CELL) & ((BEND - Y) * inward >= -256.0)
+        lock(cover, np.maximum(1152.0, height[cover]))
+        lock((np.abs(X - x) <= MOUTH + CELL) & (depth == CELL), 1152.0)
+        lock((np.abs(X - x) <= MOUTH + CELL) & (depth <= 0.0) & (depth >= -128.0), z - 2.0)
+    lock(rectangle(3328.0, BEND, 512.0, 192.0) == 0.0, 1216.0)
 
-    # Local diffusion preserves the high-frequency ridges beyond the earthworks.
+    # Relax non-locked shoulders smoothly while preserving sharp alpine ridges.
     original = height.copy()
-    for _ in range(48):
-        relaxed = gaussian_filter(height, 0.84)
+    for _ in range(44):
+        relaxed = gaussian_filter(height, 0.88)
         height = np.where(fixed, original, 0.985 * relaxed + 0.015 * original)
-    heights = np.rint(np.clip((height - MIN_Z) / (MAX_Z - MIN_Z), 0, 1) * 65535).astype("uint16")
-    decoded = MIN_Z + heights.astype(float) * ((MAX_Z - MIN_Z) / 65535)
+
+    heights = np.rint(np.clip((height - MIN_Z) / (MAX_Z - MIN_Z), 0.0, 1.0) * 65535.0).astype("uint16")
+    decoded = MIN_Z + heights.astype(float) * ((MAX_Z - MIN_Z) / 65535.0)
     dy, dx = np.gradient(decoded, CELL)
     slope = np.hypot(dx, dy)
-    road = 1 - smooth(64, 168, distance + 9 * snow)
-    road *= 1 - smooth(0.65, 1.2, slope)
-    packed = np.maximum(road, (1 - smooth(0, 160, pad)) * 0.86)
-    ballast = rail * (1 - smooth(56, 148, abs(Y) + 7 * snow))
-    granite = smooth(0.4, 0.92, slope + 0.09 * crags + 0.044 * snow)
-    granite = np.maximum(granite, smooth(3100, 4400, decoded) * smooth(0.1, 0.7, spine))
-    weights = np.stack([(1 - granite) * (1 - packed), packed, granite * (1 - packed)], axis=-1)
-    splat = np.concatenate((weights * (1 - ballast[..., None]), ballast[..., None]), axis=-1)
-    # Quantize cumulative weights to keep the four bytes summing to 255.
-    splat = np.diff(np.rint(splat.cumsum(axis=-1) * 255), prepend=0, axis=-1).astype("uint8")
 
-    exclusion = np.minimum(distance - 192, pad - 128)
-    exclusion = np.minimum(exclusion, np.where(rail, abs(Y) - 320, np.inf))
-    exclusion = np.minimum(exclusion, rectangle(3328, BEND, 640, 1216))
-    # Keep sightlines through the valley and prevent trees on either hidden gallery.
-    exclusion = np.minimum(exclusion, rectangle(4200, 3780, 960, 850))
-    exclusion = np.minimum(exclusion, rectangle(0, 0, 2870, 460))
-    forest = (0.24 + 0.76*smooth(-1.12, 0.4, crags + 0.35*snow))
-    forest *= 1 - smooth(7500, 11600, np.maximum(abs(Y), abs(X-2000)*0.65))
-    Image.fromarray((forest*255).astype("uint8")).save(TERRAIN / "forest.png")
-    Image.fromarray(((exclusion < 72)*255).astype("uint8")).save(TERRAIN / "exclusions.png")
-    moisture = 1 - smooth(0, 768, decoded)
-    growth = smooth(0, 192, exclusion) * (1 - smooth(0.25, 0.55, slope))
-    growth *= smooth(24, 96, decoded) * (1 - smooth(1900, 2450, decoded))
-    grass = np.stack((growth, 1 - smooth(120, 352, distance), moisture), axis=-1)
+    # 4-channel splat: R=drift, G=packed snow, B=granite, A=ballast.
+    road = 1.0 - smooth(72.0, 184.0, distance + 10.0 * snow)
+    road *= 1.0 - smooth(0.65, 1.2, slope)
+    packed = np.maximum(road, (1.0 - smooth(0.0, 176.0, pad)) * 0.86)
+    ballast = 1.0 - smooth(64.0, 168.0, rail_ground + 8.0 * snow)
+    granite = smooth(0.42, 0.94, slope + 0.10 * crags + 0.045 * snow)
+    granite = np.maximum(granite, smooth(3000.0, 4300.0, decoded) * smooth(0.05, 0.72, spine))
+    weights = np.stack([(1.0 - granite) * (1.0 - packed), packed, granite * (1.0 - packed)], axis=-1)
+    splat = np.concatenate((weights * (1.0 - ballast[..., None]), ballast[..., None]), axis=-1)
+    splat = np.diff(np.rint(splat.cumsum(axis=-1) * 255.0), prepend=0.0, axis=-1).astype("uint8")
+
+    # Exclusions: keep trails, pads, entire curved railway, ice tunnel, avalanche chute & bridge clear.
+    exclusion = np.minimum(distance - 208.0, pad - 144.0)
+    exclusion = np.minimum(exclusion, rail_all - 340.0)
+    exclusion = np.minimum(exclusion, rectangle(3328.0, BEND, 640.0, 1500.0))
+    exclusion = np.minimum(exclusion, rectangle(5500.0, 5200.0, 1100.0, 960.0))
+    exclusion = np.minimum(exclusion, rectangle(0.0, 0.0, 2944.0, 480.0))
+    # Keep station yard & siding clear.
+    exclusion = np.minimum(exclusion, rectangle(21632.0, -9664.0, 1700.0, 820.0))
+
+    exclusion = np.minimum(exclusion, rectangle(21632, -10496, 512, 256))
+
+    # Separate the canopy, bank groves and undergrowth.
+    playable_fade = 1.0 - smooth(13500.0, 25500.0, np.maximum(np.abs(Y + 1200.0) * 1.1, np.abs(X - 6000.0) * 0.78))
+    # 1. Main conifer canopy (spruce + wide spruce + Scots pine + snag)
+    forest = (0.28 + 0.72 * smooth(-1.05, 0.45, crags + 0.35 * snow)) * playable_fade
+    # 2. Riverbank & clearing silver birch groves (lower elevations near frozen fjord & trails)
+    near_water = 1.0 - smooth(64.0, 1250.0, decoded)
+    birch = np.clip(near_water * (0.35 + 0.65 * smooth(-0.6, 0.6, spine - 0.3 * crags)), 0.0, 1.0) * playable_fade
+    # 3. Dense understory bushes & shrubs (juniper, frosted willow, alpine heather)
+    shrubs = (0.35 + 0.65 * smooth(-0.8, 0.55, -crags * 0.6 + 0.5 * snow)) * (1.0 - smooth(2200.0, 3100.0, decoded)) * playable_fade
+
+    Image.fromarray(np.rint(np.clip(forest, 0, 1) * 255).astype("uint8")).save(TERRAIN / "forest.png")
+    Image.fromarray(np.rint(np.clip(birch, 0, 1) * 255).astype("uint8")).save(TERRAIN / "birch.png")
+    Image.fromarray(np.rint(np.clip(shrubs, 0, 1) * 255).astype("uint8")).save(TERRAIN / "shrubs.png")
+    Image.fromarray(((exclusion < 72.0) * 255).astype("uint8")).save(TERRAIN / "exclusions.png")
+
+    moisture = 1.0 - smooth(0.0, 960.0, decoded)
+    growth = smooth(0.0, 192.0, exclusion) * (1.0 - smooth(0.25, 0.58, slope))
+    growth *= smooth(24.0, 112.0, decoded) * (1.0 - smooth(2100.0, 2750.0, decoded))
+    grass = np.stack((growth, 1.0 - smooth(128.0, 384.0, distance), moisture), axis=-1)
     return heights, splat, grass, dx, dy
 
 
@@ -215,21 +311,22 @@ def generate():
     TERRAIN.mkdir(exist_ok=True)
     MASKS.mkdir(parents=True, exist_ok=True)
     heights, splat, grass, dx, dy = landscape()
-    for j in range(2):
-        for i in range(2):
-            section = np.s_[256*j:256*j+257, 256*i:256*i+257]
+    for j in range(TILES):
+        for i in range(TILES):
+            section = np.s_[256 * j : 256 * j + 257, 256 * i : 256 * i + 257]
             Image.fromarray(heights[section]).save(TERRAIN / f"tile_{i}{j}_height.png")
-            Image.fromarray(splat[section]).save(MASKS / f"splat_{2*j+i}.png")
+            Image.fromarray(splat[section]).save(MASKS / f"splat_{TILES * j + i}.png")
     Image.fromarray(np.rint(grass * 255).astype("uint8")).save(MASKS / "grass_mask.png")
 
-    # North-up authoring views only. Keep runtime rasters in increasing Y order.
-    light = (0.5 * dx - 0.5 * dy + 0.707) / np.sqrt(1 + dx**2 + dy**2)
-    color = np.array([45, 79, 104]) + heights[..., None] / 65535 * [158, 146, 131]
+    light = (0.5 * dx - 0.5 * dy + 0.707) / np.sqrt(1.0 + dx * dx + dy * dy)
+    color = np.array([45, 79, 104]) + heights[..., None] / 65535.0 * [158, 146, 131]
     shade = color * (0.6 + light[..., None] * 0.55)
-    layers = splat.astype(float) @ np.array([[210, 228, 246], [242, 165, 55],
-                                            [64, 75, 97], [148, 63, 82]]) / 255
+    layers = splat.astype(float) @ np.array(
+        [[210, 228, 246], [242, 165, 55], [64, 75, 97], [148, 63, 82]]
+    ) / 255.0
     for name, data in (("heightmap", shade), ("layers", layers), ("growth", grass * 255)):
         Image.fromarray(np.clip(data[::-1], 0, 255).astype("uint8")).save(TERRAIN / f"preview_{name}.png")
+    print(f"Generated {TILES}x{TILES} tiles ({2*EXTENT}x{2*EXTENT} u), track length {TOTAL_TRAVEL:.1f} u")
 
 
 if __name__ == "__main__":

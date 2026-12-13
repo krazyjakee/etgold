@@ -3,7 +3,7 @@ use std::sync::Arc;
 use etgold_net::{EntityState, PlayerState, PlayerVehicleSeat, player_configstring_index};
 use etgold_physics::bg_classes::SK_NUM_SKILLS;
 use etgold_physics::{
-    CollisionWorld, MASK_SOLID, PERS_TEAM, PmovePlayerState, STAND_VIEWHEIGHT, STAT_HEALTH,
+    CollisionWorld, MASK_SOLID, PERS_TEAM, PmType, PmovePlayerState, STAND_VIEWHEIGHT, STAT_HEALTH,
     SeatRole, VEHICLE_CHASE_CAM_BACK_DIST, VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT,
     VEHICLE_CHASE_CAM_UP_OFFSET, VehicleMoveInput, vehicle_chase_arm_direction,
     vehicle_seat_world_transform_with_spec, vmove_with_spec,
@@ -602,7 +602,10 @@ impl GameHost for NativeVehicleGameHost {
     fn snapshot_entities(&self) -> Vec<EntityState> {
         let mut ents = Vec::with_capacity(self.players.len() + self.vehicles.len());
         for (&client_num, player) in &self.players {
-            if !player.spectator && player.health > GIB_HEALTH {
+            if !player.spectator
+                && player.health > GIB_HEALTH
+                && player.pm_ps.pm_type != PmType::Intermission
+            {
                 ents.push(self.player_entity_state(client_num, player));
             }
         }

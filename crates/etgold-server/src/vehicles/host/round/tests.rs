@@ -513,6 +513,17 @@ fn intermission_map_vote_broadcasts_list_tallies_and_rotates_to_winner() {
     host.log_exit("Timelimit hit.", &mut bridge);
     host.run_frame(2_000, &mut bridge).unwrap();
     assert!(host.round.in_intermission);
+    // A shared camera needs the clients' view states but no player models.
+    assert!(
+        host.snapshot_entities()
+            .iter()
+            .all(|e| !(0..3).contains(&e.number))
+    );
+    assert!(
+        host.tracked_entities(2_000)
+            .iter()
+            .all(|e| !(0..3).contains(&e.state.number))
+    );
     assert!(has_bcast(
         &bridge,
         "immaplist 0 ironvalley 0 0 0 desert_outpost 1 0 0 alpine 2 0 0",

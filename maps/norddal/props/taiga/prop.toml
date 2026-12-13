@@ -1,0 +1,29 @@
+[prop]
+map = "norddal"
+name = "taiga"
+category = "foliage"
+author = "ETGold"
+license = "CC0-1.0"
+wind_sway = true
+original_textures = [
+  "textures/spruce_bark.png",
+  "textures/pine_bark.png",
+  "textures/birch_bark.png",
+  "textures/snag_bark.png",
+  "textures/spruce_needles.png",
+  "textures/pine_needles.png",
+  "textures/juniper_needles.png",
+  "textures/willow_twigs.png",
+  "textures/heather_foliage.png",
+  "textures/snow.png",
+]
+models = [
+  "models/norddal/spruce.glb",
+  "models/norddal/spruce_wide.glb",
+  "models/norddal/pine_scots.glb",
+  "models/norddal/birch_winter.glb",
+  "models/norddal/snag_spruce.glb",
+  "models/norddal/juniper_bush.glb",
+  "models/norddal/willow_shrub.glb",
+  "models/norddal/heather_clump.glb",
+]

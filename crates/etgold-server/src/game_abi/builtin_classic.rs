@@ -6,8 +6,9 @@ use etgold_net::{
 };
 use etgold_physics::{
     Buttons, CONTENTS_BODY, CONTENTS_SOLID, CROUCH_MAXS, CROUCH_MINS, CROUCH_VIEWHEIGHT,
-    CollisionWorldPmoveAdapter, ENTITYNUM_NONE, LinkedEntity, PERS_TEAM, PmoveConfig, PmoveInput,
-    PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, WButtons, pmove,
+    CollisionWorldPmoveAdapter, ENTITYNUM_NONE, LinkedEntity, PERS_TEAM, PmType, PmoveConfig,
+    PmoveInput, PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, WButtons,
+    pmove,
 };
 use glam::Vec3;
 
@@ -558,6 +559,7 @@ impl GameHost for BuiltinClassicGameHost {
         let mut ents: Vec<EntityState> = self
             .players
             .iter()
+            .filter(|(_, player)| player.pm_ps.pm_type != PmType::Intermission)
             .map(|(&client_num, player)| Self::player_entity_state(client_num, player))
             .collect();
         ents.sort_by_key(|e| e.number);
@@ -568,6 +570,7 @@ impl GameHost for BuiltinClassicGameHost {
         let mut out: Vec<TrackedEntity> = self
             .players
             .iter()
+            .filter(|(_, player)| player.pm_ps.pm_type != PmType::Intermission)
             .map(|(&client_num, player)| {
                 let es = Self::player_entity_state(client_num, player);
                 let (mins, maxs) = if player.pm_ps.view_height <= CROUCH_VIEWHEIGHT {

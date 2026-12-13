@@ -641,6 +641,12 @@ fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
     // with open room behind them gets pushed cleanly along +X.
     host.players
         .insert(0, player(Vec3::new(54.0, 0.0, 24.0), EntityTeam::Axis, 0.0));
+    let mut wounded = player(Vec3::new(16., 0., 120.125), EntityTeam::Allies, 0.);
+    wounded.pm_ps.ground_entity_num = host.world_ents.doors[0].entity_num;
+    wounded.health = 0;
+    wounded.pm_ps.pm_type = etgold_physics::PmType::Dead;
+    wounded.pm_ps.maxs.z = 0.;
+    host.players.insert(1, wounded);
     host.fire_target("blast_door", None, 0, bridge.collision_world());
     assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
 
@@ -653,6 +659,10 @@ fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
     );
     assert_eq!(host.players[&0].health, 100);
     assert_eq!(host.world_ents.doors[0].state, MoverState::MovingToPos2);
+
+    let body = &host.players[&1];
+    assert_eq!(body.wire_ps.origin, body.pm_ps.origin);
+    assert!((body.pm_ps.origin.x - 26.).abs() < 1e-3);
 
     // Case 2: let the door travel 10 units mid-way (t=50), then collide with a player pinned
     // against the wall at X=82 at t=100 -> blocked, takes MOD_CRUSH damage, and door reverses.
@@ -688,6 +698,56 @@ fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
         (host2.world_ents.doors[0].cur_origin.x - 10.0).abs() < 1e-3,
         "door step reverts on block"
     );
+}
+
+#[test]
+fn coupled_movers_restore_earlier_riders_when_a_later_unit_is_blocked() {
+    let ents = r#"
+{
+"classname" "func_door"
+"targetname" "front"
+"model" "*1"
+"origin" "0 200 0"
+"angle" "0"
+"speed" "200"
+"lip" "0"
+"dmg" "0"
+}
+{
+"classname" "func_door"
+"targetname" "rear"
+"model" "*2"
+"angle" "0"
+"speed" "200"
+"lip" "0"
+"dmg" "0"
+}
+"#;
+    let model = || inline_box_model([0., -32., 0.], [32., 32., 96.]);
+    let world = world_with_models(
+        vec![box_brush([82., -64., 0.], [114., 64., 128.])],
+        vec![model(), model()],
+        ents,
+    );
+    let mut bridge = MiniBridge::new(world);
+    let mut host = host_with_pool();
+    host.world_ents_init(ents, 0, &mut bridge);
+    let origin = Vec3::new(16., 200., 120.125);
+    let mut rider = player(origin, EntityTeam::Axis, 0.);
+    rider.pm_ps.ground_entity_num = host.world_ents.doors[0].entity_num;
+    host.players.insert(0, rider);
+    host.players
+        .insert(1, player(Vec3::new(63., 0., 24.), EntityTeam::Allies, 0.));
+    for d in &mut host.world_ents.doors {
+        d.start_move(true, 0, None);
+    }
+    assert!(!host.step_doors_and_push(100, &[0, 1], &mut bridge, &[0, 1]));
+    assert_eq!(host.players[&0].wire_ps.origin, origin);
+    assert_eq!(host.players[&0].pm_ps.origin, origin);
+    for d in &host.world_ents.doors {
+        assert_eq!(d.cur_origin, d.pos1);
+        assert_eq!(d.state, MoverState::Pos1);
+    }
 }
 
 #[test]
@@ -1279,7 +1339,7 @@ fn norddal_compiled_crossing_and_reset() {
             false,
         )
     };
-    for slot in 1..=6 {
+    for slot in 1..=7 {
         assert_eq!(
             host.player_spawns
                 .iter()
@@ -1288,9 +1348,9 @@ fn norddal_compiled_crossing_and_reset() {
             24
         );
     }
-    host.classic_spawn_choices.insert(4, 5);
+    host.classic_spawn_choices.insert(4, 6);
     assert_eq!(host.pick_spawn_for(4, EntityTeam::Allies).0.z, 1604.);
-    assert!(bridge.get_configstring(757).contains(r"\t\2\"));
+    assert!(bridge.get_configstring(758).contains(r"\t\2\"));
     for spawn in &host.player_spawns {
         let pos = spawn.origin;
         let down = trace(pos, pos - Vec3::Z * 14.);
@@ -1301,20 +1361,20 @@ fn norddal_compiled_crossing_and_reset() {
     }
     for (a, b) in [
         // Furnished huts and billets keep a continuous path between end doors.
-        ([-6496., 1024., 1698.], [-5792., 1024., 1698.]),
-        ([10912., -1024., 1890.], [11616., -1024., 1890.]),
-        ([4288., 2816., 1570.], [4928., 2816., 1570.]),
-        ([1648., 4608., 546.], [1936., 4608., 546.]),
-        ([4096., -3840., 610.], [4608., -3840., 610.]),
-        ([8192., -640., 1826.], [8192., -256., 1826.]),
-        ([3584., -2640., 544.], [3584., -1600., 544.]),
-        ([3584., -1600., 544.], [3456., -1600., 552.]),
-        ([3456., -1600., 552.], [3200., -1600., 680.]),
-        ([3200., -1600., 680.], [3072., -1600., 680.]),
-        ([3072., -1600., 680.], [3072., -560., 680.]),
-        ([8192., -560., 1608.], [8192., -1040., 1608.]),
-        ([7868., -128., 1836.], [7868., 128., 1836.]),
-        ([7900., 0., 1836.], [9290., 0., 1836.]),
+        ([-10080., 1536., 1698.], [-9376., 1536., 1698.]),
+        ([24480., -10496., 1890.], [25184., -10496., 1890.]),
+        ([5824., 3584., 1570.], [6464., 3584., 1570.]),
+        ([1904., 6656., 546.], [2192., 6656., 546.]),
+        ([8192., -10240., 674.], [8704., -10240., 674.]),
+        ([21632., -10112., 1826.], [21632., -9728., 1826.]),
+        ([3584., -3664., 544.], [3584., -2368., 544.]),
+        ([3584., -2368., 544.], [3456., -2368., 552.]),
+        ([3456., -2368., 552.], [3200., -2368., 680.]),
+        ([3200., -2368., 680.], [3072., -2368., 680.]),
+        ([3072., -2368., 680.], [3072., -1072., 680.]),
+        ([21632., -10032., 1608.], [21632., -10512., 1608.]),
+        ([21308., -9600., 1836.], [21308., -9344., 1836.]),
+        ([21340., -9472., 1836.], [22730., -9472., 1836.]),
         ([-1600., -168., 1440.], [1600., -168., 1440.]),
     ] {
         let tr = trace(Vec3::from_array(a), Vec3::from_array(b));
@@ -1324,9 +1384,29 @@ fn norddal_compiled_crossing_and_reset() {
             tr.end_pos
         );
     }
+    // Test every boarding doorway with a standing hull lifted a full step above the floor.
+    for front in [21248., 21760., 22272.] {
+        for x in [front + 60., front + 452.] {
+            let across = trace(Vec3::new(x, -9568., 1850.), Vec3::new(x, -9376., 1850.));
+            assert!(!across.start_solid && across.fraction == 1., "door at {x}");
+        }
+    }
+    // At standing eye height the rear apertures are open, but the central pier is solid.
+    for (y, open) in [(-9511., true), (-9472., false), (-9433., true)] {
+        let tr = bridge.world.trace_world_and_entities(
+            Vec3::new(22736., y, 1872.),
+            Vec3::new(22864., y, 1872.),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            ENTITYNUM_NONE,
+            etgold_physics::MASK_SHOT,
+            false,
+        );
+        assert_eq!(tr.fraction == 1., open);
+    }
     host.players.insert(
         0,
-        player(Vec3::new(8192., -448., 1824.), EntityTeam::Axis, 0.),
+        player(Vec3::new(21632., -9920., 1824.), EntityTeam::Axis, 0.),
     );
     for i in 0..=150 {
         host.world_ents_frame(i * 100, &mut bridge);
@@ -1336,35 +1416,50 @@ fn norddal_compiled_crossing_and_reset() {
         Some(3)
     );
     assert_eq!(host.pick_spawn_for(4, EntityTeam::Allies).0.z, 1698.);
-    assert!(bridge.get_configstring(757).contains(r"\t\258\"));
+    assert!(bridge.get_configstring(758).contains(r"\t\258\"));
     host.players.insert(
         1,
-        player(Vec3::new(4864., 5760., 2334.), EntityTeam::Axis, 0.),
+        player(Vec3::new(6656., 7424., 2466.), EntityTeam::Axis, 0.),
     );
     host.players.insert(
         2,
-        player(Vec3::new(4400., -4192., 606.), EntityTeam::Allies, 0.),
+        player(Vec3::new(8544., -10592., 674.), EntityTeam::Allies, 0.),
     );
     host.players.insert(
         3,
-        player(Vec3::new(3800., 4180., 1056.), EntityTeam::Allies, 0.),
+        player(Vec3::new(5000., 5600., 1100.), EntityTeam::Allies, 0.),
     );
     host.world_ents.norddal_use(1);
     host.world_ents.norddal_use(2);
-    let mut rider = player(Vec3::new(8400., 0., 1832.125), EntityTeam::Axis, 0.);
-    rider.pm_ps.ground_entity_num = host.world_ents.doors[0].entity_num;
+    let mut rider = player(Vec3::new(21840., -9472., 1832.125), EntityTeam::Axis, 0.);
+    rider.pm_ps.ground_entity_num = host.world_ents.doors[2].entity_num;
     host.players.insert(0, rider);
-    for i in 151..=1510 {
+    let mut wounded = player(Vec3::new(22528., -9472., 1832.125), EntityTeam::Axis, 0.);
+    wounded.health = 0;
+    wounded.pm_ps.pm_type = etgold_physics::PmType::Dead;
+    wounded.pm_ps.maxs.z = 0.;
+    wounded.pm_ps.ground_entity_num = host.world_ents.doors[3].entity_num;
+    host.players.insert(4, wounded);
+    for i in 151..=3800 {
         host.world_ents_frame(i * 100, &mut bridge);
+        let rear = &host.world_ents.doors[3];
+        let body = host.players[&4].wire_ps.origin;
+        assert!(body.distance(rear.cur_origin + Vec3::Z * 40.125) < 1.);
+        if i == 2000 {
+            assert_eq!(
+                host.world_ents.norddal_spawn(EntityTeam::Axis, None),
+                Some(4)
+            );
+        }
         if host.world_ents.norddal_ending() {
             break;
         }
     }
     assert_eq!(
-        host.world_ents.norddal_winner(159000),
+        host.world_ents.norddal_winner(386000),
         Some(EntityTeam::Axis)
     );
-    assert!((host.players[&0].wire_ps.origin.x + 3824.).abs() < 1.);
+    assert!((host.players[&0].wire_ps.origin.x + 6320.).abs() < 1.);
     assert_eq!(host.players[&3].wire_ps.origin.z, 1620.);
     assert!(
         bridge
@@ -1372,19 +1467,24 @@ fn norddal_compiled_crossing_and_reset() {
             .starts_with("norddal 620100 1 ")
     );
     assert!(bridge.get_configstring(18).contains("2950"));
-    assert!(bridge.get_configstring(756).contains(r"\t\1\"));
-    assert!(bridge.get_configstring(758).contains(r"\t\2\"));
+    assert!(bridge.get_configstring(757).contains(r"\t\1\"));
+    assert!(bridge.get_configstring(759).contains(r"\t\2\"));
     host.players.retain(|id, _| *id == 0);
-    assert!(host.norddal_film(155000, &mut bridge));
-    host.round_frame(155000, &mut bridge);
+    assert!(host.norddal_film(382000, &mut bridge));
+    assert!(
+        host.tracked_entities(382000)
+            .iter()
+            .all(|e| e.state.number != 0)
+    );
+    host.round_frame(382000, &mut bridge);
     assert_ne!(bridge.get_configstring(12), "1");
-    host.round_frame(159000, &mut bridge);
+    host.round_frame(386000, &mut bridge);
     assert_eq!(bridge.get_configstring(14), r"\w\0");
-    assert!(host.round_intermission_frame(159100, &mut bridge));
+    assert!(host.round_intermission_frame(386100, &mut bridge));
     assert_eq!(bridge.gamestate, "3");
     bridge.cvar_set("gamestate", "0");
     host.round_init(true, ents, &mut bridge);
-    host.world_ents_init(ents, 160000, &mut bridge);
+    host.world_ents_init(ents, 400000, &mut bridge);
     assert!(bridge.get_configstring(922).is_empty());
     assert!(bridge.get_configstring(18).is_empty());
     assert!(!host.world_ents.norddal_ending());
@@ -1394,28 +1494,28 @@ fn norddal_compiled_crossing_and_reset() {
     );
     host.players.insert(
         0,
-        player(Vec3::new(1792., 4608., 544.), EntityTeam::Allies, 0.),
+        player(Vec3::new(2048., 6656., 544.), EntityTeam::Allies, 0.),
     );
-    for i in 1600..=2500 {
+    for i in 4000..=4900 {
         host.world_ents_frame(i * 100, &mut bridge);
     }
     host.players
         .insert(0, player(Vec3::new(0., 0., 1440.), EntityTeam::Allies, 0.));
     host.world_ents.norddal_use(0);
-    host.world_ents_frame(250100, &mut bridge);
-    host.world_ents_frame(285100, &mut bridge);
+    host.world_ents_frame(490100, &mut bridge);
+    host.world_ents_frame(525100, &mut bridge);
     assert_eq!(
-        host.world_ents.norddal_winner(293100),
+        host.world_ents.norddal_winner(533100),
         Some(EntityTeam::Allies)
     );
-    assert!(host.norddal_film(288100, &mut bridge));
+    assert!(host.norddal_film(528100, &mut bridge));
     assert!(
         host.world_ents
             .statics
             .iter()
             .any(|b| b.def.targetname == "nd_span" && b.visible && b.def.origin.z < -600.)
     );
-    assert!(host.norddal_film(289100, &mut bridge));
+    assert!(host.norddal_film(529100, &mut bridge));
     assert!(
         !host
             .world_ents
@@ -1423,10 +1523,10 @@ fn norddal_compiled_crossing_and_reset() {
             .iter()
             .any(|b| b.def.targetname == "nd_span" && b.visible)
     );
-    host.round_frame(293100, &mut bridge);
+    host.round_frame(533100, &mut bridge);
     assert_eq!(bridge.get_configstring(14), r"\w\1");
-    assert!(host.round_intermission_frame(293200, &mut bridge));
+    assert!(host.round_intermission_frame(533200, &mut bridge));
     assert_eq!(bridge.gamestate, "3");
     host.world_ents_shutdown(&mut bridge);
-    assert!(bridge.get_configstring(757).is_empty());
+    assert!(bridge.get_configstring(758).is_empty());
 }

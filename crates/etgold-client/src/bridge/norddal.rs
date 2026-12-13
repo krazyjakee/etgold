@@ -25,6 +25,8 @@ pub(super) fn scenario_active(state: &etgold_cgame::CGameState) -> bool {
 #[derive(Default)]
 pub(super) struct Scene {
     train_model: Option<usize>,
+    coach_models: [Option<usize>; 3],
+    coaches: [Option<Entity>; 3],
     span_model: Option<usize>,
     package: Option<Entity>,
     train: Option<Entity>,
@@ -43,7 +45,8 @@ pub(super) struct Scene {
 struct RunningGear {
     hubs: Vec<(Entity, Vec3, f32)>,
     rods: Vec<(Entity, f32)>,
-    last_x: Option<f32>,
+    last_pos: Option<Vec3>,
+    distance: f32,
 }
 
 impl RunningGear {
@@ -154,12 +157,20 @@ impl RunningGear {
         }
     }
 
-    fn roll(&mut self, cmd: &mut Commands, x: f32) {
-        if self.last_x.replace(x) == Some(x) {
-            return;
+    fn roll(&mut self, cmd: &mut Commands, pos: Vec3) {
+        if let Some(previous) = self.last_pos.replace(pos) {
+            if previous == pos {
+                return;
+            }
+            // The route always travels west. A jump east is a round reset.
+            if pos.x > previous.x {
+                self.distance = 0.;
+            } else {
+                self.distance += previous.distance(pos);
+            }
         }
         let phase = |sign: f32, r: f32| {
-            (7040. - x) / r
+            self.distance / r
                 + if sign > 0. {
                     0.
                 } else {
@@ -251,6 +262,7 @@ pub(super) fn sync_scene(
     let active = map.as_deref().and_then(|m| m.map_name.as_deref()) == Some("norddal");
     if !active {
         scene.train_model = None;
+        scene.coach_models = [None; 3];
         scene.span_model = None;
     } else if let Some(map) = &map
         && (map.is_changed() || scene.train_model.is_none())
@@ -262,13 +274,15 @@ pub(super) fn sync_scene(
                 .find(|ent| ent.get("targetname") == Some(name))
                 .and_then(|ent| ent.inline_model_index())
         };
-        scene.train_model = model("norddal_train");
+        scene.train_model = model("norddal_loco");
+        scene.coach_models = ["norddal_car1", "norddal_car2", "norddal_car3"].map(model);
         scene.span_model = model("nd_span");
     }
     if !active
         && scene.yard.is_none()
         && scene.package.is_none()
         && scene.train.is_none()
+        && scene.coaches.iter().all(Option::is_none)
         && scene.fire.is_none()
         && scene.slide.is_none()
         && scene.office.is_none()
@@ -337,11 +351,11 @@ pub(super) fn sync_scene(
     if let (Some(id), Some(pos)) = (scene.package, package) {
         commands.entity(id).insert(Transform::from_translation(pos));
     }
-    let translation = |idx| {
+    let placement = |idx| {
         brushes
             .iter()
             .find(|(b, _)| b.model_index == idx)
-            .map(|(_, t)| t.translation)
+            .map(|(_, t)| *t)
     };
     toggle(
         &mut commands,
@@ -359,90 +373,62 @@ pub(super) fn sync_scene(
                         let (intensity, range) = match ent.get("targetname")? {
                             "nd_pendant" => (48_000_000., 248.),
                             "nd_stove" => (6_000_000., 96.),
+                            "nd_wall" => (12_000_000., 185.),
+                            "nd_post" => (19_000_000., 220.),
+                            "nd_platform" => (22_000_000., 260.),
+                            "nd_hall" => (36_000_000., 260.),
+                            "nd_room" => (24_000_000., 280.),
                             _ => return None,
                         };
                         let pos = ent.origin()?;
                         pos.is_finite().then_some((pos, intensity, range))
                     })
-                    .take(32)
+                    .take(128)
                 {
                     lamp(cmd, root, et_to_bevy_pos(pos), intensity, range);
                 }
             }
-            for (x, y, z) in [
-                (8624., -404., 2084.),
-                (1856., 4652., 804.),
-                (11536., -980., 2148.),
-                (-5872., 1068., 1956.),
-                (4160., -724., 1956.),
-                (4928., 5804., 2596.),
-            ] {
-                mist(
-                    cmd,
-                    root,
-                    et_to_bevy_pos(glam::Vec3::new(x, y, z)),
-                    19.,
-                    Vec3::new(38., 49., 13.),
-                );
-            }
-            for (x, y, z) in [
-                (1792., 4610., 604.),
-                (4864., 5760., 2398.),
-                (4096., -768., 1754.),
-                (4090., -4244., 660.),
-                (4090., -3732., 660.),
-                (11270., -1024., 1950.),
-                (-6138., 1024., 1758.),
-                (7296., -208., 1950.),
-                (7552., -208., 1950.),
-                (8832., -208., 1950.),
-                (9088., -208., 1950.),
-            ] {
-                lamp(
-                    cmd,
-                    root,
-                    et_to_bevy_pos(glam::Vec3::new(x, y, z)),
-                    24_000_000.,
-                    310.,
-                );
-            }
-            for x in [7712., 7968., 8416., 8672.] {
-                lamp(
-                    cmd,
-                    root,
-                    et_to_bevy_pos(glam::Vec3::new(x, -168., 1902.)),
-                    17_000_000.,
-                    295.,
-                );
-            }
-            // Low pools of light around the clerks' lamps and waiting benches.
-            // Short ranges keep the light local to each bay of the ticket hall.
-            for (x, y) in [
-                (7809., -309.),
-                (8613., -309.),
-                (7780., -562.),
-                (8604., -562.),
-            ] {
-                lamp(
-                    cmd,
-                    root,
-                    et_to_bevy_pos(glam::Vec3::new(x, y, 1878.)),
-                    29_000_000.,
-                    167.,
-                );
-            }
-            for x in [7780., 7980., 8210., 8404., 8610.] {
-                lamp(
-                    cmd,
-                    root,
-                    et_to_bevy_pos(glam::Vec3::new(x, -448., 1894.)),
-                    62_000_000.,
-                    305.,
-                );
+            if let Some(bsp) = map.as_ref().and_then(|map| map.bsp.as_ref()) {
+                for pos in bsp
+                    .entities
+                    .iter()
+                    .filter(|e| e.get("targetname") == Some("nd_chimney"))
+                    .filter_map(|e| e.origin())
+                    .filter(|pos| pos.is_finite())
+                    .take(16)
+                {
+                    mist(
+                        cmd,
+                        root,
+                        et_to_bevy_pos(pos),
+                        19.,
+                        Vec3::new(38., 49., 13.),
+                    );
+                }
             }
         },
     );
-    let train = scene.train_model.and_then(translation);
+    for (i, model) in scene.coach_models.into_iter().enumerate() {
+        let coach = model.and_then(placement);
+        toggle(
+            &mut commands,
+            &mut scene.coaches[i],
+            coach.is_some(),
+            Vec3::ZERO,
+            |cmd, root| {
+                for x in [-160., 156.] {
+                    lamp(cmd, root, Vec3::new(x, 111., 0.), 31_000_000., 202.);
+                }
+                if i == 2 {
+                    lamp(cmd, root, Vec3::new(272., 88., 0.), 65_000., 124.);
+                }
+            },
+        );
+        if let (Some(id), Some(pose)) = (scene.coaches[i], coach) {
+            commands.entity(id).insert(pose);
+        }
+    }
+    let train = scene.train_model.and_then(placement);
     let Scene {
         train: train_root,
         gear,
@@ -455,7 +441,7 @@ pub(super) fn sync_scene(
         &mut commands,
         train_root,
         train.is_some(),
-        train.unwrap_or_default(),
+        Vec3::ZERO,
         |cmd, root| {
             gear.spawn(cmd, root, &mut assets.meshes, &mut assets.materials);
             mist(
@@ -467,10 +453,6 @@ pub(super) fn sync_scene(
             );
             lamp(cmd, root, Vec3::new(-32., 140., 0.), 37_000_000., 540.);
             lamp(cmd, root, Vec3::new(434., 139., 0.), 19_000_000., 143.);
-            lamp(cmd, root, Vec3::new(2250., 90., 0.), 17_000_000., 188.);
-            for x in [896., 1152., 1408., 1664., 1920., 2176.] {
-                lamp(cmd, root, Vec3::new(x, 90., 0.), 31_000_000., 202.);
-            }
             for z in [-52., 52.] {
                 cmd.spawn((
                     ChildOf(root),
@@ -485,18 +467,19 @@ pub(super) fn sync_scene(
                     ),
                 ));
             }
-            lamp(cmd, root, Vec3::new(2320., 88., 0.), 65_000., 124.);
         },
     );
-    if let (Some(id), Some(pos)) = (*train_root, train) {
-        gear.roll(&mut commands, pos.x);
-        commands.entity(id).insert(Transform::from_translation(pos));
+    if let (Some(id), Some(mut pose)) = (*train_root, train) {
+        gear.roll(&mut commands, pose.translation);
+        // Running gear and steam offsets are authored from the nose, 384 u ahead of the pivot.
+        pose.translation -= pose.rotation * (Vec3::X * 384.);
+        commands.entity(id).insert(pose);
     }
-    let scene_span = scene.span_model.and_then(translation);
+    let scene_span = scene.span_model.and_then(placement);
     toggle(
         &mut commands,
         &mut scene.office,
-        live && countdown > now && scene_span.is_some_and(|p| p.y > -5.),
+        live && countdown > now && scene_span.is_some_and(|p| p.translation.y > -5.),
         et_to_bevy_pos(glam::Vec3::new(0., -24., 1500.)),
         |cmd, root| {
             lamp(cmd, root, Vec3::ZERO, 30_000_000., 280.);
@@ -506,7 +489,7 @@ pub(super) fn sync_scene(
         &mut commands,
         &mut scene.fire,
         live && camp == 1,
-        et_to_bevy_pos(glam::Vec3::new(4352., -4096., 630.)),
+        et_to_bevy_pos(glam::Vec3::new(8448., -10496., 694.)),
         |cmd, root| {
             lamp(cmd, root, Vec3::Y * 90., 5_600_000., 1000.);
             mist(cmd, root, Vec3::Y * 84., 75., Vec3::new(24., 90., 8.));
@@ -547,7 +530,7 @@ pub(super) fn sync_scene(
     );
     if let Some(id) = scene.slide {
         let t = (slide_at.saturating_sub(now) as f32 / 5000.).clamp(0., 1.);
-        let crest = glam::Vec3::new(4144. + 610. * t, 4100. + 1210. * t, 1560. + 680. * t);
+        let crest = glam::Vec3::new(5160. + 1320. * t, 5500. + 1600. * t, 1560. + 850. * t);
         commands
             .entity(id)
             .insert(Transform::from_translation(et_to_bevy_pos(crest)));
@@ -556,7 +539,9 @@ pub(super) fn sync_scene(
     toggle(
         &mut commands,
         &mut scene.collapse,
-        live && span.and_then(translation).is_some_and(|p| p.y < -160.),
+        live && span
+            .and_then(placement)
+            .is_some_and(|p| p.translation.y < -160.),
         Vec3::Y * 48.,
         |cmd, root| {
             for i in -2..=2 {

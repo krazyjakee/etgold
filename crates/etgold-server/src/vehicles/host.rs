@@ -39,7 +39,7 @@ use etgold_net::{
 };
 use etgold_physics::bg_classes;
 use etgold_physics::{
-    ChargeTimes, EntityFlags, PmoveConfig, STAND_MAXS, STAND_MINS, STAT_HEALTH, SeatRole,
+    ChargeTimes, EntityFlags, PmType, PmoveConfig, STAND_MAXS, STAND_MINS, STAT_HEALTH, SeatRole,
     VehicleDefRegistry, VehicleMoveState, VmoveConfig, vehicle_seat_world_transform_with_spec,
     vehicle_world_bounds_with_spec, weapon_entry,
 };
@@ -612,8 +612,13 @@ impl NativeVehicleGameHost {
         let mut out = Vec::with_capacity(self.players.len() + self.vehicles.len());
 
         for (&client_num, player) in &self.players {
-            // Gibbed bodies are gone (`GibEntity`: `ET_INVISIBLE`, then unlinked by `limbo`).
-            if player.spectator || player.health <= GIB_HEALTH {
+            // Gibbed bodies are gone (`GibEntity`: `ET_INVISIBLE`, then unlinked by `limbo`),
+            // and intermission clients are unlinked (`MoveClientToIntermission`: `SVF_NOCLIENT`)
+            // so their bodies never pile up inside the intermission camera.
+            if player.spectator
+                || player.health <= GIB_HEALTH
+                || player.pm_ps.pm_type == PmType::Intermission
+            {
                 continue;
             }
             let es = self.player_entity_state(client_num, player);

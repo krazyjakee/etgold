@@ -1,10 +1,13 @@
-//! Norddal's native scenario. Only the named, solid train inline model opts in.
+//! Norddal's native scenario. Four solid inline models share one railway distance.
 //! Simulation uses server milliseconds and the mover’s actual committed position.
+mod track;
+
 use std::collections::HashSet;
 
 use etgold_physics::{EntityFlags, PmFlags, PmType};
 use glam::Vec3;
 
+use self::track::{BRIDGE, FINISH, PIVOTS, SIDING, pose};
 use super::movers::MoverState;
 use super::{NativeVehicleGameHost, WorldEntState};
 use crate::bots::classic_modes::configstrings::{CS_MULTI_SPAWNTARGETS, SPAWN_DISABLED_FLAG};
@@ -19,8 +22,12 @@ const COUNTDOWN_MS: i32 = 35_000;
 const WARNING_MS: i32 = 5_000;
 const STORM_MS: i32 = 600_000;
 const FILM_MS: i32 = 8_000;
-const FINISH: f32 = -5184.0;
-const START: f32 = 7040.0;
+#[cfg(test)]
+const START: f32 = 0.;
+const HALL: Vec3 = Vec3::new(21632., -9920., 1868.);
+const HUT: Vec3 = Vec3::new(2048., 6656., 584.);
+const CAMP: Vec3 = Vec3::new(8448., -10496., 672.);
+const LOOKOUT: Vec3 = Vec3::new(6656., 7424., 2504.);
 const TRAIN_SPEED: f32 = 90.0;
 const CS_FOGVARS: u16 = 18;
 // Native map script string, below extended fireteams (923..943).
@@ -39,12 +46,18 @@ impl Actor {
         (self.pos - centre).abs().cmple(half).all()
     }
 
+    fn direction_to(self, target: Vec3) -> &'static str {
+        let d = target - self.pos;
+        let sector = (d.y.atan2(d.x).to_degrees() / 45.).round() as i32;
+        ["E", "NE", "N", "NW", "W", "SW", "S", "SE"][sector.rem_euclid(8) as usize]
+    }
+
     fn office(self) -> bool {
         self.inside(Vec3::new(0., 32., 1466.), Vec3::new(212., 108., 58.))
     }
 
     fn hut(self) -> bool {
-        self.inside(Vec3::new(1792., 4608., 584.), Vec3::new(132., 100., 72.))
+        self.inside(HUT, Vec3::new(132., 100., 72.))
     }
 }
 
@@ -61,28 +74,33 @@ fn control(actors: &[Actor], area: impl Fn(Actor) -> bool, team: EntityTeam) -> 
     occupied
 }
 
-fn escorted(actors: &[Actor], nose: f32) -> bool {
-    let mut riders = [false; 3];
-    let mut contested = [false; 3];
-    for a in actors {
-        let x = a.pos.x - nose;
-        let y = a.pos.y.abs();
-        if !(0.0..=2304.0).contains(&x) || !(1792.0..=2028.0).contains(&a.pos.z) {
-            continue;
-        }
-        if (72.0..=208.0).contains(&y) && a.pos.z <= 1872.0 && a.team == Axis {
-            return true;
-        }
-        if y < 72.0 && x >= 768.0 {
-            let car = (((x - 768.0) / 512.0) as usize).min(2);
-            match a.team {
-                Axis => riders[car] = true,
-                Allies => contested[car] = true,
-                _ => {}
+fn escorted(actors: &[Actor], distance: f32) -> bool {
+    for (unit, offset) in PIVOTS.into_iter().enumerate() {
+        let (pivot, yaw) = pose(distance - offset);
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        let half = if unit == 0 { 384. } else { 256. };
+        let mut rider = false;
+        let mut contested = false;
+        for a in actors {
+            let rel = a.pos - pivot;
+            let x = rel.x * cos + rel.y * sin;
+            if x.abs() > half || !(0.0..=236.0).contains(&rel.z) {
+                continue;
+            }
+            let y = (rel.y * cos - rel.x * sin).abs();
+            if (72.0..=208.0).contains(&y) && rel.z <= 80. && a.team == Axis {
+                return true;
+            }
+            if unit != 0 && y < 72. {
+                rider |= a.team == Axis;
+                contested |= a.team == Allies;
             }
         }
+        if rider && !contested {
+            return true;
+        }
     }
-    (0..3).any(|i| riders[i] && !contested[i])
+    false
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
@@ -97,7 +115,8 @@ enum Dispatch {
 
 #[derive(Debug, Default, Clone)]
 pub(in crate::vehicles) struct Scenario {
-    train: usize,
+    train: [usize; 4],
+    distance: f32,
     station: i32,
     order: i32,
     dispatch: Dispatch,
@@ -108,30 +127,44 @@ pub(in crate::vehicles) struct Scenario {
     fire: bool,
     camp: bool,
     velocity: f32,
+    blocked: bool,
     last_tick: Option<i32>,
     next_message: i32,
     ending: Option<(EntityTeam, i32)>,
     activations: HashSet<i32>,
     last_scene: String,
-    spawn_state: Option<(bool, bool, bool)>,
+    spawn_state: Option<(bool, bool, bool, bool)>,
 }
 
 impl Scenario {
-    fn publish_spawns(&mut self, nose: f32, engine: &mut dyn GameEngineBridge) {
+    pub(super) fn is_train(&self, idx: usize) -> bool {
+        self.train.contains(&idx)
+    }
+
+    fn publish_spawns(&mut self, engine: &mut dyn GameEngineBridge) {
         let captured = self.station == STATION_MS;
-        let crossing = nose <= 2880.;
-        let state = (captured, crossing, self.camp);
+        let siding = self.distance >= SIDING;
+        let crossing = self.distance >= BRIDGE;
+        let state = (captured, siding, crossing, self.camp);
         if self.spawn_state == Some(state) {
             return;
         }
         self.spawn_state = Some(state);
         for (slot, (name, team, x, y, z, enabled)) in [
-            ("Woodshed", 1, 11264, -1024, 1890, true),
-            ("Barracks", 2, -6144, 1024, 1698, true),
-            ("Baggage yard", 1, 9088, -624, 1820, captured && !crossing),
-            ("Siding", 1, 6464, 320, 1820, crossing),
-            ("Station cellar", 2, 8192, -576, 1604, !captured),
-            ("South camp", 2, 4352, -4096, 610, self.camp),
+            ("Woodshed", 1, 24832, -10496, 1890, true),
+            ("Barracks", 2, -9728, 1536, 1698, true),
+            ("Baggage yard", 1, 20032, -9920, 1820, captured && !siding),
+            (
+                "Mountain siding",
+                1,
+                10176,
+                -3456,
+                1820,
+                siding && !crossing,
+            ),
+            ("East bridgehead", 1, 3648, -896, 1692, crossing),
+            ("Station cellar", 2, 21632, -10048, 1604, !captured),
+            ("South camp", 2, 8448, -10496, 674, self.camp),
         ]
         .into_iter()
         .enumerate()
@@ -156,17 +189,13 @@ impl Scenario {
         }
     }
 
-    fn advance(&mut self, now: i32, actors: &[Actor], nose: f32) -> Vec<&'static str> {
+    fn advance(&mut self, now: i32, actors: &[Actor], distance: f32) -> Vec<&'static str> {
         let dt = now
             .saturating_sub(self.last_tick.replace(now).unwrap_or(now))
             .clamp(0, 200);
         let mut cues = Vec::new();
         if self.station < STATION_MS
-            && control(
-                actors,
-                |a| a.inside(Vec3::new(8192., -448., 1868.), Vec3::new(500., 180., 76.)),
-                Axis,
-            )
+            && control(actors, |a| a.inside(HALL, Vec3::new(500., 180., 76.)), Axis)
         {
             self.station = (self.station + dt).min(STATION_MS);
             if self.station == STATION_MS {
@@ -229,7 +258,7 @@ impl Scenario {
                 cues.push("bell");
             }
         }
-        let camp = |a: Actor| a.inside(Vec3::new(4352., -4096., 640.), Vec3::new(360., 192., 64.));
+        let camp = |a: Actor| a.inside(CAMP, Vec3::new(360., 192., 64.));
         let held = control(actors, camp, Allies);
         if !self.fire && held && allied().any(|a| camp(*a) && a.activate) {
             self.fire = true;
@@ -239,9 +268,7 @@ impl Scenario {
         if self.station == STATION_MS
             && self.slide_at.is_none()
             && actors.iter().any(|a| {
-                a.team == Axis
-                    && a.activate
-                    && a.inside(Vec3::new(4864., 5760., 2376.), Vec3::new(132., 100., 72.))
+                a.team == Axis && a.activate && a.inside(LOOKOUT, Vec3::new(132., 100., 72.))
             })
         {
             self.slide_at = Some(now.saturating_add(WARNING_MS));
@@ -255,7 +282,7 @@ impl Scenario {
             self.storm = now >= at && now < at.saturating_add(STORM_MS);
         }
         let moving = self.velocity > 0.;
-        self.velocity = if self.station == STATION_MS && escorted(actors, nose) {
+        self.velocity = if self.station == STATION_MS && escorted(actors, distance) {
             TRAIN_SPEED
         } else {
             (self.velocity - dt as f32 * 0.09).max(0.)
@@ -266,8 +293,8 @@ impl Scenario {
         cues
     }
 
-    fn finish(&mut self, now: i32, nose: f32) -> Option<EntityTeam> {
-        let team = if nose <= FINISH {
+    fn finish(&mut self, now: i32, distance: f32) -> Option<EntityTeam> {
+        let team = if distance >= FINISH {
             Axis
         } else if self.deadline.is_some_and(|at| now >= at) {
             Allies
@@ -278,90 +305,118 @@ impl Scenario {
         Some(team)
     }
 
-    fn status(&self, a: Actor, now: i32, nose: f32) -> String {
-        let station = if self.station < STATION_MS {
-            format!("Ticket hall  {} / 15 s", self.station / 1000)
+    // Keep each line short enough for the bottom HUD. ET sanitizes percent signs
+    // on the wire, so report remaining distance in metres.
+    fn status(&self, a: Actor, now: i32) -> String {
+        let axis = a.team == Axis;
+        let train = if self.station < STATION_MS {
+            let action = if axis { "Capture" } else { "Defend" };
+            format!("{action} ticket hall  {}/15 s", self.station / 1000)
         } else {
-            format!(
-                "Train  {:.0}%  {}",
-                100. * (START - nose) / (START - FINISH),
-                if self.velocity > 0. {
-                    "westbound"
-                } else {
-                    "needs escort"
+            let metres = ((FINISH - self.distance) / 32.).ceil() as i32;
+            let action = match (axis, self.blocked, self.velocity > 0.) {
+                (_, true, _) => "Train blocked".into(),
+                (true, _, true) => "Escort train".into(),
+                (true, _, false) => {
+                    let centre = pose(self.distance - PIVOTS[2]).0;
+                    if centre.distance(a.pos) > 1400. {
+                        format!("Board train to {}", a.direction_to(centre))
+                    } else {
+                        "Escort an uncontested coach".into()
+                    }
                 }
-            )
+                (false, _, true) => "Stop the train".into(),
+                (false, _, false) => "Train stopped".into(),
+            };
+            format!("{action}  {metres} m left")
         };
-        let order = match self.dispatch {
-            Dispatch::Waiting => format!("Telegraph  {} / 90 s", self.order / 1000),
-            Dispatch::Ready => "Collect orders at telegraph".into(),
-            Dispatch::Carried(id, _) if a.id == id => "Deliver orders beneath bridge".into(),
-            Dispatch::Carried(..) => "Dispatch en route".into(),
-            Dispatch::Dropped(p, at) if a.team == Allies => format!(
-                "Orders at {:.0} {:.0}  {} s",
-                p.x,
-                p.y,
-                (at - now + 999) / 1000
-            ),
-            Dispatch::Dropped(..) => "Dispatch dropped".into(),
-            Dispatch::Delivered => self.deadline.map_or_else(
-                || "Office unlocked".into(),
-                |at| format!("Bridge  {} s", (at - now + 999) / 1000),
-            ),
+        let orders = match self.dispatch {
+            Dispatch::Waiting => {
+                let action = if axis { "Contest" } else { "Hold" };
+                format!("{action} telegraph hut  {}/90 s", self.order / 1000)
+            }
+            Dispatch::Ready if axis => "Guard orders at telegraph hut".into(),
+            Dispatch::Ready => "Collect orders at telegraph hut".into(),
+            Dispatch::Carried(id, _) if a.id == id => "Take orders to office under bridge".into(),
+            Dispatch::Carried(..) if axis => "Intercept orders at bridge office".into(),
+            Dispatch::Carried(..) => "Escort courier to bridge office".into(),
+            Dispatch::Dropped(pos, at) => {
+                let d = pos - a.pos;
+                let dir = a.direction_to(pos);
+                let m = (d.length() / 32.).ceil() as i32;
+                format!(
+                    "Dropped orders  {m} m {dir}  reset in {} s",
+                    (at - now + 999) / 1000
+                )
+            }
+            Dispatch::Delivered if self.deadline.is_some() => {
+                let seconds = (self.deadline.unwrap_or(now) - now + 999) / 1000;
+                let action = if !axis {
+                    "Defend bridge office"
+                } else if a.office() {
+                    "Press Use to cancel"
+                } else {
+                    "Cancel at office under bridge"
+                };
+                return format!("cp \"Bridge falls in {seconds} s\n{action}\"");
+            }
+            Dispatch::Delivered if axis => "Guard office under bridge".into(),
+            Dispatch::Delivered if a.office() => "Press Use to start countdown".into(),
+            Dispatch::Delivered => "Start countdown under bridge".into(),
         };
-        let mut hint = String::new();
-        if a.office() && self.dispatch == Dispatch::Delivered {
-            if a.team == Allies && self.deadline.is_none() {
-                hint = "Use to start countdown".into();
-            }
-            if a.team == Axis && self.deadline.is_some() {
-                hint = "Use to cancel countdown".into();
-            }
-        } else if a.team == Allies
-            && !self.fire
-            && a.pos.distance(Vec3::new(4352., -4096., 640.)) < 420.
-        {
-            hint = "Hold camp and use to light fire".into();
-        } else if let Some(at) = self.slide_at {
-            if !self.buried {
-                hint = "Avalanche! Clear the north road".into();
-            } else if self.storm {
-                hint = format!(
-                    "Blizzard  {} s",
-                    (at.saturating_add(STORM_MS) - now + 999) / 1000
-                );
-            }
-        } else if a.team == Axis
+        let (primary, secondary) = if axis {
+            (train, orders)
+        } else {
+            (orders, train)
+        };
+        let secondary = if self.slide_at.is_some() && !self.buried {
+            "Avalanche! Clear north road".into()
+        } else if !axis && !self.fire && a.inside(CAMP, Vec3::new(360., 192., 64.)) {
+            "Hold camp + press Use to light fire".into()
+        } else if axis
             && self.station == STATION_MS
-            && a.pos.distance(Vec3::new(4864., 5760., 2376.)) < 250.
+            && self.slide_at.is_none()
+            && a.inside(LOOKOUT, Vec3::new(132., 100., 72.))
         {
-            hint = "Use inside lookout to trigger slide".into();
-        }
-        format!("cp \"^3{station}   ^7{order}\n^5{hint}\"")
+            "Press Use to trigger avalanche".into()
+        } else {
+            secondary
+        };
+        format!("cp \"{primary}\n{secondary}\"")
     }
 }
 
 impl WorldEntState {
     pub(in crate::vehicles) fn norddal_init(&mut self, engine: &mut dyn GameEngineBridge) {
-        self.scenario = self
-            .doors
-            .iter()
-            .position(|d| {
-                d.def.targetname == "norddal_train" && d.cur_origin == Vec3::new(START, 0., 1792.)
-            })
-            .map(|train| {
-                let mut s = Scenario {
-                    train,
-                    ..Default::default()
-                };
-                s.publish_spawns(START, engine);
-                s
-            });
+        let names = [
+            "norddal_loco",
+            "norddal_car1",
+            "norddal_car2",
+            "norddal_car3",
+        ];
+        let mut train = [0; 4];
+        self.scenario = None;
+        for (i, name) in names.into_iter().enumerate() {
+            let Some(idx) = self
+                .doors
+                .iter()
+                .position(|d| d.def.targetname == name && d.cur_origin == pose(-PIVOTS[i]).0)
+            else {
+                return;
+            };
+            train[i] = idx;
+        }
+        let mut s = Scenario {
+            train,
+            ..Default::default()
+        };
+        s.publish_spawns(engine);
+        self.scenario = Some(s);
     }
 
     pub(super) fn norddal_clear(&self, engine: &mut dyn GameEngineBridge) {
         if self.scenario.is_some() {
-            for slot in 0..6 {
+            for slot in 0..7 {
                 engine.set_configstring(CS_MULTI_SPAWNTARGETS + slot, "");
             }
             engine.set_configstring(CS_SCENE, "");
@@ -393,7 +448,7 @@ impl WorldEntState {
             .and_then(|(team, at)| (now.saturating_sub(at) >= FILM_MS).then_some(team))
     }
 
-    // 1 woodshed, 2 barracks, 3 baggage, 4 siding, 5 cellar, 6 camp.
+    // 1 woodshed, 2 barracks, 3 baggage, 4 siding, 5 bridgehead, 6 cellar, 7 camp.
     pub(in crate::vehicles) fn norddal_spawn(
         &self,
         team: EntityTeam,
@@ -402,10 +457,11 @@ impl WorldEntState {
         let s = self.scenario.as_ref()?;
         match team {
             Axis if choice == Some(1) || s.station < STATION_MS => Some(1),
-            Axis if self.doors[s.train].cur_origin.x <= 2880. => Some(4),
+            Axis if s.distance >= BRIDGE => Some(5),
+            Axis if s.distance >= SIDING => Some(4),
             Axis => Some(3),
-            Allies if choice == Some(5) && s.station < STATION_MS => Some(5),
-            Allies if choice == Some(6) && s.camp => Some(6),
+            Allies if choice == Some(6) && s.station < STATION_MS => Some(6),
+            Allies if choice == Some(7) && s.camp => Some(7),
             Allies => Some(2),
             _ => None,
         }
@@ -422,7 +478,6 @@ impl NativeVehicleGameHost {
         let Some(mut s) = self.world_ents.scenario.take() else {
             return;
         };
-        let previous = self.world_ents.doors[s.train].cur_origin;
         if engine.cvar_string("gamestate").trim().parse::<i32>().ok() != Some(GS_PLAYING) {
             s.activations.clear();
             self.world_ents.scenario = Some(s);
@@ -448,7 +503,7 @@ impl NativeVehicleGameHost {
         s.activations.clear();
         let old_storm = s.storm;
         let dt = now.saturating_sub(s.last_tick.unwrap_or(now)).clamp(0, 200);
-        let cues = s.advance(now, &actors, previous.x);
+        let cues = s.advance(now, &actors, s.distance);
         if cues.contains(&"drift") {
             // Put players on the new snow directly above their previous position.
             // The sheds and the open trail outside these footprints stay playable.
@@ -459,14 +514,14 @@ impl NativeVehicleGameHost {
             {
                 let v = p.pm_ps.origin;
                 let mut top = f32::NEG_INFINITY;
-                if (3630.0..=4466.0).contains(&v.x) && (3854.0..=4450.0).contains(&v.y) {
+                if (4526.0..=5650.0).contains(&v.x) && (5230.0..=6034.0).contains(&v.y) {
                     top = 1580.;
                 }
-                if (4374.0..=4850.0).contains(&v.x) && (2962.0..=4010.0).contains(&v.y) {
-                    top = top.max(1710. - (v.y - 2980.).clamp(0., 1012.) * 180. / 1012.);
+                if (5550.0..=6290.0).contains(&v.x) && (4078.0..=5330.0).contains(&v.y) {
+                    top = top.max(1740. - (v.y - 4096.).clamp(0., 1216.) * 180. / 1216.);
                 }
-                if (4814.0..=5202.0).contains(&v.x) && (3686.0..=4010.0).contains(&v.y) {
-                    top = top.max(1581. - (v.x - 4832.).clamp(0., 352.) * 200. / 352.);
+                if (6254.0..=6802.0).contains(&v.x) && (4782.0..=5330.0).contains(&v.y) {
+                    top = top.max(1620. - (v.x - 6272.).clamp(0., 512.) * 200. / 512.);
                 }
                 if v.z < top + 40. {
                     let dest = Vec3::new(v.x, v.y, top + 40.);
@@ -491,34 +546,54 @@ impl NativeVehicleGameHost {
             );
         }
 
-        // Drive the normal brush mover, including its tentative push / rollback path.
-        // Extend the trajectory past this frame for prediction between snapshots.
-        let train = &mut self.world_ents.doors[s.train];
-        train.state = MoverState::Pos1;
-        if s.velocity > 0. && dt > 0 {
-            train.state = MoverState::MovingToPos2;
-            train.move_start_ms = now.saturating_sub(dt);
-            train.move_duration_ms = dt + 100;
-            train.move_from_pos = previous;
-            let speed = s.velocity.min((previous.x - FINISH) * 1000. / dt as f32);
-            train.move_to_pos = previous - Vec3::X * speed * train.move_duration_ms as f32 * 0.001;
-        }
-        self.step_doors_and_push(now, clients, engine);
-        let train = &mut self.world_ents.doors[s.train];
-        if train.state == MoverState::MovingToPos1 {
-            train.state = MoverState::Pos1;
-        }
-        let nose = train.cur_origin.x;
-        self.translate_train_seats(nose - previous.x, engine);
-        for speaker in &mut self.world_ents.speakers {
-            match speaker.def.targetname.as_str() {
-                "nd_wheels" => speaker.def.origin.x = nose + 640.,
-                "nd_steam" => speaker.def.origin.x = nose + 104.,
-                _ => {}
+        // Extrapolate the chord for snapshot prediction, but evaluate the exact
+        // curve at each server tick. All four units advance or roll back together.
+        let next = (s.distance + s.velocity * dt as f32 * 0.001).min(FINISH);
+        for (idx, pivot) in s.train.into_iter().zip(PIVOTS) {
+            let d = &mut self.world_ents.doors[idx];
+            d.state = MoverState::Pos1;
+            if next > s.distance {
+                let (pos, yaw) = pose(next - pivot);
+                d.state = MoverState::MovingToPos2;
+                d.move_start_ms = now.saturating_sub(dt);
+                d.move_duration_ms = dt + 100;
+                let scale = d.move_duration_ms as f32 / dt as f32;
+                d.move_from_pos = d.cur_origin;
+                d.move_to_pos = d.cur_origin + (pos - d.cur_origin) * scale;
+                d.move_from_angles = d.cur_angles;
+                d.move_to_angles = d.cur_angles + (Vec3::Y * yaw - d.cur_angles) * scale;
             }
         }
-        if let Some(winner) = s.finish(now, nose) {
-            self.world_ents.doors[s.train].state = MoverState::Pos1;
+        s.blocked = !self.step_doors_and_push(now, clients, engine, &s.train);
+        if !s.blocked && next > s.distance {
+            for (seat, unit) in [1, 3].into_iter().enumerate() {
+                let d = &self.world_ents.doors[s.train[unit]];
+                self.move_train_seat(
+                    seat,
+                    d.move_from_pos,
+                    d.cur_origin,
+                    d.cur_angles.y - d.move_from_angles.y,
+                    engine,
+                );
+            }
+            s.distance = next;
+        }
+        let loco = &self.world_ents.doors[s.train[0]];
+        let axis = glam::Quat::from_rotation_z(loco.cur_angles.y.to_radians()) * Vec3::X;
+        for speaker in &mut self.world_ents.speakers {
+            let offset = match speaker.def.targetname.as_str() {
+                "nd_wheels" => 640.,
+                "nd_steam" => 104.,
+                _ => continue,
+            };
+            let point = loco.cur_origin + axis * (offset - PIVOTS[0]);
+            speaker.def.origin.x = point.x;
+            speaker.def.origin.y = point.y;
+        }
+        if let Some(winner) = s.finish(now, s.distance) {
+            for idx in s.train {
+                self.world_ents.doors[idx].state = MoverState::Pos1;
+            }
             let sound = if winner == Axis {
                 "nd_whistle"
             } else {
@@ -534,10 +609,10 @@ impl NativeVehicleGameHost {
         }
         let dropped = match s.dispatch {
             Dispatch::Dropped(pos, _) => Some(pos),
-            Dispatch::Ready => Some(Vec3::new(1792., 4608., 548.)),
+            Dispatch::Ready => Some(HUT - Vec3::Z * 36.),
             _ => None,
         };
-        s.publish_spawns(nose, engine);
+        s.publish_spawns(engine);
         // A visual pickup must never push the player who dropped it.
         let package = dropped.map_or_else(String::new, |pos| {
             format!(" {:.0} {:.0} {:.0}", pos.x, pos.y, pos.z)
@@ -557,10 +632,10 @@ impl NativeVehicleGameHost {
             engine.set_configstring(CS_SCENE, &scene);
             s.last_scene = scene;
         }
-        if now >= s.next_message || !cues.is_empty() {
-            s.next_message = now.saturating_add(if s.deadline.is_some() { 1000 } else { 4000 });
+        if s.ending.is_none() && (now >= s.next_message || !cues.is_empty()) {
+            s.next_message = now.saturating_add(if s.deadline.is_some() { 1000 } else { 2500 });
             for a in actors {
-                engine.send_server_command(a.id, &s.status(a, now, nose));
+                engine.send_server_command(a.id, &s.status(a, now));
             }
         }
         self.world_ents.scenario = Some(s);
@@ -580,11 +655,14 @@ impl NativeVehicleGameHost {
         };
         let elapsed = now.saturating_sub(at).max(0);
         let t = elapsed as f32 * 0.001;
-        let train = &mut self.world_ents.doors[s.train];
-        let on_span = train.cur_origin.x < 2880.;
+        let on_span = s.distance >= BRIDGE;
+        let runout = FINISH + (t * TRAIN_SPEED + t * t * 64.).min(3400.);
         if team == Axis {
-            train.cur_origin.x = FINISH - (t * 90. + t * t * 64.).min(3400.);
-            engine.link_entity(train.to_linked_entity());
+            for (idx, pivot) in s.train.into_iter().zip(PIVOTS) {
+                let d = &mut self.world_ents.doors[idx];
+                d.cur_origin = pose(runout - pivot).0;
+                engine.link_entity(d.to_linked_entity());
+            }
         } else {
             let fall = (t - 1.6).max(0.);
             for sb in &mut self.world_ents.statics {
@@ -598,8 +676,8 @@ impl NativeVehicleGameHost {
         let (cam, angles) = if t < 2. {
             if team == Axis {
                 (
-                    Vec3::new(train.cur_origin.x + 2610., -176., 1890.),
-                    Vec3::new(5., 150., 0.),
+                    Vec3::new(pose(runout).0.x + 2610., -128., 1890.),
+                    Vec3::new(3., 158., 0.),
                 )
             } else {
                 (Vec3::new(0., -540., 1500.), Vec3::new(1., 90., 0.))
@@ -646,22 +724,56 @@ mod tests {
 
     #[test]
     fn contests_are_local_and_the_office_never_escorts() {
-        let rider = actor(1, Axis, 900., 0., 1832.);
-        let boarder = actor(2, Allies, 920., 0., 1832.);
-        let neighbour = actor(3, Axis, 1450., 0., 1832.);
-        let guard = actor(4, Axis, 1100., 128., 1820.);
+        let rider = actor(1, Axis, 21380., -9472., 1832.);
+        let boarder = actor(2, Allies, 21400., -9472., 1832.);
+        let neighbour = actor(3, Axis, 21930., -9472., 1832.);
+        let guard = actor(4, Axis, 21580., -9344., 1820.);
         assert!(!escorted(&[rider, boarder], 0.));
         assert!(escorted(&[rider, boarder, neighbour], 0.));
         assert!(escorted(&[rider, boarder, guard], 0.));
-        assert!(!escorted(&[actor(1, Axis, 0., 0., 1432.)], -960.));
+        assert!(!escorted(&[actor(1, Axis, 0., 0., 1432.)], BRIDGE + 3840.));
+    }
+
+    #[test]
+    fn escort_follows_the_rotated_coach() {
+        let distance = 14000.;
+        let (centre, yaw) = pose(distance - PIVOTS[1]);
+        let pos = centre + glam::Quat::from_rotation_z(yaw.to_radians()) * Vec3::X * 190.;
+        let rider = actor(1, Axis, pos.x, pos.y, 1832.);
+        assert!(escorted(&[rider], distance));
+        assert!(!escorted(
+            &[
+                rider,
+                Actor {
+                    team: Allies,
+                    ..rider
+                }
+            ],
+            distance
+        ));
+    }
+
+    #[test]
+    fn status_leads_with_team_action_and_prioritizes_the_countdown() {
+        let mut s = Scenario::default();
+        let axis = actor(1, Axis, 0., 0., 1440.);
+        let allies = actor(2, Allies, 0., 0., 1440.);
+        assert!(s.status(axis, 0).starts_with("cp \"Capture ticket hall"));
+        assert!(s.status(allies, 0).starts_with("cp \"Hold telegraph hut"));
+        s.station = STATION_MS;
+        assert!(s.status(axis, 0).contains("1020 m left"));
+        s.dispatch = Dispatch::Delivered;
+        s.deadline = Some(35000);
+        assert!(s.status(axis, 1000).contains("34 s\nPress Use to cancel"));
+        assert!(s.status(allies, 1000).contains("Defend bridge office"));
     }
 
     #[test]
     fn capture_pauses_and_speed_is_independent_of_count() {
         let mut s = Scenario::default();
-        let hall = actor(1, Axis, 8192., -448., 1822.);
-        let guard = actor(2, Allies, 8192., -448., 1822.);
-        let deck = actor(3, Axis, 8200., 132., 1822.);
+        let hall = actor(1, Axis, 21632., -9920., 1822.);
+        let guard = actor(2, Allies, 21632., -9920., 1822.);
+        let deck = actor(3, Axis, 21640., -9340., 1822.);
         for i in 0..=150 {
             s.advance(i * 100, &[hall, guard, deck], START);
         }
@@ -683,7 +795,7 @@ mod tests {
     #[test]
     fn order_recovers_after_disconnect_and_delivery_survives_cancellation() {
         let mut s = Scenario::default();
-        let hut = actor(2, Allies, 1792., 4608., 540.);
+        let hut = actor(2, Allies, 2048., 6656., 540.);
         for i in 0..=900 {
             s.advance(i * 100, &[hut], START);
         }
@@ -715,7 +827,7 @@ mod tests {
     #[test]
     fn slide_has_a_warning_then_exactly_ten_minutes_and_persists() {
         let mut s = Scenario::default();
-        let mut lookout = actor(1, Axis, 4864., 5760., 2334.);
+        let mut lookout = actor(1, Axis, 6656., 7424., 2466.);
         lookout.activate = true;
         s.advance(0, &[lookout], START);
         assert_eq!(s.slide_at, None);
@@ -735,7 +847,7 @@ mod tests {
     #[test]
     fn camp_fire_persists_but_spawn_needs_control() {
         let mut s = Scenario::default();
-        let mut ally = actor(0, Allies, 4352., -4096., 612.);
+        let mut ally = actor(0, Allies, 8448., -10496., 674.);
         ally.activate = true;
         s.advance(1, &[ally], START);
         assert!(s.camp && s.fire);

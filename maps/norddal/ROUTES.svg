@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 810" width="1400" height="810">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1400 810" width="1400" height="810">
   <title>Norddal • Routes across the Norddal ravine</title>
   <desc>North up. Axis escort the train west from the station. Allies collect orders in the north and reach the bridge office from either end. The ice tunnel and camp connect the east bank to the frozen river.</desc>
   <defs>
@@ -14,9 +14,7 @@
       .node { fill: #102236; stroke: #cce3ed; stroke-width: 4 }
       .key { fill: #ffca79; stroke: #152335; stroke-width: 5 }
     </style>
-    <pattern id="sleepers" patternUnits="userSpaceOnUse" width="16" height="24">
-      <path d="M6 0V24" stroke="#977857" stroke-width="5"/>
-    </pattern>
+    <path id="track" d="M50 402H807 Q892 402 934 474 L964 526 Q1006 598 1090 598 H1250"/>
   </defs>
   <path fill="#122439" d="M0 0H1400V810H0Z"/>
   <path fill="#1a3046" d="M0 87H1400V734H0Z"/>
@@ -32,46 +30,53 @@
   <text x="341" y="54" class="note" style="letter-spacing:2px">OFOTEN LINE   /   NORTHERN NORWAY</text>
   <text x="1060" y="54" class="note">ROUTE SKETCH   ·   NORTH UP   ↑</text>
   <g class="path">
-    <path d="M105 346L209 295 330 195 455 178H633L724 137H875L1048 255 1090 396 1285 471"/>
+    <path d="M105 346L209 295 330 195 455 178H633L724 137H875L1080 230 1033 431 985 508"/>
     <path d="M105 346L210 390 307 402M633 178L616 251 690 299 705 402M633 178L725 230 775 283 932 283 957 344 904 402"/>
     <path d="M875 137L932 283M932 283L790 361 705 402"/>
-    <path d="M307 402L241 504 342 557 427 631 566 663 825 663 1063 561 1090 402M705 402L783 481 904 402"/>
+    <path d="M307 402L241 504 342 557 427 631 566 663 825 663 985 508M705 402L783 481 904 402"/>
     <path d="M307 402L357 465H655L705 402" stroke-width="8"/>
     <path d="M633 178L822 201 904 402" stroke="#f59b77" stroke-dasharray="4 13"/>
-    <path class="quiet" d="M1285 471L1233 589 1047 692 917 700 825 663 748 589 710 519 783 481M748 589L647 599 557 550 342 557M710 519L634 544 557 550"/>
+    <path class="quiet" d="M1300 642L1233 697 1047 714 917 700 825 663 748 589 710 519 783 481M748 589L647 599 557 550 342 557M710 519L634 544 557 550"/>
     <path class="quiet" d="M342 557L374 461 390 348 330 195M557 550L620 474 600 347 616 251"/>
+    <path d="M1300 642L1180 598 1070 666 825 663"/>
   </g>
-  <path fill="#17263b" d="M50 384H1168V420H50Z"/>
-  <path fill="url(#sleepers)" d="M50 390H1168V414H50Z"/>
-  <path d="M50 395H1168M50 409H1168" stroke="#ffca79" stroke-width="4"/>
-  <path d="M76 402L108 384V420ZM450 402L482 384V420ZM996 402L1028 384V420Z" fill="#ffca79"/>
+  <g fill="none">
+    <use xlink:href="#track" stroke="#17263b" stroke-width="36"/>
+    <use xlink:href="#track" stroke="#977857" stroke-width="24" stroke-dasharray="5 11"/>
+    <use xlink:href="#track" stroke="#ffca79" stroke-width="15"/>
+    <use xlink:href="#track" stroke="#17263b" stroke-width="8"/>
+  </g>
+  <path d="M76 402L108 384V420ZM450 402L482 384V420ZM1050 598L1082 580V616Z" fill="#ffca79"/>
+  <path d="M1120 480L1170 405 1198 448 1220 418 1260 480Z" fill="#344b64"/>
+  <path d="M1148 438L1170 405 1198 448 1173 432 1164 442Z" fill="#cce3ed"/>
+  <text x="1190" y="510" class="label note">Katterat Peak</text>
   <g class="node">
-    <circle cx="105" cy="346" r="10"/><circle cx="1285" cy="471" r="10"/>
+    <circle cx="105" cy="346" r="10"/><circle cx="1300" cy="642" r="10"/>
     <circle cx="307" cy="402" r="10"/><circle cx="705" cy="402" r="10"/>
-    <circle cx="932" cy="283" r="10"/><circle cx="904" cy="402" r="10"/>
+    <circle cx="932" cy="283" r="10"/><circle cx="985" cy="508" r="10"/>
     <circle cx="783" cy="481" r="10"/><circle cx="748" cy="589" r="10"/>
     <circle cx="710" cy="519" r="10"/>
   </g>
   <g class="key">
-    <circle cx="633" cy="178" r="14"/><circle cx="1090" cy="402" r="14"/>
+    <circle cx="633" cy="178" r="14"/><circle cx="1180" cy="598" r="14"/>
     <circle cx="506" cy="465" r="14"/><path d="M875 118L894 137 875 156 856 137Z"/>
     <path d="M825 644L844 663 825 682 806 663Z"/>
   </g>
   <g class="label">
-    <text x="117" y="313" class="main">Allies</text><text x="1285" y="444" class="main">Axis</text>
+    <text x="117" y="313" class="main">Allies</text><text x="1300" y="612" class="main">Axis</text>
     <text x="264" y="364">West fort</text><text x="696" y="365">East stairs</text>
     <text x="628" y="144" class="main gold">Telegraph hut</text>
     <text x="1005" y="134" class="gold">Avalanche</text>
     <text x="786" y="239" style="fill:#ffb797;font-size:17px">Road closes</text>
     <text x="1003" y="291">Snow shed</text>
-    <text x="1150" y="366" class="main gold">Station</text>
-    <text x="913" y="452">Water tower</text>
+    <text x="1180" y="562" class="main gold">Station</text>
+    <text x="1044" y="470">Siding</text>
     <text x="506" y="361" class="main">Steel trestle</text>
     <text x="506" y="505" class="gold main">Bridge office</text>
     <text x="506" y="529" class="note">Below the rails</text>
-    <text x="290" y="600" class="cold">Quarry steps</text>
+    <text x="290" y="600" class="cold">Quarry trail</text>
     <text x="504" y="614" class="cold">Frozen river</text>
-    <text x="854" y="517">Watch hut</text>
+    <text x="850" y="474">Watch hut</text>
     <text x="824" y="577" class="cold">Ice tunnel</text>
     <text x="846" y="629" class="gold main">Bonfire camp</text>
     <text x="1173" y="687" class="cold">Forest bypass</text>

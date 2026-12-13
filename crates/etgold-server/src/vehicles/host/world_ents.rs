@@ -496,7 +496,7 @@ impl NativeVehicleGameHost {
         if self.world_ents.scenario.is_some() {
             self.norddal_step(now, &clients, engine);
         } else if !self.world_ents.doors.is_empty() {
-            self.step_doors_and_push(now, &clients, engine);
+            self.step_doors_and_push(now, &clients, engine, &[]);
         }
         if !self.world_ents.pending_delays.is_empty()
             || !self.world_ents.triggers.is_empty()

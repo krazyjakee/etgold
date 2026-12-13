@@ -129,18 +129,27 @@ impl NativeVehicleGameHost {
         );
     }
 
-    /// Translate the two coach seats and their dismount anchors by the committed mover delta.
-    pub(super) fn translate_train_seats(&mut self, dx: f32, engine: &mut dyn GameEngineBridge) {
-        if dx == 0.0 {
+    /// Keep a coach seat and its dismount anchor in the same moving frame.
+    pub(super) fn move_train_seat(
+        &mut self,
+        index: usize,
+        from: Vec3,
+        to: Vec3,
+        yaw: f32,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        let Some(seat) = self.mg42.guns.get_mut(index) else {
             return;
-        }
-        for seat in self.mg42.guns.iter_mut().take(2) {
-            seat.origin.x += dx;
-            seat.base_origin.x += dx;
-            seat.mount_origin.x += dx;
-            if let Some(linked) = seat.linked_base() {
-                engine.link_entity(linked);
-            }
+        };
+        let rotation = glam::Quat::from_rotation_z(yaw.to_radians());
+        let transform = |point: Vec3| to + rotation * (point - from);
+        seat.origin = transform(seat.origin);
+        seat.base_origin = transform(seat.base_origin);
+        seat.mount_origin = transform(seat.mount_origin);
+        seat.angles.y += yaw;
+        seat.apos.tr_base.y += yaw;
+        if let Some(linked) = seat.linked_base() {
+            engine.link_entity(linked);
         }
     }
 

@@ -3,8 +3,8 @@
 
 use etgold_net::{EntityState, Trajectory, TrajectoryType, angle2short};
 use etgold_physics::{
-    CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, MASK_PLAYERSOLID, MASK_SOLID,
-    PmFlags, STAND_MAXS, STAND_MINS, angle_vectors,
+    CONTENTS_BODY, CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, MASK_PLAYERSOLID,
+    MASK_SOLID, PmFlags, STAND_MAXS, STAND_MINS, angle_vectors,
 };
 use glam::Vec3;
 
@@ -17,8 +17,9 @@ use super::{
 };
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
-use crate::vehicles::combat::DamageCause;
+use crate::vehicles::combat::{DamageCause, GIB_HEALTH};
 use crate::vehicles::host::NativeVehicleGameHost;
+use crate::vehicles::host::infantry::STAT_DEAD_YAW;
 use crate::vehicles::ordnance::means_of_death::MOD_CRUSH;
 use crate::vehicles::{HINT_NONE, aabb_overlaps};
 
@@ -312,10 +313,12 @@ struct PushCandidate {
     origin: Vec3,
     mins: Vec3,
     maxs: Vec3,
+    alive: bool,
     riding: bool,
     view_angles: Vec3,
     delta_angles: Vec3,
     wire_delta_y: i32,
+    dead_yaw: i32,
 }
 
 impl NativeVehicleGameHost {
@@ -390,6 +393,14 @@ impl NativeVehicleGameHost {
         else {
             return false;
         };
+        if self
+            .world_ents
+            .scenario
+            .as_ref()
+            .is_some_and(|s| s.is_train(idx))
+        {
+            return false;
+        }
         let allowed = self.world_ents.doors[idx].allows_direct_use(team)
             && self.world_ents.doors[idx].def.targetname.is_empty();
         if allowed {
@@ -441,14 +452,24 @@ impl NativeVehicleGameHost {
         if tr.fraction >= 1.0 {
             return;
         }
-        let Some(door) = self
+        let Some((idx, door)) = self
             .world_ents
             .doors
             .iter()
-            .find(|d| d.entity_num == tr.entity_num)
+            .enumerate()
+            .find(|(_, d)| d.entity_num == tr.entity_num)
         else {
             return;
         };
+        // A railway carriage uses the brush mover code, but has no lock to operate.
+        if self
+            .world_ents
+            .scenario
+            .as_ref()
+            .is_some_and(|s| s.is_train(idx))
+        {
+            return;
+        }
         let unlocked = door.allows_direct_use(team) && door.def.targetname.is_empty();
         let hint = match (door.def.kind, unlocked) {
             (DoorKind::Sliding, true) => HINT_DOOR,
@@ -464,16 +485,17 @@ impl NativeVehicleGameHost {
 
     /// Advance all doors for frame `now`: touch triggers, auto-close timers, `G_MoverPush`
     /// pushing/blocking, and deferred door `target` firing.
+    /// Coupled units share one rollback log. A player straddling a join is carried once.
+    /// Returns false if a blocked unit rolled the group back.
     pub(super) fn step_doors_and_push(
         &mut self,
         now: i32,
         clients: &[i32],
         engine: &mut dyn GameEngineBridge,
-    ) {
-        if self.world_ents.doors.is_empty() {
-            return;
-        }
-
+        coupled: &[usize],
+    ) -> bool {
+        let mut group_saved: Vec<(i32, PushCandidate)> = Vec::new();
+        let mut group_blocked = false;
         // 1. Touch activation for touch-enabled doors.
         for idx in 0..self.world_ents.doors.len() {
             let (allows_touch, pad_mins, pad_maxs) = {
@@ -520,6 +542,10 @@ impl NativeVehicleGameHost {
         // 2. Auto-close timers, trajectory evaluation, and G_MoverPush.
         let mut targets_to_fire: Vec<(String, Option<i32>)> = Vec::new();
         for idx in 0..self.world_ents.doors.len() {
+            let grouped = coupled.contains(&idx);
+            if grouped && group_blocked {
+                continue;
+            }
             if let Some(activator) = self.world_ents.doors[idx].pending_fire_target.take() {
                 let target = self.world_ents.doors[idx].def.target.clone();
                 if !target.is_empty() {
@@ -578,18 +604,25 @@ impl NativeVehicleGameHost {
                 let sweep_maxs = prev_linked.abs_maxs.max(next_linked.abs_maxs);
                 engine.link_entity(next_linked);
 
-                let mut pushed_saved: Vec<(i32, Vec3, Vec3, Vec3, i32)> = Vec::new();
+                let mut local_saved = Vec::new();
+                let pushed_saved = if grouped {
+                    &mut group_saved
+                } else {
+                    &mut local_saved
+                };
                 let mut blocked_clients: Vec<i32> = Vec::new();
 
                 for &cid in clients {
+                    if grouped && pushed_saved.iter().any(|(id, _)| *id == cid) {
+                        continue;
+                    }
                     let Some(cand) = self
                         .players
                         .get(&cid)
                         .filter(|p| {
-                            !p.spectator
-                                && p.health > 0
-                                && p.seat.is_none()
-                                && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+                            // Carry both living players and non-gibbed wounded/downed bodies
+                            // resting on or swept by a mover (e.g. awaiting revive on a train).
+                            !p.spectator && p.health > GIB_HEALTH && p.seat.is_none()
                         })
                         .map(|p| {
                             let (mins, maxs) = player_box(p.pm_ps.mins, p.pm_ps.maxs);
@@ -597,10 +630,12 @@ impl NativeVehicleGameHost {
                                 origin: p.pm_ps.origin,
                                 mins,
                                 maxs,
+                                alive: p.health > 0 && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO),
                                 riding: p.pm_ps.ground_entity_num == entity_num,
                                 view_angles: p.pm_ps.view_angles,
                                 delta_angles: p.pm_ps.delta_angles,
                                 wire_delta_y: p.wire_ps.delta_angles[1],
+                                dead_yaw: p.pm_ps.stats[STAT_DEAD_YAW],
                             }
                         })
                     else {
@@ -637,7 +672,7 @@ impl NativeVehicleGameHost {
                         continue;
                     }
 
-                    let pushed = if delta_angles != Vec3::ZERO {
+                    let mut pushed = if delta_angles != Vec3::ZERO {
                         let rel = cand.origin - prev_origin;
                         let rotated = rotate_by_et_angles(rel, delta_angles);
                         next_origin + rotated
@@ -645,37 +680,44 @@ impl NativeVehicleGameHost {
                         cand.origin + delta_pos
                     };
 
-                    let world_tr = world.trace_world_and_entities(
-                        pushed,
-                        pushed,
-                        cand.mins,
-                        cand.maxs,
-                        entity_num,
-                        MASK_PLAYERSOLID,
-                        false,
-                    );
-                    let door_tr = world.transformed_box_trace(
-                        pushed,
-                        pushed,
-                        cand.mins,
-                        cand.maxs,
-                        model,
-                        CONTENTS_SOLID,
-                        next_origin,
-                        next_angles,
-                    );
-                    let clear = !world_tr.start_solid
-                        && !world_tr.all_solid
-                        && !door_tr.start_solid
-                        && !door_tr.all_solid;
+                    let trace_mask = if cand.alive {
+                        MASK_PLAYERSOLID
+                    } else {
+                        MASK_PLAYERSOLID & !CONTENTS_BODY
+                    };
+                    let check_clear = |pos: Vec3| {
+                        let world_tr = world.trace_world_and_entities(
+                            pos, pos, cand.mins, cand.maxs, entity_num, trace_mask, false,
+                        );
+                        let door_tr = world.transformed_box_trace(
+                            pos,
+                            pos,
+                            cand.mins,
+                            cand.maxs,
+                            model,
+                            CONTENTS_SOLID,
+                            next_origin,
+                            next_angles,
+                        );
+                        !world_tr.start_solid
+                            && !world_tr.all_solid
+                            && !door_tr.start_solid
+                            && !door_tr.all_solid
+                    };
+                    let mut clear = check_clear(pushed);
+                    // On a curved/rotating floor a downed body's box can graze the floor by a
+                    // fraction of a unit; try a small upward nudge before declaring it blocked.
+                    if !clear && !cand.alive && cand.riding {
+                        for lift in [2.0_f32, 6.0] {
+                            let lifted = pushed + Vec3::Z * lift;
+                            if check_clear(lifted) {
+                                pushed = lifted;
+                                clear = true;
+                                break;
+                            }
+                        }
+                    }
                     if clear {
-                        pushed_saved.push((
-                            cid,
-                            cand.origin,
-                            cand.view_angles,
-                            cand.delta_angles,
-                            cand.wire_delta_y,
-                        ));
                         if let Some(p) = self.players.get_mut(&cid) {
                             p.pm_ps.origin = pushed;
                             p.wire_ps.origin = pushed;
@@ -683,12 +725,23 @@ impl NativeVehicleGameHost {
                                 p.pm_ps.view_angles.y += delta_angles.y;
                                 p.pm_ps.delta_angles.y += delta_angles.y;
                                 p.wire_ps.viewangles.y += delta_angles.y;
-                                let add_short = i32::from(angle2short(delta_angles.y));
+                                // Quantize absolute headings so tiny turns don't accumulate error.
+                                let add_short = i32::from(
+                                    angle2short(next_angles.y)
+                                        .wrapping_sub(angle2short(prev_angles.y)),
+                                );
                                 p.wire_ps.delta_angles[1] =
                                     p.wire_ps.delta_angles[1].wrapping_add(add_short);
+                                if !cand.alive {
+                                    let new_dead_yaw =
+                                        (cand.dead_yaw as i16).wrapping_add(add_short as i16);
+                                    p.pm_ps.stats[STAT_DEAD_YAW] = i32::from(new_dead_yaw);
+                                    p.wire_ps.stats[STAT_DEAD_YAW] = new_dead_yaw;
+                                }
                             }
                         }
-                    } else {
+                        pushed_saved.push((cid, cand));
+                    } else if cand.alive || self.world_ents.doors[idx].def.dmg > 0 {
                         blocked_clients.push(cid);
                     }
                 }
@@ -708,20 +761,31 @@ impl NativeVehicleGameHost {
                         .any(|cid| self.players.get(cid).is_some_and(|p| p.health > 0));
                     let crusher = self.world_ents.doors[idx].def.spawnflags & DOOR_CRUSHER != 0;
                     if still_blocked && !crusher {
-                        for (cid, orig, view_ang, delta_ang, wire_dy) in pushed_saved {
+                        for (cid, old) in pushed_saved.drain(..) {
                             if let Some(p) = self.players.get_mut(&cid) {
-                                p.pm_ps.origin = orig;
-                                p.wire_ps.origin = orig;
-                                p.pm_ps.view_angles = view_ang;
-                                p.pm_ps.delta_angles = delta_ang;
-                                p.wire_ps.viewangles = view_ang;
-                                p.wire_ps.delta_angles[1] = wire_dy;
+                                p.pm_ps.origin = old.origin;
+                                p.wire_ps.origin = old.origin;
+                                p.pm_ps.view_angles = old.view_angles;
+                                p.pm_ps.delta_angles = old.delta_angles;
+                                p.wire_ps.viewangles = old.view_angles;
+                                p.wire_ps.delta_angles[1] = old.wire_delta_y;
+                                p.pm_ps.stats[STAT_DEAD_YAW] = old.dead_yaw;
+                                p.wire_ps.stats[STAT_DEAD_YAW] = old.dead_yaw as i16;
                             }
                         }
-                        self.world_ents.doors[idx].cur_origin = prev_origin;
-                        self.world_ents.doors[idx].cur_angles = prev_angles;
-                        engine.link_entity(self.world_ents.doors[idx].to_linked_entity());
-                        self.world_ents.doors[idx].reverse(now);
+                        if grouped {
+                            group_blocked = true;
+                            for &unit in coupled {
+                                let door = &mut self.world_ents.doors[unit];
+                                door.cur_origin = door.move_from_pos;
+                                door.cur_angles = door.move_from_angles;
+                                door.state = MoverState::Pos1;
+                                engine.link_entity(door.to_linked_entity());
+                            }
+                        } else {
+                            engine.link_entity(prev_linked);
+                            self.world_ents.doors[idx].reverse(now);
+                        }
                         continue;
                     }
                 }
@@ -764,5 +828,6 @@ impl NativeVehicleGameHost {
         for (target, activator) in targets_to_fire {
             self.fire_target(&target, activator, now, engine.collision_world());
         }
+        !group_blocked
     }
 }

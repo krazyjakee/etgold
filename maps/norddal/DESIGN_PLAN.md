@@ -33,7 +33,7 @@ a coach or alongside on the rail deck moves the train at full speed. More
 escorts add no speed. An Allied boarder contests the coach they're in. At
 least one uncontested occupied Axis coach or a free escort on the deck keeps
 the train moving. No escort means it coasts to a stop and keeps its progress.
-The last coach clearing the west end wins, even during an Allied countdown.
+The last coach reaching the tunnel wins, even during an Allied countdown.
 
 **Allies · North to centre.** Secure the telegraph hut to receive the bridge
 order. Time accumulates while an Allied player holds the hut uncontested.
@@ -89,13 +89,13 @@ on a moving parent need an early prototype before detailed modelling.
 Try 12v12 first. These figures are starting points for a human playtest.
 
 * Axis start at the woodshed. Allow 15 uncontested seconds for station capture.
-  Move their forward spawn to the baggage yard, then to the sheltered water
-  tower siding when the locomotive reaches the bridge. Keep the woodshed available.
+  Move their forward spawn to the baggage yard, then the mountain siding
+  and finally the east bridgehead. Keep the woodshed available.
 * Allies start at the barracks. Give a first wave the option to deploy at the
   station cellar to contest the opening. Close that option on station capture.
   The barracks have independent routes toward the river and west fort.
-* At 90 u/s, 12,224 u of rail travel takes about 136 seconds. With capture,
-  the Axis need about 151 seconds plus the opening run and boarding.
+* At 90 u/s, 32,638 u of rail travel takes about 363 seconds. With capture,
+  the Axis need about 378 seconds plus the opening run and boarding.
   Start the Allied order at 90 seconds of hut control, allow roughly 30–40
   seconds for delivery and use a 35-second countdown. Measure actual travel
   from both spawns before adjusting either time.
@@ -113,8 +113,8 @@ then cut to the same south ridge view so the outcome reads immediately.
 
 | Time | Axis victory | Allied victory |
 |---|---|---|
-| 0–2 s | A red tail lamp clears the west railing. The wheels ring on steel, then go quiet on snow. | The station bell stops. Cut from the trembling lamp in the bridge office to a gap opening in the deck. |
-| 2–6 s | From the south ridge, the last row of warm windows slips into the tunnel. Steam hangs over the intact bridge. | From the same ridge, the centre span falls. A plume of white ice climbs through the dark lattice. |
+| 0–2 s | The red tail lamp enters the tunnel. The wheels ring on steel, then go quiet on snow. | The station bell stops. Cut from the trembling lamp in the bridge office to a gap opening in the deck. |
+| 2–6 s | From the south ridge, the intact trestle stands out against the snow. | From the same ridge, the centre span falls. A plume of white ice climbs through the dark lattice. |
 | 6–8 s | Hold on two empty rails. A whistle echoes back from the tunnel. | Hold on the broken skyline. A last metallic echo fades into wind. |
 
 Keep the actual state of the storm and camp lighting in both endings. For an

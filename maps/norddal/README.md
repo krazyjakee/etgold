@@ -10,7 +10,8 @@ the east, the fort in the west and the telegraph hut across the northern ice.
   cumulative seconds. Board a coach or walk beside the train on the deck.
   An Allied rider contests only their own coach. One free escort gives full
   speed of 90 units per second. The train coasts to a stop without one.
-  Get the last coach past the western railing to win.
+  Get the last coach to the Narvik tunnel to win. The 1.02 km route takes
+  about 6 minutes 3 seconds without stops.
 * **Allies** start at the barracks. Hold the telegraph hut uncontested for
   90 cumulative seconds. Carry the dispatch to the office below the track.
   A teammate can recover dropped orders. They return to the hut after 20
@@ -18,11 +19,12 @@ the east, the fort in the west and the telegraph hut across the northern ice.
   office to cancel it. Delivery stays valid for the rest of the round.
 * **Endings** run for eight seconds before the standard intermission.
   The train wins a simultaneous finish. The server's normal time limit
-  applies if neither side finishes. The arena suggests 20 minutes with
+  applies if neither side finishes. The arena suggests 25 minutes with
   20-second waves.
 
 Choose a spawn on the command map. Axis automatically move to the baggage
-yard on capture, then to the siding when the locomotive reaches the bridge.
+yard on capture, the mountain siding on the cliff ledge, and the east
+bridgehead when the locomotive reaches the trestle.
 The woodshed stays available. Allies can choose the station cellar until
 capture. Hold the southern camp and press Use to light its bonfire. The
 tents remain available while Allies hold the clearing.
@@ -43,9 +45,9 @@ including a leading axle, four coupled driving axles and separate tender.
 Its dimensions and the low coach steps accommodate the existing player
 collision and boarding routes. The April service and consist are fictional.
 
-The timber buildings and bridge office use recessed, transparent panes
-with solid collision. The locomotive cab and rear vestibule have glazing.
-The coach side openings stay open for play. The glass shader has no glow.
+The timber buildings and bridge office have recessed, solid panes.
+The cab, coach sides and twin rear windows are open. Each coach has
+112 units of side door clearance and a flush threshold. The glass shader has no glow.
 Light comes from the fixtures inside the hall, outposts and train.
 
 ## Routes
@@ -69,7 +71,8 @@ and the [client](../../crates/etgold-client/src/bridge/norddal.rs) renders
 the weather, lights and effects. Explore Map starts on the platform and
 shows the initial layout. Join a native server to play the objectives.
 
-Run from the repository root to build a local pack.
+Run from the repository root to build the v2 pack. Use matching server,
+client and map revisions. The new scenario needs all four train models.
 
 ```sh
 cargo run -p etgold-modkit -- build maps/norddal --out dist/mods
@@ -87,7 +90,12 @@ cargo test -p etgold-server --lib norddal -- --include-ignored
 
 The [manifest](pack.toml) references generated [TrenchBroom geometry](maps/norddal.map).
 Edit the Python sources before regenerating. Python 3, NumPy, SciPy, Pillow
-and Blender are needed only for asset generation. The signs and fictional newspaper use
+and Blender are needed only for asset generation. Regenerating the six
+recorded cues also needs FFmpeg and the Sonniss
+GDC 2019 and 2020 libraries under `/mnt/assets/SFX`. The generator keeps
+the packaged recordings when those source files are unavailable. See
+[`sounds.py`](scripts/sounds.py) for the recording names, edits and credits.
+The signs and fictional newspaper use
 DejaVu Sans Bold and DejaVu Serif Bold.
 
 ```sh
@@ -95,21 +103,27 @@ python3 -B maps/norddal/scripts/terrain.py
 python3 -B maps/norddal/scripts/materials.py
 python3 -B maps/norddal/scripts/sounds.py
 python3 -B maps/norddal/scripts/greybox.py
-blender --background --factory-startup --python maps/norddal/props/spruce/build.py
+python3 -B maps/norddal/props/fixtures/textures.py
+python3 -B maps/norddal/props/taiga/textures.py
+blender --background --factory-startup --python maps/norddal/props/fixtures/build.py
+blender --background --factory-startup --python maps/norddal/props/taiga/build.py
 blender --background --factory-startup --python maps/norddal/props/winter_rack/build.py
 ```
 
-The four 257 × 257 heightfields share edge samples. Raster rows start at
+The sixteen 257 × 257 heightfields share edge samples. Raster rows start at
 minimum Y. The terrain generator also writes trail paint, vegetation masks
 and splats. The layout generator imports the train, scene changes and spawn
 groups from `railway.py`. Shared round brush shapes and enamel signs live in
 `workshop.py`. See `station.py` for platform, office and outpost furnishings.
 See `interiors.py` for the bunks, drying racks, snow tools, stoves and lamps.
 The rack's two levels of detail share the same footprint. Its open frame has
-a movement clip and individual solid wooden supports. The pendant and stove
-lights follow the `nd_pendant` and `nd_stove` entities. Coach luggage sits
+a movement clip and individual solid wooden supports. The client reads
+light and chimney positions from the layout.
+The taiga kit now exports both spruce models as well as pine, birch,
+standing deadwood, juniper, willow and heather. Coach luggage sits
 in the train's moving frame. Wheel centres, steam and other light coordinates
 in the client follow these placements.
-Keep the anchors in sync with the server scenario.
+Keep [track.py](scripts/track.py) in sync with the
+[server track](../../crates/etgold-server/src/vehicles/host/world_ents/norddal/track.rs).
 See [dimensions](COORDINATES.md), [palette](PALETTE.md) and the
 [design and playtest plan](DESIGN_PLAN.md).

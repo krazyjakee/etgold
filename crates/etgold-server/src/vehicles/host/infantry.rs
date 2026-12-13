@@ -24,7 +24,7 @@ use crate::vehicles::spawns::PlayerSpawnDef;
 /// `DEAD_BODYHEIGHT_BBOX`: `player_die` sets `ps.maxs[2]` to this for the `PM_DEAD` box.
 const DEAD_BODYHEIGHT_BBOX: f32 = 0.0;
 /// `statIndex_t::STAT_DEAD_YAW`.
-const STAT_DEAD_YAW: usize = 2;
+pub(super) const STAT_DEAD_YAW: usize = 2;
 
 impl NativeVehicleGameHost {
     pub(super) fn pick_spawn_for(&self, client_num: i32, team: EntityTeam) -> (Vec3, f32) {

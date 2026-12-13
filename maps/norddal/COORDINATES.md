@@ -1,55 +1,54 @@
 # Norddal | Layout
 
-Use id Tech 3 coordinates throughout. East is +X, north is +Y, height is +Z and
-32 units represent one metre. The main view looks north from the south ridge.
-The train travels from right to left, toward Narvik. These are floor and route anchors. The spawn origins include player clearance.
+Use id Tech 3 coordinates. East is +X, north is +Y and height is +Z.
+32 units represent one metre. Spawn origins include player clearance.
 
 ## Ground and horizon
 
-Reserve a 32,768 u square centred on the river. Use four 16,384 u square
-heightfield tiles with 257 × 257 samples each, spacing 64 u. Start each tile
-at X and Y of either −16,384 or 0. Share border samples. Use a Z range
-of −512 to 4,608. Keep all play within X −8,192…12,800 and Y −6,144…7,168.
-Turn players back naturally at the tunnel bends, forest ridges and ice falls.
-The outer slopes and spruce forest form the skyline beneath the night sky. No ocean. The river is solid ice.
+The terrain spans −32,768 to 32,768 on each axis. Sixteen 16,384 u tiles
+share edge samples on a 64 u grid. Each has 257 × 257 samples with Z
+encoded between −512 and 5,120. The play bounds are X −14,336…26,624
+and Y −15,360…13,312. The outer slopes form the skyline.
 
-## Anchor points
+## Anchors
 
-| From west to east | X | Y | Z u | Connection |
+| Location | X | Y | Ground Z | Access |
 |---|---:|---:|---:|---|
-| Allied rear barracks | −6,144 | 1,024 | 1,664 | West fort or covered descent to river |
-| West fort | −4,096 | 640 | 1,792 | Tunnel bend, north snow road and quarry stairs |
-| West end of bridge | −2,880 | 0 | 1,792 | Last coach must clear here |
-| River narrows | −512 | 4,608 | 64 | Snow road to telegraph hut |
-| Bridge office | 0 | 0 | 1,408 | Midpoint of the inspection walk below the track |
-| Frozen channel | 0 | 0 | 0 | Runs north–south, open under the middle bay |
-| Telegraph hut | 1,792 | 4,608 | 512 | North bank, old snow road, stairs to snow shed |
-| East end of bridge | 2,880 | 0 | 1,792 | Stairs to inspection walk and landing from ice route |
-| Ice tunnel north mouth | 3,072 | −640 | 640 | Switchbacks to east landing, descent to river |
-| Ice tunnel south mouth | 3,584 | −2,560 | 512 | Split toward tent camp or shaded river path |
-| East watch hut | 4,096 | −768 | 1,664 | Overlooks one bend, access to bridge and ice trail |
-| Tent camp | 4,352 | −4,096 | 576 | Wood stacks shelter the southern approach |
-| Snow shed | 4,608 | 2,816 | 1,536 | High path around avalanche zone, stairs to hut |
-| Avalanche lookout | 4,864 | 5,760 | 2,304 | High traverse above shed, reached from both ends |
-| Water tower | 5,888 | 384 | 1,792 | Last boarding platform and north turnoff |
-| Water tower siding | 6,464 | 320 | 1,792 | Sheltered Axis forward start |
-| Station ticket hall | 8,192 | −448 | 1,792 | Platform, baggage passage and south cellar |
-| Axis woodshed | 11,264 | −1,024 | 1,856 | Intake yard or forest trail to tents |
+| Allied barracks | −9728 | 1536 | 1664 | West fort and snow road |
+| West fort | −5120 | 1024 | 1792 | Tunnel mouth and quarry descent |
+| West landing | −2880 | 0 | 1792 | South stairs |
+| Bridge office | 0 | 0 | 1408 | Inspection walk from either landing |
+| Frozen river | 0 | 0 | 0 | Ice under the middle span |
+| Telegraph hut | 2048 | 6656 | 512 | Northern ice crossing |
+| East landing | 2880 | 0 | 1792 | South stairs |
+| Ice passage north | 3072 | −1152 | 640 | Switchbacks to watch hut |
+| Ice passage south | 3584 | −3584 | 512 | Tent camp and river |
+| East bridgehead spawn | 3648 | −896 | 1664 | West of watch hut |
+| Watch hut | 4096 | −896 | 1664 | East bridgehead |
+| Snow shed | 6144 | 3584 | 1536 | Avalanche bypass |
+| Avalanche lookout | 6656 | 7424 | 2432 | Ridge trail |
+| Tent camp | 8448 | −10496 | 640 | Bonfire between two tents |
+| Mountain siding | 10176 | −3456 | 1792 | Cliff ledge |
+| Water tower | 10816 | −4608 | 1792 | South bend approach |
+| Baggage yard | 20032 | −9920 | 1792 | Station approach |
+| Ticket hall | 21632 | −9920 | 1792 | Raised floor at 1798 |
+| Station cellar | 21632 | −10048 | 1576 | South exit |
+| Axis woodshed | 24832 | −10496 | 1856 | Station and forest bypass |
 
-## Vertical routes
+## Railway
 
-* Span 5,760 u (180 m) in five bays with four steel towers at X ±576 and
-  ±1,728. Keep the rail level. The underdeck walk connects both landings with
-  stairs at each end. Offset the trusses from the walk for headroom.
-* Allow 2,304 u for the engine, tender and three short coaches together. Start
-  the locomotive nose at X 7,040. At the finish the nose reaches X −5,184.
-  Leave clear rail into the tunnel past that point. Use a continuous side path
-  separated from the train's swept width and keep boarding pads off spawn exits.
-* Do not let the cliff become a ladder-only return from the ice. Fold a ramp
-  back along each bank, with shorter stair links and a landing behind cover.
-  Run the ice tunnel **along** the east bank, never through the river. Reserve
-  at least 160 u of roof cover, snap portal cutouts to grid and keep solid
-  approaches open after the slide.
-* Put the avalanche east of the telegraph hut. Only the bend between the hut
-  and the water tower changes. The upstream ice, longer shed path, station,
-  bridge, camp and both tunnel mouths stay outside the moving snow.
+The nose starts at (20480, −9472, 1792) and runs west for 5120 u.
+Two opposite 60° bends of radius 4608 u connect the cliff ledge to the
+bridge straight at Y = 0. The nose finishes at X = −7680 when the rear
+wall reaches the tunnel mouth at X = −5376. The gallery continues west
+for the ending sequence. Total travel is about 32,638 u.
+
+The four pivots trail the nose by 384, 1024, 1536 and 2048 u along the
+route. Each model uses its own tangent. Coach floors sit 16 u above rail
+datum, side lintels at 128 u and ceilings at 136 u. The rear openings
+span local Y −56…−22 and 22…56 at Z 60…108 above rail datum.
+
+The trestle spans 5760 u in five bays. Only the centre bay and office
+fall. South stairs at both ends descend 384 u to the inspection walk.
+The ice tunnel turns at Y = −2368 under the east bank. Its mouths and
+the station cellar use one row of 64 u terrain cutouts each.

@@ -1,0 +1,19 @@
+[prop]
+map = "norddal"
+name = "fixtures"
+category = "architecture"
+author = "ETGold"
+license = "CC0-1.0"
+original_textures = [
+  "textures/clock_dial.png",
+  "textures/lantern_glass.png",
+  "textures/cast_iron.png",
+  "textures/aged_brass.png",
+  "textures/enamel_green.png",
+  "textures/snow_dust.png",
+]
+models = [
+  "models/norddal/station_clock.glb",
+  "models/norddal/bridge_lamp.glb",
+  "models/norddal/wall_lamp.glb",
+]

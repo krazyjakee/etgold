@@ -1,15 +1,15 @@
 [pack]
 name = "norddal"
-version = 1
+version = 2
 
 [world]
 map = "norddal"
 trenchbroom_map = "maps/norddal.map"
 title = "Norddal"
-description = "Ofoten Line, April 1940. Axis capture the ticket hall and escort the relief train west. Allies hold the telegraph hut and deliver orders to the office under the bridge. Use the office to start or cancel its countdown."
+description = "Ofoten Line, April 1940. Axis capture Norddal Station and escort the steam relief train around Mount Norddal and across the steel trestle. Allies hold the Telegraph Hut, deliver demolition orders beneath the bridge, and bring down the centre span."
 gametypes = ["wolfmp"]
 command_map = "auto"
-timelimit = 20
+timelimit = 25
 axis_respawntime = 20
 allied_respawntime = 20
 allow_stock_models = true
@@ -23,48 +23,175 @@ ambient = [0.10, 0.15, 0.24]
 
 [world.bounds]
 mode = "clip_wall"
-mins_xy = [-8192.0, -6144.0]
-maxs_xy = [12800.0, 7168.0]
+mins_xy = [-14336.0, -15360.0]
+maxs_xy = [26624.0, 13312.0]
 inset = 0.0
 
+# ==============================================================================
+# 4x4 Seamless Alpine Heightfield Grid (65,536 x 65,536 u, 16,384 u/tile, 257^2)
+# ==============================================================================
+# Row 0 (Y = -32768..-16384)
 [[world.tiles]]
-origin_xy = [-16384.0, -16384.0]
+origin_xy = [-32768.0, -32768.0]
 tile_size = 16384.0
 heightmap = "terrain/tile_00_height.png"
 min_z = -512.0
-max_z = 4608.0
+max_z = 5120.0
 surface_flags = "snow"
 splat_path = "maps/norddal/splat_0.png"
 material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
 
 [[world.tiles]]
-origin_xy = [0.0, -16384.0]
+origin_xy = [-16384.0, -32768.0]
 tile_size = 16384.0
 heightmap = "terrain/tile_10_height.png"
 min_z = -512.0
-max_z = 4608.0
+max_z = 5120.0
 surface_flags = "snow"
 splat_path = "maps/norddal/splat_1.png"
 material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
 
 [[world.tiles]]
-origin_xy = [-16384.0, 0.0]
+origin_xy = [0.0, -32768.0]
 tile_size = 16384.0
-heightmap = "terrain/tile_01_height.png"
+heightmap = "terrain/tile_20_height.png"
 min_z = -512.0
-max_z = 4608.0
+max_z = 5120.0
 surface_flags = "snow"
 splat_path = "maps/norddal/splat_2.png"
 material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
 
 [[world.tiles]]
-origin_xy = [0.0, 0.0]
+origin_xy = [16384.0, -32768.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_30_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_3.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+# Row 1 (Y = -16384..0)
+[[world.tiles]]
+origin_xy = [-32768.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_01_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_4.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [-16384.0, -16384.0]
 tile_size = 16384.0
 heightmap = "terrain/tile_11_height.png"
 min_z = -512.0
-max_z = 4608.0
+max_z = 5120.0
 surface_flags = "snow"
-splat_path = "maps/norddal/splat_3.png"
+splat_path = "maps/norddal/splat_5.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [0.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_21_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_6.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [16384.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_31_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_7.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+# Row 2 (Y = 0..16384)
+[[world.tiles]]
+origin_xy = [-32768.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_02_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_8.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [-16384.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_12_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_9.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [0.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_22_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_10.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [16384.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_32_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_11.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+# Row 3 (Y = 16384..32768)
+[[world.tiles]]
+origin_xy = [-32768.0, 16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_03_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_12.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [-16384.0, 16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_13_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_13.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [0.0, 16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_23_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_14.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [16384.0, 16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_33_height.png"
+min_z = -512.0
+max_z = 5120.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_15.png"
 material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
 
 [[world.materials]]
@@ -99,30 +226,125 @@ orm_fallback_path = "textures/norddal/ballast_orm.png"
 surface_flags = "gravel"
 uv_world_size = 224.0
 
+# ==============================================================================
+# Multi-Tier Nordic Taiga Forest (Canopy + Riverbank Birch + Understory Shrubs)
+# ==============================================================================
 [[world.scatter]]
-name = "taiga"
+name = "taiga_canopy"
 seed = 19400414
 density_mask = "terrain/forest.png"
 exclusion_mask = "terrain/exclusions.png"
 splat_channel = 0
-min_spacing = 202.0
-density = 0.93
-max_count = 2600
+min_spacing = 240.0
+density = 0.92
+max_count = 6200
 min_slope_deg = 0.0
-max_slope_deg = 33.0
+max_slope_deg = 34.0
 min_z = 96.0
-max_z = 2912.0
-scale_range = [0.66, 1.32]
+max_z = 3200.0
+scale_range = [0.68, 1.38]
 random_yaw = true
-z_offset = -8.0
-clearance = 108.0
+z_offset = -10.0
+clearance = 112.0
 
 [[world.scatter.props]]
 model = "models/norddal/spruce.glb"
-weight = 1.0
+weight = 0.36
 lod1_model = "models/norddal/spruce_lod1.glb"
-lod1_dist = 2688.0
+lod1_dist = 3200.0
 gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/norddal/spruce_wide.glb"
+weight = 0.30
+lod1_model = "models/norddal/spruce_wide_lod1.glb"
+lod1_dist = 3200.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/norddal/pine_scots.glb"
+weight = 0.25
+lod1_model = "models/norddal/pine_scots_lod1.glb"
+lod1_dist = 3200.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/norddal/snag_spruce.glb"
+weight = 0.09
+lod1_model = "models/norddal/snag_spruce_lod1.glb"
+lod1_dist = 2800.0
+gameplay_occluder = true
+
+[[world.scatter]]
+name = "river_birch"
+seed = 19400416
+density_mask = "terrain/birch.png"
+exclusion_mask = "terrain/exclusions.png"
+splat_channel = 0
+min_spacing = 210.0
+density = 0.85
+max_count = 1500
+min_slope_deg = 0.0
+max_slope_deg = 32.0
+min_z = 48.0
+max_z = 1600.0
+scale_range = [0.72, 1.24]
+random_yaw = true
+z_offset = -8.0
+clearance = 96.0
+
+[[world.scatter.props]]
+model = "models/norddal/birch_winter.glb"
+weight = 0.78
+lod1_model = "models/norddal/birch_winter_lod1.glb"
+lod1_dist = 2600.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/norddal/spruce.glb"
+weight = 0.22
+lod1_model = "models/norddal/spruce_lod1.glb"
+lod1_dist = 2800.0
+gameplay_occluder = true
+
+[[world.scatter]]
+name = "taiga_undergrowth"
+seed = 19400420
+density_mask = "terrain/shrubs.png"
+exclusion_mask = "terrain/exclusions.png"
+splat_channel = 0
+min_spacing = 136.0
+density = 0.88
+max_count = 7200
+min_slope_deg = 0.0
+max_slope_deg = 36.0
+min_z = 48.0
+max_z = 2900.0
+scale_range = [0.75, 1.38]
+random_yaw = true
+z_offset = -4.0
+clearance = 48.0
+
+[[world.scatter.props]]
+model = "models/norddal/juniper_bush.glb"
+weight = 0.42
+lod1_model = "models/norddal/juniper_bush_lod1.glb"
+lod1_dist = 1800.0
+gameplay_occluder = false
+
+[[world.scatter.props]]
+model = "models/norddal/willow_shrub.glb"
+weight = 0.33
+lod1_model = "models/norddal/willow_shrub_lod1.glb"
+lod1_dist = 1800.0
+gameplay_occluder = false
+
+[[world.scatter.props]]
+model = "models/norddal/heather_clump.glb"
+weight = 0.25
+lod1_model = "models/norddal/heather_clump_lod1.glb"
+lod1_dist = 1400.0
+gameplay_occluder = false
 
 [[world.grass]]
 name = "winter_sedge"
@@ -130,7 +352,7 @@ texture = "textures/norddal/sedge.png"
 material_weights = { "terrain/drift" = 0.84, "terrain/packed" = 0.05 }
 density = 1.3
 min_z = 52.0
-max_z = 1984.0
+max_z = 2200.0
 min_normal_z = 0.88
 max_normal_z = 1.0
 width_range = [14.0, 31.0]
