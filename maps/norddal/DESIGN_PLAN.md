@@ -7,7 +7,7 @@ across the ice. Between them, a single steel trestle rises out of the ravine.
 The Axis need to get the whole train across. The Allies need to bring the
 bridge down first.
 
-![Steel crossing at night](src/levelshots/norddal.png)
+![Steel crossing at night](trestle.png)
 
 ## The history behind the night
 

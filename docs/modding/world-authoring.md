@@ -981,7 +981,15 @@ lamps, vases, baskets and books are referenced by path; their bounds are hard-co
 ## 10. Command Map, Levelshot, Validation & Shipping
 
 - **Command map:** Set `command_map = "auto"` (or omit it when heightfield tiles exist) to synthesize a north-up hill-shaded `levelshots/<map>_cc.tga` automatically from terrain elevation, splat maps, sunlight, and solid brushwork.
-- **Levelshot & `.arena`:** Point `levelshot = "assets/loading.png"` (`.png`/`.jpg`/`.tga`) to convert and package `levelshots/<map>.tga`. `scripts/<map>.arena` is generated automatically from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime`, and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.
+- **Map preview (levelshot)** — Choose a HUD-free view with one recognizable landmark near the center. The [levelshot tool](../../tools/make_levelshot.sh) crops it to a square and applies the classic 256×256 monochrome print, grain and worn paper border. Run it from the repository root with ImageMagick installed.
+
+  ```sh
+  mkdir -p maps/my_map/src/levelshots
+  tools/make_levelshot.sh landmark.png maps/my_map/src/levelshots/my_map.png
+  ```
+
+  The pack includes this PNG directly. Keep the `_cc` suffix for the separate overhead command map. For conversion to `levelshots/<map>.tga` instead, set `levelshot = "assets/loading.png"` under `[world]` with a PNG, JPG or TGA source.
+- **Arena script** — The modkit generates `scripts/<map>.arena` from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime` and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.
 - **Fast iteration:** Use `etgold-modkit build --loose /tmp/etgold_dev/etmain --watch ./my_first_map` while editing; only changed files are rewritten on disk.
 - **Budget & asset check:** Run `etgold-modkit validate ./my_first_map` before release to verify zero missing assets (props, LODs, material normal/ORM textures, `egw_objective` built/unbuilt/destroyed models, `egw_carryable` models, `requires_objectives` references, custom `vo_*` sound files, `target_speaker` `noise` clips, `sound/maps/<map>.sps` speaker scripts, and custom vehicle assets — all honoring `allow_stock_models` and `allow_stock_paths`), inspect budget percentages, and catch oversized `.glb`s or large props missing `col_*` hulls.
 - **Shipping:** Bump `version` in `pack.toml`, run `etgold-modkit build ./my_first_map --out ./dist`, and copy `dist/<name>_v<version>.pk3` into your server's `etmain/` (or `fs_game`) directory.

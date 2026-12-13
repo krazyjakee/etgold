@@ -62,6 +62,7 @@ pub const IRON_VALLEY_MIN_Z: f32 = -512.0;
 /// Maximum heightfield Z elevation mapped to `u16::MAX`.
 pub const IRON_VALLEY_MAX_Z: f32 = 3_584.0;
 
+const LEVELSHOT_PATH: &str = "levelshots/ironvalley.png";
 const COMMAND_MAP_PATH: &str = "levelshots/ironvalley_cc.tga";
 const GRASS_MAP_PATH: &str = "maps/ironvalley/grass_map.tga";
 
@@ -312,6 +313,10 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     compiled
         .extra_files
         .push((GRASS_MAP_PATH.to_owned(), textures::build_grass_map(t)));
+    compiled.extra_files.push((
+        LEVELSHOT_PATH.to_owned(),
+        include_bytes!("../../../maps/ironvalley/src/levelshots/ironvalley.png").to_vec(),
+    ));
     compiled.extra_files.push((
         COMMAND_MAP_PATH.to_owned(),
         textures::build_command_map(t, &scattered),

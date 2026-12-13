@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Changed
 
+- Iron Valley, Dublon Island and Norddal now use framed black-and-white map previews in the style of the original maps.
 - Norddal’s blizzard lasts five minutes. The night sky fades into the snow at the horizon.
 
 ### Fixed

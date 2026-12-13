@@ -15,7 +15,7 @@ use zip::CompressionMethod;
 use super::props::PropKind;
 use super::terrain::{HQ_X, RIVER_BEACHES, RIVER_END_Y, RIVER_WATER_END_Y, RIVER_WATER_Z, river_x};
 use super::{
-    COMMAND_MAP_PATH, GRASS_MAP_PATH, IRON_VALLEY_MAP_NAME, IRON_VALLEY_TILE_RES,
+    COMMAND_MAP_PATH, GRASS_MAP_PATH, IRON_VALLEY_MAP_NAME, IRON_VALLEY_TILE_RES, LEVELSHOT_PATH,
     build_iron_valley_showcase_pk3, compile_iron_valley, iron_valley_height, iron_valley_terrain,
     stock,
 };
@@ -218,9 +218,10 @@ fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
         assert!(!files.contains(mat.fallback_path.as_str()));
     }
     for path in &files {
-        if path.ends_with(".tga") || path.ends_with(".jpg") {
+        if path.ends_with(".tga") || path.ends_with(".jpg") || path.ends_with(".png") {
             assert!(
                 path.starts_with("maps/ironvalley/splat_")
+                    || *path == LEVELSHOT_PATH
                     || *path == COMMAND_MAP_PATH
                     || *path == GRASS_MAP_PATH,
                 "unexpected bundled image {path}"
@@ -257,6 +258,10 @@ fn iron_valley_builds_valid_pk3_archive_in_temp_dir() {
 
     assert!(entries.contains_key("maps/ironvalley.egw"));
     assert!(entries.contains_key("scripts/ironvalley.arena"));
+    let preview = image::load_from_memory(&entries["levelshots/ironvalley.png"])
+        .expect("valid Iron Valley levelshot");
+    assert_eq!((preview.width(), preview.height()), (256, 256));
+    assert!(preview.color().has_alpha());
     assert!(entries.contains_key(COMMAND_MAP_PATH));
     for tile_idx in 0..16 {
         assert!(entries.contains_key(&format!("maps/ironvalley/tile_{tile_idx}.ehf")));
