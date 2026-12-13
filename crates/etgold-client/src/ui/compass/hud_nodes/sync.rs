@@ -2,18 +2,18 @@ use bevy::ecs::system::SystemParam;
 use bevy::image::TRANSPARENT_IMAGE_HANDLE;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use etgold_cgame::{GameStateKind, Team};
-use etgold_physics::pmove::{PERS_TEAM, STAT_HEALTH};
+use etgold_cgame::GameStateKind;
 use glam::Vec2;
 
 use super::build::spawn_icon_slot;
 use super::{CompassCaptionCache, CompassHudEntities, CompassIconSlotEntities, CompassNativeCache};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::ui::command_map::guidance::{MissionPrompt, local_prompt, local_viewer};
 use crate::ui::command_map::{
     AutomapState, CommandMapData, MapIcon, MapIconKind, MapIconPriority, MapProjection,
-    MissionPrompt, collect_map_icons_into, map_distance_cache_key, norddal_prompt,
-    objective_breathe_alpha, primary_objective_summary, write_map_distance,
+    collect_map_icons_into, map_distance_cache_key, objective_breathe_alpha,
+    primary_objective_summary, write_map_distance,
 };
 use crate::ui::compass::math::{
     AUTOMAP_ICON_SIZE, COMPASS_CARDINAL_POINTS, COMPASS_DECOR, COMPASS_POINT_TOWARD_NORTH,
@@ -150,7 +150,17 @@ fn update_caption_cache(
         caption.label_max_chars = approx_chars;
         caption.label_name.clear();
         caption.label_name.push_str(name);
-        if matches!(tag, "DEFEND" | "CUT OFF" | "CAPTURE") {
+        if matches!(
+            tag,
+            "DEFEND"
+                | "CUT OFF"
+                | "CAPTURE"
+                | "BUILD"
+                | "DESTROY"
+                | "COLLECT"
+                | "DELIVER"
+                | "BLOCK"
+        ) {
             caption.scratch.clear();
             caption.scratch.push_str(tag);
             caption.scratch.push_str(": ");
@@ -160,16 +170,6 @@ fn update_caption_cache(
             write_truncated_caption(&mut caption.label, name, approx_chars);
         }
     }
-}
-
-fn local_prompt(session: &ClientGameSession) -> Option<MissionPrompt> {
-    let snap = &session.cgame.interpolator.snap()?.player_state;
-    if *snap.stats.get(STAT_HEALTH)? <= 0 || session.in_intermission() {
-        return None;
-    }
-    let team = Team::from_i32(i32::from(*snap.persistant.get(PERS_TEAM)?));
-    let origin = session.cgame.prediction.predicted_player_state().origin;
-    norddal_prompt(&session.cgame.state, team, origin)
 }
 
 fn update_prompt(
@@ -187,9 +187,10 @@ fn update_prompt(
         theme::ACCENT_GOLD
     };
     let scale = vs.px(1.0).max(1.0);
+    let width = (prompt.text.chars().count() as f32 * 6.5 + 54.).clamp(222., 360.);
     let rect = CompassRect::from_center_size(
         Vec2::new(center_x, 52.0 * scale),
-        Vec2::new(222.0, 26.0) * scale,
+        Vec2::new((width * scale).min(center_x * 1.9), 26.0 * scale),
     );
     if let Ok(mut node) = ui.nodes.get_mut(nodes.prompt_root) {
         set_box_px(&mut node, rect, inv);
@@ -199,7 +200,7 @@ fn update_prompt(
     }
     if let Ok((mut text, mut font, _)) = ui.texts.get_mut(nodes.prompt_text) {
         label.clear();
-        label.push_str(prompt.text);
+        label.push_str(&prompt.text);
         if let Some(left) = prompt.seconds {
             use std::fmt::Write;
             let _ = write!(label, "   {left}s");
@@ -210,27 +211,6 @@ fn update_prompt(
         let size = FontSize::Px(11.0 * scale * inv);
         if font.font_size != size {
             font.font_size = size;
-        }
-    }
-    if let Ok(mut track) = ui.nodes.get_mut(nodes.prompt_track) {
-        let display = if prompt.progress.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if track.display != display {
-            track.display = display;
-        }
-    }
-    if let Some(progress) = prompt.progress {
-        if let Ok(mut fill) = ui.nodes.get_mut(nodes.prompt_fill) {
-            let width = Val::Percent(100.0 * progress);
-            if fill.width != width {
-                fill.width = width;
-            }
-        }
-        if let Ok(mut bg) = ui.bgs.get_mut(nodes.prompt_fill) {
-            bg.set_if_neq(BackgroundColor(accent));
         }
     }
 }
@@ -266,8 +246,9 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
     );
 
     let prompt = (in_game && cache.cvars.draw_2d && !params.automap.expanded)
-        .then(|| local_prompt(&params.session))
-        .flatten();
+        .then(|| local_viewer(&params.session))
+        .flatten()
+        .and_then(|(team, pos)| local_prompt(state, team, pos));
     if let Ok(mut vis) = ui.vis.get_mut(entities_ref.prompt_root) {
         vis.set_if_neq(visible_if(prompt.is_some()));
     }
@@ -474,6 +455,10 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         }
         let mut clamped = false;
         if !compass_shape_contains(inner_local, square, p) {
+            // Secondary jobs stay on the full map and appear here when in range.
+            if icon.tag_override.is_some() && !highlighted {
+                continue;
+            }
             if coords.is_some() && icon.kind.clamps_to_edge() && edge_scale > 0.0 {
                 let eff_scale = if highlighted {
                     edge_scale.max(0.88)
@@ -589,10 +574,7 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             MapIconKind::LocalPlayer => Color::WHITE,
             _ => bevy_team_color(icon.team),
         };
-        let vfs_art = icon
-            .kind
-            .art_path(icon.team)
-            .and_then(|path| params.data.icons.get(path));
+        let vfs_art = icon.art_path().and_then(|path| params.data.icons.get(path));
         let is_player_arrow = matches!(
             icon.kind,
             MapIconKind::LocalPlayer
@@ -812,7 +794,17 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         if let Ok(mut bg) = ui.bgs.get_mut(entities_ref.caption_dot) {
             bg.set_if_neq(accent_live);
         }
-        if let Ok((_, mut font, _)) = ui.texts.get_mut(entities_ref.caption_tab_text) {
+        if let Ok((mut text, mut font, _)) = ui.texts.get_mut(entities_ref.caption_tab_text) {
+            let title = match obj.tag {
+                "DEFUSE" => "DEFUSE DYNAMITE",
+                "GUARD" => "GUARD DYNAMITE",
+                "DYNAMITE" => "PLANT DYNAMITE",
+                _ => crate::ui::compass::math::OBJECTIVE_CAPTION_TITLE,
+            };
+            if text.0 != title {
+                text.0.clear();
+                text.0.push_str(title);
+            }
             let font_size = FontSize::Px(vs.px(4.4).clamp(7.5, 10.0) * inv);
             if font.font_size != font_size {
                 font.font_size = font_size;

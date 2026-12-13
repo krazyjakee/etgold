@@ -332,6 +332,11 @@ impl CGameState {
                     vote.start_time_ms = start_time_ms;
                 }
             }
+            // The native server clears TIME first, then STRING. An empty prompt
+            // must not recreate the vote with a fresh 30-second deadline.
+            DecodedConfigstring::VoteString(text) if text.trim().is_empty() => {
+                self.active_vote = None;
+            }
             DecodedConfigstring::VoteString(text) => {
                 let vote = self.active_vote.get_or_insert_with(|| ActiveVote {
                     start_time_ms: self.server_time_ms,

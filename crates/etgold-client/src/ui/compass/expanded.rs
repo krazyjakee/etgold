@@ -10,6 +10,7 @@ use super::math::{
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::ui::command_map::guidance::{local_capture, local_viewer};
 use crate::ui::command_map::{
     AutomapState, CommandMapData, ExpandedView, LiveMapView, MapIcon, MapIconPriority,
     MapPaintOptions, MapPaintScratch, MapShape, MapTextures, collect_map_icons_into,
@@ -86,13 +87,18 @@ pub fn render_compass_system(
         return;
     }
     cache.cvars.refresh(&cvars.0);
+    let viewer = local_viewer(&session);
+    let native_zone = viewer.and_then(|(team, origin)| local_capture(state, team, origin));
+    let zone = viewer
+        .and_then(|(team, _)| crate::ui::command_map::guidance::territory_capture(state, team))
+        .or(native_zone.as_ref());
     let (_, draw_expanded, draw_capture_bar) = compass_pass_flags(
         cache.cvars.draw_2d,
         cache.cvars.draw_compass,
         automap.visible,
         automap.expanded,
         false,
-        state.active_capture_zone.is_some(),
+        zone.is_some(),
     );
     if !draw_expanded && !draw_capture_bar {
         return;
@@ -116,7 +122,7 @@ pub fn render_compass_system(
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
 
-    if draw_capture_bar && let Some(zone) = state.active_capture_zone.as_ref() {
+    if draw_capture_bar && let Some(zone) = zone {
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Background,
             egui::Id::new("etgold_compass"),

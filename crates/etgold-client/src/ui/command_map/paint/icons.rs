@@ -73,24 +73,14 @@ pub fn paint_map_icons(
     scratch: &mut MapPaintScratch,
 ) {
     scratch.flags.clear();
-    // Draw order: secondary entities, spawn flags, primary/urgent objectives, teammates, local
-    // player on top.
-    let order = |icon: &MapIcon| match icon.kind {
-        MapIconKind::LocalPlayer => 4,
-        MapIconKind::Teammate
-        | MapIconKind::FireteamMate
-        | MapIconKind::Disguised
-        | MapIconKind::Revive
-        | MapIconKind::SpottedEnemy
-        | MapIconKind::EnemyVehicle => 3,
-        _ if icon.priority >= MapIconPriority::Primary => 2,
-        MapIconKind::SpawnFlag => 1,
-        _ => 0,
-    };
+    scratch.labels.clear();
+    scratch.occupied.clear();
     scratch.order.clear();
     scratch.order.extend(0..icons.len() as u32);
     // Stable sort, same order as sorting the icon references.
-    scratch.order.sort_by_key(|&i| order(&icons[i as usize]));
+    scratch
+        .order
+        .sort_by_key(|&i| crate::ui::compass::compass_icon_draw_order(&icons[i as usize]));
     for &i in &scratch.order {
         let icon = &icons[i as usize];
         let raw_p = pos(proj.world_to_screen(icon.world));
@@ -142,9 +132,30 @@ pub fn paint_map_icons(
         }
         let show_label =
             options.labels || (options.label_primary_objectives && highlighted && !clamped);
-        if show_label && !icon.label.is_empty() {
-            paint_map_label_pill(painter, shape, p, size, icon);
+        if icon.tag_override.is_some() || icon.kind == MapIconKind::LocalPlayer {
+            scratch
+                .occupied
+                .push(egui::Rect::from_center_size(p, egui::Vec2::splat(size)));
         }
+        if show_label && !icon.label.is_empty() {
+            scratch.labels.push((i, p, size));
+        }
+    }
+    // Reserve space for live alerts and primary sites first. Secondary labels
+    // can move above their pins or drop out on a crowded, zoomed-out map.
+    scratch.labels.sort_by_key(|&(i, _, _)| {
+        let icon = &icons[i as usize];
+        std::cmp::Reverse(icon.guidance_rank())
+    });
+    for &(i, p, size) in &scratch.labels {
+        paint_map_label_pill(
+            painter,
+            shape,
+            p,
+            size,
+            &icons[i as usize],
+            &mut scratch.occupied,
+        );
     }
 }
 
@@ -280,6 +291,7 @@ fn paint_map_label_pill(
     p: egui::Pos2,
     size: f32,
     icon: &MapIcon,
+    occupied: &mut Vec<egui::Rect>,
 ) {
     let stripped = etgold_cvar::strip_colors(&icon.label);
     let text = stripped.trim();
@@ -309,11 +321,12 @@ fn paint_map_label_pill(
         painter,
         shape,
         egui::pos2(p.x, p.y + size * 0.5 + 3.0),
-        text.to_owned(),
+        crate::ui::command_map::action_label(icon.tag_override, text),
         font,
         fg,
         egui::vec2(4.0, 1.5),
         border,
+        Some((occupied, size, icon.priority == MapIconPriority::Urgent)),
     );
 }
 
@@ -365,11 +378,7 @@ fn paint_icon(
     } else {
         egui::Color32::WHITE
     };
-    if let Some(tex) = icon
-        .kind
-        .art_path(icon.team)
-        .and_then(|path| textures.icons.get(path))
-    {
+    if let Some(tex) = icon.art_path().and_then(|path| textures.icons.get(path)) {
         let rect = egui::Rect::from_center_size(p, egui::vec2(size, size));
         if mortar {
             // `CG_DrawRotatedPic(..., .5 - (mortarFireAngles[YAW] + 45) / 360)`: the art

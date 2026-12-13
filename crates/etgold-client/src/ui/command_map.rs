@@ -31,13 +31,15 @@ use crate::render::{LoadedMapAssets, MapVfsResource};
 use crate::ui::state::CvarStore;
 use crate::ui::vfs_assets::{UiVfsImage, UiVfsImages, ensure_ui_image, load_command_map_image};
 
+pub(in crate::ui) mod guidance;
+pub(crate) use guidance::norddal_briefing;
 mod icons;
 mod objectives;
 mod paint;
 mod projection;
+mod symbols;
+pub(in crate::ui) use symbols::{action_art, action_label};
 
-pub(crate) use icons::norddal::norddal_briefing;
-pub(in crate::ui) use icons::norddal::{MissionPrompt, norddal_prompt, train_label};
 pub use icons::{LiveMapView, MapIcon, MapIconKind, MapIconPriority, collect_map_icons_into};
 pub use objectives::{
     PrimaryObjectiveSummary, TerritoryDirective, TerritoryObjectiveTarget, format_map_distance,
@@ -185,7 +187,7 @@ pub struct CommandMapData {
     pub levelshot: Option<UiVfsImage>,
     /// Area names for fireteam / chat locations.
     pub locations: LocationTable,
-    /// Icon art keyed by [`MAP_ICON_PATHS`] entry.
+    /// Stock and generated objective icons keyed by art path.
     pub icons: HashMap<&'static str, UiVfsImage>,
     bsp_key: Option<usize>,
     egw_key: Option<usize>,
@@ -220,9 +222,10 @@ pub fn load_command_map_system(
     mut data: ResMut<CommandMapData>,
 ) {
     let vfs_key = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
-    if vfs_key != data.vfs_key {
+    if vfs_key != data.vfs_key || data.icons.is_empty() {
         data.vfs_key = vfs_key;
         data.icons.clear();
+        symbols::load(&mut data.icons, &mut images);
         data.map_name.clear();
         data.bsp_key = None;
         data.egw_key = None;

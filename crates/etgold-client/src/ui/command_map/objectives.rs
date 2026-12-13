@@ -229,7 +229,7 @@ pub fn primary_objective_summary(
         })
         .min_by(|a, b| {
             // Higher priority first, then nearer to the viewer.
-            b.priority.cmp(&a.priority).then_with(|| {
+            b.guidance_rank().cmp(&a.guidance_rank()).then_with(|| {
                 a.world
                     .distance_squared(viewer_pos)
                     .total_cmp(&b.world.distance_squared(viewer_pos))
@@ -325,6 +325,27 @@ const fn is_attackable_by(region: &TerritoryRegionView, team: CgTeam) -> bool {
     }
 }
 
+/// Capture permissions already encode supply, HQ capture, population restrictions
+/// and the Frontline chain. The preferred front only breaks ties between valid tasks.
+pub(super) fn region_directive(
+    region: &TerritoryRegionView,
+    team: CgTeam,
+) -> Option<TerritoryDirective> {
+    if region.inactive || !matches!(team, CgTeam::Axis | CgTeam::Allies) {
+        return None;
+    }
+    if region.owner == team {
+        if region.contested {
+            return Some(TerritoryDirective::Defend);
+        }
+        return region
+            .cut_off
+            .then_some(TerritoryDirective::ReconnectSupply);
+    }
+    (region.is_hq_team != Some(team) && is_attackable_by(region, team))
+        .then_some(TerritoryDirective::Capture)
+}
+
 fn target_point_in_region(
     overlay: TerritoryMapOverlayRef<'_>,
     region: &TerritoryRegionView,
@@ -391,92 +412,43 @@ pub fn resolve_territory_objective(
     }
 
     if matches!(viewer_team, CgTeam::Axis | CgTeam::Allies) {
-        // 1. Urgent: friendly sector contested or cut off from HQ supply.
-        let urgent = overlay
+        return overlay
             .regions
             .iter()
-            .filter(|r| r.owner == viewer_team && (r.contested || r.cut_off))
-            .map(|r| {
-                let (world, label) = target_point_in_region(overlay, r, viewer_team, viewer_pos);
-                let dist_sq = world.distance_squared(viewer_pos);
-                (r, world, label, dist_sq)
+            .filter_map(|region| {
+                let directive = region_directive(region, viewer_team)?;
+                let rank = match directive {
+                    TerritoryDirective::Defend => 0,
+                    TerritoryDirective::ReconnectSupply => 1,
+                    TerritoryDirective::Capture
+                        if overlay.mode == TerritoryPreset::Frontline
+                            && overlay.active_front_index == Some(region.index) =>
+                    {
+                        2
+                    }
+                    TerritoryDirective::Capture => 3,
+                };
+                let (world, label) =
+                    target_point_in_region(overlay, region, viewer_team, viewer_pos);
+                let target = TerritoryObjectiveTarget {
+                    region_index: region.index,
+                    label,
+                    directive,
+                    world,
+                    priority: if directive == TerritoryDirective::Capture {
+                        MapIconPriority::Primary
+                    } else {
+                        MapIconPriority::Urgent
+                    },
+                    team: match region.owner {
+                        CgTeam::Axis | CgTeam::Allies => region.owner,
+                        _ => viewer_team,
+                    },
+                };
+                Some((rank, world.distance_squared(viewer_pos), target))
             })
-            .min_by(|a, b| {
-                // Actively contested friendly sectors precede supply cut-offs, then nearest.
-                (!a.0.contested)
-                    .cmp(&(!b.0.contested))
-                    .then_with(|| a.3.total_cmp(&b.3))
-            });
-        if let Some((region, world, label, _)) = urgent {
-            let directive = if region.contested {
-                TerritoryDirective::Defend
-            } else {
-                TerritoryDirective::ReconnectSupply
-            };
-            return Some(TerritoryObjectiveTarget {
-                region_index: region.index,
-                label,
-                directive,
-                world,
-                priority: MapIconPriority::Urgent,
-                team: viewer_team,
-            });
-        }
-
-        // 2a. Frontline mode: target the active Frontline sector when not yet owned by us.
-        if overlay.mode == TerritoryPreset::Frontline
-            && let Some(front_idx) = overlay.active_front_index
-            && let Some(region) = overlay.regions.iter().find(|r| r.index == front_idx)
-            && region.owner != viewer_team
-            && !region.inactive
-        {
-            let (world, label) = target_point_in_region(overlay, region, viewer_team, viewer_pos);
-            let team = if matches!(region.owner, CgTeam::Axis | CgTeam::Allies) {
-                region.owner
-            } else {
-                viewer_team
-            };
-            return Some(TerritoryObjectiveTarget {
-                region_index: region.index,
-                label,
-                directive: TerritoryDirective::Capture,
-                world,
-                priority: MapIconPriority::Primary,
-                team,
-            });
-        }
-
-        // 2b. Nearest attackable sector (targeting nearest unowned capture point inside it).
-        let attack = overlay
-            .regions
-            .iter()
-            .filter(|r| {
-                r.owner != viewer_team
-                    && r.is_hq_team != Some(viewer_team)
-                    && is_attackable_by(r, viewer_team)
-            })
-            .map(|r| {
-                let (world, label) = target_point_in_region(overlay, r, viewer_team, viewer_pos);
-                let dist_sq = world.distance_squared(viewer_pos);
-                (r, world, label, dist_sq)
-            })
-            .min_by(|a, b| a.3.total_cmp(&b.3));
-        if let Some((region, world, label, _)) = attack {
-            let team = if matches!(region.owner, CgTeam::Axis | CgTeam::Allies) {
-                region.owner
-            } else {
-                viewer_team
-            };
-            return Some(TerritoryObjectiveTarget {
-                region_index: region.index,
-                label,
-                directive: TerritoryDirective::Capture,
-                world,
-                priority: MapIconPriority::Primary,
-                team,
-            });
-        }
-        return None;
+            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
+            .map(|(_, _, target)| target);
     }
 
     // Spectator / Free viewer: highlight active fight, active Frontline sector, cut-off, or open
@@ -485,7 +457,7 @@ pub fn resolve_territory_objective(
         overlay
             .regions
             .iter()
-            .filter(|r| pred(r))
+            .filter(|r| !r.inactive && pred(r))
             .map(|r| {
                 let (world, label) = target_point_in_region(overlay, r, viewer_team, viewer_pos);
                 let dist_sq = world.distance_squared(viewer_pos);

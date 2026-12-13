@@ -168,7 +168,23 @@
 // Objectives, Emplacements & Supply Cabinets
 // -----------------------------------------------------------------------------
 
-@PointClass base(Targetname) color(255 180 40) size(-32 -32 0, 32 32 64) = egw_objective : "Constructible / Destructible Map Objective"
+@BaseClass = ObjectiveHUD
+[
+    hud_label(string) : "Short HUD label" : "" : "Up to 24 characters. Defaults to the display name."
+    hud_priority(choices) : "Compass priority" : "auto" =
+    [
+        "auto" : "Inherit from objective and team"
+        "primary" : "Primary objective"
+        "secondary" : "Secondary marker"
+    ]
+    hud_marker(choices) : "In-world badge" : 1 =
+    [
+        1 : "Show"
+        0 : "Hide"
+    ]
+]
+
+@PointClass base(ObjectiveHUD, Targetname) color(255 180 40) size(-32 -32 0, 32 32 64) = egw_objective : "Constructible / Destructible Map Objective"
 [
     objective_id(string) : "Objective ID" : "" : "Required unique identifier (up to 48 chars, no spaces or ':'); referenced by vehicle_spawn.objective_id and worldspawn.egw_win_objectives"
     objective_name(string) : "Display Name" : "" : "Human-readable name used in announcements (defaults to objective_id)"
@@ -224,7 +240,7 @@
     vo_destroyed_allies(string) : "Allies Destroyed VO" : "" : "Optional Allies sound script or VFS .wav path on destruction ('none' suppresses default)"
 ]
 
-@PointClass base(Targetname, Angles) color(255 215 0) size(-16 -16 0, 16 16 32) model({ "path": model }) = egw_carryable : "Carryable Map Objective (Gold, Documents, Radar Parts)"
+@PointClass base(ObjectiveHUD, Targetname, Angles) color(255 215 0) size(-16 -16 0, 16 16 32) model({ "path": model }) = egw_carryable : "Carryable Map Objective (Gold, Documents, Radar Parts)"
 [
     objective_id(string) : "Objective ID" : "" : "Required unique identifier (up to 48 chars, no spaces or ':')"
     carryable_id(string) : "Carryable Group Tag" : "" : "Optional tag matched by egw_dropoff_zone.carryable_id (defaults to objective_id)"
@@ -266,7 +282,7 @@
     vo_secured_allies(string) : "Allies Secured VO" : "" : "Optional Allies sound script or VFS .wav path when secured ('none' suppresses)"
 ]
 
-@PointClass base(Targetname) color(255 200 60) size(-32 -32 0, 32 32 64) = egw_dropoff_zone : "Carryable Objective Delivery Zone"
+@PointClass base(ObjectiveHUD, Targetname) color(255 200 60) size(-32 -32 0, 32 32 64) = egw_dropoff_zone : "Carryable Objective Delivery Zone"
 [
     objective_id(string) : "Objective ID" : "" : "Required unique objective_id completed once count_target items are delivered (plugs into requires_objectives and egw_win_objectives)"
     objective_name(string) : "Display Name" : "" : "Human-readable name shown on the command map (defaults to objective_id)"
@@ -289,7 +305,7 @@
     vo_complete_allies(string) : "Allies Complete VO" : "" : "Optional Allies sound script or VFS .wav path when count_target is reached"
 ]
 
-@PointClass base(Targetname, Angles) color(255 160 40) size(-24 -24 0, 24 24 128) = egw_capture_flag : "Recapturable Forward Capture Flag with Optional Stage Lock"
+@PointClass base(ObjectiveHUD, Targetname, Angles) color(255 160 40) size(-24 -24 0, 24 24 128) = egw_capture_flag : "Recapturable Forward Capture Flag with Optional Stage Lock"
 [
     flag_id(string) : "Flag ID" : "" : "Unique flag_id referenced by spawns and vehicle_spawn pads via flag_id"
     flag_name(string) : "Display Name" : "" : "Human-readable name shown in announcements and on the command map (defaults to flag_id)"

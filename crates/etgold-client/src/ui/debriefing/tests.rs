@@ -650,13 +650,40 @@ fn debriefing_territory_summary_covers_all_presets_and_win_reasons() {
 }
 
 #[test]
+fn native_vote_discovery_does_not_block_stats_without_a_rotation() {
+    let mut db = DebriefingState {
+        native_vote: true,
+        ..default()
+    };
+    for _ in 0..3 {
+        assert_eq!(db.next_info_request(2).as_deref(), Some("immaplist"));
+        db.note_request("immaplist");
+    }
+    assert_eq!(db.next_info_request(2).as_deref(), Some("impt"));
+    let list = tok("immaplist 0 norddal 0 0 0 ironvalley 1 0 0");
+    db.apply_server_command(&list);
+    assert_eq!(db.active_panel, DebriefPanel::MapVote);
+    db.map_vote.selected_map = Some(1);
+    db.active_panel = DebriefPanel::Stats;
+    db.apply_server_command(&list);
+    assert_eq!(db.active_panel, DebriefPanel::Stats);
+    assert_eq!(db.map_vote.selected_map, Some(1));
+}
+
+#[test]
 fn native_server_pushed_immaplist_and_imvotetally_populate_debriefing_map_vote() {
-    let mut db = DebriefingState::default();
+    let mut db = DebriefingState {
+        native_vote: true,
+        ..default()
+    };
+    assert_eq!(db.next_info_request(2).as_deref(), Some("immaplist"));
     // Native servers push `immaplist` and `imvotetally` proactively on intermission entry
     // without `CS_MODINFO` skill rating or `GT_WOLF_MAPVOTE`.
     db.apply_server_command(&tok(
         "immaplist 0 ironvalley 0 1 2 desert_outpost 1 0 0 alpine 2 0 0",
     ));
+    assert_eq!(db.active_panel, DebriefPanel::MapVote);
+    assert_eq!(db.next_info_request(2).as_deref(), Some("imvotetally"));
     db.apply_server_command(&tok("imvotetally 1 3 0 0 1 0"));
 
     assert!(!db.map_vote.multi);

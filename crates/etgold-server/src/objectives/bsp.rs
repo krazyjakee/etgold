@@ -83,6 +83,7 @@ impl MapObjectives {
         }
         let bsp = translate(&mut blocks, &script, &map);
         let mut out = Self::from_blocks(blocks);
+        out.native_hud = false;
         out.bsp = bsp;
         out
     }

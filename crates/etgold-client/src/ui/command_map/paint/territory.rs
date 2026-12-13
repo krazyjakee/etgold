@@ -641,6 +641,7 @@ fn paint_territory_region_label(
         fg,
         egui::vec2(3.5, 1.0),
         None,
+        None,
     );
 }
 
@@ -702,19 +703,23 @@ pub fn paint_active_capture_zone_bar(
     };
 
     let header_y = bar_rect.top() + pad_y + 6.0;
-    painter.text(
-        egui::pos2(bar_rect.left() + pad_x, header_y),
-        egui::Align2::LEFT_CENTER,
-        title,
-        egui::FontId::proportional(10.5),
-        egui_colors::TEXT_PARCHMENT,
-    );
-    painter.text(
+    let status_rect = painter.text(
         egui::pos2(bar_rect.right() - pad_x, header_y),
         egui::Align2::RIGHT_CENTER,
         status,
         egui::FontId::monospace(9.5),
         accent,
+    );
+
+    // Preserve the percentage and contest warning at small HUD scales.
+    let mut title_rect = bar_rect;
+    title_rect.max.x = (status_rect.left() - 4.).max(title_rect.left());
+    painter.with_clip_rect(title_rect).text(
+        egui::pos2(bar_rect.left() + pad_x, header_y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(10.5),
+        egui_colors::TEXT_PARCHMENT,
     );
 
     let track_h = 6.0_f32

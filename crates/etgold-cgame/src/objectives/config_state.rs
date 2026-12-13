@@ -175,10 +175,49 @@ impl MultiObjectiveStatus {
     }
 }
 
+/// Optional ETGold objective guidance carried in the existing OID info string.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum ObjectiveHint {
+    /// Locked, completed or currently carried.
+    Inactive,
+    /// Construction site.
+    Build,
+    /// Intact demolition target.
+    Destroy,
+    /// Completed construction that can still be destroyed by the opposing team.
+    Built,
+    /// Dropped carryable that defenders can return.
+    Dropped,
+    /// Collect a carryable.
+    Pickup,
+    /// Delivery point.
+    Deliver,
+    /// Instant capture on touch, with a spherical radius in map units.
+    Flag(f32),
+}
+
 /// Full `CS_OID_DATA` entry (`oidInfo_t`, `CG_ParseOIDInfo`). Absent keys keep the reference's
 /// memset defaults (`0`, empty name, no custom image).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OidInfo {
+    /// Absent for classic maps and servers without native objective guidance.
+    #[serde(default)]
+    pub hint: Option<ObjectiveHint>,
+    /// Native objective alert (planting team, server deadline in ms, position).
+    #[serde(default)]
+    pub armed: Option<(Team, i32, Vec3)>,
+    /// Clients currently carrying an item accepted at this destination.
+    #[serde(default)]
+    pub couriers: Vec<i32>,
+    /// Optional compact label, explicit compass priority and badge suppression.
+    #[serde(default)]
+    pub hud_label: Option<String>,
+    /// None inherits the viewer-specific objective priority.
+    #[serde(default)]
+    pub hud_primary: Option<bool>,
+    /// Hide the projected marker while keeping map and capture feedback.
+    #[serde(default)]
+    pub hide_marker: bool,
     /// `e`: entity number of the objective's target (`entityNum`).
     pub entity_num: i32,
     /// `o`: objective flags (`objflags`, e.g. `CONSTRUCTIBLE_*` / `OBJECTIVE_*` bits).
@@ -205,6 +244,54 @@ impl OidInfo {
         let info = InfoString::parse(value);
         let int = |key: &str| info.get(key).filter(|v| !v.is_empty()).map(atoi);
         Some(Self {
+            hint: match info.get("eg_hud") {
+                Some("inactive") => Some(ObjectiveHint::Inactive),
+                Some("build") => Some(ObjectiveHint::Build),
+                Some("destroy") => Some(ObjectiveHint::Destroy),
+                Some("built") => Some(ObjectiveHint::Built),
+                Some("dropped") => Some(ObjectiveHint::Dropped),
+                Some("pickup") => Some(ObjectiveHint::Pickup),
+                Some("deliver") => Some(ObjectiveHint::Deliver),
+                Some("flag") => info
+                    .get("eg_radius")
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|r| (16.0..=1024.0).contains(r))
+                    .map(ObjectiveHint::Flag),
+                _ => None,
+            },
+            armed: info.get("eg_armed").and_then(|value| {
+                let mut fields = value.split_ascii_whitespace();
+                let team = Team::from_i32(fields.next()?.parse().ok()?);
+                let end = fields.next()?.parse::<i32>().ok()?;
+                let mut coord = || {
+                    let v = fields.next()?.parse::<i32>().ok()?;
+                    (-40000..=40000).contains(&v).then_some(v as f32)
+                };
+                let pos = Vec3::new(coord()?, coord()?, coord()?);
+                (matches!(team, Team::Axis | Team::Allies) && end > 0).then_some((team, end, pos))
+            }),
+            couriers: info
+                .get("eg_couriers")
+                .unwrap_or_default()
+                .split_ascii_whitespace()
+                .take(128)
+                .filter_map(|s| s.parse::<i32>().ok().filter(|i| (0..128).contains(i)))
+                .collect(),
+            hud_label: info
+                .get("eg_label")
+                .map(|s| {
+                    s.chars()
+                        .filter(|c| !c.is_control())
+                        .take(24)
+                        .collect::<String>()
+                })
+                .filter(|s| !s.trim().is_empty()),
+            hud_primary: match info.get("eg_primary") {
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => None,
+            },
+            hide_marker: info.get("eg_marker") == Some("0"),
             entity_num: int("e").unwrap_or(0),
             objflags: int("o").unwrap_or(0),
             spawnflags: int("s").unwrap_or(0),

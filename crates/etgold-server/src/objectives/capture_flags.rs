@@ -50,6 +50,8 @@ const fn opposing_team(team: EntityTeam) -> EntityTeam {
 /// Static `egw_capture_flag` / `team_WOLF_checkpoint` forward spawn flag definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptureFlagDef {
+    /// Optional native objective guidance.
+    pub hud: super::ObjectiveHud,
     /// Unique `flag_id` (or `objective_id` / `targetname`) referenced by spawns and vehicle pads.
     pub id: String,
     /// Display name (`flag_name`, `objective_name`, `message`, else [`Self::id`]).
@@ -180,6 +182,7 @@ pub(super) fn parse_capture_flag(ent: &HashMap<String, String>) -> Option<Captur
         path
     };
     Some(CaptureFlagDef {
+        hud: super::parse::parse_hud(ent),
         model_axis: model("model_axis"),
         model_allies: model("model_allies"),
         model_neutral: model("model_neutral"),

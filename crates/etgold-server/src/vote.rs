@@ -72,6 +72,7 @@ enum VoteKind {
 #[derive(Debug, Clone)]
 struct ActiveCallVote {
     start_time_ms: i32,
+    solo_map_vote: bool,
     prompt: String,
     action_cmd: String,
     kind: VoteKind,
@@ -272,6 +273,7 @@ impl CallVoteManager {
             start_time_ms: level_time_ms.max(1),
             prompt,
             action_cmd,
+            solo_map_vote: false,
             kind: VoteKind::Kick {
                 target_client,
                 threshold_override,
@@ -460,6 +462,7 @@ impl CallVoteManager {
             start_time_ms: level_time_ms.max(1),
             prompt,
             action_cmd,
+            solo_map_vote: active_players <= 1 && sub.eq_ignore_ascii_case("map"),
             kind: VoteKind::Standard,
             ballots,
         };
@@ -519,7 +522,13 @@ impl CallVoteManager {
         };
         let (yes, no) = tally(vote);
         let voters = active_players.max(vote.ballots.len()).max(1);
-        let timed_out = level_time_ms.saturating_sub(vote.start_time_ms) >= VOTE_DURATION_MS;
+        let elapsed = level_time_ms.saturating_sub(vote.start_time_ms);
+        // The caller's automatic yes can otherwise publish and clear the entire vote
+        // in one packet on a bot-filled server. Leave time to show the live panel.
+        if vote.solo_map_vote && elapsed < 2_000 {
+            return;
+        }
+        let timed_out = elapsed >= VOTE_DURATION_MS;
 
         let (passed, failed) = match vote.kind {
             // g_main.c:G_CheckVoteInfo: pass on `yes > vote_percent% × numVotingClients`; fail

@@ -730,6 +730,47 @@ In game:
 Budget: up to 48 emplacements per map. They use entity slots `416..512`, two per gun. Extra
 guns are skipped with a warning.
 
+### Shared objective HUD
+
+Use the same objective presentation on every large map. The compass points to
+the highest-priority task and breaks ties by distance. The command map uses the
+same label and position. Nearby badges fade with distance and around the sights.
+The capture bar remains visible with the compass hidden. Players can disable
+badges with `cg_drawObjectiveMarkers 0` or the whole HUD with `cg_draw2D 0`.
+
+| Gameplay | Shared presentation |
+|---|---|
+| Territory points | Eligible points show capture flags, threatened sectors show shields and disconnected sectors show supply warnings. Ownership and capture progress stay visible on the map. |
+| Timed holds | The capture bar shows the server’s progress, remaining seconds and contest status. Norddal uses this for the ticket hall and telegraph hut. |
+| `egw_capture_flag` | The server flips ownership on touch. The bar reports ownership inside the spherical `radius`. Flags that require a later stage or are permanently locked leave the active list. |
+| `egw_objective`, `egw_carryable`, `egw_dropoff_zone` | Build and demolition markers follow team permissions and prerequisites. Only an item in transit activates its destination. The courier sees Deliver, teammates see Secure and opponents see Defend. |
+
+The four native entity types above inherit defaults. TrenchBroom exposes these optional
+keys through the shared `ObjectiveHUD` base class.
+
+| Key | Default | Effect |
+|---|---|---|
+| `hud_label` | `objective_name` or `flag_name` | Short label of up to 24 characters for badges and maps. Announcements keep the full name. |
+| `hud_priority` | `auto` | `primary` enables directional guidance. `secondary` keeps the marker out of primary selection. By default, friendly flags and construction sites are secondary. On territory maps, set an explicit priority to add a side task alongside sectors. |
+| `hud_marker` | `1` | Set to `0` to hide just the projected badge. Map guidance and local capture feedback remain available. |
+
+An armed objective temporarily overrides its regular priority and marker hint.
+The native server publishes its location and deadline in the objective
+configstring so defenders outside the local snapshot can see the alert.
+The earliest deadline wins when several charges affect the same site.
+
+The native server publishes these hints in existing objective configstrings.
+There are 18 slots. Budget one per construction or demolition site, carryable and
+delivery zone, plus one per simultaneously capturable flag. When flags exceed
+the remaining slots the server lists active flags first. Dublon uses the last
+slot for successive forward flags. Older servers still provide the original
+command-map data.
+
+For new scripted mechanics, supply the current targets, capture volumes, progress
+and interaction text to the [shared guidance code](../../crates/etgold-client/src/ui/command_map/guidance.rs).
+Keep map-specific rules in the scenario. Check both teams, stage changes,
+contests, hidden compass, scoped view and reset during a live playtest.
+
 ## 9d. Map Objectives & Supply Cabinets (`egw_objective`, `misc_cabinet_*`)
 
 `.egw` maps declare constructible and destructible objectives as point entities. The Native game

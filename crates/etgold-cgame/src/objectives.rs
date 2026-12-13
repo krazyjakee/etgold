@@ -25,7 +25,7 @@ pub use commands::{
 };
 pub use config_state::{
     DlightStyle, MAX_MAPS_PER_CAMPAIGN, MAX_OBJECTIVES, OID_IS_OBJECTIVE, OID_TANK,
-    ObjectiveConfigState, ObjectiveStatus, OidInfo, ScreenFade,
+    ObjectiveConfigState, ObjectiveHint, ObjectiveStatus, OidInfo, ScreenFade,
 };
 use config_state::{
     ExtendedConfigstring, MultiObjectiveStatus, OID_ALLIED_OBJECTIVE, OID_AXIS_OBJECTIVE,

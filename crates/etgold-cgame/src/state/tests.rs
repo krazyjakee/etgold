@@ -25,6 +25,23 @@ mod autoswitch;
 mod frame;
 
 #[test]
+fn clearing_a_live_vote_does_not_start_a_blank_vote() {
+    let mut state = CGameState::new();
+    state.server_time_ms = 2500;
+    let mut out = CGameOutput::new();
+    state.apply_server_command(&format!(r#"cs {CS_VOTE_TIME} "2000""#), &mut out);
+    state.apply_server_command(
+        &format!(r#"cs {CS_VOTE_STRING} "Change map to norddal""#),
+        &mut out,
+    );
+    assert!(state.active_vote.as_ref().unwrap().is_active(2500));
+    for slot in [CS_VOTE_TIME, CS_VOTE_STRING, CS_VOTE_YES, CS_VOTE_NO] {
+        state.apply_server_command(&format!(r#"cs {slot} """#), &mut out);
+    }
+    assert!(state.active_vote.is_none());
+}
+
+#[test]
 fn cgame_runtime_lifecycle_decodes_gamestate_votes_fireteams_and_runs_frame() {
     let mut engine = RecordingEngineApi::default();
     engine.set_cvar("cg_errordecay", "100");

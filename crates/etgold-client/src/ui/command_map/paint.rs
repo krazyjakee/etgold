@@ -42,6 +42,7 @@ pub(super) fn paint_clamped_label_pill(
     fg: bevy_egui::egui::Color32,
     pad: bevy_egui::egui::Vec2,
     border: Option<bevy_egui::egui::Stroke>,
+    placement: Option<(&mut Vec<bevy_egui::egui::Rect>, f32, bool)>,
 ) {
     use bevy_egui::egui;
 
@@ -61,7 +62,24 @@ pub(super) fn paint_clamped_label_pill(
         ),
         MapShape::Circle { .. } => desired,
     };
-    let pill = egui::Rect::from_center_size(center, sz);
+    let mut pill = egui::Rect::from_center_size(center, sz);
+    if let Some((occupied, diameter, urgent)) = placement {
+        let above = top_center.y - diameter - 6. - sz.y;
+        let row = sz.y + 2.;
+        let candidate = [top_center.y, above, top_center.y + row, above - row]
+            .into_iter()
+            .map(|y| egui::Rect::from_center_size(egui::pos2(center.x, y + sz.y * 0.5), sz))
+            .find(|r| {
+                textures::fits_unscissored(shape, *r)
+                    && !occupied.iter().any(|taken| taken.intersects(*r))
+            });
+        if let Some(rect) = candidate {
+            pill = rect;
+        } else if !urgent {
+            return;
+        }
+        occupied.push(pill.expand(1.));
+    }
     if !textures::fits_unscissored(shape, pill) {
         return;
     }

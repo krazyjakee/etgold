@@ -96,3 +96,21 @@ isolated temporary `fs_homepath` directories. Record any checks still pending.
 
 - In **Explore Map Mode**, ETGold renders initial-state previews of `egw_objective` (`model_built` for destructibles, `model_unbuilt` for constructibles), `egw_capture_flag` / `team_WOLF_checkpoint` initial flagpoles, `egw_carryable` items, `misc_cabinet_*` stands, and `misc_mg42` emplacements, while keeping Start-Invisible (`spawnflags & 1`) post-event `func_static` rubble hidden — matching the opening state of a real match.
 - On a **live `etgold-ded` server**, test full objective destruction/construction, dynamic trigger events, watercraft/vehicle spawning and driving, forward capture flag flipping/stage-locking, and bot navigation.
+
+### Objective and vote UI audit
+
+The source review identified the following cases. Live verification is pending.
+Compare both teams on the compass, expanded map, limbo map and nearby world
+badges. The maps can show several actions together. The compass caption picks
+one, giving armed sites priority and breaking ties by distance.
+
+| Map | Problem found | Live check |
+|---|---|---|
+| Iron Valley | Inactive sectors and already held points could look actionable. | Compare the active front and a round with multiple open sectors. Only eligible points get capture flags. A threatened friendly sector gets a shield. Check that changing the population or HQ capture rules updates the available targets. |
+| Dublon Island | A distant defender could receive a message without a pin. Locked stages and empty delivery zones competed with current tasks. | At round start, check the Oil manifold, Harbor gate and Nenengua battery from both sides. Gatehouse and Roro HQ should remain hidden until all three fall. From across the island, confirm a plant shows the site, countdown and **Defuse** for Axis or **Guard** for Allies. Check a late join, simultaneous sites, clearance, and courier pickup and return. |
+| Norddal | Generic landmarks could duplicate a scripted task or reveal a later step. | Follow the ticket hall, train and orders through each transition. Compare the courier with a teammate. During the bridge countdown the priority changes to **Cancel** or **Defend**. Check the office relay and the end of the countdown. |
+
+On each map, call a map vote during play and open limbo. Check the proposal,
+timer, choices and tally, including a round with one human and bots. With a
+rotation configured, check that the first ballot opens at intermission and a
+repeat list leaves a manually selected stats tab open.

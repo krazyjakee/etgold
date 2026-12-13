@@ -24,7 +24,7 @@ use glam::Vec3;
 
 use super::NativeVehicleGameHost;
 use super::host::CS_CHARGETIMES;
-use super::ordnance::temp_event_state;
+use super::ordnance::{OrdnanceKind, temp_event_state};
 use crate::game_abi::{GameEngineBridge, sanitized_player_name};
 use crate::interest::EntityTeam;
 use crate::objectives::{
@@ -181,9 +181,42 @@ impl NativeVehicleGameHost {
     /// `trigger_objective_info`: `CS_OID_TRIGGERS + i` / `CS_OID_DATA + i` for the first
     /// [`MAX_OID_TRIGGERS`] objectives, written only when changed.
     fn publish_objective_oids(&mut self, engine: &mut dyn GameEngineBridge) {
-        let current: Vec<(String, String)> = (0..MAX_OID_TRIGGERS)
+        let mut current: Vec<(String, String)> = (0..MAX_OID_TRIGGERS)
             .map(|i| oid_strings(&self.objectives, i))
             .collect();
+        // A remote player may never receive the local missile snapshot. Publish a
+        // stable deadline for each threatened site, including for late joiners.
+        // Rebuilding from live state clears disarmed sites and promotes the next timer.
+        if self.objectives.native_hud {
+            let mut alerts = [None; MAX_OID_TRIGGERS];
+            for charge in &self.ordnance.live {
+                if !charge.armed || charge.spec.kind != OrdnanceKind::Dynamite {
+                    continue;
+                }
+                let Some(end) = charge.fuse_at_ms else {
+                    continue;
+                };
+                let Some(slot) = self.dynamite_objective_oid(charge.team, charge.origin, true)
+                else {
+                    continue;
+                };
+                let alert = &mut alerts[slot as usize];
+                if alert.is_none_or(|(old, _, _)| end < old) {
+                    *alert = Some((end, charge.team, charge.origin));
+                }
+            }
+            for ((_, data), alert) in current.iter_mut().zip(alerts) {
+                if let Some((end, team, pos)) = alert {
+                    data.push_str(&format!(
+                        "\\eg_armed\\{} {end} {} {} {}",
+                        team.wire_id(),
+                        pos.x as i32,
+                        pos.y as i32,
+                        pos.z as i32
+                    ));
+                }
+            }
+        }
         let first = self.objective_host.feedback.oid_published.is_none();
         let previous = self.objective_host.feedback.oid_published.take();
         for (i, (trigger, data)) in current.iter().enumerate() {
@@ -491,6 +524,28 @@ fn command_post_bonus(objectives: &MapObjectives) -> [bool; 2] {
 /// by `egw_carryable` and `egw_dropoff_zone` entries in the remaining slots up to
 /// [`MAX_OID_TRIGGERS`].
 fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
+    // Keep the classic keys intact. Older clients ignore these extra info-string pairs.
+    let hud = |opts: &crate::objectives::ObjectiveHud, kind: &str| {
+        if !objectives.native_hud {
+            return String::new();
+        }
+        let mut fields = format!("\\eg_hud\\{kind}");
+        if let Some(label) = &opts.label {
+            fields.push_str("\\eg_label\\");
+            fields.push_str(label);
+        }
+        if let Some(primary) = opts.primary {
+            fields.push_str(if primary {
+                "\\eg_primary\\1"
+            } else {
+                "\\eg_primary\\0"
+            });
+        }
+        if opts.hide_marker {
+            fields.push_str("\\eg_marker\\0");
+        }
+        fields
+    };
     let obj_len = objectives.objectives().len();
     if let Some(o) = objectives.objectives().get(index) {
         // The name is sanitized at parse time (no `\`, `"`, `;`).
@@ -508,8 +563,24 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
         }
         let entity = o.base_entity.or(o.built_entity).unwrap_or(0);
         let origin = o.def.origin;
+        let hint = hud(
+            &o.def.hud,
+            if objectives.can_destroy(index, EntityTeam::Axis, false)
+                || objectives.can_destroy(index, EntityTeam::Allies, false)
+            {
+                if o.def.kind == ObjectiveKind::Constructible {
+                    "built"
+                } else {
+                    "destroy"
+                }
+            } else if objectives.can_build(index, objectives.builder_team(index)) {
+                "build"
+            } else {
+                "inactive"
+            },
+        );
         let data = format!(
-            "\\e\\{entity}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
+            "\\e\\{entity}{hint}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
             origin.x as i32, origin.y as i32, origin.z as i32
         );
         return (name.to_owned(), data);
@@ -530,8 +601,20 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
         }
         let entity = c.entity.unwrap_or(0);
         let origin = c.world_origin();
+        let hint = hud(
+            &c.def.hud,
+            if c.carrier().is_some() {
+                "inactive"
+            } else if c.def.defender_return
+                && matches!(c.state, crate::objectives::CarryableState::Dropped { .. })
+            {
+                "dropped"
+            } else {
+                "pickup"
+            },
+        );
         let data = format!(
-            "\\e\\{entity}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
+            "\\e\\{entity}{hint}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
             origin.x as i32, origin.y as i32, origin.z as i32
         );
         return (name.to_owned(), data);
@@ -540,16 +623,20 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
     let drop_idx = carry_idx.saturating_sub(carry_len);
     let drop_len = objectives.dropoff_zones().len();
     if let Some(z) = objectives.dropoff_zones().get(drop_idx) {
-        let name = if z.def.required_count > 1 {
-            format!(
-                "{} ({}/{})",
-                z.def.name,
+        let mut name = z.def.name.clone();
+        let mut options = z.def.hud.clone();
+        if z.def.required_count > 1 {
+            let count = format!(
+                " ({}/{})",
                 z.delivered.min(z.def.required_count),
                 z.def.required_count
-            )
-        } else {
-            z.def.name.clone()
-        };
+            );
+            name.push_str(&count);
+            if let Some(label) = &mut options.label {
+                *label = label.chars().take(24 - count.len()).collect();
+                label.push_str(&count);
+            }
+        }
         let mut flags = OID_IS_OBJECTIVE;
         flags |= match z.def.team {
             Some(EntityTeam::Axis) => OID_AXIS_OBJECTIVE,
@@ -560,14 +647,51 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
             flags |= OID_OBJECTIVE_DESTROYED;
         }
         let origin = z.center();
+        let mut couriers = String::new();
+        if objectives.native_hud && flags & OID_OBJECTIVE_DESTROYED == 0 {
+            for item in objectives.carryables() {
+                if let Some((client, team)) = item.carrier()
+                    && z.accepts(&item.def, team)
+                {
+                    if !couriers.is_empty() {
+                        couriers.push(' ');
+                    }
+                    couriers.push_str(&client.to_string());
+                }
+            }
+        }
+        let hint = if couriers.is_empty() {
+            hud(&options, "inactive")
+        } else {
+            hud(&options, &format!("deliver\\eg_couriers\\{couriers}"))
+        };
         let data = format!(
-            "\\e\\0\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
+            "\\e\\0{hint}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
             origin.x as i32, origin.y as i32, origin.z as i32
         );
         return (name, data);
     }
 
-    let flag_idx = drop_idx.saturating_sub(drop_len);
+    let slot = drop_idx.saturating_sub(drop_len);
+    // Only flag slots can rotate. Earlier indices are also referenced by popup events.
+    // When flags overflow the classic budget, publish capturable flags first and
+    // keep unused slots occupied by inactive flags so map landmarks cannot claim them.
+    let flags = objectives.capture_flags();
+    let flag_idx = if objectives.native_hud
+        && obj_len + carry_len + drop_len + flags.len() > MAX_OID_TRIGGERS
+    {
+        let active = |&i: &usize| !flags[i].locked && objectives.capture_flag_unlocked(i);
+        let Some(idx) = (0..flags.len())
+            .filter(active)
+            .chain((0..flags.len()).filter(|i| !active(i)))
+            .nth(slot)
+        else {
+            return (String::new(), String::new());
+        };
+        idx
+    } else {
+        slot
+    };
     if let Some(f) = objectives.capture_flags().get(flag_idx) {
         let name = f.def.name.clone();
         let mut flags = OID_IS_OBJECTIVE;
@@ -581,8 +705,9 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
         }
         let entity = f.entity.unwrap_or(0);
         let origin = f.def.origin;
+        let hint = hud(&f.def.hud, &format!("flag\\eg_radius\\{}", f.def.radius));
         let data = format!(
-            "\\e\\{entity}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
+            "\\e\\{entity}{hint}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
             origin.x as i32, origin.y as i32, origin.z as i32
         );
         return (name, data);
@@ -823,6 +948,37 @@ mod tests {
     }
 
     #[test]
+    fn native_flag_overflow_rotates_the_active_stage_into_the_last_slot() {
+        let mut ents = String::new();
+        for i in 0..MAX_OID_TRIGGERS - 1 {
+            ents.push_str(&format!(
+                r#"{{ "classname" "egw_objective" "objective_id" "gate{i}"
+                    "team" "axis" "kind" "destructible" "origin" "100 0 0" }}
+"#
+            ));
+        }
+        ents.push_str(
+            r#"
+            { "classname" "egw_capture_flag" "flag_id" "first" "origin" "0 100 0"
+              "lock_on_objectives" "gate0" }
+            { "classname" "egw_capture_flag" "flag_id" "second" "origin" "0 200 0"
+              "requires_objectives" "gate0" "radius" "112" "hud_label" "Ridge"
+              "hud_priority" "primary" "hud_marker" "0" }
+        "#,
+        );
+        let mut objectives = MapObjectives::from_entity_string(&ents);
+        let slot = MAX_OID_TRIGGERS - 1;
+        assert_eq!(oid_strings(&objectives, slot).0, "first");
+        assert!(objectives.destroy(0, EntityTeam::Allies));
+        let _ = objectives.tick_capture_flag_locks();
+        let (name, data) = oid_strings(&objectives, slot);
+        assert_eq!(name, "second");
+        assert!(data.contains(r"\eg_hud\flag\eg_radius\112"));
+        assert!(data.contains(r"\eg_label\Ridge\eg_primary\1\eg_marker\0"));
+        assert!(oid_strings(&objectives, 0).1.contains(r"\eg_hud\inactive"));
+    }
+
+    #[test]
     fn oid_configstrings_carry_name_owner_flags_and_origin() {
         let mut objectives = MapObjectives::from_entity_string(CP);
         let (trigger, data) = oid_strings(&objectives, 0);
@@ -944,6 +1100,19 @@ mod tests {
         assert!(carry_data.contains("\\s\\17\\"), "{carry_data}"); // 16 + 1
         let (_, drop_data) = oid_strings(&objectives, 2);
         assert!(drop_data.contains("\\s\\18\\"), "{drop_data}"); // 16 + 2
+
+        assert!(drop_data.contains(r"\eg_hud\inactive"));
+        assert!(
+            objectives
+                .try_touch_carryable(1, EntityTeam::Allies, Vec3::new(100., 200., 10.), 1000,)
+                .is_some()
+        );
+        assert!(oid_strings(&objectives, 1).1.contains(r"\eg_hud\inactive"));
+        assert!(
+            oid_strings(&objectives, 2)
+                .1
+                .contains(r"\eg_hud\deliver\eg_couriers\1")
+        );
 
         let stolen = ObjectiveEvent::CarryablePickedUp {
             index: 0,

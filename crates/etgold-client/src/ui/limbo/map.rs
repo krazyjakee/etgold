@@ -251,7 +251,7 @@ pub(super) fn render_live_command_map(
             map.textures,
             map.icons,
             territory_overlay,
-            map.state.active_capture_zone.as_ref(),
+            crate::ui::command_map::guidance::territory_capture(map.state, map.live.team),
             now_secs,
             map_feedback,
             scratch,

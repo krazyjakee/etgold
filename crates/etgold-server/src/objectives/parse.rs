@@ -57,6 +57,21 @@ pub(super) fn sanitize_text(raw: &str, max: usize) -> String {
         .to_owned()
 }
 
+pub(super) fn parse_hud(ent: &HashMap<String, String>) -> super::ObjectiveHud {
+    super::ObjectiveHud {
+        label: ent
+            .get("hud_label")
+            .map(|s| sanitize_text(s, 24))
+            .filter(|s| !s.is_empty()),
+        primary: match ent.get("hud_priority").map(|s| s.trim()) {
+            Some("primary") => Some(true),
+            Some("secondary") => Some(false),
+            _ => None,
+        },
+        hide_marker: !parse_bool(ent.get("hud_marker"), true, "hud_marker", "objective"),
+    }
+}
+
 /// Accept a VFS model path: relative, no `..`, `.glb` / `.gltf` / `.md3` / `.mdc`.
 pub(crate) fn sanitize_model_path(raw: Option<&String>, id: &str, key: &str) -> String {
     let Some(p) = raw.map(|s| s.trim().replace('\\', "/")) else {
@@ -203,6 +218,7 @@ pub(super) fn parse_objective(ent: &HashMap<String, String>) -> Option<Objective
         tracing::warn!(objective = %id, "command_post objective without region_id has no effect");
     }
     Some(ObjectiveDef {
+        hud: super::parse::parse_hud(ent),
         rebuildable: parse_bool(ent.get("rebuildable"), true, "rebuildable", &id),
         satchel: parse_bool(ent.get("satchel"), false, "satchel", &id),
         model_built: sanitize_model_path(ent.get("model_built"), &id, "model_built"),

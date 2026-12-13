@@ -3,6 +3,7 @@
 pub(super) mod norddal;
 
 use std::collections::HashMap;
+use std::fmt::Write;
 
 use bevy::prelude::*;
 use etgold_cgame::{
@@ -94,7 +95,7 @@ impl MapIconKind {
             | Self::SpottedEnemy => "",
             Self::EnemyVehicle => "V",
             Self::Revive => "+",
-            Self::ObjectiveCarrier | Self::Objective => "O",
+            Self::ObjectiveCarrier | Self::Objective => "!",
             Self::Construct => "C",
             Self::Destruct => "D",
             Self::Landmine => "M",
@@ -175,6 +176,14 @@ pub struct MapIcon {
 }
 
 impl MapIcon {
+    pub(in crate::ui) fn is_armed_site(&self) -> bool {
+        matches!(self.tag_override, Some("DEFUSE" | "GUARD"))
+    }
+
+    pub(super) fn guidance_rank(&self) -> (bool, MapIconPriority) {
+        (self.is_armed_site(), self.priority)
+    }
+
     /// Leave enough space to read the cross even at small HUD scales.
     pub(crate) fn display_size(&self, base: f32) -> f32 {
         if self.medic {
@@ -380,9 +389,17 @@ pub fn collect_map_icons_into(
     include_objectives: bool,
 ) {
     let spectator = matches!(live.team, CgTeam::Spectator | CgTeam::Free);
-    let mission = crate::bridge::norddal::scene_string(state)
-        .and_then(|scene| norddal::Mission::read(scene, state.local_client_num));
-    let primary_oids = if mission.is_some() {
+    let mission = super::guidance::mission(state);
+    // Native rules own the whole objective layer, including intentionally absent
+    // objectives. Never resurrect a locked task from a raw OID or map landmark.
+    let native = mission.is_some()
+        || state.territory.is_active()
+        || state
+            .objective_cs
+            .oid_info
+            .values()
+            .any(|oid| oid.hint.is_some());
+    let primary_oids = if native {
         0
     } else {
         primary_objective_oids(state, live.team)
@@ -390,19 +407,27 @@ pub fn collect_map_icons_into(
     let mut covered_oids: u32 = 0;
     let mut n = 0;
 
-    if let Some(mission) = &mission {
-        mission.append(out, &mut n, live, state.server_time_ms);
-    }
-    // Preserve secondary landmarks on the expanded map, avoiding duplicates at active tasks.
-    let mission_count = n;
-    let hide_landmark = |icons: &[MapIcon], pos: Vec2| {
-        mission.is_some()
-            && (!include_objectives
-                || icons[..mission_count]
-                    .iter()
-                    .any(|m| m.world.distance_squared(pos) <= 192. * 192.))
-    };
-
+    // A native target replaces both its raw OID and any corresponding map entity.
+    super::guidance::targets(state, mission.as_ref(), live.team, live.origin, |t| {
+        let origin = if t.tracks_train {
+            live.train_origin.unwrap_or(t.origin)
+        } else {
+            t.origin
+        };
+        let icon = next_icon(
+            out,
+            &mut n,
+            origin.truncate(),
+            MapIconKind::Objective,
+            t.owner,
+        );
+        icon.priority = t.priority;
+        icon.tag_override = t.tag;
+        icon.label.push_str(t.label);
+        if let Some(seconds) = t.seconds {
+            let _ = write!(icon.label, " {seconds}s");
+        }
+    });
     if include_spawns {
         let selected = state.limbo.selected_spawn_point;
         for s in state.spawn_points.values() {
@@ -427,7 +452,12 @@ pub fn collect_map_icons_into(
         let Some(kind) = classify_map_entity(e, live.team, live.local_client) else {
             continue;
         };
-        if kind == MapIconKind::Marker && hide_landmark(out, e.origin.truncate()) {
+        if native
+            && matches!(
+                kind,
+                MapIconKind::Construct | MapIconKind::Destruct | MapIconKind::Marker
+            )
+        {
             continue;
         }
         let icon = next_icon(out, &mut n, e.origin.truncate(), kind, e.team);
@@ -516,7 +546,7 @@ pub fn collect_map_icons_into(
 
     // Add uncovered active objectives (all on Limbo, or unresolved primary objectives on compass).
     for o in state.objectives.values().filter(|o| o.origin != Vec3::ZERO) {
-        if o.state == ObjectiveState::Destroyed || hide_landmark(out, o.origin.truncate()) {
+        if native || o.state == ObjectiveState::Destroyed {
             continue;
         }
         let bit = if o.index < 32 { 1_u32 << o.index } else { 0 };
@@ -555,8 +585,9 @@ pub fn collect_map_icons_into(
         }
     }
 
-    // Reflect live armed dynamite as an urgent minimap marker (upgrading a nearby Destruct icon).
-    for &(dyn_team, origin) in &live.armed_dynamite {
+    // Classic hosts have no per-site alerts. Native guidance already knows
+    // which site is armed. Proximity alone could turn a nearby flag into a false alarm.
+    for &(dyn_team, origin) in live.armed_dynamite.iter().filter(|_| !native) {
         let world = origin.truncate();
         if let Some(existing) = out[..n].iter_mut().find(|existing| {
             existing.kind == MapIconKind::Destruct
@@ -594,6 +625,36 @@ pub fn collect_map_icons_into(
         icon.label.push_str(&target.label);
         icon.priority = target.priority;
         icon.tag_override = Some(target.directive.tag());
+    }
+
+    // Preserve simultaneous fronts on the full map. Only the selected directive
+    // needs a long-range compass beacon. Region nodes still handle spawn selection.
+    if include_objectives && state.territory.is_active() {
+        for pt in state.territory.capture_points() {
+            let Some(region) = state
+                .territory
+                .regions()
+                .iter()
+                .find(|r| r.index == pt.region_index)
+            else {
+                continue;
+            };
+            let Some(action) = super::guidance::point_directive(region, live.team, pt.owner) else {
+                continue;
+            };
+            let world = pt.origin.truncate();
+            if out[..n]
+                .iter()
+                .any(|i| i.tag_override == Some(action.tag()) && i.world == world)
+            {
+                continue;
+            }
+            let icon = next_icon(out, &mut n, world, MapIconKind::Objective, pt.owner);
+            icon.tag_override = Some(action.tag());
+            if region.points_total > 1 {
+                icon.label.push_str(&pt.name);
+            }
+        }
     }
 
     let me = next_icon(

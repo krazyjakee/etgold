@@ -14,7 +14,11 @@ use etgold_physics::EntityFlags;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::coords::et_to_bevy_pos;
-use crate::ui::command_map::{format_map_distance, objective_breathe_alpha};
+use crate::ui::command_map::guidance::{has_guidance, world_targets};
+use crate::ui::command_map::{
+    CommandMapData, MapTextures, action_art, action_label, format_map_distance,
+    objective_breathe_alpha,
+};
 use crate::ui::fireteam::viewport_to_egui_pos;
 use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
 use crate::ui::theme::egui_colors;
@@ -87,7 +91,7 @@ pub const fn should_draw_capture_markers(
     show_limbo: bool,
     show_scoreboard: bool,
     intermission: bool,
-    territory_active: bool,
+    objectives_active: bool,
     draw_2d: bool,
     draw_objective_markers: bool,
 ) -> bool {
@@ -96,7 +100,7 @@ pub const fn should_draw_capture_markers(
         && !show_limbo
         && !show_scoreboard
         && !intermission
-        && territory_active
+        && objectives_active
         && draw_2d
         && draw_objective_markers
 }
@@ -107,6 +111,7 @@ pub struct CaptureMarkerCvarCache {
     draw_2d: bool,
     draw_markers: bool,
     draw_unit: i32,
+    occupied: Vec<egui::Rect>,
 }
 
 impl CaptureMarkerCvarCache {
@@ -133,8 +138,7 @@ pub fn register_capture_marker_cvars_system(mut cvars: ResMut<CvarStore>) {
         .register(CG_DRAW_OBJECTIVE_MARKERS, "1", CvarFlags::ARCHIVE);
 }
 
-/// Projects and renders restrained W:ET tactical letter badges (`A`, `B`, ...) over nearby
-/// territory capture points.
+/// Projects nearby territory and mission objectives with the same badge and aim fade.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn render_capture_markers_system(
     mut contexts: EguiContexts,
@@ -145,6 +149,8 @@ pub fn render_capture_markers_system(
     cvars: Res<CvarStore>,
     time: Option<Res<Time<Real>>>,
     mut cvar_cache: Local<CaptureMarkerCvarCache>,
+    map: Res<CommandMapData>,
+    mut textures: Local<MapTextures>,
     coaches: Query<&Transform, With<crate::bridge::norddal::MiddleCoach>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
@@ -163,14 +169,10 @@ pub fn render_capture_markers_system(
         overlays.show_limbo,
         overlays.show_scoreboard,
         state.match_info.game_state == GameStateKind::Intermission,
-        state.territory.is_active() || crate::bridge::norddal::scene_string(state).is_some(),
+        has_guidance(state),
         cvar_cache.draw_2d,
         cvar_cache.draw_markers,
     ) {
-        return;
-    }
-    let points = state.territory.capture_points();
-    if points.is_empty() && coaches.is_empty() {
         return;
     }
     let Some((camera, cam_tf)) = cameras
@@ -180,6 +182,9 @@ pub fn render_capture_markers_system(
     else {
         return;
     };
+    if map.is_changed() || textures.synced.is_none() {
+        textures.sync(&mut contexts, &map);
+    }
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -194,84 +199,111 @@ pub fn render_capture_markers_system(
     let pixels_per_point = ctx.pixels_per_point();
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
     let draw_unit = cvar_cache.draw_unit;
-    let regions = state.territory.regions();
+    let team = CgTeam::from_i32(i32::from(
+        ps.persistant
+            .get(etgold_physics::pmove::PERS_TEAM)
+            .copied()
+            .unwrap_or(3),
+    ));
 
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
         egui::Id::new("etgold_capture_point_markers"),
     ));
 
-    // Follow the interpolated coach in the same frame as the camera.
-    if let Ok(coach) = coaches.single()
-        && let Some(label) = crate::ui::command_map::train_label(
-            state,
-            CgTeam::from_i32(i32::from(ps.persistant[etgold_physics::pmove::PERS_TEAM])),
-        )
-    {
-        let origin = crate::render::coords::bevy_to_et_pos(coach.translation);
-        let dist_alpha = distance_fade_alpha(origin.distance(viewer_origin));
-        if dist_alpha > 0.01
-            && let Ok(vp) = camera.world_to_viewport(cam_tf, capture_marker_world_pos(origin))
+    cvar_cache.occupied.clear();
+    world_targets(state, team, viewer_origin, frame.cg_time_ms, |mut pt| {
+        if pt.tracks_train
+            && let Ok(coach) = coaches.single()
         {
-            let pos = viewport_to_egui_pos(vp, target_scale, pixels_per_point);
-            let alpha = dist_alpha * center_screen_fade_alpha(pos, screen_center, min_dim, zooming);
-            painter.text(
-                pos,
-                egui::Align2::CENTER_CENTER,
-                label,
-                egui::FontId::monospace(11.0),
-                scale_alpha(egui_colors::TEXT_PARCHMENT, alpha),
-            );
+            pt.origin = crate::render::coords::bevy_to_et_pos(coach.translation);
         }
-    }
-
-    for pt in points {
         if !pt.origin.is_finite() {
-            continue;
+            return;
         }
         let dist_units = pt.origin.distance(viewer_origin);
         let dist_alpha = distance_fade_alpha(dist_units);
         if dist_alpha <= 0.01 {
-            continue;
+            return;
         }
         let world_bevy = capture_marker_world_pos(pt.origin);
         let Ok(vp) = camera.world_to_viewport(cam_tf, world_bevy) else {
-            continue;
+            return;
         };
         let screen_pos = viewport_to_egui_pos(vp, target_scale, pixels_per_point);
         if !content.expand(24.0).contains(screen_pos) {
-            continue;
+            return;
         }
-        let center_alpha = center_screen_fade_alpha(screen_pos, screen_center, min_dim, zooming);
+        // Keep single-letter badges compact. Bound and measure longer map-supplied labels.
+        let clean = etgold_cvar::strip_colors(pt.label);
+        let mut label: String = clean
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(24)
+            .collect();
+        if label.is_empty() {
+            return;
+        }
+        label = action_label(pt.tag, &label);
+        if let Some(seconds) = pt.seconds {
+            label.push_str(&format!(" {seconds}s"));
+        }
+        let symbol = action_art(pt.tag).and_then(|path| textures.icons.get(path));
+        let inset = if symbol.is_some() { 18. } else { 0. };
+        let font = egui::FontId::monospace(11.0);
+        let width = painter
+            .layout_no_wrap(label.clone(), font.clone(), egui_colors::TEXT_PARCHMENT)
+            .size()
+            .x;
+        let box_size = egui::vec2((width + inset + 10.).max(22.), 20.);
+        let mut badge = egui::Rect::from_center_size(screen_pos, box_size);
+        if box_size.x > 22. {
+            // Adjacent objectives can project to the same pixel. Include the distance
+            // line and allow at most two rows of displacement from the anchor.
+            let Some(rect) = [0., -36., 36., -72., 72.].into_iter().find_map(|dy| {
+                let rect = badge.translate(egui::vec2(0., dy));
+                (content.contains(rect.center())
+                    && !cvar_cache.occupied.iter().any(|r| r.intersects(rect)))
+                .then_some(rect)
+            }) else {
+                return;
+            };
+            badge = rect;
+        }
+        // A long label must fade before its leading edge crosses the reticle.
+        let aim_pos = if box_size.x > 22. {
+            badge.clamp(screen_center)
+        } else {
+            screen_pos
+        };
+        let center_alpha = center_screen_fade_alpha(aim_pos, screen_center, min_dim, zooming);
         let alpha = (dist_alpha * center_alpha).clamp(0.0, 1.0);
         if alpha <= 0.02 {
-            continue;
+            return;
         }
 
-        let region = regions.iter().find(|r| r.index == pt.region_index);
-        if region.is_some_and(|r| r.inactive) {
-            continue;
+        if box_size.x > 22. {
+            cvar_cache.occupied.push(badge.expand2(egui::vec2(2., 14.)));
         }
-        let contested = region.is_some_and(|r| r.contested);
-        let cut_off = region.is_some_and(|r| r.cut_off);
-        let pct = pt.predicted_progress_pct(frame.cg_time_ms);
-
+        let contested = pt.contested;
+        let cut_off = pt.cut_off;
+        let pct = pt.progress * 100.;
         let accent = match pt.owner {
             CgTeam::Axis => egui_colors::ACCENT_CRIMSON,
             CgTeam::Allies => egui_colors::ACCENT_ALLIES,
             CgTeam::Free | CgTeam::Spectator => egui_colors::TEXT_MUTED,
         };
-        let border_col = if cut_off {
-            scale_alpha(egui_colors::ACCENT_URGENT, alpha)
-        } else if contested {
-            let pulse = 0.55 + 0.45 * objective_breathe_alpha(now_secs, true);
-            scale_alpha(egui_colors::ACCENT_GOLD, alpha * pulse)
-        } else {
-            scale_alpha(egui_colors::ET_BORDER, alpha)
-        };
+        let border_col =
+            if cut_off || pt.priority == crate::ui::command_map::MapIconPriority::Urgent {
+                scale_alpha(egui_colors::ACCENT_URGENT, alpha)
+            } else if contested {
+                let pulse = 0.55 + 0.45 * objective_breathe_alpha(now_secs, true);
+                scale_alpha(egui_colors::ACCENT_GOLD, alpha * pulse)
+            } else {
+                scale_alpha(egui_colors::ET_BORDER, alpha)
+            };
 
-        let box_size = egui::vec2(22.0, 20.0);
-        let badge = egui::Rect::from_center_size(screen_pos, box_size);
         painter.rect_filled(
             badge,
             egui::CornerRadius::ZERO,
@@ -294,11 +326,6 @@ pub fn render_capture_markers_system(
             egui::StrokeKind::Inside,
         );
 
-        let letter = if pt.name.trim().is_empty() {
-            "O"
-        } else {
-            pt.name.trim()
-        };
         let letter_col = if cut_off {
             scale_alpha(egui_colors::ACCENT_URGENT, alpha)
         } else if contested {
@@ -306,17 +333,28 @@ pub fn render_capture_markers_system(
         } else {
             scale_alpha(egui_colors::TEXT_PARCHMENT, alpha)
         };
+        if let Some(&texture) = symbol {
+            painter.image(
+                texture,
+                egui::Rect::from_center_size(
+                    badge.left_center() + egui::vec2(11., 1.),
+                    egui::Vec2::splat(16.),
+                ),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                scale_alpha(egui::Color32::WHITE, alpha),
+            );
+        }
         painter.text(
-            badge.center() + egui::vec2(0.0, 1.0),
+            badge.center() + egui::vec2(inset * 0.5, 1.0),
             egui::Align2::CENTER_CENTER,
-            letter,
-            egui::FontId::monospace(11.0),
+            label,
+            font,
             letter_col,
         );
 
         // Subtle bottom progress strip inside the badge while actively capturing.
         if pct > 1.0 && pct < 99.5 {
-            let cap_col = match pt.capturing_team {
+            let cap_col = match pt.capturing {
                 CgTeam::Axis => egui_colors::ACCENT_CRIMSON,
                 CgTeam::Allies => egui_colors::ACCENT_ALLIES,
                 CgTeam::Free | CgTeam::Spectator => egui_colors::ACCENT_GOLD,
@@ -351,7 +389,7 @@ pub fn render_capture_markers_system(
                 ),
             );
         }
-    }
+    });
 }
 
 /// Bevy plugin for 2D screen-projected territory capture-point tactical badges (#164).

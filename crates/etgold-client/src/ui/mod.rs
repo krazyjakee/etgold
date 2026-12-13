@@ -524,7 +524,7 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
         && let Some(session) = core.session.as_deref()
     {
         let state = &session.cgame.state;
-        if state.territory.is_active() || state.active_capture_zone.is_some() {
+        if command_map::guidance::has_guidance(state) || state.active_capture_zone.is_some() {
             return true;
         }
         if state.cast.is_shoutcaster(state.local_client_num) {

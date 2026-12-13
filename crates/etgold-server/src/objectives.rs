@@ -69,6 +69,8 @@ use crate::interest::EntityTeam;
 #[derive(Debug, Clone, Default)]
 pub struct MapObjectives {
     pub(crate) bsp: bsp::BspBindings,
+    /// Only authored native objectives opt into extended HUD metadata.
+    pub(crate) native_hud: bool,
     objectives: Vec<Objective>,
     by_id: HashMap<String, usize>,
     cabinets: Vec<Cabinet>,
@@ -103,6 +105,9 @@ impl MapObjectives {
             let Some(classname) = ent.get("classname").map(|s| s.trim()) else {
                 continue;
             };
+            out.native_hud |= classname
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("egw_"));
             if classname.eq_ignore_ascii_case("egw_objective") {
                 if out.objectives.len() >= MAX_OBJECTIVES {
                     tracing::warn!("too many egw_objective entities; extra ones ignored");

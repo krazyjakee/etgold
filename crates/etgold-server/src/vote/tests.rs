@@ -230,6 +230,20 @@ fn callvote_map_passes_on_majority_and_rejects_unknown_or_traversal_maps() {
 }
 
 #[test]
+fn solo_map_vote_survives_the_callers_first_snapshot() {
+    let mut mgr = CallVoteManager::default();
+    let mut bridge = MockBridge::new(&["maps/ironvalley.bsp"]);
+    bridge.set_cmd(&["callvote", "map", "ironvalley"]);
+    assert!(mgr.handle_client_command(0, 1, 1000, &mut bridge));
+    mgr.tick(2999, 1, &mut bridge);
+    assert!(bridge.configstrings.contains_key(&CS_VOTE_STRING));
+    assert!(bridge.console_cmds.is_empty());
+    mgr.tick(3000, 1, &mut bridge);
+    assert!(!mgr.is_active());
+    assert_eq!(bridge.console_cmds, ["map ironvalley"]);
+}
+
+#[test]
 fn scaled_votekick_enforces_player_and_suspicion_scaled_quorum_and_cancels_on_disconnect() {
     let mut mgr = CallVoteManager::default();
     let mut bridge = MockBridge::new(&[]);

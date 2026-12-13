@@ -208,12 +208,13 @@ pub fn compass_arrow_rotation_rad(dir: Vec2) -> f32 {
     dir.x.atan2(-dir.y)
 }
 
-/// Draw-order bucket for compass icons (local player on top, then teammates, primary objectives,
+/// Draw-order bucket for compass icons (local player on top, then armed sites, teammates,
 /// spawn flags, and secondary entities at the bottom).
 #[must_use]
 pub fn compass_icon_draw_order(icon: &MapIcon) -> i32 {
     match icon.kind {
-        MapIconKind::LocalPlayer => 4,
+        MapIconKind::LocalPlayer => 5,
+        _ if icon.is_armed_site() => 4,
         MapIconKind::Teammate
         | MapIconKind::FireteamMate
         | MapIconKind::Disguised

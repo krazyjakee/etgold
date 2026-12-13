@@ -64,8 +64,6 @@ pub(in crate::ui::compass) struct CompassHudEntities {
     cardinal_texts: [Entity; 4],
     prompt_root: Entity,
     prompt_text: Entity,
-    prompt_track: Entity,
-    prompt_fill: Entity,
     caption_root: Entity,
     caption_tab_text: Entity,
     caption_bar: Entity,

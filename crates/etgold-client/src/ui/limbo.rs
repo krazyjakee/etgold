@@ -270,6 +270,12 @@ pub fn render_limbo_menu_system(
     if frame.active {
         let state = &session.cgame.state;
         cache.live.refresh(&session);
+        if !matches!(
+            cache.live.team,
+            etgold_cgame::Team::Axis | etgold_cgame::Team::Allies
+        ) {
+            cache.live.team = selection::cg_team(limbo.selected_team);
+        }
         let fireteams_ref = fireteams.fireteams(state);
         let fireteam = fireteam_of(&fireteams_ref, cache.live.local_client)
             .map_or(&[][..], |f| f.members.as_slice());
@@ -386,6 +392,46 @@ pub fn render_limbo_menu_system(
     let viewport = ctx.content_rect().size();
     let win_w = (viewport.x * 0.92).clamp(540.0, 1000.0);
     let win_h = (viewport.y * 0.90).clamp(420.0, 640.0);
+
+    // Limbo hides the entire combat HUD, including its callvote panel. Keep
+    // the live proposal and ballot accessible while choosing a spawn.
+    if let Some(hud) = hud.as_deref()
+        && let Some(vote) = &hud.active_vote
+    {
+        egui::Area::new(egui::Id::new("limbo_callvote"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0., 2.))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui_colors::ET_WINDOW_INGAME_BG)
+                    .inner_margin(4.)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let plain = etgold_cvar::strip_colors(&vote.description);
+                            let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+                            ui.strong(format!(
+                                "{} · {} · {}s",
+                                tr("VOTE"),
+                                crate::ui::compass::truncate_caption(&line, 42),
+                                vote.time_left_secs.ceil() as u32,
+                            ));
+                            for (yes, label, count) in [
+                                (true, tr("YES"), vote.yes_votes),
+                                (false, tr("NO"), vote.no_votes),
+                            ] {
+                                let button = egui::Button::new(format!("{label} {count}"))
+                                    .selected(vote.local_voted == Some(yes));
+                                let enabled =
+                                    hud.team != Team::Spectator && vote.local_voted.is_none();
+                                if ui.add_enabled(enabled, button).clicked() {
+                                    let cmd = if yes { "vote yes" } else { "vote no" };
+                                    console_cmds.write(ConsoleCommandEvent(cmd.to_owned()));
+                                }
+                            }
+                        });
+                    });
+            });
+    }
 
     let limbo_win = egui::Window::new(tr("LIMBO MENU"))
         .id(egui::Id::new("etgold_limbo_menu"))

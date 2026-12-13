@@ -236,6 +236,8 @@ pub struct DebriefingState {
     gstats_requests: u8,
     history_requests: u8,
     sr_requests: u8,
+    native_vote: bool,
+    vote_requests: u8,
     got_maplist: bool,
     got_history: bool,
     got_tally: bool,
@@ -328,10 +330,14 @@ impl DebriefingState {
     /// Next `CG_Debriefing_InfoRequests` command, if any data is still missing.
     #[must_use]
     pub fn next_info_request(&self, gametype: i32) -> Option<String> {
+        // Native hosts offer a ballot independently of gametype. The push can arrive
+        // before the first intermission snapshot and be cleared by reset_round.
+        // Bound retries so a host with no candidates still gets its stats requests.
         let mapvote = gametype == GT_WOLF_MAPVOTE;
-        Some(if mapvote && !self.got_maplist {
+        let request_vote = mapvote || (self.native_vote && self.vote_requests < 3);
+        Some(if request_vote && !self.got_maplist {
             "immaplist".to_owned()
-        } else if mapvote && !self.got_tally {
+        } else if request_vote && !self.got_tally {
             "imvotetally".to_owned()
         } else if mapvote && !self.got_history && self.history_requests < MAX_HISTORY_REQUESTS {
             "immaphistory".to_owned()
@@ -365,6 +371,8 @@ impl DebriefingState {
     pub fn note_request(&mut self, cmd: &str) {
         if cmd.starts_with("sgstats ") {
             self.gstats_requests = self.gstats_requests.saturating_add(1);
+        } else if matches!(cmd, "immaplist" | "imvotetally") {
+            self.vote_requests = self.vote_requests.saturating_add(1);
         } else if cmd == "immaphistory" {
             self.history_requests = self.history_requests.saturating_add(1);
         } else if cmd == "imsr" {
@@ -418,17 +426,25 @@ impl DebriefingState {
             // `CG_ParseScore` during the intermission sets `cgs.dbLastScoreReceived`.
             "sc0" | "sc1" if self.intermission => self.got_score = true,
             "immaplist" => {
-                let rating = detect_immaplist_rating(args, self.skill_rating_hint());
+                let rating =
+                    !self.native_vote && detect_immaplist_rating(args, self.skill_rating_hint());
                 let (multi, maps) = parse_immaplist(args, rating);
+                if self.native_vote && self.map_vote.maps.is_empty() && !maps.is_empty() {
+                    self.active_panel = DebriefPanel::MapVote;
+                }
                 self.map_vote.multi = multi;
                 self.map_vote.biases = parse_immaplist_biases(args, rating);
                 if !self.got_tally || self.map_vote.votes.len() != maps.len() {
                     self.map_vote.votes = vec![0; maps.len()];
                 }
-                self.map_vote.display_names.clear();
-                self.map_vote.descriptions.clear();
-                self.map_vote.selected_map = (!maps.is_empty()).then_some(0);
-                self.map_vote.maps = maps;
+                // A retry can race the original push. Preserve the player's selection
+                // and cached preview when the same ballot arrives twice.
+                if self.map_vote.maps != maps {
+                    self.map_vote.display_names.clear();
+                    self.map_vote.descriptions.clear();
+                    self.map_vote.selected_map = (!maps.is_empty()).then_some(0);
+                    self.map_vote.maps = maps;
+                }
                 self.got_maplist = true;
             }
             "gstats" => {
@@ -522,6 +538,7 @@ pub fn update_debriefing_system(
     }
     if intermission && !db.intermission {
         db.reset_round(state.local_client_num);
+        db.native_vote = state.server_etgold_native;
         db.intermission = true;
         db.show = true;
         if let Some(ov) = overlays.as_deref_mut() {

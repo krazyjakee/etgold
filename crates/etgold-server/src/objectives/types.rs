@@ -9,6 +9,17 @@ use crate::territory::{
     MAX_TERRITORY_REGION_SLOTS, REGION_FLAG_CUT_OFF, decode_wire_regions,
 };
 
+/// Optional presentation overrides shared by native objective entity types.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObjectiveHud {
+    /// Short map and HUD label. Announcements keep the full name.
+    pub label: Option<String>,
+    /// None inherits the priority for this objective and viewer.
+    pub primary: Option<bool>,
+    /// Suppress just the projected badge.
+    pub hide_marker: bool,
+}
+
 /// First entity slot used by objective render / collider entities: right after the `0..128`
 /// client slots and below the `misc_mg42` slots at `416..512`. (`128..` inline brush models are
 /// only linked by the classic `BuiltinClassicGameHost`, never by the Native vehicle host that
@@ -115,6 +126,8 @@ pub enum ObjectiveState {
 /// Static `egw_objective` definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectiveDef {
+    /// Optional native objective guidance.
+    pub hud: super::ObjectiveHud,
     /// Unique `objective_id`.
     pub id: String,
     /// Display name (`objective_name`, else the id).

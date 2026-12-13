@@ -145,6 +145,8 @@ fn parse_inline_model_index(raw: Option<&String>) -> Option<usize> {
 /// Static `egw_carryable` pickup item definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CarryableDef {
+    /// Optional native objective guidance.
+    pub hud: super::ObjectiveHud,
     /// Unique `objective_id`.
     pub id: String,
     /// Group tag matched by `egw_dropoff_zone.carryable_id` (defaults to [`Self::id`]).
@@ -318,6 +320,8 @@ impl Carryable {
 /// Static `egw_dropoff_zone` delivery volume definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DropoffZoneDef {
+    /// Optional native objective guidance.
+    pub hud: super::ObjectiveHud,
     /// Unique `objective_id` completed when `delivered >= required_count`.
     pub id: String,
     /// Display name (`objective_name`, else [`Self::id`]).
@@ -495,6 +499,7 @@ pub(super) fn parse_carryable(ent: &HashMap<String, String>) -> Option<Carryable
     };
 
     Some(CarryableDef {
+        hud: super::parse::parse_hud(ent),
         team: parse_optional_team(ent.get("team"), &id),
         model: sanitize_model_path(ent.get("model"), &id, "model"),
         defender_return: parse_bool(ent.get("defender_return"), true, "defender_return", &id),
@@ -590,6 +595,7 @@ pub(super) fn parse_dropoff_zone(ent: &HashMap<String, String>) -> Option<Dropof
         .unwrap_or(DEFAULT_DROPOFF_RADIUS);
 
     Some(DropoffZoneDef {
+        hud: super::parse::parse_hud(ent),
         team: parse_optional_team(ent.get("team"), &id),
         requires_objectives: parse_objective_id_list(ent.get("requires_objectives")),
         on_deliver_target: parse_target_list(ent.get("on_deliver_target")),

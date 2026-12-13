@@ -220,7 +220,8 @@ pub fn limbo_command_map_interactive(
                 MapIconPriority::Primary => "[PRIMARY OBJECTIVE] ",
                 MapIconPriority::Normal => "",
             };
-            hover_tip = Some((format!("{prefix}{}", clean.trim()), false));
+            let label = crate::ui::command_map::action_label(obj.tag_override, clean.trim());
+            hover_tip = Some((format!("{prefix}{label}"), false));
         } else if let Some(overlay) = territory
             && let Some(target) = hit_territory_footprint(overlay, &proj, hp)
         {

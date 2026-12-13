@@ -175,6 +175,8 @@ pub struct MapPaintScratch {
     clipped: Vec<(Vec2, Vec2)>,
     clip_tmp: Vec<(Vec2, Vec2)>,
     pub(super) order: Vec<u32>,
+    pub(super) labels: Vec<(u32, egui::Pos2, f32)>,
+    pub(super) occupied: Vec<egui::Rect>,
     pub(super) territory_region_slots: Vec<Option<usize>>,
     pub(super) territory_clipped: Vec<Vec2>,
     pub(super) territory_clip_tmp: Vec<Vec2>,

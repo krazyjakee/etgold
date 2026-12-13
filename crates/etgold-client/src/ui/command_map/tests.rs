@@ -1,3 +1,4 @@
+use super::guidance::{local_capture, local_prompt};
 use super::icons::classify_map_entity;
 use super::objectives::primary_objective_oids;
 use super::paint::{
@@ -905,6 +906,150 @@ fn territory_objective_priority_resolves_axis_allies_spectator_and_multipoint() 
     assert_eq!(fl_target.region_index, 3);
     assert_eq!(fl_target.directive, TerritoryDirective::Capture);
     assert_eq!(fl_target.label, "River Bridge");
+    // The other attackable front stays on the full map. Axis already holds A.
+    let expanded = collect_map_icons(&state, &live, &[], false, true);
+    assert!(
+        expanded
+            .iter()
+            .any(|i| i.world == Vec2::new(400., 0.) && i.tag_override == Some("CAPTURE"))
+    );
+    assert!(!expanded.iter().any(|i| i.world == Vec2::new(-200., 0.)));
+    assert!(!expanded.iter().any(|i| i.world == Vec2::new(-1200., 0.)));
+}
+
+#[test]
+fn native_objectives_share_labels_directions_and_capture_state() {
+    use etgold_cgame::CS_OID_DATA;
+
+    let mut state = CGameState::new();
+    let live = LiveMapView {
+        team: CgTeam::Allies,
+        origin: Vec3::new(100., 64., 20.),
+        ..default()
+    };
+    let flag = r"\eg_hud\flag\eg_radius\112\eg_label\Ridge\n\Ridge courtyard\x\100\y\64\z\20";
+    state.apply_configstring(CS_OID_DATA, &format!(r"{flag}\s\17"));
+    state.apply_configstring(
+        CS_OID_DATA + 1,
+        r"\eg_hud\inactive\n\Locked\x\101\y\64\z\20",
+    );
+    let icons = collect_map_icons(&state, &live, &[], false, true);
+    assert_eq!(icons.len(), 2);
+    let target = primary_objective_summary(&icons, live.origin.truncate()).unwrap();
+    assert_eq!((target.name.as_str(), target.tag), ("Ridge", "CAPTURE"));
+    let mut count = 0;
+    guidance::world_targets(&state, live.team, live.origin, 0, |t| {
+        count += 1;
+        assert_eq!(t.label, target.name);
+        assert_eq!(t.origin.truncate(), target.world);
+    });
+    assert_eq!(count, 1);
+    assert!(local_capture(&state, live.team, live.origin + Vec3::Z * 113.).is_none());
+    state.apply_configstring(CS_OID_DATA, &format!(r"{flag}\s\18\eg_marker\0"));
+    let zone = local_capture(&state, live.team, live.origin).unwrap();
+    assert_eq!(zone.progress_pct, 100);
+    assert_eq!(zone.point_name, "DEFEND");
+    guidance::world_targets(&state, live.team, live.origin, 0, |_| {
+        panic!("hidden badge")
+    });
+    state.apply_configstring(CS_OID_DATA, &format!(r"{flag}\s\22"));
+    assert!(local_capture(&state, live.team, live.origin).is_none());
+    assert_eq!(collect_map_icons(&state, &live, &[], false, true).len(), 1);
+}
+
+#[test]
+fn remote_armed_sites_override_normal_guidance_until_cleared() {
+    use etgold_cgame::CS_OID_DATA;
+    let mut state = CGameState::new();
+    state.server_time_ms = 5100;
+    let gate = r"\eg_hud\destroy\s\1\n\Harbor gate\x\21000\y\-6000\z\32";
+    state.apply_configstring(CS_OID_DATA, gate);
+    state.apply_configstring(
+        CS_OID_DATA + 1,
+        r"\eg_hud\destroy\s\1\n\Oil manifold\x\200\y\100\z\32",
+    );
+    let mut live = LiveMapView {
+        team: CgTeam::Axis,
+        ..default()
+    };
+    let initial = collect_map_icons(&state, &live, &[], false, true);
+    assert_eq!(initial.len(), 3);
+    assert_eq!(initial[0].tag_override, Some("DEFEND"));
+    assert_ne!(initial[0].art_path(), action_art(Some("DYNAMITE")));
+    assert_ne!(initial[0].art_path(), action_art(Some("CAPTURE")));
+
+    // Outside snapshot range there is no local missile or map entity.
+    let armed = format!(r"{gate}\eg_armed\2 30000 21030 -6032 49");
+    state.apply_configstring(CS_OID_DATA, &armed);
+    let pos = Vec3::new(21030., -6032., 49.);
+    for (team, action) in [(CgTeam::Axis, "DEFUSE"), (CgTeam::Allies, "GUARD")] {
+        live.team = team;
+        for expanded in [false, true] {
+            let icons = collect_map_icons(&state, &live, &[], false, expanded);
+            let primary = primary_objective_summary(&icons, Vec2::ZERO).unwrap();
+            assert_eq!(primary.world, pos.truncate());
+            assert_eq!(primary.tag, action);
+            assert_eq!(primary.name, "Harbor gate 25s");
+            assert_eq!(primary.priority, MapIconPriority::Urgent);
+        }
+        let prompt = local_prompt(&state, team, Vec3::ZERO).unwrap();
+        assert!(prompt.text.contains("Harbor gate"));
+        assert_eq!(prompt.seconds, Some(25));
+        let mut seen = false;
+        guidance::world_targets(&state, team, Vec3::ZERO, 5100, |t| {
+            if t.origin == pos {
+                assert_eq!(t.tag, Some(action));
+                seen = true;
+            }
+        });
+        assert!(seen);
+    }
+    live.armed_dynamite.push((CgTeam::Allies, pos));
+    assert_eq!(collect_map_icons(&state, &live, &[], false, true).len(), 3);
+    state.apply_configstring(CS_OID_DATA, gate);
+    // A stale nearby missile must not resurrect a cleared alert.
+    let icons = collect_map_icons(&state, &live, &[], false, true);
+    assert!(!icons.iter().any(MapIcon::is_armed_site));
+    live.armed_dynamite.clear();
+    assert!(local_prompt(&state, live.team, Vec3::ZERO).is_none());
+    state.apply_configstring(CS_OID_DATA, &armed);
+    state.server_time_ms = 30000;
+    assert!(local_prompt(&state, live.team, Vec3::ZERO).is_none());
+    state.apply_configstring(CS_OID_DATA, &format!(r"{gate}\eg_armed\1 40000 NaN 0 0"));
+    assert!(local_prompt(&state, live.team, Vec3::ZERO).is_none());
+}
+
+#[test]
+fn native_tasks_filter_builders_couriers_and_fallback_landmarks() {
+    use etgold_cgame::CS_OID_DATA;
+    let mut state = CGameState::new();
+    for (slot, data) in [
+        r"\eg_hud\build\s\2\n\Crossing\x\100",
+        r"\eg_hud\built\s\2\n\Bridge\x\200",
+        r"\eg_hud\pickup\s\1\n\Book\x\300",
+        r"\eg_hud\deliver\eg_couriers\7 9\s\2\n\Pier\x\400",
+        r"\eg_hud\inactive\s\1\n\Locked\x\500",
+        r"\s\16\n\Landmark\x\600",
+    ]
+    .iter()
+    .enumerate()
+    {
+        state.apply_configstring(CS_OID_DATA + slot as u16, data);
+    }
+    let tags = |state: &CGameState, team| {
+        let live = LiveMapView { team, ..default() };
+        let mut tags: Vec<_> = collect_map_icons(state, &live, &[], false, true)
+            .into_iter()
+            .filter_map(|icon| icon.tag_override)
+            .collect();
+        tags.sort_unstable();
+        tags
+    };
+    state.local_client_num = 1;
+    assert_eq!(tags(&state, CgTeam::Axis), ["DEFEND", "DEFEND", "DYNAMITE"]);
+    assert_eq!(tags(&state, CgTeam::Allies), ["BUILD", "COLLECT", "SECURE"]);
+    state.local_client_num = 9;
+    assert_eq!(tags(&state, CgTeam::Allies), ["BUILD", "DELIVER"]);
 }
 
 #[test]
@@ -956,51 +1101,52 @@ fn norddal_local_objectives_show_progress_actions_and_warnings() {
         Some("sound/norddal/hq_hut.wav")
     );
     assert_eq!(norddal_briefing(&state, CgTeam::Spectator), None);
-    let capture = norddal_prompt(&state, CgTeam::Axis, hall).unwrap();
-    assert_eq!(capture.seconds, Some(9));
-    assert_eq!(capture.progress, Some(0.4));
-    let contest = norddal_prompt(&state, CgTeam::Allies, hut).unwrap();
-    assert!(contest.urgent);
-    assert_eq!(contest.progress, Some(0.5));
-    assert!(norddal_prompt(&state, CgTeam::Axis, hall - Vec3::Z * 200.).is_none());
-    assert!(norddal_prompt(&state, CgTeam::Spectator, hall).is_none());
+    let capture = local_capture(&state, CgTeam::Axis, hall).unwrap();
+    assert_eq!(capture.point_name, "9s");
+    assert_eq!(capture.progress, 0.4);
+    let contest = local_capture(&state, CgTeam::Allies, hut).unwrap();
+    assert!(contest.contested);
+    assert_eq!(contest.progress, 0.5);
+    assert!(local_capture(&state, CgTeam::Axis, hall - Vec3::Z * 200.).is_none());
+    assert!(local_capture(&state, CgTeam::Spectator, hall).is_none());
     state.apply_configstring(922, "norddal 0 0 0 0 hud 15 45 22016 -9472 waiting 0 0");
-    assert!(norddal_prompt(&state, CgTeam::Axis, hall).is_none());
+    assert!(local_capture(&state, CgTeam::Axis, hall).is_none());
     assert_eq!(
-        norddal_prompt(&state, CgTeam::Axis, lookout).unwrap().text,
+        local_prompt(&state, CgTeam::Axis, lookout).unwrap().text,
         "Use to trigger avalanche"
     );
-    assert!(norddal_prompt(&state, CgTeam::Allies, lookout).is_none());
+    assert!(local_prompt(&state, CgTeam::Allies, lookout).is_none());
     state.apply_configstring(922, "norddal 0 0 6000 0 hud 15 45 22016 -9472 waiting 0 0");
     state.server_time_ms = 1200;
+    assert!(local_capture(&state, CgTeam::Allies, hut).is_none());
     for team in [CgTeam::Axis, CgTeam::Allies] {
         assert_eq!(
             norddal_briefing(&state, team),
             Some("sound/norddal/hq_slide.wav")
         );
     }
-    let warning = norddal_prompt(&state, CgTeam::Allies, hut).unwrap();
+    let warning = local_prompt(&state, CgTeam::Allies, hut).unwrap();
     assert!(warning.urgent);
     assert_eq!(warning.seconds, Some(5));
     state.server_time_ms = 6000;
-    assert!(norddal_prompt(&state, CgTeam::Axis, lookout).is_none());
+    assert!(local_prompt(&state, CgTeam::Axis, lookout).is_none());
 
     let camp = Vec3::new(8448., -10496., 674.);
     let office = Vec3::new(0., 32., 1434.);
     state.apply_configstring(922, "norddal 306000 0 -1 0 hud 15 90 1000 0 delivered 1 0");
     assert_eq!(
-        norddal_prompt(&state, CgTeam::Allies, camp).unwrap().text,
+        local_prompt(&state, CgTeam::Allies, camp).unwrap().text,
         "Use to light the bonfire"
     );
     assert_eq!(
-        norddal_prompt(&state, CgTeam::Allies, office).unwrap().text,
+        local_prompt(&state, CgTeam::Allies, office).unwrap().text,
         "Use to start bridge countdown"
     );
     state.apply_configstring(
         922,
         "norddal 306000 1 -1 41000 hud 15 90 1000 0 delivered 1 0",
     );
-    let cancel = norddal_prompt(&state, CgTeam::Axis, office).unwrap();
+    let cancel = local_prompt(&state, CgTeam::Axis, office).unwrap();
     assert_eq!(cancel.text, "Use to cancel");
     assert_eq!(cancel.seconds, Some(35));
 }
@@ -1024,7 +1170,7 @@ fn norddal_compass_replaces_landmarks_with_live_tasks_and_alerts() {
     assert_eq!(icons[0].world, Vec2::new(20000., -9472.));
     assert_eq!(icons[0].label, "Escort train");
     let expanded = collect_map_icons(&state, &live, &[], false, true);
-    assert!(expanded.iter().any(|i| i.kind == MapIconKind::Marker));
+    assert!(!expanded.iter().any(|i| i.kind == MapIconKind::Marker));
 
     state.apply_configstring(
         922,
@@ -1041,6 +1187,8 @@ fn norddal_compass_replaces_landmarks_with_live_tasks_and_alerts() {
     let icons = collect_map_icons(&state, &live, &[], false, false);
     assert_eq!(icons.len(), 2);
     assert_eq!(icons[0].label, "Use to cancel 34s");
+    assert_eq!(icons[0].tag_override, Some("CANCEL"));
+    assert!(icons[0].art_path().is_some());
 
     // Old servers and malformed scenes retain the stock map.
     for scene in [
