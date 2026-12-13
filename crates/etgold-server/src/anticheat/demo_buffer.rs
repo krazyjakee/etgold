@@ -1,14 +1,15 @@
 //! Bounded rolling server demo buffer and incident evidence clips.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
 use etgold_net::{EntityState, PlayerState};
 use serde::{Deserialize, Serialize};
+
+use crate::persist::{write_bytes_atomic, write_str};
 
 /// Default rolling demo buffer capacity: 3 minutes at 20 Hz (`3600` frames).
 pub const DEFAULT_DEMO_BUFFER_FRAMES: usize = 3600;
@@ -237,11 +238,6 @@ impl EvidenceClip {
 
     /// Atomically serialize this evidence clip to `path` using a compact binary format.
     pub fn write_to_path(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
         let mut bytes = Vec::with_capacity(256 + self.frames.len() * 64);
         bytes.extend_from_slice(EVIDENCE_CLIP_MAGIC);
         bytes.extend_from_slice(&EVIDENCE_CLIP_VERSION.to_le_bytes());
@@ -249,25 +245,14 @@ impl EvidenceClip {
         bytes.extend_from_slice(&self.subject_client.to_le_bytes());
         bytes.extend_from_slice(&self.start_time_ms.to_le_bytes());
         bytes.extend_from_slice(&self.end_time_ms.to_le_bytes());
-        write_len_str(&mut bytes, &self.map_name);
-        write_len_str(&mut bytes, &self.reason);
+        write_str(&mut bytes, &self.map_name, usize::from(u16::MAX));
+        write_str(&mut bytes, &self.reason, usize::from(u16::MAX));
         bytes.extend_from_slice(&(self.frames.len() as u32).to_le_bytes());
         for frame in &self.frames {
             encode_demo_frame(&mut bytes, frame);
         }
 
-        let tmp_path = temp_sibling_path(path);
-        let write_result = (|| -> io::Result<()> {
-            let mut file = fs::File::create(&tmp_path)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::rename(&tmp_path, path)?;
-            Ok(())
-        })();
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        write_result
+        write_bytes_atomic(path, &bytes)
     }
 
     /// Spawn a background worker thread that flushes this clip to `path` without blocking the
@@ -746,28 +731,8 @@ fn clamp_i16(v: i32) -> i16 {
     v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
 }
 
-fn write_len_str(out: &mut Vec<u8>, s: &str) {
-    let mut end = s.len().min(u16::MAX as usize);
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    let bytes = &s.as_bytes()[..end];
-    let len = bytes.len() as u16;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(bytes);
-}
-
 fn write_f32_3(out: &mut Vec<u8>, v: [f32; 3]) {
     for c in v {
         out.extend_from_slice(&c.to_le_bytes());
     }
-}
-
-fn temp_sibling_path(path: &Path) -> PathBuf {
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "clip".to_owned());
-    let pid = std::process::id();
-    path.with_file_name(format!("{file_name}.tmp.{pid}"))
 }

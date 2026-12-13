@@ -1,7 +1,4 @@
-use etgold_net::MAX_RELIABLE_COMMANDS;
-
 use super::*;
-use crate::pure::{MAX_DOWNLOAD_WINDOW, PureManifest};
 
 #[test]
 fn donedl_gamestate_is_deferred_not_dropped() {
@@ -72,18 +69,6 @@ fn donedl_gamestate_is_deferred_not_dropped() {
     assert_eq!(client(&server).last_gamestate_sent_at, Some(t2));
 }
 
-fn download_manifest(pk3_path: std::path::PathBuf) -> PureManifest {
-    let pak = etgold_vfs::PakInfo {
-        name: "custom".to_owned(),
-        game_dir: "etmain".to_owned(),
-        path: pk3_path,
-        checksum: 123,
-        pure_checksum: 456,
-        entry_count: 1,
-    };
-    PureManifest::from_paks(77, vec![pak.clone()], vec![pak])
-}
-
 #[test]
 fn wwwdl_commands_and_protocol_hardening_work() {
     let root =
@@ -103,7 +88,15 @@ fn wwwdl_commands_and_protocol_hardening_work() {
     server
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
         .unwrap();
-    server.state.pure_manifest = download_manifest(pk3_path);
+    let pak = etgold_vfs::PakInfo {
+        name: "custom".to_owned(),
+        game_dir: "etmain".to_owned(),
+        path: pk3_path,
+        checksum: 123,
+        pure_checksum: 456,
+        entry_count: 1,
+    };
+    server.state.pure_manifest = PureManifest::from_paks(77, vec![pak.clone()], vec![pak]);
 
     let now = Instant::now();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40001);
@@ -182,7 +175,15 @@ fn udp_download_streams_a_full_window_per_frame_paced_by_sv_dl_rate() {
             Box::new(IbspCollisionWorld::empty()),
         )
         .unwrap();
-    server.state.pure_manifest = download_manifest(pk3_path);
+    let pak = etgold_vfs::PakInfo {
+        name: "custom".to_owned(),
+        game_dir: "etmain".to_owned(),
+        path: pk3_path,
+        checksum: 123,
+        pure_checksum: 456,
+        entry_count: 1,
+    };
+    server.state.pure_manifest = PureManifest::from_paks(77, vec![pak.clone()], vec![pak]);
 
     let peer = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     peer.set_read_timeout(Some(Duration::from_millis(100)))
@@ -231,6 +232,103 @@ fn udp_download_streams_a_full_window_per_frame_paced_by_sv_dl_rate() {
     server.send_client_messages(now + Duration::from_millis(50));
     let paced = drain();
     assert!((3..=6).contains(&paced), "sent {paced} blocks in 50 ms");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn qagame_extraction_ignores_community_and_dlcache_paks() {
+    let root = std::env::temp_dir().join(format!(
+        "etgold-server-qagame-trust-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let basepath = root.join("base");
+    let homepath = root.join("home");
+    let candidate = qagame_library_candidates()[0];
+
+    // Community paks that would win VFS precedence over `mp_bin.pk3` must never supply native
+    // code: a map pak sorting after `mp_bin`, a `dlcache` download, and a lookalike name.
+    write_stored_pk3_file(&basepath.join("etmain/zzz_map.pk3"), candidate, b"EVIL_MAP");
+    write_stored_pk3_file(
+        &homepath.join("etmain/dlcache/zz.pk3"),
+        candidate,
+        b"EVIL_DL",
+    );
+    write_stored_pk3_file(
+        &basepath.join("etmain/legacy_v9.pk3"),
+        candidate,
+        b"EVIL_NAME",
+    );
+
+    let mut cfg = test_server_config();
+    cfg.fs_basepath = basepath.clone();
+    cfg.fs_homepath = homepath.clone();
+    assert!(
+        discover_qagame_library(&cfg, true).is_none(),
+        "untrusted paks alone must not yield a qagame library"
+    );
+    assert!(!homepath.join("etmain").join(candidate).exists());
+
+    let payload = b"OFFICIAL_QAGAME_BYTES";
+    write_stored_pk3_file(&basepath.join("etmain/mp_bin.pk3"), candidate, payload);
+    let (extracted, _) = discover_qagame_library(&cfg, true).expect("extract from mp_bin.pk3");
+    assert_eq!(extracted, homepath.join("etmain").join(candidate));
+    assert_eq!(fs::read(&extracted).unwrap(), payload);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn trap_get_value_wav_sound_length_and_pk3_qagame_extraction() {
+    let root = std::env::temp_dir().join(format!("etgold-server-p68-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let basepath = root.join("base");
+    let homepath = root.join("home");
+    fs::create_dir_all(homepath.join("etmain/sound/vo")).unwrap();
+
+    // 1.5 seconds of 22050 Hz, 16-bit mono PCM = 66150 bytes.
+    let wav = build_test_pcm_wav(22_050, 1, 16, 66_150);
+    fs::write(homepath.join("etmain/sound/vo/alert.wav"), &wav).unwrap();
+    fs::write(homepath.join("etmain/sound/vo/corrupt.wav"), b"RIFFbad").unwrap();
+
+    let candidate = qagame_library_candidates()[0];
+    let payload = b"FAKE_QAGAME_BINARY_BYTES";
+    write_stored_pk3_file(&basepath.join("etmain/mp_bin.pk3"), candidate, payload);
+
+    let mut cfg = test_server_config();
+    cfg.fs_basepath = basepath;
+    cfg.fs_homepath = homepath.clone();
+
+    // `.pk3` extraction fallback extracts qagame into `fs_homepath/<fs_game>/<candidate>`.
+    let (extracted, inferred) =
+        discover_qagame_library(&cfg, false).expect("extract qagame from pk3");
+    assert!(inferred.is_none());
+    assert_eq!(extracted, homepath.join("etmain").join(candidate));
+    assert_eq!(fs::read(&extracted).unwrap(), payload);
+
+    let mut server =
+        DedicatedServer::bind_with_game(cfg, Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)))
+            .expect("bind");
+
+    // `"//trap_GetValue" = "700"` with `ROM | NOTABCOMPLETE`.
+    let trap_cv = server
+        .cvars()
+        .get("//trap_GetValue")
+        .expect("//trap_GetValue registered");
+    assert_eq!(trap_cv.value(), "700");
+    assert!(trap_cv.flags().contains(CvarFlags::ROM));
+    assert!(trap_cv.flags().contains(CvarFlags::NOTABCOMPLETE));
+
+    // WAV duration lookup (`G_REGISTERSOUND` / `G_GET_SOUND_LENGTH`).
+    let h1 = server.state.register_sound("sound/vo/alert.wav", false);
+    assert!(h1 > 0);
+    assert_eq!(server.state.get_sound_length(h1), 1500);
+    assert_eq!(server.state.register_sound("sound/vo/alert.wav", false), h1);
+    let h_bad = server.state.register_sound("sound/vo/corrupt.wav", false);
+    assert!(h_bad > 0);
+    assert_eq!(server.state.get_sound_length(h_bad), 0);
+    assert_eq!(server.state.get_sound_length(999), 0);
 
     let _ = fs::remove_dir_all(&root);
 }

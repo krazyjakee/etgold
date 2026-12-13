@@ -189,22 +189,6 @@ impl SettingsCategory {
             Self::ImportConfig => "IMPORT CONFIG",
         }
     }
-
-    /// Default [`SettingsTab`] selected when clicking this category.
-    #[must_use]
-    pub const fn default_tab(
-        self,
-        last_system_tab: SettingsTab,
-        last_controls_tab: SettingsTab,
-    ) -> SettingsTab {
-        match self {
-            Self::Game => SettingsTab::Game,
-            Self::ViewHud => SettingsTab::Hud,
-            Self::Controls => last_controls_tab,
-            Self::System => last_system_tab,
-            Self::ImportConfig => SettingsTab::ConfigImport,
-        }
-    }
 }
 
 /// Active page inside the Options window.
@@ -573,31 +557,17 @@ impl SettingsDraft {
     /// enhancements match `ET Gold`, `Classic`, or a `Custom` combination.
     #[must_use]
     pub fn detected_preset(&self) -> GraphicsPreset {
-        if self.shadow_quality == 3
-            && !self.ssao_enabled
-            && self.bloom_intensity.abs() < 0.005
-            && self.anti_aliasing == RenderAntiAliasing::Fxaa
-            && self.water_quality == 2
-            && self.particle_quality == 3
-            && self.texture_streaming
-            && self.texture_vram_budget_mb == 0
-            && self.graduated == GraduatedEnhancements::et_gold()
-        {
-            GraphicsPreset::EtGold
-        } else if self.shadow_quality == 0
-            && !self.ssao_enabled
-            && self.bloom_intensity.abs() < 0.005
-            && self.anti_aliasing == RenderAntiAliasing::Off
-            && self.water_quality == 0
-            && self.particle_quality == 0
-            && !self.texture_streaming
-            && self.texture_vram_budget_mb == 0
-            && self.graduated == GraduatedEnhancements::classic()
-        {
-            GraphicsPreset::Classic
-        } else {
-            GraphicsPreset::Custom
-        }
+        GraphicsPreset::detect(
+            self.shadow_quality,
+            self.ssao_enabled,
+            self.bloom_intensity,
+            self.anti_aliasing,
+            self.water_quality,
+            self.particle_quality,
+            self.texture_streaming,
+            self.texture_vram_budget_mb,
+            self.graduated,
+        )
     }
 
     fn update_preset_from_options(&mut self, cvars: &mut CvarRegistry) {

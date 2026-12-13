@@ -29,12 +29,12 @@ use etgold_physics::weapon::{
     WEAPON_TYPE_RIFLENADE,
 };
 use etgold_physics::{
-    Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, ForcedWeaponSelect,
-    GameProfile, HOLDBREATHTIME, MAX_PERSISTANT, MAX_SPRINT_TIME, MAX_STATS, MAX_WEAPONS,
-    PERS_TEAM, PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState,
-    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS,
-    STAT_SPRINTTIME, TEAM_SPECTATOR, WButtons, WP_NUM_WEAPONS, owns_weapon, pmove,
-    pmove_final_time, weapon_entry_for, weapon_has_type,
+    Buttons, ClipMap, CompositeColliderIndex, CompositeWorld, DynamicEntityCollider, EntityFlags,
+    ForcedWeaponSelect, GameProfile, HOLDBREATHTIME, MAX_PERSISTANT, MAX_SPRINT_TIME, MAX_STATS,
+    MAX_WEAPONS, PERS_TEAM, PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput,
+    PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_AIRLEFT, STAT_HEALTH,
+    STAT_PLAYER_CLASS, STAT_SPRINTTIME, TEAM_SPECTATOR, WButtons, WP_NUM_WEAPONS, owns_weapon,
+    pmove, pmove_final_time, weapon_entry_for, weapon_has_type,
 };
 use glam::Vec3;
 use tracing::info;
@@ -231,8 +231,10 @@ pub struct PredictionState {
     last_physics_time: i32,
     last_auth_command_time: i32,
     valid: bool,
-    // Reusable scratch buffer and per-snapshot cache for `SOLID_BMODEL` mover colliders.
+    // Reusable scratch buffer, spatial index, and per-snapshot cache for `SOLID_BMODEL` mover
+    // colliders.
     mover_colliders_scratch: Vec<DynamicEntityCollider>,
+    collider_index: CompositeColliderIndex,
     cached_movers: Vec<DynamicEntityCollider>,
     cached_mover_mask: [u64; NATIVE_MAX_GENTITIES / 64],
     cached_mover_has_extra: bool,
@@ -309,6 +311,7 @@ impl PredictionState {
             last_auth_command_time: i32::MIN,
             valid: false,
             mover_colliders_scratch: Vec::new(),
+            collider_index: CompositeColliderIndex::new(),
             cached_movers: Vec::new(),
             cached_mover_mask: [0; NATIVE_MAX_GENTITIES / 64],
             cached_mover_has_extra: false,

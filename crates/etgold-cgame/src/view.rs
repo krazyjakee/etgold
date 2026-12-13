@@ -14,9 +14,9 @@ use etgold_physics::weapon::{
     WEAPON_TYPE_SET,
 };
 use etgold_physics::{
-    CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, CompositeWorld, EntityFlags, MASK_SOLID,
-    PERS_HWEAPON_USE, PmFlags, PmoveWorld, STAT_HEALTH, angle_vectors, weapon_entry,
-    weapon_has_all_types,
+    CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, CompositeWorld, EntityFlags,
+    IndexedCompositeWorld, MASK_SOLID, PERS_HWEAPON_USE, PmFlags, PmoveWorld, STAT_HEALTH,
+    TraceResult, angle_vectors, weapon_entry, weapon_has_all_types,
 };
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,37 @@ use crate::weapons::{WeaponId, zoom_limits};
 
 mod offsets;
 mod zoom;
+
+/// Internal view-trace world adapter supporting both [`CompositeWorld`] (public API) and
+/// pre-indexed [`IndexedCompositeWorld`] (hot runtime path).
+#[derive(Clone, Copy)]
+pub(super) enum ViewWorld<'a, 'b> {
+    Composite(&'a CompositeWorld<'b>),
+    Indexed(&'a IndexedCompositeWorld<'b>),
+}
+
+impl ViewWorld<'_, '_> {
+    fn box_trace(
+        self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+    ) -> TraceResult {
+        match self {
+            Self::Composite(w) => w.box_trace(start, end, mins, maxs, content_mask),
+            Self::Indexed(w) => w.box_trace(start, end, mins, maxs, content_mask),
+        }
+    }
+
+    pub(super) fn point_contents(self, point: Vec3) -> u32 {
+        match self {
+            Self::Composite(w) => PmoveWorld::point_contents(w, point),
+            Self::Indexed(w) => PmoveWorld::point_contents(w, point),
+        }
+    }
+}
 
 /// `DAMAGE_DEFLECT_TIME`: ms for a damage kick to reach full deflection.
 pub const DAMAGE_DEFLECT_TIME: i32 = 100;
@@ -465,7 +496,7 @@ impl ViewState {
         eye: Vec3,
         angles: Vec3,
         medic_locked: bool,
-        world: Option<&CompositeWorld<'_>>,
+        world: Option<ViewWorld<'_, '_>>,
     ) -> (Vec3, Vec3) {
         let s = &self.settings;
         let mut angles = angles;
@@ -528,11 +559,28 @@ impl ViewState {
         input: &ViewInput<'_>,
         world: Option<&CompositeWorld<'_>>,
     ) -> ViewOutput {
+        self.calc_view_with(input, world.map(ViewWorld::Composite))
+    }
+
+    /// [`Self::calc_view`] backed by a caller-owned pre-synced [`IndexedCompositeWorld`].
+    pub fn calc_view_indexed(
+        &mut self,
+        input: &ViewInput<'_>,
+        world: Option<&IndexedCompositeWorld<'_>>,
+    ) -> ViewOutput {
+        self.calc_view_with(input, world.map(ViewWorld::Indexed))
+    }
+
+    fn calc_view_with(
+        &mut self,
+        input: &ViewInput<'_>,
+        world: Option<ViewWorld<'_, '_>>,
+    ) -> ViewOutput {
         let ps = input.ps;
         let snap = input.snap_ps;
 
         if ps.pm_type == PM_INTERMISSION {
-            let (fov_x, fov_y, underwater) = self.calc_fov(input, false, ps.origin, world);
+            let (fov_x, fov_y, underwater) = self.calc_fov_with(input, false, ps.origin, world);
             return ViewOutput {
                 origin: ps.origin,
                 angles: ps.viewangles,
@@ -673,7 +721,7 @@ impl ViewState {
             }
         }
 
-        let (fov_x, fov_y, underwater) = self.calc_fov(input, third_person, origin, world);
+        let (fov_x, fov_y, underwater) = self.calc_fov_with(input, third_person, origin, world);
 
         let shake = self.shake_offset(input.time);
         if shake != Vec3::ZERO {

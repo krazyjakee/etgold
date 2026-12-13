@@ -195,7 +195,6 @@ pub(super) fn vmove_single(
     // Both Space (+moveup > 0) and Crouch (+movedown < 0) engage the handbrake.
     let handbrake = !driving || input.up_move != 0;
 
-    // 1. Suspension probes and optional water-buoyancy probes at the current pose.
     let frame = HullFrame::new(state.hull_angles);
     let yaw_frame = HullFrame::from_yaw(state.hull_angles.y);
     let sample = sample_suspension(
@@ -213,7 +212,7 @@ pub(super) fn vmove_single(
     let traction = sample.traction();
     let water_frac = water.fraction();
 
-    // 2. Bump stop / un-embed: lift the chassis out and absorb downward motion.
+    // Bump stop / un-embed: lift the chassis out and absorb downward motion.
     let mut old_shape: Option<ChassisShape> = None;
     if sample.lift > 0.0 {
         let lift = sample.lift.min(MAX_LIFT_PER_STEP);
@@ -235,7 +234,6 @@ pub(super) fn vmove_single(
         }
     }
 
-    // 3. Gravity, suspension spring, and marine buoyancy forces.
     let v_fwd_before = state.velocity.dot(frame.fwd);
     state.velocity.z -= gravity * dt;
     state.velocity += frame.up * (sample.accel * dt);
@@ -243,7 +241,6 @@ pub(super) fn vmove_single(
         state.velocity.z += water.accel * dt;
     }
 
-    // 4. Drivetrain, marine propulsion, brakes and grip in the hull frame.
     let v_fwd = state.velocity.dot(frame.fwd);
     let v_left = state.velocity.dot(frame.left);
     let v_up = state.velocity.dot(frame.up);
@@ -287,7 +284,6 @@ pub(super) fn vmove_single(
     state.velocity = frame.fwd * new_fwd + frame.left * new_left + frame.up * v_up;
     let long_accel = (new_fwd - v_fwd_before) / dt;
 
-    // 5. Steering (marine rudder/thrust in water, beached lock on dry land for watercraft).
     let yaw_delta = if let Some(buoy) = spec.buoyancy
         && water.contacts > 0
         && !(spec.class.is_amphibious() && traction > 0.5)
@@ -304,7 +300,7 @@ pub(super) fn vmove_single(
         steer_yaw(spec, state, steer, new_fwd, traction, dt)
     };
 
-    // 6. Pitch / roll toward the wheel-contact or water plane (+ dive, squat and lean).
+    // Pitch / roll toward the wheel-contact or water plane (+ dive, squat, and lateral lean).
     let yaw_rate_rad = (yaw_delta / dt).to_radians();
     let right_accel = -new_fwd * yaw_rate_rad;
     let effective_tilt = sample.tilt.or(water.tilt);
@@ -318,7 +314,7 @@ pub(super) fn vmove_single(
         dt,
     );
 
-    // 7. Rotate (yaw sweep-checked against the chassis boxes) and carry velocity with the hull.
+    // Sweep-check yaw rotation against the chassis boxes and carry velocity with the hull.
     let old_angles = state.hull_angles;
     let mut new_angles = Vec3::new(pitch, normalize_deg_360(old_angles.y + yaw_delta), roll);
     let mut move_shape: Option<ChassisShape> = None;
@@ -347,7 +343,6 @@ pub(super) fn vmove_single(
     }
     state.hull_angles = new_angles;
 
-    // 8. Come to rest, or move the chassis with slide-clipping and step-up.
     let net_heave = sample.accel + water.accel - gravity * frame.up.z;
     let supported = (sample.contacts >= 3 && sample.contacts * 4 >= sample.probes * 3)
         || (water.contacts >= 3 && water.contacts * 4 >= water.probes * 3);
@@ -384,7 +379,6 @@ pub(super) fn vmove_single(
         );
     }
 
-    // 9. Wheel spin and turret / top-MG slewing.
     update_articulation(state, input, spec, dt);
 }
 

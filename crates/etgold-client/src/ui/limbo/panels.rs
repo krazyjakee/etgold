@@ -17,9 +17,8 @@ use crate::ui::state::{LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerCl
 use crate::ui::theme::{egui_colors, et_led_lamp, wire_ui_button_audio};
 
 use super::selection::{
-    LimboAvailability, cg_class, cg_team, class_fallback_badge, class_index, fit_image_size,
-    limit_badge, select_class, select_team, selected_team_fill, weapon_limit,
-    weapon_number_in_game,
+    LimboAvailability, cg_class, cg_team, class_fallback_badge, fit_image_size, limit_badge,
+    select_class, select_team, selected_team_fill, weapon_limit, weapon_number_in_game,
 };
 use super::{LimboIcons, LiveMap};
 
@@ -391,7 +390,7 @@ pub(super) fn render_class_selector(
 ) {
     for (idx, class) in PlayerClass::ALL.into_iter().enumerate() {
         let selected = limbo.selected_class == class;
-        let limit = availability.map(|a| a.classes[class_index(class)]);
+        let limit = availability.map(|a| a.classes[class.index()]);
         let disabled = !selected && limit.is_some_and(|l| l.disabled);
         let fill = if selected {
             egui_colors::ET_HEADER_OLIVE

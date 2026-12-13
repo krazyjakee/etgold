@@ -22,25 +22,7 @@ pub struct MapPaintOptions {
     pub labels: bool,
 }
 
-/// Largest `radius_factor` returned by [`objective_pulse_ring`].
-pub(super) const PULSE_RING_MAX: f32 = 0.58 + 1.05;
-
-/// Subtle expanding radar-ring sample `(radius_factor, alpha)` for a highlighted objective.
-#[must_use]
-pub fn objective_pulse_ring(now_secs: f64, urgent: bool) -> (f32, f32) {
-    let freq = if urgent { 0.85 } else { 0.45 };
-    let t = if now_secs.is_finite() {
-        now_secs.max(0.0)
-    } else {
-        0.0
-    };
-    let phase = (t * freq).fract() as f32;
-    let ease = 1.0 - (1.0 - phase).powi(2);
-    let radius_factor = 0.58 + ease * 1.05;
-    let max_alpha = if urgent { 0.65 } else { 0.50 };
-    let alpha = (1.0 - phase).powi(2) * max_alpha;
-    (radius_factor, alpha)
-}
+pub use crate::ui::theme::{PULSE_RING_MAX, objective_pulse_ring};
 
 /// Subtle breathing glow alpha (`0.0..=1.0`) for an active objective's inner highlight ring.
 #[must_use]
@@ -114,7 +96,7 @@ pub fn paint_map_icons(
         let raw_p = pos(proj.world_to_screen(icon.world));
         let mut p = raw_p;
         let highlighted = icon.priority >= MapIconPriority::Primary;
-        let mut size = icon_px * icon.kind.size_factor();
+        let mut size = icon.display_size(icon_px);
         if highlighted {
             size *= 1.15;
         }
@@ -349,6 +331,24 @@ fn paint_icon(
         MapIconKind::LocalPlayer => egui::Color32::WHITE,
         _ => team_color(icon.team),
     };
+    if icon.medic {
+        let badge = egui::Rect::from_center_size(p, egui::Vec2::splat(size));
+        painter.rect_filled(badge, 1.0, color.gamma_multiply(0.85));
+        painter.rect_stroke(
+            badge,
+            1.0,
+            egui::Stroke::new(1.0, egui::Color32::BLACK),
+            egui::StrokeKind::Inside,
+        );
+        for axis in [egui::vec2(0.66, 0.22), egui::vec2(0.22, 0.66)] {
+            painter.rect_filled(
+                egui::Rect::from_center_size(p, axis * size),
+                0.0,
+                egui::Color32::WHITE,
+            );
+        }
+        return;
+    }
     if icon.selected {
         painter.circle_stroke(
             p,

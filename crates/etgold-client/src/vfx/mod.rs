@@ -115,6 +115,19 @@ pub struct VfxResetWatch {
 }
 
 impl VfxResetWatch {
+    /// Immutable check for whether [`Self::poll`] would update internal state (used to avoid
+    /// mutably dereferencing pool resources on steady idle frames).
+    #[must_use]
+    pub fn state_changed(&self, loaded_map: Option<&LoadedMapAssets>, connected: bool) -> bool {
+        let bsp = loaded_map
+            .and_then(|m| m.bsp.as_ref())
+            .map(|b| Arc::as_ptr(b) as usize);
+        let egw = loaded_map
+            .and_then(|m| m.egw.as_ref())
+            .map(|e| Arc::as_ptr(e) as usize);
+        bsp != self.last_bsp || egw != self.last_egw || connected != self.was_connected
+    }
+
     /// Returns `true` once per map change (previous BSP/EGW replaced or unloaded) or disconnect.
     /// The very first map load does not count as a reset.
     pub fn poll(&mut self, loaded_map: Option<&LoadedMapAssets>, connected: bool) -> bool {

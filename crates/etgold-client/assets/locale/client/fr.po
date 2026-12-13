@@ -9,14 +9,6 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 
-#: crates/etgold-client/src/ui/hud/readouts.rs:109
-msgid " (voted NO)"
-msgstr " (a voté NON)"
-
-#: crates/etgold-client/src/ui/hud/readouts.rs:108
-msgid " (voted YES)"
-msgstr " (a voté OUI)"
-
 #: crates/etgold-client/src/profile/ui.rs:426
 msgid "\"%s\" set as default profile."
 msgstr "\"%s\" défini comme profil par défaut."
@@ -2568,6 +2560,7 @@ msgid "NEXT: WEAPON >"
 msgstr "SUIVANT : ARME >"
 
 #: crates/etgold-client/src/profile/ui.rs:282
+#: crates/etgold-client/src/ui/hud/vote.rs:219
 msgid "NO"
 msgstr "NON"
 
@@ -4315,6 +4308,8 @@ msgstr "VOIR LA MISE À JOUR"
 msgid "VISUAL LAB (EXPERIMENTAL) →"
 msgstr "LABO VISUEL (EXPÉRIMENTAL) →"
 
+#: crates/etgold-client/src/ui/hud/vote.rs:134
+#: crates/etgold-client/src/ui/hud/vote.rs:136
 #: crates/etgold-client/src/ui/ingame_menu/view/main.rs:186
 #: crates/etgold-client/src/ui/ingame_menu/view/votes.rs:222
 msgid "VOTE"
@@ -4330,13 +4325,13 @@ msgstr "CATÉGORIE DE VOTE"
 msgid "VOTE NOW"
 msgstr "VOTER MAINTENANT"
 
-#: crates/etgold-client/src/ui/hud/readouts.rs:117
-msgid ""
-"VOTE(%s): %s\n"
-"Yes(F1): %s, No(F2): %s%s"
-msgstr ""
-"VOTE(%s) : %s\n"
-"Oui(F1) : %s, Non(F2) : %s%s"
+#: crates/etgold-client/src/ui/hud/vote.rs:132
+msgid "VOTED NO"
+msgstr "VOTRE VOTE • NON"
+
+#: crates/etgold-client/src/ui/hud/vote.rs:131
+msgid "VOTED YES"
+msgstr "VOTRE VOTE • OUI"
 
 #: crates/etgold-client/src/ui/debriefing/map_vote.rs:262
 msgid "VOTES"
@@ -4542,6 +4537,7 @@ msgid "World ready."
 msgstr "Monde prêt."
 
 #: crates/etgold-client/src/profile/ui.rs:277
+#: crates/etgold-client/src/ui/hud/vote.rs:219
 msgid "YES"
 msgstr "OUI"
 

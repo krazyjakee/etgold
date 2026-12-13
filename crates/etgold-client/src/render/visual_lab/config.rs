@@ -27,99 +27,61 @@ pub use modes::{VisualLabAaMode, VisualLabMoodPreset, VisualLabShadowFilter, Vis
 /// `VisualPreset::Classic` or `r_expDisabledMaps`). Opt-in experimental features default Off and
 /// remain gated behind `r_expEnabled == 1`.
 pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
-    // Experimental master switch & per-map opt-out
     ("r_expEnabled", "0"),
     ("r_expDisabledMaps", ""),
-    // Sky-derived HDR IBL (graduated into ET Gold)
     ("r_expIbl", "1"),
     ("r_expIblIntensity", "0.75"),
-    // Directional BSP lightgrid (graduated into ET Gold)
     ("r_expDirLightgrid", "1"),
-    // Volumetric sun shafts (experimental opt-in)
     ("r_expVolumetricFog", "0"),
     ("r_expVolumetricIntensity", "0.60"),
-    // Organic flame flicker & budgeted dynamic shadows (experimental opt-in)
     ("r_expLightFlicker", "0"),
     ("r_expDynamicShadows", "0"),
-    // World-space procedural micro-detail (graduated into ET Gold)
     ("r_expMicroDetail", "1"),
     ("r_expMicroDetailStrength", "0.45"),
-    // Multi-scale height pre-bake & POM (deprecated opt-in; procedural 512px normals stay active)
     ("r_expMultiScaleNormals", "0"),
     ("r_expPom", "0"),
-    // SkyCeilingMap weather wetness/ripples (graduated into ET Gold)
     ("r_expWeatherSurfaces", "1"),
-    // Foliage wind sway & backlight (graduated into ET Gold)
     ("r_expFoliage", "1"),
-    // Depth-aware water & underwater caustics/ripple (experimental opt-in)
     ("r_expWaterDepth", "0"),
     ("r_expUnderwaterFx", "0"),
-    // Screen-space reflections (experimental opt-in)
     ("r_expSsr", "0"),
-    // SMAA & CAS sharpening (deprecated opt-in; standard r_antialiasing leads in ET Gold)
     ("r_expAaMode", "inherit"),
     ("r_expSharpen", "0.00"),
-    // Adaptive Bezier patch tessellation (deprecated opt-in; stock sub=6 default)
     ("r_expPatchSubdivisions", "0"),
-    // Soft depth-blended particles & 3D casings / surface debris (experimental opt-in)
     ("r_expSoftParticles", "0"),
     ("r_expCombatDebris", "0"),
-    // Sky-to-fog horizon blending & cloud-veiled sun halo (graduated into ET Gold)
     ("r_expSkyAtmosphere", "1"),
-    // Local cosmetic PBR sidecar loader (graduated into ET Gold)
     ("r_expPbrSidecars", "1"),
-    // Lit smoke, dust & explosion particles (experimental opt-in)
     ("r_expParticleLighting", "0"),
-    // Water mesh subdivision & vertex-animated surface waves (experimental opt-in)
     ("r_expWaterTessellation", "0"),
     ("r_expWaterWaves", "0"),
-    // Alpha-cutout & foliage sun shadows (graduated into ET Gold)
     ("r_expAlphaShadows", "1"),
-    // Local point-light volumetric scattering (experimental opt-in)
     ("r_expVolumetricLocalLights", "0"),
-    // Texture mip bias (deprecated opt-in)
     ("r_expMipBias", "0.00"),
-    // Opt-in camera & object motion blur scale (experimental opt-in)
     ("r_expMotionBlur", "0.00"),
-    // Shadow softness filtering (graduated) & contact shadows (deprecated opt-in)
     ("r_expShadowFilter", "gaussian"),
     ("r_expContactShadows", "0"),
-    // Tinted alpha / stained-glass sun light projections (experimental opt-in)
     ("r_expTintedGlassShadows", "0"),
-    // Atmospheric timecycle / mood grading override (experimental opt-in)
     ("r_expMoodPreset", "map"),
-    // Hardware ray-traced GI & shadows feasibility gate (experimental opt-in)
     ("r_expRayTracing", "0"),
-    // VRR (G-Sync / FreeSync) smart frame pacing & low-latency cap (experimental opt-in)
     ("r_expVrr", "0"),
-    // True per-object motion vectors & velocity-aware TAA / motion blur (experimental opt-in)
     ("r_expMotionVectors", "0"),
-    // Smooth VFX, viewmodel & character sub-frame animations (experimental opt-in)
     ("r_expSmoothAnimations", "0"),
-    // CRT monitor post-process shader (ported from ninja-master crt.frag; experimental opt-in)
     ("r_expCrt", "0"),
     ("r_expCrtCurvature", "0.25"),
     ("r_expCrtScanlines", "0.35"),
-    // Graduated lighting/atmosphere & deprecated high-cost extras
     ("r_expLightmapAo", "0.38"),
     ("r_expHybridSun", "0.72"),
     ("r_expMaterialRealism", "0"),
     ("r_expAerialPerspective", "0.28"),
     ("r_expInteriorLights", "1"),
-    // Load-time BSP deluxemaps (deprecated opt-in; map reload)
     ("r_expDeluxemaps", "0"),
     ("r_expTonemap", "inherit"),
     ("r_expContrast", "1.00"),
     ("r_expSaturation", "1.00"),
-    // Night lighting realism (graduated into ET Gold): night-only HDR lamp/window glow + bloom,
-    // scotopic (Purkinje) night vision, shadow-lift grading, nearest-lamp specular budget,
-    // in-air lamp scattering and narrow eye adaptation. Scales `0.0..=1.0`.
     ("r_expNightLighting", "1.00"),
-    // Player/model shadows cast by the nearest street lamps on night maps (experimental opt-in).
     ("r_expLampShadows", "0"),
-    // Realistic shader-driven water splashes, lacy foam & 3D liquid crowns (graduated into ET Gold).
     ("r_expWaterSplashes", "1"),
-    // Depth-aware screen-space thermal shimmer above fires/blasts & desert horizons (graduated).
     ("r_expThermalShimmer", "1"),
 ];
 
@@ -139,6 +101,7 @@ pub const GRADUATED_VISUAL_LAB_CVARS: &[(&str, &str, &str)] = &[
     ("r_expHybridSun", "0.72", "0.00"),
     ("r_expAerialPerspective", "0.28", "0.00"),
     ("r_expInteriorLights", "1", "0"),
+    ("r_expNightLighting", "1.00", "0.00"),
     ("r_expWaterSplashes", "1", "0"),
     ("r_expThermalShimmer", "1", "0"),
 ];
@@ -365,7 +328,7 @@ impl Default for VisualLabConfig {
             material_realism: g.material_realism,
             aerial_perspective: f32::from(g.aerial_perspective_pct) / 100.0,
             interior_lights: g.interior_lights,
-            night_lighting: 1.0,
+            night_lighting: f32::from(g.night_lighting_pct) / 100.0,
             water_splashes: g.water_splashes,
             thermal_shimmer: g.thermal_shimmer,
             ..Self::all_off()
@@ -547,22 +510,7 @@ impl VisualLabConfig {
     /// Returns `true` when at least one graduated `ET Gold` enhancement toggle is enabled.
     #[must_use]
     pub fn any_graduated_enabled(&self) -> bool {
-        self.ibl
-            || self.dir_lightgrid
-            || self.micro_detail
-            || self.weather_surfaces
-            || self.foliage
-            || self.sky_atmosphere
-            || self.pbr_sidecars
-            || self.alpha_shadows
-            || self.shadow_filter != VisualLabShadowFilter::Inherit
-            || self.lightmap_ao > 0.001
-            || self.hybrid_sun > 0.001
-            || self.aerial_perspective > 0.001
-            || self.interior_lights
-            || self.night_lighting > 0.001
-            || self.water_splashes
-            || self.thermal_shimmer
+        self.graduated_feature_count() > 0
     }
 
     /// Computes the active [`EffectiveVisualLab`] state:
@@ -674,6 +622,7 @@ impl VisualLabConfig {
             + usize::from(self.hybrid_sun > 0.001)
             + usize::from(self.aerial_perspective > 0.001)
             + usize::from(self.interior_lights)
+            + usize::from(self.night_lighting > 0.001)
             + usize::from(self.water_splashes)
             + usize::from(self.thermal_shimmer)
     }

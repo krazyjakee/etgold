@@ -34,6 +34,14 @@ pub(super) struct EgwServerViewLimitsCache {
 }
 
 impl EgwServerViewLimitsCache {
+    pub(super) fn peek(&self, raw_systeminfo: &str) -> Option<ServerViewLimits> {
+        (self.last_raw.as_deref() == Some(raw_systeminfo)).then_some(self.limits)
+    }
+
+    pub(super) fn is_clear(&self) -> bool {
+        self.last_raw.is_none()
+    }
+
     pub(super) fn resolve(&mut self, raw_systeminfo: &str) -> ServerViewLimits {
         if self.last_raw.as_deref() == Some(raw_systeminfo) {
             return self.limits;
@@ -67,6 +75,29 @@ impl EgwServerViewLimitsCache {
 /// changes so streaming never allocates every frame.
 ///
 /// [`GlobalFogState`]: crate::render::fog::GlobalFogState
+fn peek_server_view_limits(
+    fog_state: Option<&crate::render::fog::GlobalFogState>,
+    session: Option<&crate::bridge::ClientGameSession>,
+    cache: &EgwServerViewLimitsCache,
+    fallback: ServerViewLimits,
+) -> Option<ServerViewLimits> {
+    if let Some(fog) = fog_state {
+        return Some(fog.server_view_limits);
+    }
+    if let Some(gs) = session
+        .and_then(|s| s.net.as_ref())
+        .filter(|n| n.state() >= ConnectionState::Primed)
+        .and_then(|n| n.gamestate())
+    {
+        let raw = gs
+            .configstrings
+            .get(&etgold_net::CS_SYSTEMINFO)
+            .map_or("", String::as_str);
+        return cache.peek(raw);
+    }
+    cache.is_clear().then_some(fallback)
+}
+
 fn resolve_server_view_limits(
     fog_state: Option<&crate::render::fog::GlobalFogState>,
     session: Option<&crate::bridge::ClientGameSession>,
@@ -207,8 +238,58 @@ pub fn update_egw_world_streaming_system(
         }
         return;
     };
-    let state = &mut *state;
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let (camera_et, camera_forward_et) = match cameras.iter().next() {
+        Some(cam_gt) => (
+            Some(bevy_to_et_pos(cam_gt.translation())),
+            bevy_to_et_pos(cam_gt.forward().as_vec3()),
+        ),
+        None => (None, Vec3::X),
+    };
+    let refresh_sq =
+        terrain_quadtree::QUADTREE_REFRESH_DISTANCE * terrain_quadtree::QUADTREE_REFRESH_DISTANCE;
+
+    // Stationary steady-state fast path: verify all invariants immutably BEFORE mutably
+    // dereferencing `ResMut<EgwWorldRenderState>` so Bevy change detection stays clean.
+    if let Some(limits) = peek_server_view_limits(
+        fog_state.as_deref(),
+        session.as_deref(),
+        &state.systeminfo_limits_cache,
+        state.server_view_limits,
+    ) && !state.budget_needs_sync(render_settings.as_deref(), tier, limits)
+        && state.manifest.is_some()
+        && state.camera_far_applied
+        && let Some((cached_budget, atmosphere)) = state.cached_atmosphere
+        && cached_budget == state.budget
+        && projections
+            .iter()
+            .all(|p| !perspective_far(p).is_some_and(|f| f != atmosphere.far))
+        && fog_state
+            .as_deref()
+            .is_none_or(|fog| match atmosphere.fog_at(limits, camera_et) {
+                Some(spec) => fog.map == Some(spec) && state.applied_haze == Some(spec),
+                None => state.applied_haze.is_none(),
+            })
+    {
+        let streaming_idle = match camera_et {
+            None => true,
+            Some(cam_et) => {
+                state.tile_data_arcs.len() == egw.tiles.len()
+                    && !(state.resident_tiles.is_empty() && !egw.tiles.is_empty())
+                    && !state.streaming_gate.needs_update(cam_et, camera_forward_et)
+                    && state.terrain_rebuild_queue.pending_count() == 0
+                    && (state.terrain_quadtrees.is_empty()
+                        || state
+                            .quadtree_camera
+                            .is_some_and(|prev| prev.distance_squared(cam_et) <= refresh_sq))
+            }
+        };
+        if streaming_idle {
+            return;
+        }
+    }
+
+    let state = &mut *state;
     let limits = resolve_server_view_limits(
         fog_state.as_deref(),
         session.as_deref(),
@@ -239,13 +320,6 @@ pub fn update_egw_world_streaming_system(
         }
     }
     state.camera_far_applied = true;
-    let (camera_et, camera_forward_et) = match cameras.iter().next() {
-        Some(cam_gt) => (
-            Some(bevy_to_et_pos(cam_gt.translation())),
-            bevy_to_et_pos(cam_gt.forward().as_vec3()),
-        ),
-        None => (None, Vec3::X),
-    };
     if let Some(fog) = fog_state.as_deref() {
         let haze = atmosphere.fog_at(limits, camera_et);
         match haze {
@@ -382,8 +456,6 @@ pub fn update_egw_world_streaming_system(
     // stationary cameras skip per-frame quadtree traversal (#118). Splits depend on the camera
     // position only: Bevy frustum-culls each patch per view, so turning never needs a re-select
     // and off-screen patches keep casting sun shadows into the view.
-    let refresh_sq =
-        terrain_quadtree::QUADTREE_REFRESH_DISTANCE * terrain_quadtree::QUADTREE_REFRESH_DISTANCE;
     if !state.terrain_quadtrees.is_empty()
         && (streaming_updated
             || state
@@ -515,13 +587,25 @@ pub fn update_egw_world_instance_lod_system(
     let camera_et = bevy_to_et_pos(camera_bevy);
     let camera_forward_et = bevy_to_et_pos(cam_gt.forward().as_vec3());
 
+    // Gate stationary cameras immutably BEFORE mutably dereferencing `ResMut<EgwWorldRenderState>`.
+    let Some(manifest_len) = state.manifest.as_ref().map(|m| m.instances.len()) else {
+        return;
+    };
+    let force_refresh = area_mask.as_ref().is_some_and(|m| m.is_changed())
+        || state.instance_frame.choices.len() != manifest_len;
+    if !force_refresh
+        && !state
+            .instance_lod_gate
+            .needs_update(camera_et, camera_forward_et)
+    {
+        return;
+    }
+
     let state = &mut *state;
     let Some(manifest) = state.manifest.as_ref() else {
         return;
     };
-    if area_mask.as_ref().is_some_and(|m| m.is_changed())
-        || state.instance_frame.choices.len() != manifest.instances.len()
-    {
+    if force_refresh {
         state.instance_lod_gate.invalidate();
     }
     if !state

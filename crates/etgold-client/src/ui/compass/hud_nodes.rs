@@ -10,6 +10,19 @@ mod sync;
 pub(super) use build::spawn_compass_hud_system;
 pub(super) use sync::update_compass_hud_system;
 
+/// Cached formatted strings for the primary-objective caption so steady frames allocate nothing.
+#[derive(Default)]
+struct CompassCaptionCache {
+    dist_key: Option<(u32, bool)>,
+    dist: String,
+    label_valid: bool,
+    label_tag: &'static str,
+    label_name: String,
+    label_max_chars: usize,
+    label: String,
+    scratch: String,
+}
+
 /// Reusable per-frame scratch buffers for the native `bevy_ui` compass updater.
 #[derive(Default)]
 pub(in crate::ui::compass) struct CompassNativeCache {
@@ -17,6 +30,7 @@ pub(in crate::ui::compass) struct CompassNativeCache {
     icons: Vec<MapIcon>,
     order: Vec<u32>,
     cvars: CompassCvarCache,
+    caption: CompassCaptionCache,
 }
 
 /// Marker component on the root native `bevy_ui` compass container.

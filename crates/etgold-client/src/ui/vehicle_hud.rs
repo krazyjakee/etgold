@@ -8,7 +8,7 @@
 //!   palette: `ACCENT_COMPATIBLE`, `ACCENT_GOLD`, `ACCENT_CRIMSON`)
 //! - Top-down Tank hull-vs-turret orientation schematic so drivers immediately read hull heading
 //!   relative to turret aim
-//! - Field-dossier crew roster with alternating `ET_ROW_DARK`/`ET_ROW_ALT` rows,
+//! - Crew roster with player names, alternating `ET_ROW_DARK`/`ET_ROW_ALT` rows,
 //!   `ET_SCOREBOARD_SELF_ROW` highlight, recessed LED status lamps, and crimson `EXPOSED` pills
 //! - Compact icon-oriented keybind hints (`crate::ui::input_hints`) resolved from `KeyBindTable`
 //! - On-foot proximity boarding prompt (`[F] Board Battle Tank`) and 1P Tank gunner reload caption
@@ -18,6 +18,7 @@
 
 mod paint;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bevy::prelude::*;
@@ -48,6 +49,19 @@ const BOARD_PROMPT_RADIUS: f32 = 220.0;
 /// Boardable hull-surface reach (Quake units), matching `etgold_server::VEHICLE_ENTER_REACH` so
 /// long hulls (e.g. Jagdpanther, Opel Blitz) show the boarding prompt from the nose and rear too.
 const BOARD_PROMPT_REACH: f32 = 96.0;
+
+/// Plain, single-line crew name for both HUDs. A pending or colour-only name still
+/// identifies an occupied seat by client slot.
+pub(crate) fn vehicle_crew_name(slot: u8, player: Option<&PlayerInfo>) -> Cow<'_, str> {
+    let name = player.map_or("", |p| p.clean_name.trim());
+    if name.is_empty() {
+        Cow::Owned(format!("#{slot}"))
+    } else if name.chars().nth(24).is_some() || name.contains(char::is_control) {
+        Cow::Owned(crate::ui::compass::truncate_caption(name, 24).replace(char::is_control, " "))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
 
 /// Closest distance (Quake units) from `player_origin` to a vehicle's oriented hull box (`0.0`
 /// when inside), matching `etgold_server`'s `hull_closest_point` boarding reach check.
@@ -378,18 +392,10 @@ impl VehicleHudGuards<'_> {
     }
 
     fn hud_scale(&self) -> f32 {
-        self.cvars
-            .as_deref()
-            .and_then(|c| c.0.get_f32("cg_hudScale"))
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .or_else(|| {
-                self.hud_vm
-                    .as_deref()
-                    .map(|h| h.hud_scale)
-                    .filter(|s| s.is_finite() && *s > 0.0)
-            })
-            .unwrap_or(1.0)
-            .clamp(0.5, 2.0)
+        match self.cvars.as_deref() {
+            Some(cvars) => crate::ui::resolve_hud_scale(&cvars.0, self.hud_vm.as_deref()),
+            None => crate::ui::resolve_hud_scale_from_cvar(None, self.hud_vm.as_deref()),
+        }
     }
 
     fn bind_label(&self, command: &str, fallback: &'static str) -> String {
@@ -427,6 +433,7 @@ pub fn render_vehicle_hud_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
     hud: Res<VehicleHudResource>,
+    session: Option<Res<ClientGameSession>>,
     guards: VehicleHudGuards<'_>,
 ) {
     if *screen.get() != UiScreen::InGame || guards.hidden() {
@@ -748,7 +755,13 @@ pub fn render_vehicle_hud_system(
 
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (idx, seat) in state.seats.iter().enumerate() {
-                        render_crew_seat_row(ui, seat, idx, ts);
+                        let name = seat.occupant_client.map(|slot| {
+                            let player = session
+                                .as_ref()
+                                .and_then(|s| s.cgame.state.players.get(&i32::from(slot)));
+                            vehicle_crew_name(slot, player)
+                        });
+                        render_crew_seat_row(ui, seat, name.as_deref(), idx, ts);
                     }
 
                     // Compact icon-oriented keybind strip matching `spectator.rs` / `fireteam`.
@@ -824,6 +837,20 @@ mod tests {
     fn player_on_team(client_num: i32, team: i32) -> PlayerInfo {
         PlayerInfo::parse_configstring(client_num, &format!(r"n\P{client_num}\t\{team}"))
             .expect("player info")
+    }
+
+    #[test]
+    fn crew_names_are_single_line_and_fall_back_to_the_client_slot() {
+        let mut player = player_on_team(75, 2);
+        player.clean_name = "  River\nStone  ".to_owned();
+        assert_eq!(vehicle_crew_name(75, Some(&player)), "River Stone");
+        player.clean_name = "é".repeat(25);
+        let clipped = vehicle_crew_name(75, Some(&player));
+        assert_eq!(clipped.chars().count(), 24);
+        assert!(clipped.ends_with('…'));
+        player.clean_name = " ".to_owned();
+        assert_eq!(vehicle_crew_name(75, Some(&player)), "#75");
+        assert_eq!(vehicle_crew_name(0, None), "#0");
     }
 
     #[test]

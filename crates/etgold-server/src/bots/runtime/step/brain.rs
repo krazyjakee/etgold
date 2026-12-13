@@ -6,9 +6,8 @@ use etgold_physics::{CollisionWorld, ENTITYNUM_NONE, MASK_SHOT};
 use glam::Vec3;
 
 use crate::bots::classes::{
-    AmmoAllyInfo, ClassAction, CovertOpsTickInput, EnemyDynamiteInfo, EngineerTickInput,
-    FieldOpsTickInput, FireSupportTarget, MedicAllyInfo, MedicTickInput, PlantObjectiveInfo,
-    RepairTargetInfo, SoldierTickInput,
+    ClassAction, CovertOpsTickInput, EnemyDynamiteInfo, EngineerTickInput, FieldOpsTickInput,
+    FireSupportTarget, MedicTickInput, PlantObjectiveInfo, RepairTargetInfo, SoldierTickInput,
 };
 use crate::bots::classic_modes::{BotHintSpotKind, ClassicActionKind};
 use crate::bots::lifecycle::BotClass;
@@ -93,19 +92,10 @@ impl BotRuntime {
             BotClass::Medic => {
                 let brain = self.brains.entry(slot).or_default();
                 let medic = &mut brain.medic;
-                let allies: Vec<MedicAllyInfo> = ctx
-                    .players
-                    .iter()
-                    .filter(|p| p.slot_idx != slot && p.team == team && (p.alive || p.wounded))
-                    .filter(|p| medic.can_assist(p.slot_idx as i32, ctx.level_time_ms))
-                    .map(|p| MedicAllyInfo {
-                        entity_id: p.slot_idx as i32,
-                        pos: p.origin,
-                        health: p.health,
-                        max_health: p.max_health,
-                        is_downed: p.wounded,
-                    })
-                    .collect();
+                self.tick_scratch
+                    .fill_medic_allies(team, slot, |entity_id| {
+                        medic.can_assist(entity_id, ctx.level_time_ms)
+                    });
                 let nearby_medpack = ctx.pickups.iter().any(|p| {
                     p.available
                         && matches!(p.kind, PickupKind::Medpack | PickupKind::HealthCabinet)
@@ -130,7 +120,7 @@ impl BotRuntime {
                     pack_charge_ready,
                     under_heavy_fire_or_push: enemy_nearby && obs.health < obs.max_health,
                     enemy_nearby,
-                    allies: &allies,
+                    allies: &self.tick_scratch.medic_allies,
                 };
                 let mut action = medic.step(&input);
                 if !medic.track_patient(obs.origin, ctx.level_time_ms) {
@@ -166,18 +156,7 @@ impl BotRuntime {
                 action
             }
             BotClass::FieldOps => {
-                let allies: Vec<AmmoAllyInfo> = ctx
-                    .players
-                    .iter()
-                    .filter(|p| p.slot_idx != slot && p.alive && p.team == team)
-                    .map(|p| AmmoAllyInfo {
-                        entity_id: p.slot_idx as i32,
-                        pos: p.origin,
-                        needs_ammo: p.ammo_fraction < 0.35,
-                        requested_ammo: false,
-                    })
-                    .collect();
-                let friendly_positions: Vec<Vec3> = allies.iter().map(|a| a.pos).collect();
+                self.tick_scratch.fill_field_ops_allies(team, slot);
                 let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
                 let charge_ready = class_charge_ready(
                     obs.ps.class_weapon_time,
@@ -242,8 +221,8 @@ impl BotRuntime {
                         0.25,
                     ),
                     charge_ready,
-                    allies: &allies,
-                    friendly_positions: &friendly_positions,
+                    allies: &self.tick_scratch.ammo_allies,
+                    friendly_positions: &self.tick_scratch.friendly_positions,
                     fire_support_target,
                 };
                 self.brains.entry(slot).or_default().field_ops.step(&input)
@@ -396,6 +375,19 @@ impl BotRuntime {
                             }
                         })
                 });
+                // Follow the entity reported by the host, even after class charge is spent.
+                // Never promote a pending placement to a guard or defuse task.
+                let pending = |at_target: &dyn Fn(Vec3) -> bool| {
+                    ctx.unarmed_dynamite
+                        .iter()
+                        .filter_map(|&(owner, pos)| {
+                            (owner == team && pos.is_finite() && at_target(pos)).then_some(pos)
+                        })
+                        .min_by(|a, b| {
+                            a.distance_squared(obs.origin)
+                                .total_cmp(&b.distance_squared(obs.origin))
+                        })
+                };
                 let plant_objective = self
                     .brains
                     .get(&slot)
@@ -405,7 +397,7 @@ impl BotRuntime {
                             Some(PlantObjectiveInfo {
                                 pos: position,
                                 in_reach: position.distance(obs.origin) <= 84.0,
-                                unarmed_charge_pos: None,
+                                unarmed_charge_pos: pending(&|p| p.distance(position) <= 200.0),
                                 armed_charge_pos: None,
                             })
                         }
@@ -418,7 +410,7 @@ impl BotRuntime {
                             return Some(PlantObjectiveInfo {
                                 pos: d.target_pos,
                                 in_reach: obs.origin.distance(d.target_pos) <= 72.0,
-                                unarmed_charge_pos: None,
+                                unarmed_charge_pos: pending(&|p| p.distance(d.target_pos) <= 256.0),
                                 armed_charge_pos: ctx
                                     .armed_dynamite
                                     .iter()
@@ -450,7 +442,7 @@ impl BotRuntime {
                                 PlantObjectiveInfo {
                                     pos: work_pos,
                                     in_reach,
-                                    unarmed_charge_pos: None,
+                                    unarmed_charge_pos: pending(&|p| o.in_reach(p)),
                                     armed_charge_pos,
                                 }
                             };

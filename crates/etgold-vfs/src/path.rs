@@ -11,6 +11,9 @@ const MAX_GAME_DIR_LEN: usize = 64;
 /// Maximum length of a single download path segment (`<mod>` or `<file>.pk3`).
 const MAX_DOWNLOAD_SEGMENT_LEN: usize = 128;
 
+/// Maximum length of a sanitized map stem (e.g. `"oasis"`, `"sw_goldrush_te"`).
+const MAX_MAP_STEM_LEN: usize = 64;
+
 /// Returns `true` if `segment` (ignoring any `.ext` suffix) matches a Windows DOS reserved
 /// device name (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0..9`, `LPT0..9`). A
 /// server-chosen download name like `COM1.pk3` would otherwise stream bytes to a serial port.
@@ -448,6 +451,33 @@ pub fn is_valid_download_segment(segment: &str) -> bool {
         && segment.bytes().all(is_download_name_byte)
 }
 
+/// Validate and normalize a map name or path to its bare lowercase stem.
+///
+/// Strips a leading `maps/` prefix (case-insensitively, after normalizing `\` to `/`) and a
+/// trailing `.bsp` or `.egw` suffix (case-insensitively). Rejects empty stems, stems longer than
+/// 64 bytes, leading `.`, `..`, path separators, whitespace, quotes, or any character outside
+/// `[A-Za-z0-9_.-]`.
+#[must_use]
+pub fn sanitize_map_stem(raw: &str) -> Option<String> {
+    let normalized = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    let stripped = normalized.strip_prefix("maps/").unwrap_or(&normalized);
+    let stem = stripped
+        .strip_suffix(".bsp")
+        .or_else(|| stripped.strip_suffix(".egw"))
+        .unwrap_or(stripped);
+    if stem.is_empty()
+        || stem.len() > MAX_MAP_STEM_LEN
+        || stem.starts_with('.')
+        || stem.contains("..")
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    Some(stem.to_owned())
+}
+
 /// `file_name` without a case-insensitive `.pk3` suffix, if it has one.
 fn strip_pk3_extension(file_name: &str) -> Option<&str> {
     let split = file_name.len().checked_sub(4)?;
@@ -530,6 +560,45 @@ mod tests {
         }
         for good in ["etmain/dlcache/com10.pk3", "etmain/dlcache/console.pk3"] {
             assert!(sanitize_local_download_path(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn sanitize_map_stem_normalizes_and_rejects_unsafe_names() {
+        assert_eq!(sanitize_map_stem("oasis").as_deref(), Some("oasis"));
+        assert_eq!(
+            sanitize_map_stem("  Maps\\GoldRush.BSP ").as_deref(),
+            Some("goldrush")
+        );
+        assert_eq!(
+            sanitize_map_stem("MAPS/ironvalley.EGW").as_deref(),
+            Some("ironvalley")
+        );
+        assert_eq!(
+            sanitize_map_stem("sw_goldrush_te-v1.2").as_deref(),
+            Some("sw_goldrush_te-v1.2")
+        );
+
+        for bad in [
+            "",
+            "   ",
+            ".bsp",
+            ".egw",
+            "maps/.bsp",
+            ".hidden",
+            "maps/.hidden.bsp",
+            "..",
+            "../oasis",
+            "maps/../oasis.bsp",
+            "a..b",
+            "sub/oasis",
+            "maps/sub/oasis.bsp",
+            "oasis; quit",
+            "oasis\"evil",
+            "oasis\nquit",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(sanitize_map_stem(bad), None, "expected None for {bad:?}");
         }
     }
 }

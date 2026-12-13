@@ -6,7 +6,8 @@ use std::time::Duration;
 
 /// Returns `true` only for plain `http://` URLs targeting a loopback host (`127.0.0.1`, `[::1]`,
 /// or `localhost`), used by local mock servers in tests. All other requests enforce HTTPS-only.
-fn is_loopback_http(url: &str) -> bool {
+#[must_use]
+pub fn is_loopback_http(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
     };

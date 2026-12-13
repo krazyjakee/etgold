@@ -27,7 +27,7 @@ pub mod interest;
 pub mod map_load_cache;
 pub mod master;
 pub mod objectives;
-mod persistence;
+mod persist;
 pub mod punkbuster;
 pub mod pure;
 mod quicdl;
@@ -87,12 +87,11 @@ pub use fingerprint::{
     SharedBanEntry, SubnetPrefix, hmac_sha256_hex,
 };
 pub use game_abi::{
-    BinaryArch, BridgeGameHost, BuiltinClassicGameHost, COrientation, CPlane, CQTime, CTrace,
+    BinaryArch, BuiltinClassicGameHost, COrientation, CPlane, CQTime, CTrace,
     ET_LEGACY_SERVER_VERSION_INT, GameEngineBridge, GameExport, GameHost, LocatedGameData,
-    NativeGameHost, QagameBridgeTransport, SVF_BROADCAST, SVF_CLIENTMASK, SVF_NOCLIENT,
-    SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT, SnapshotEntityEntry, SyscallFn, etl_version,
-    game_import, inspect_binary_arch, inspect_file_arch, qagame_library_candidates,
-    qagame_library_name,
+    NativeGameHost, SVF_BROADCAST, SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT,
+    SVF_SINGLECLIENT, SnapshotEntityEntry, SyscallFn, etl_version, game_import,
+    inspect_binary_arch, inspect_file_arch, qagame_library_candidates, qagame_library_name,
 };
 pub use interest::{
     AssembledSnapshotEntities, COARSE_SOUND_QUANT_STEP, ClientInterestState, DEFAULT_CELL_SIZE,

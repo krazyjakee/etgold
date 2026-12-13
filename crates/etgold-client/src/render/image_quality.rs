@@ -44,6 +44,7 @@ pub use disk_cache::{
     prune_texture_cache_to_budget, save_cached_texture, save_cached_texture_slice,
     schedule_texture_cache_prune, texture_disk_cache_dir, texture_disk_cache_path,
 };
+pub(crate) use disk_cache::{read_bounded_file, write_file_atomic};
 pub use downsample::{
     build_downsampled_normal_mip_image, build_downsampled_orm_mip_image,
     build_downsampled_r8_mip_image, build_downsampled_rgba_mip_image,

@@ -207,3 +207,15 @@ fn zip64_uncompressed_size_parses_extended_info_field() {
     assert_eq!(zip64_uncompressed_size(&extra), Some(5_000_000_000));
     assert_eq!(zip64_uncompressed_size(&[]), None);
 }
+
+#[test]
+fn collect_central_dir_crc_bytes_rejects_excessive_entries() {
+    let mut cd = Vec::with_capacity((MAX_PK3_ENTRIES + 1) * 46);
+    for _ in 0..=MAX_PK3_ENTRIES {
+        cd.extend_from_slice(&ZIP_CDFH_SIGNATURE);
+        cd.extend_from_slice(&[0u8; 42]);
+    }
+    let mut cursor = std::io::Cursor::new(cd);
+    let err = collect_central_dir_crc_bytes(&mut cursor, 0).expect_err("entry cap must trigger");
+    assert!(matches!(err, VfsError::CorruptArchive { .. }));
+}

@@ -1,10 +1,105 @@
-use etgold_net::SNAPFLAG_NOT_ACTIVE;
-
 use super::*;
-use crate::game_abi::{
-    SVF_BROADCAST, SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT,
-};
-use crate::vehicles::VehicleSoundKind;
+
+pub(super) struct MockVisibilityHost {
+    pub(super) entries: Vec<SnapshotEntityEntry>,
+    pub(super) view_client_num: i32,
+    pub(super) score: i16,
+    pub(super) callback_deny_ent: i32,
+}
+
+impl GameHost for MockVisibilityHost {
+    fn init(
+        &mut self,
+        _level_time: i32,
+        _random_seed: i32,
+        _restart: bool,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn shutdown(&mut self, _restart: bool, _engine: &mut dyn GameEngineBridge) {}
+    fn client_connect(
+        &mut self,
+        _client_num: i32,
+        _first_time: bool,
+        _is_bot: bool,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<Option<String>, ServerError> {
+        Ok(None)
+    }
+    fn client_begin(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn client_userinfo_changed(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn client_disconnect(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn client_command(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn client_think(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn run_frame(
+        &mut self,
+        _level_time: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn console_command(&mut self, engine: &mut dyn GameEngineBridge) -> Result<bool, ServerError> {
+        if engine.argv(0).eq_ignore_ascii_case("gprint_test") {
+            engine.print("captured from qagame\n");
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn client_player_state(&self, _client_num: i32) -> PlayerState {
+        let mut ps = PlayerState {
+            client_num: self.view_client_num,
+            ..PlayerState::default()
+        };
+        ps.persistant[0] = self.score;
+        ps
+    }
+    fn snapshot_entities(&self) -> Vec<EntityState> {
+        self.entries.iter().map(|e| e.entity).collect()
+    }
+    fn snapshot_entities_with_meta(&self) -> Vec<SnapshotEntityEntry> {
+        self.entries.clone()
+    }
+    fn snapshot_callback_ext(
+        &mut self,
+        entity_num: i32,
+        _view_client_num: i32,
+        _real_client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        entity_num != self.callback_deny_ent
+    }
+}
 
 fn make_meta_entry(
     number: i32,
@@ -106,6 +201,98 @@ fn snapshot_filters_svf_flags_callbacks_spectator_client_num_classic_cap_and_pri
     assert!(!nums.contains(&16));
     assert!(nums.contains(&17));
     assert!(!nums.contains(&18));
+}
+
+pub(super) struct MockNativeInterestHost {
+    pub(super) tracked: Vec<TrackedEntity>,
+    pub(super) sounds: Vec<VehicleSoundEvent>,
+    pub(super) combat: Vec<HostCombatEvent>,
+    pub(super) observer_ps: PlayerState,
+}
+
+impl GameHost for MockNativeInterestHost {
+    fn init(
+        &mut self,
+        _level_time: i32,
+        _random_seed: i32,
+        _restart: bool,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn shutdown(&mut self, _restart: bool, _engine: &mut dyn GameEngineBridge) {}
+    fn client_connect(
+        &mut self,
+        _client_num: i32,
+        _first_time: bool,
+        _is_bot: bool,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<Option<String>, ServerError> {
+        Ok(None)
+    }
+    fn client_begin(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn client_userinfo_changed(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn client_disconnect(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn client_command(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn client_think(
+        &mut self,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn run_frame(
+        &mut self,
+        _level_time: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn console_command(&mut self, _engine: &mut dyn GameEngineBridge) -> Result<bool, ServerError> {
+        Ok(false)
+    }
+    fn client_player_state(&self, client_num: i32) -> PlayerState {
+        let mut ps = self.observer_ps.clone();
+        ps.client_num = client_num;
+        ps.persistant[PERS_TEAM] = if client_num == 0 { 1 } else { 2 };
+        ps
+    }
+    fn snapshot_entities(&self) -> Vec<EntityState> {
+        self.tracked.iter().map(|t| t.state).collect()
+    }
+    fn tracked_entities(&self) -> Vec<TrackedEntity> {
+        self.tracked.clone()
+    }
+    fn last_sound_events(&self) -> Vec<VehicleSoundEvent> {
+        self.sounds.clone()
+    }
+    fn drain_combat_events(&mut self) -> Vec<HostCombatEvent> {
+        std::mem::take(&mut self.combat)
+    }
 }
 
 #[test]
@@ -272,38 +459,37 @@ fn native_interest_engine_los_occlusion_carry_forward_and_sound_routing() {
 }
 
 #[test]
-fn single_snapshot_demo_capture_map_clear_and_demo_cvars() {
+fn timing_guard_calibrates_on_primed_to_active_and_validates_classic_usercmds() {
     let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
     let desc = MapDescriptor::classic("oasis");
     server
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
         .unwrap();
+    // Simulate a server that has already been running for 120 seconds before a late joiner.
+    server.state.level_time_ms = 120_000;
 
     let now = Instant::now();
-    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 43000);
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42000);
     let mut uinfo = InfoString::new();
-    uinfo.set("name", "DemoPlayer").unwrap();
-    let mut client = ServerClient::new_connected(0, addr, 6300, 900, uinfo, now);
-    client.state = ClientSlotState::Active;
+    uinfo.set("name", "LateJoiner").unwrap();
+    let mut client = ServerClient::new_connected(0, addr, 6200, 888, uinfo, now);
+    client.state = ClientSlotState::Primed;
     client.pure_verified = true;
     server.state.set_client_slot(0, client);
 
-    server.tick(50, now).unwrap();
-    assert_eq!(server.demo_buffer().len(), 1);
-
-    // `sv_demoRecord 0` pauses recording; `sv_demoMaxMiB` updates budget.
-    let _ = server.execute_console_command("set sv_demoRecord 0; set sv_demoMaxMiB 16", now);
-    assert!(!server.demo_buffer().is_enabled());
-    assert_eq!(server.demo_buffer().max_bytes(), 16 * 1024 * 1024);
-    server.tick(50, now + Duration::from_millis(50)).unwrap();
-    assert_eq!(server.demo_buffer().len(), 1);
-
-    // Map change clears the rolling demo buffer to prevent cross-map contamination.
-    let desc2 = MapDescriptor::classic("goldrush");
-    server
-        .load_map_with_world(&desc2, Box::new(IbspCollisionWorld::empty()))
-        .unwrap();
-    assert!(server.demo_buffer().is_empty());
+    // Calibrate on Primed -> Active and verify Classic usercmd validation runs.
+    let c = server.state.clients[0].as_mut().unwrap();
+    c.timing_guard.reset_for_active(server.state.level_time_ms);
+    let valid_cmd = UserCmd {
+        server_time: 120_016,
+        forward_move: 127,
+        ..UserCmd::default()
+    };
+    assert!(matches!(
+        c.timing_guard
+            .validate_usercmd_classic(&valid_cmd, server.state.level_time_ms),
+        CommandTimingVerdict::Accept { .. }
+    ));
 }
 
 #[test]

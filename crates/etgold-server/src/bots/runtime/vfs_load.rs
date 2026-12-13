@@ -24,7 +24,6 @@ static NAVCACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use super::observation::BotPlayerObservation;
 use crate::bots::classes::{ActiveHeavyCounts, TeamRosterCounts};
-use crate::bots::classic_modes::ClassicBotHints;
 use crate::bots::objectives::{EnemyClusterHint, ObjectiveDirectiveKind};
 use crate::bots::path::{BotTeam, NavPath, NavWaypoint, OffMeshAdjacencyIndex};
 use crate::bots::squad::FireteamOrder;
@@ -313,27 +312,6 @@ pub fn load_or_bake_navmesh_from_vfs(
         .or_else(|_| vfs.read_discoverable_bytes(&bsp_path))
         .ok()?;
     load_or_bake_bsp_navmesh_cached(fs_homepath, map_name, &bsp_bytes)
-}
-
-/// Attempt to load optional declarative `maps/<name>.bot.toml` hints from `vfs`.
-#[must_use]
-pub fn load_classic_bot_hints_from_vfs(vfs: &Vfs, map_name: &str) -> Option<ClassicBotHints> {
-    if map_name.trim().is_empty() {
-        return None;
-    }
-    let path = format!("maps/{map_name}.bot.toml");
-    let bytes = vfs
-        .read_bytes(&path)
-        .or_else(|_| vfs.read_discoverable_bytes(&path))
-        .ok()?;
-    let text = etgold_vfs::decode_et_text(&bytes);
-    match ClassicBotHints::parse_toml(&text) {
-        Ok(hints) => Some(hints),
-        Err(err) => {
-            tracing::warn!(path, %err, "ignoring invalid .bot.toml hints");
-            None
-        }
-    }
 }
 
 pub(super) fn direct_fallback_path(start: Vec3, goal: Vec3, nav_generation: u64) -> NavPath {

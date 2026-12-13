@@ -21,7 +21,7 @@ pub(super) use grid::{
 };
 pub(super) use roads::Bridge;
 pub(super) use settlements::{
-    Crater, Field, HQ_X, Plot, STRONGPOINT_HALF, SiteKind, depot_platform, depot_rail_tracks,
-    hq_revetments, site, sites,
+    Crater, Field, HQ_X, Household, Plot, STRONGPOINT_HALF, SiteKind, depot_platform,
+    depot_rail_tracks, hq_revetments, site, sites,
 };
 pub(super) use synthesis::{Terrain, build_terrain};

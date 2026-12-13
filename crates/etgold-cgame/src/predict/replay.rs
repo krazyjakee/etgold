@@ -528,10 +528,9 @@ impl PredictionState {
         } else {
             dynamic_colliders
         };
-        let world = CompositeWorld {
-            clipmap,
-            entities: colliders,
-        };
+        let mut collider_index = std::mem::take(&mut self.collider_index);
+        collider_index.sync(clipmap, colliders);
+        let world = CompositeWorld::with_collider_index(clipmap, &collider_index);
 
         let mut cfg = self.pmove_config;
         cfg.client_prediction = true;
@@ -813,7 +812,9 @@ impl PredictionState {
             pm_state.clone_from(&saved.pm);
         }
 
-        // Release `world`'s borrow of `mover_colliders` and return the scratch allocation.
+        // Release `world`'s borrow of `collider_index` and `mover_colliders` and return both
+        // scratch allocations.
+        self.collider_index = collider_index;
         self.mover_colliders_scratch = mover_colliders;
 
         // The last command may have brought the replay to the time last frame's prediction

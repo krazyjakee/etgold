@@ -213,23 +213,6 @@ impl ClassicMapGoals {
         matched
     }
 
-    /// Override `role_priority_bonus` on matching goals.
-    pub fn set_role_priority_bonus(&mut self, pattern: &str, bonus: f32) -> usize {
-        if !bonus.is_finite() {
-            return 0;
-        }
-        let clamped = bonus.clamp(0.0, 1.5);
-        let mut matched = 0usize;
-        for goal in &mut self.goals {
-            if !goal_name_matches_pattern(&goal.name, pattern) {
-                continue;
-            }
-            goal.props.role_priority_bonus = clamped;
-            matched += 1;
-        }
-        matched
-    }
-
     /// Omni-Bot `Util.SetMaxUsers(count, pattern)`: set both `max_in_progress` and `max_in_use`
     /// caps on matching goals.
     pub fn set_max_users(&mut self, count: usize, pattern: &str) -> usize {
@@ -275,31 +258,6 @@ impl ClassicMapGoals {
             goal.slot_caps.max_in_use = count;
             for c in goal.props.team_slot_caps.iter_mut().flatten() {
                 c.max_in_use = count;
-            }
-            matched += 1;
-        }
-        matched
-    }
-
-    /// Configure explicit per-team `GoalSlotCaps` on matching goals.
-    pub fn set_team_max_users(
-        &mut self,
-        team: GoalTeamMask,
-        caps: GoalSlotCaps,
-        pattern: &str,
-    ) -> usize {
-        let mut matched = 0usize;
-        for goal in &mut self.goals {
-            if !goal_name_matches_pattern(&goal.name, pattern) {
-                continue;
-            }
-            match team {
-                GoalTeamMask::AxisOnly => goal.props.team_slot_caps[0] = Some(caps),
-                GoalTeamMask::AlliesOnly => goal.props.team_slot_caps[1] = Some(caps),
-                GoalTeamMask::Both => {
-                    goal.slot_caps = caps;
-                    goal.props.team_slot_caps = [Some(caps), Some(caps)];
-                }
             }
             matched += 1;
         }

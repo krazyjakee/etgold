@@ -6,6 +6,7 @@ use etgold_physics::angle_vectors;
 use glam::Vec3;
 
 use crate::interest::EntityTeam;
+use crate::objectives::{BspBindings, sanitize_model_path};
 use crate::vehicles::{parse_entity_blocks, parse_vec3};
 
 /// `MAX_QPATH`.
@@ -184,10 +185,23 @@ pub(super) struct ExplosiveDef {
 /// `func_static` inline brush model (`*N`) rendered and collided as a stationary `ET_MOVER`.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct StaticBrushDef {
+    pub gate: Option<(String, bool)>,
     pub model: usize,
     pub origin: Vec3,
     pub targetname: String,
     pub spawnflags: i32,
+}
+
+/// A scripted construction marker, distinct from client-only scenery.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct MarkerModel {
+    pub gate: (String, bool),
+    pub path: String,
+    pub skin: Option<String>,
+    pub origin: Vec3,
+    pub angles: Vec3,
+    pub scale: Vec3,
+    pub frames: i32,
 }
 
 /// `trigger_multiple` or `trigger_once` volume.
@@ -252,6 +266,7 @@ pub(in crate::vehicles) struct ParsedWorldEnts {
     pub(super) doors: Vec<DoorDef>,
     pub(super) explosives: Vec<ExplosiveDef>,
     pub(super) statics: Vec<StaticBrushDef>,
+    pub(super) models: Vec<MarkerModel>,
     pub(super) triggers: Vec<TriggerVolumeDef>,
     pub(super) pushers: Vec<PushTriggerDef>,
     pub(super) relays: Vec<RelayDef>,
@@ -424,6 +439,7 @@ fn parse_marker_team(ent: &HashMap<String, String>) -> EntityTeam {
 pub(in crate::vehicles) fn parse_world_entities(
     entity_string: &str,
     num_inline_models: usize,
+    bsp: &BspBindings,
 ) -> ParsedWorldEnts {
     let blocks = parse_entity_blocks(entity_string);
 
@@ -453,6 +469,12 @@ pub(in crate::vehicles) fn parse_world_entities(
         let Some(classname) = ent.get("classname").map(|c| c.trim().to_ascii_lowercase()) else {
             continue;
         };
+        if ent
+            .get("scriptname")
+            .is_some_and(|n| bsp.removed.contains(&n.to_ascii_lowercase()))
+        {
+            continue;
+        }
         match classname.as_str() {
             "target_speaker" => {
                 if out.speakers.len() >= MAX_SPEAKERS {
@@ -640,18 +662,83 @@ pub(in crate::vehicles) fn parse_world_entities(
                     mass,
                 });
             }
-            "func_static" => {
+            "misc_gamemodel" if out.models.len() < 128 => {
+                let target = target_key(ent, "targetname").to_ascii_lowercase();
+                let Some(gate) = bsp.visibility.get(&target) else {
+                    continue;
+                };
+                let Some(origin) = ent
+                    .get("origin")
+                    .and_then(|s| parse_vec3(s))
+                    .filter(|p| p.is_finite())
+                else {
+                    continue;
+                };
+                let path = sanitize_model_path(ent.get("model"), &target, "model");
+                if path.is_empty() {
+                    continue;
+                }
+                let angles = ent
+                    .get("angles")
+                    .and_then(|s| parse_vec3(s))
+                    .filter(|p| p.is_finite())
+                    .unwrap_or_else(|| Vec3::Y * float_key(ent, "angle"));
+                let scale = ent
+                    .get("modelscale_vec")
+                    .and_then(|s| parse_vec3(s))
+                    .filter(|p| p.is_finite())
+                    .unwrap_or_else(|| Vec3::splat(float_key_opt(ent, "modelscale").unwrap_or(1.0)))
+                    .clamp(Vec3::splat(0.01), Vec3::splat(64.));
+                let skin = ent
+                    .get("skin")
+                    .filter(|s| {
+                        s.len() < MAX_QPATH
+                            && s.starts_with("models/")
+                            && s.ends_with(".skin")
+                            && !s.contains("..")
+                            && !s.contains(['\\', '"', ';'])
+                            && !s.chars().any(char::is_control)
+                    })
+                    .cloned();
+                out.models.push(MarkerModel {
+                    gate: gate.clone(),
+                    path,
+                    skin,
+                    origin,
+                    angles,
+                    scale,
+                    frames: int_key(ent, "frames", 0).clamp(0, 1023),
+                });
+            }
+            "func_static" | "script_mover" | "func_constructible" => {
                 if out.statics.len() >= MAX_STATIC_BRUSHES {
                     continue;
                 }
                 let Some(model) = parse_inline_model(ent, num_inline_models) else {
                     continue;
                 };
+                let targetname = target_key(ent, "targetname");
+                let key = targetname.to_ascii_lowercase();
+                let gate = match classname.as_str() {
+                    "func_constructible" => {
+                        let Some(id) = bsp.constructibles.get(&model) else {
+                            continue;
+                        };
+                        Some((id.clone(), true))
+                    }
+                    "script_mover" if !bsp.stationary_movers.contains(&model) => continue,
+                    _ => bsp.visibility.get(&key).cloned(),
+                };
+                let mut spawnflags = int_key(ent, "spawnflags", 0);
+                if bsp.initially_hidden.contains(&key) {
+                    spawnflags |= STATIC_START_INVIS;
+                }
                 out.statics.push(StaticBrushDef {
                     model,
                     origin: parse_origin_or_zero(ent),
-                    targetname: target_key(ent, "targetname"),
-                    spawnflags: int_key(ent, "spawnflags", 0),
+                    targetname,
+                    spawnflags,
+                    gate,
                 });
             }
             "trigger_multiple" | "trigger_once" => {

@@ -40,17 +40,16 @@ pub enum EtModKind {
     Unknown,
 }
 
+/// Mod-specific compatibility adapter alias for [`EtModKind`].
+pub type ModBotCompat = EtModKind;
+
 impl EtModKind {
-    /// All seven explicitly supported ET mods.
-    pub const KNOWN_MODS: [Self; 7] = [
-        Self::EtMain,
-        Self::Legacy,
-        Self::Silent,
-        Self::NitMod,
-        Self::JayMod,
-        Self::EtPro,
-        Self::NoQuarter,
-    ];
+    /// Identity constructor kept for compatibility with [`ModBotCompat`] call sites.
+    #[inline]
+    #[must_use]
+    pub const fn new(mod_kind: Self) -> Self {
+        mod_kind
+    }
 
     /// Detect the active mod from `fs_game` and `gamename` cvar values.
     ///
@@ -70,6 +69,19 @@ impl EtModKind {
             return kind;
         }
         Self::Unknown
+    }
+
+    /// Detect the active mod directly from `cvars` (`fs_game` and `gamename`).
+    #[must_use]
+    pub fn from_cvars(cvars: &CvarRegistry) -> Self {
+        Self::detect(cvars.get_str("fs_game"), cvars.get_str("gamename"))
+    }
+
+    /// Detected [`EtModKind`] (identity accessor kept for [`ModBotCompat`] compatibility).
+    #[inline]
+    #[must_use]
+    pub const fn mod_kind(self) -> Self {
+        self
     }
 
     /// Canonical lowercase mod identifier.
@@ -120,72 +132,13 @@ impl EtModKind {
         }
         None
     }
-}
-
-/// Logical server cvar key whose exact cvar name may differ across W:ET mods.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ModCvarKey {
-    MaxPanzers,
-    MaxMortars,
-    MaxFlamers,
-    MaxMg42s,
-    MaxRiflegrenades,
-    MaxLandmines,
-    MaxSoldiers,
-    MaxMedics,
-    MaxEngineers,
-    MaxFieldOps,
-    MaxCovertOps,
-    FriendlyFire,
-    HeavyWeaponRestriction,
-}
-
-/// Mod-specific compatibility adapter for weapons, cvars, and team/class commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModBotCompat {
-    mod_kind: EtModKind,
-}
-
-impl Default for ModBotCompat {
-    fn default() -> Self {
-        Self::new(EtModKind::Legacy)
-    }
-}
-
-impl ModBotCompat {
-    /// Construct a [`ModBotCompat`] for `mod_kind`.
-    #[inline]
-    #[must_use]
-    pub const fn new(mod_kind: EtModKind) -> Self {
-        Self { mod_kind }
-    }
-
-    /// Detect the active mod from `fs_game` and `gamename`.
-    #[inline]
-    #[must_use]
-    pub fn detect(fs_game: Option<&str>, gamename: Option<&str>) -> Self {
-        Self::new(EtModKind::detect(fs_game, gamename))
-    }
-
-    /// Detect the active mod directly from `cvars` (`fs_game` and `gamename`).
-    #[must_use]
-    pub fn from_cvars(cvars: &CvarRegistry) -> Self {
-        Self::detect(cvars.get_str("fs_game"), cvars.get_str("gamename"))
-    }
-
-    /// Detected [`EtModKind`].
-    #[inline]
-    #[must_use]
-    pub const fn mod_kind(self) -> EtModKind {
-        self.mod_kind
-    }
 
     /// Returns `true` when the active mod natively supports ET:Legacy's asymmetric weapon IDs
     /// (`WP_BAZOOKA`, `WP_MOBILE_BROWNING`, `WP_MORTAR2`, `WP_MP34`, `WP_KNIFE_KABAR`).
     #[inline]
     #[must_use]
     pub const fn supports_legacy_weapon_ids(self) -> bool {
-        matches!(self.mod_kind, EtModKind::Legacy)
+        matches!(self, Self::Legacy)
     }
 
     /// Translate a canonical ETGold/ET:Legacy weapon ID (`WP_*`) into a guaranteed-valid weapon
@@ -237,10 +190,8 @@ impl ModBotCompat {
         }
         // Extra mod weapons beyond stock `WP_MOBILE_MG42_SET` (`47`): degrade gracefully to a
         // safe hitscan combat category so bots can still aim and fire without panicking.
-        match self.mod_kind {
-            EtModKind::NoQuarter | EtModKind::JayMod | EtModKind::Silent | EtModKind::NitMod => {
-                WeaponCategory::Rifle
-            }
+        match self {
+            Self::NoQuarter | Self::JayMod | Self::Silent | Self::NitMod => WeaponCategory::Rifle,
             _ => WeaponCategory::Smg,
         }
     }
@@ -248,26 +199,20 @@ impl ModBotCompat {
     /// Ordered list of cvar names to probe for `key` on the active mod.
     #[must_use]
     pub const fn cvar_aliases(self, key: ModCvarKey) -> &'static [&'static str] {
-        match (self.mod_kind, key) {
-            (EtModKind::NoQuarter, ModCvarKey::MaxPanzers) => {
-                &["team_maxPanzer", "team_maxPanzers"]
-            }
+        match (self, key) {
+            (Self::NoQuarter, ModCvarKey::MaxPanzers) => &["team_maxPanzer", "team_maxPanzers"],
             (_, ModCvarKey::MaxPanzers) => &["team_maxPanzers", "team_maxPanzer"],
 
-            (EtModKind::NoQuarter, ModCvarKey::MaxMortars) => {
-                &["team_maxMortar", "team_maxMortars"]
-            }
+            (Self::NoQuarter, ModCvarKey::MaxMortars) => &["team_maxMortar", "team_maxMortars"],
             (_, ModCvarKey::MaxMortars) => &["team_maxMortars", "team_maxMortar"],
 
-            (EtModKind::NoQuarter, ModCvarKey::MaxFlamers) => {
-                &["team_maxFlamer", "team_maxFlamers"]
-            }
+            (Self::NoQuarter, ModCvarKey::MaxFlamers) => &["team_maxFlamer", "team_maxFlamers"],
             (_, ModCvarKey::MaxFlamers) => &["team_maxFlamers", "team_maxFlamer"],
 
-            (EtModKind::NoQuarter, ModCvarKey::MaxMg42s) => &["team_maxMG42", "team_maxMg42s"],
+            (Self::NoQuarter, ModCvarKey::MaxMg42s) => &["team_maxMG42", "team_maxMg42s"],
             (_, ModCvarKey::MaxMg42s) => &["team_maxMg42s", "team_maxMG42"],
 
-            (EtModKind::NoQuarter, ModCvarKey::MaxRiflegrenades) => {
+            (Self::NoQuarter, ModCvarKey::MaxRiflegrenades) => {
                 &["team_maxRifleGrenade", "team_maxRiflegrenades"]
             }
             (_, ModCvarKey::MaxRiflegrenades) => &["team_maxRiflegrenades", "team_maxRifleGrenade"],
@@ -352,6 +297,24 @@ impl ModBotCompat {
             (None, _) => format!("class {class_arg}"),
         }
     }
+}
+
+/// Logical server cvar key whose exact cvar name may differ across W:ET mods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModCvarKey {
+    MaxPanzers,
+    MaxMortars,
+    MaxFlamers,
+    MaxMg42s,
+    MaxRiflegrenades,
+    MaxLandmines,
+    MaxSoldiers,
+    MaxMedics,
+    MaxEngineers,
+    MaxFieldOps,
+    MaxCovertOps,
+    FriendlyFire,
+    HeavyWeaponRestriction,
 }
 
 #[inline]

@@ -150,6 +150,10 @@ pub struct DecalPool {
     write_cursor: usize,
     active_count: usize,
     generation: u64,
+    /// Conservative lower bound on the earliest `fade_start_secs` among active unfaded slots.
+    next_fade_secs: f64,
+    /// Conservative lower bound on the earliest `expires_at_secs` among active slots.
+    next_expire_secs: f64,
 }
 
 impl Default for DecalPool {
@@ -170,6 +174,8 @@ impl DecalPool {
             write_cursor: 0,
             active_count: 0,
             generation: 0,
+            next_fade_secs: f64::INFINITY,
+            next_expire_secs: f64::INFINITY,
         }
     }
 
@@ -253,6 +259,10 @@ impl DecalPool {
         if evicted.is_none() {
             self.active_count += 1;
         }
+        if let Some(t) = expires_at_secs {
+            self.next_expire_secs = self.next_expire_secs.min(t);
+            self.next_fade_secs = self.next_fade_secs.min(t);
+        }
         self.write_cursor = (self.write_cursor + 1) % self.capacity;
         (idx, evicted)
     }
@@ -261,7 +271,20 @@ impl DecalPool {
     pub fn set_fade_start(&mut self, index: usize, fade_start_secs: f64) {
         if let Some(Some(slot)) = self.slots.get_mut(index) {
             slot.fade_start_secs = Some(fade_start_secs);
+            self.next_fade_secs = self.next_fade_secs.min(fade_start_secs);
         }
+    }
+
+    /// Returns `true` when at least one active decal may need a fade-bucket update at `now_secs`.
+    #[must_use]
+    pub const fn has_pending_fade(&self, now_secs: f64) -> bool {
+        self.active_count > 0 && now_secs > self.next_fade_secs
+    }
+
+    /// Returns `true` when at least one active decal may have expired at `now_secs`.
+    #[must_use]
+    pub const fn has_pending_expiry(&self, now_secs: f64) -> bool {
+        self.active_count > 0 && now_secs >= self.next_expire_secs
     }
 
     /// Mutable access to every occupied slot together with its ring slot index.
@@ -278,23 +301,36 @@ impl DecalPool {
         self.slots.get(index).and_then(Option::as_ref)
     }
 
-    /// Removes and returns every decal whose expiry is at or before `now_secs`.
-    pub fn expire(&mut self, now_secs: f64) -> Vec<DecalSlot> {
-        if self.active_count == 0 {
-            return Vec::new();
+    /// Removes every decal whose expiry is at or before `now_secs`, appending them into `out`
+    /// (cleared first) to avoid per-frame allocations.
+    pub fn expire_into(&mut self, now_secs: f64, out: &mut Vec<DecalSlot>) {
+        out.clear();
+        if self.active_count == 0 || now_secs < self.next_expire_secs {
+            return;
         }
-        let mut removed = Vec::new();
+        let mut next_expire = f64::INFINITY;
         for slot in &mut self.slots {
-            if slot
-                .as_ref()
-                .and_then(|s| s.expires_at_secs)
-                .is_some_and(|t| t <= now_secs)
-                && let Some(entry) = slot.take()
-            {
-                removed.push(entry);
+            if let Some(expires_at) = slot.as_ref().and_then(|s| s.expires_at_secs) {
+                if expires_at <= now_secs {
+                    if let Some(entry) = slot.take() {
+                        out.push(entry);
+                    }
+                } else {
+                    next_expire = next_expire.min(expires_at);
+                }
             }
         }
-        self.active_count -= removed.len();
+        self.active_count -= out.len();
+        self.next_expire_secs = next_expire;
+        if self.active_count == 0 {
+            self.next_fade_secs = f64::INFINITY;
+        }
+    }
+
+    /// Removes and returns every decal whose expiry is at or before `now_secs`.
+    pub fn expire(&mut self, now_secs: f64) -> Vec<DecalSlot> {
+        let mut removed = Vec::new();
+        self.expire_into(now_secs, &mut removed);
         removed
     }
 
@@ -308,6 +344,8 @@ impl DecalPool {
         }
         self.write_cursor = 0;
         self.active_count = 0;
+        self.next_fade_secs = f64::INFINITY;
+        self.next_expire_secs = f64::INFINITY;
         removed
     }
 }
@@ -748,6 +786,10 @@ pub fn fade_decals(
         return;
     }
     let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    if !pool.has_pending_fade(now) {
+        return;
+    }
+    let mut next_fade = f64::INFINITY;
     for (slot_index, slot) in pool.slots_enumerated_mut() {
         let (Some(fade_start), Some(expires), Some(entity)) =
             (slot.fade_start_secs, slot.expires_at_secs, slot.entity)
@@ -755,10 +797,14 @@ pub fn fade_decals(
             continue;
         };
         if now <= fade_start {
+            next_fade = next_fade.min(fade_start);
             continue;
         }
         let alpha = decal_fade_alpha(now, fade_start, expires);
         let bucket = (alpha * f32::from(FADE_BUCKETS)).round() as u8;
+        if bucket > 0 {
+            next_fade = next_fade.min(fade_start);
+        }
         if bucket >= slot.fade_bucket {
             continue;
         }
@@ -771,6 +817,7 @@ pub fn fade_decals(
             mat.0 = next;
         }
     }
+    pool.next_fade_secs = next_fade;
 }
 
 /// Hides and recycles decals past their `cg_markTime` / `cg_bloodTime` lifetime and clears
@@ -783,7 +830,11 @@ pub fn expire_decals(
     map_requests: Option<Res<Messages<LoadMapRequest>>>,
     mut map_req_cursor: Local<MessageCursor<LoadMapRequest>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
-    (mut last_map_bsp, mut last_clock_epoch): (Local<Option<usize>>, Local<u64>),
+    (mut last_map_bsp, mut last_clock_epoch, mut expired_scratch): (
+        Local<Option<usize>>,
+        Local<u64>,
+        Local<Vec<DecalSlot>>,
+    ),
     mut decal_vis: Query<(&mut Visibility, &mut PooledDecal)>,
 ) {
     let mut map_changed =
@@ -807,12 +858,13 @@ pub fn expire_decals(
         return;
     }
 
-    if pool.is_empty() {
+    let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
+    if !pool.has_pending_expiry(now) {
         return;
     }
 
-    let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
-    for slot in pool.expire(now) {
+    pool.expire_into(now, &mut expired_scratch);
+    for slot in expired_scratch.drain(..) {
         if let Some(entity) = slot.entity {
             if let Ok((mut vis, mut state)) = decal_vis.get_mut(entity) {
                 vis.set_if_neq(Visibility::Hidden);

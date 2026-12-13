@@ -313,13 +313,6 @@ pub fn probe_startup_gpu_compatibility_with_resources()
     }
 }
 
-/// Probes primary wgpu backends (Vulkan, DirectX 12, Metal) before Bevy starts and evaluates
-/// compute shader support.
-#[must_use]
-pub fn probe_startup_gpu_compatibility() -> GpuCompatibilityDecision {
-    probe_startup_gpu_compatibility_with_resources().0
-}
-
 fn with_startup_tracing<T>(f: impl FnOnce() -> T) -> T {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,etgold_client=info"));
@@ -401,16 +394,6 @@ pub fn enforce_and_take_startup_render_resources() -> Option<RenderResources> {
             }
         }
     })
-}
-
-/// Runs the startup 2012 minimum-spec GPU check before Bevy initializes.
-///
-/// Logs adapter details via `tracing`. When no compatible primary-backend GPU with compute
-/// shaders is detected, logs the error details, shows [`UNSUPPORTED_GPU_DIALOG_TEXT`] in a native
-/// OS dialog (when a GUI session is present), and returns `false` so `main` can exit cleanly.
-#[must_use]
-pub fn enforce_startup_gpu_compatibility() -> bool {
-    enforce_and_take_startup_render_resources().is_some()
 }
 
 #[cfg(target_os = "windows")]

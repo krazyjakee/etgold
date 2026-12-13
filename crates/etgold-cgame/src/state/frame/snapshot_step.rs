@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use etgold_net::{EntityState, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, TrajectoryType};
-use etgold_physics::{ChargeTimes, ClipMap, PERS_TEAM, PmFlags, PmType};
+use etgold_physics::{ChargeTimes, ClipMap, EntityFlags, PERS_TEAM, PmFlags, PmType};
 use glam::{Vec2, Vec3};
 
 use super::intern_arc_str;
@@ -26,8 +26,7 @@ use crate::profile::GameProfile;
 use crate::state::loop_sounds::{
     LOCAL_ON_FIRE_DURATION_MS, angles_forward, burning_entity_loop_sounds, crandom,
     entity_is_invulnerable, flamethrower_loop_sounds, held_weapon_loop_sound,
-    local_flamethrower_loaded, loop_sound_volume_range, missile_loop_sound, push_unique_entity,
-    smoke_bomb_loop_sound,
+    local_flamethrower_loaded, loop_sound_volume_range, missile_loop_sound, smoke_bomb_loop_sound,
 };
 use crate::state::model::set_dense_slot;
 use crate::state::{CGameRuntime, CGameState};
@@ -238,6 +237,8 @@ impl CGameRuntime {
             self.state.local_client_num,
             &mut self.dynamic_colliders_scratch,
         );
+        self.dynamic_collider_index
+            .sync(clipmap, &self.dynamic_colliders_scratch);
 
         // Predict the local player from `cg.nextSnap` when available and not teleporting
         // (`CG_PredictPlayerState`), cutting an entire snapshot interval (~50 ms) of stale
@@ -530,7 +531,7 @@ impl CGameRuntime {
                 self.tank_hulls_scratch.push(e.state.effect3_time);
             }
         }
-        self.frame_looping.clear();
+        self.looping_entities.begin_frame();
         self.frame_flamethrower_firing.clear();
         self.frame_triggered_mines.clear();
         self.state.satchel_charge_origin = None;
@@ -600,7 +601,7 @@ impl CGameRuntime {
                 server_loop.map(|p| (p, volume))
             };
             if let Some((sound_path, volume)) = loop_entry {
-                push_unique_entity(&mut self.frame_looping, ent.number);
+                self.looping_entities.mark(ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
                     sound_path,
@@ -616,7 +617,7 @@ impl CGameRuntime {
                 if let Some(sound_path) =
                     held_weapon_loop_sound(&self.weapon_assets, ent.weapon, ent.e_flags)
                 {
-                    push_unique_entity(&mut self.frame_looping, ent.number);
+                    self.looping_entities.mark(ent.number);
                     out.audio.push(CGameAudioEvent::Looping {
                         entity_num: ent.number,
                         sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -624,13 +625,15 @@ impl CGameRuntime {
                         volume: 1.0,
                         range: SOUND_RANGE_DEFAULT,
                     });
-                } else {
+                } else if ent.weapon == WeaponId::Flamethrower.as_i32() {
                     self.frame_flame_loops.clear();
-                    let initial_fwd = angles_forward(ent.angles);
-                    let blow_entry = self
-                        .flamethrower_blow
-                        .entry(ent.number)
-                        .or_insert((initial_fwd, 0.25));
+                    let firing = EntityFlags::from_bits_truncate(ent.e_flags as u32)
+                        .contains(EntityFlags::FIRING);
+                    let blow_entry = firing.then(|| {
+                        self.flamethrower_blow
+                            .entry(ent.number)
+                            .or_insert_with(|| (angles_forward(ent.angles), 0.25))
+                    });
                     let firing_flame = flamethrower_loop_sounds(
                         ent.weapon,
                         ent.e_flags,
@@ -639,14 +642,14 @@ impl CGameRuntime {
                         None,
                         clipmap,
                         step.frametime_ms,
-                        Some(blow_entry),
+                        blow_entry,
                         &mut self.frame_flame_loops,
                     );
                     if firing_flame {
                         self.frame_flamethrower_firing.push(ent.number);
                     }
                     for &(sound_path, origin, volume) in &self.frame_flame_loops {
-                        push_unique_entity(&mut self.frame_looping, ent.number);
+                        self.looping_entities.mark(ent.number);
                         out.audio.push(CGameAudioEvent::Looping {
                             entity_num: ent.number,
                             sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -670,7 +673,7 @@ impl CGameRuntime {
                 &mut self.frame_flame_loops,
             );
             for &(sound_path, origin, volume) in &self.frame_flame_loops {
-                push_unique_entity(&mut self.frame_looping, ent.number);
+                self.looping_entities.mark(ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
                     sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -682,7 +685,7 @@ impl CGameRuntime {
             // `CG_Missile` (`cg_ents.c:1280`): `.weap` `missileSound` for airborne projectiles
             // and armed dynamite `spindownSound`.
             if let Some((sound_path, volume)) = missile_loop_sound(&self.weapon_assets, ent, time) {
-                push_unique_entity(&mut self.frame_looping, ent.number);
+                self.looping_entities.mark(ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
                     sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -692,7 +695,7 @@ impl CGameRuntime {
                 });
             }
             if let Some((sound_path, volume)) = smoke_bomb_loop_sound(&self.weapon_assets, ent) {
-                push_unique_entity(&mut self.frame_looping, ent.number);
+                self.looping_entities.mark(ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
                     sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -709,7 +712,7 @@ impl CGameRuntime {
                     .spindown_sound(WeaponId::Dynamite)
                     .filter(|s| !s.is_empty())
             {
-                push_unique_entity(&mut self.frame_looping, ent.number);
+                self.looping_entities.mark(ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
                     sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -764,7 +767,7 @@ impl CGameRuntime {
                 predicted_ps.weapon,
                 predicted_ps.e_flags,
             ) {
-                push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
+                self.looping_entities.mark(predicted_ps.client_num);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: predicted_ps.client_num,
                     sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -772,13 +775,15 @@ impl CGameRuntime {
                     volume: 1.0,
                     range: SOUND_RANGE_DEFAULT,
                 });
-            } else {
+            } else if predicted_ps.weapon == WeaponId::Flamethrower.as_i32() {
                 self.frame_flame_loops.clear();
-                let initial_fwd = angles_forward(predicted_ps.viewangles);
-                let blow_entry = self
-                    .flamethrower_blow
-                    .entry(predicted_ps.client_num)
-                    .or_insert((initial_fwd, 0.25));
+                let firing = EntityFlags::from_bits_truncate(predicted_ps.e_flags as u32)
+                    .contains(EntityFlags::FIRING);
+                let blow_entry = firing.then(|| {
+                    self.flamethrower_blow
+                        .entry(predicted_ps.client_num)
+                        .or_insert_with(|| (angles_forward(predicted_ps.viewangles), 0.25))
+                });
                 let firing_flame = flamethrower_loop_sounds(
                     predicted_ps.weapon,
                     predicted_ps.e_flags,
@@ -787,14 +792,14 @@ impl CGameRuntime {
                     Some(local_flamethrower_loaded(predicted_ps)),
                     clipmap,
                     step.frametime_ms,
-                    Some(blow_entry),
+                    blow_entry,
                     &mut self.frame_flame_loops,
                 );
                 if firing_flame {
                     self.frame_flamethrower_firing.push(predicted_ps.client_num);
                 }
                 for &(sound_path, origin, volume) in &self.frame_flame_loops {
-                    push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
+                    self.looping_entities.mark(predicted_ps.client_num);
                     out.audio.push(CGameAudioEvent::Looping {
                         entity_num: predicted_ps.client_num,
                         sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -819,7 +824,7 @@ impl CGameRuntime {
                     &mut self.frame_flame_loops,
                 );
                 for &(sound_path, origin, volume) in &self.frame_flame_loops {
-                    push_unique_entity(&mut self.frame_looping, predicted_ps.client_num);
+                    self.looping_entities.mark(predicted_ps.client_num);
                     out.audio.push(CGameAudioEvent::Looping {
                         entity_num: predicted_ps.client_num,
                         sound_path: intern_arc_str(&mut self.frame_path_interner, sound_path),
@@ -830,18 +835,15 @@ impl CGameRuntime {
                 }
             }
         }
-        self.flamethrower_blow
-            .retain(|num, _| self.frame_flamethrower_firing.contains(num));
-        if !self.active_looping_entities.is_empty() {
-            for &stale_entity_num in &self.active_looping_entities {
-                if !self.frame_looping.contains(&stale_entity_num) {
-                    out.audio.push(CGameAudioEvent::StopEntity {
-                        entity_num: stale_entity_num,
-                    });
-                }
-            }
+        if !self.flamethrower_blow.is_empty() {
+            self.flamethrower_blow
+                .retain(|num, _| self.frame_flamethrower_firing.contains(num));
         }
-        std::mem::swap(&mut self.active_looping_entities, &mut self.frame_looping);
+        self.looping_entities.finish_frame(|stale_entity_num| {
+            out.audio.push(CGameAudioEvent::StopEntity {
+                entity_num: stale_entity_num,
+            });
+        });
         std::mem::swap(&mut self.triggered_mines, &mut self.frame_triggered_mines);
     }
 }

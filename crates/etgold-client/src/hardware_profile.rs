@@ -38,9 +38,8 @@ pub use compat::{
     ALLOW_SOFTWARE_GPU_ENV, GpuAdapterCandidate, GpuCompatibilityDecision,
     GpuIncompatibilityReason, PRIMARY_GPU_BACKENDS, UNSUPPORTED_GPU_DIALOG_TEXT,
     UNSUPPORTED_GPU_DIALOG_TITLE, allow_software_gpu_from_env,
-    enforce_and_take_startup_render_resources, enforce_startup_gpu_compatibility,
-    evaluate_gpu_compatibility, evaluate_gpu_compatibility_with_policy, is_primary_backend_label,
-    primary_wgpu_settings, probe_startup_gpu_compatibility,
+    enforce_and_take_startup_render_resources, evaluate_gpu_compatibility,
+    evaluate_gpu_compatibility_with_policy, is_primary_backend_label, primary_wgpu_settings,
     probe_startup_gpu_compatibility_with_resources, resolve_primary_backends,
 };
 use snapshot::{

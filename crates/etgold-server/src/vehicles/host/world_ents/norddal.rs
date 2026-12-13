@@ -416,6 +416,7 @@ impl NativeVehicleGameHost {
     pub(in crate::vehicles) fn norddal_step(
         &mut self,
         now: i32,
+        clients: &[i32],
         engine: &mut dyn GameEngineBridge,
     ) {
         let Some(mut s) = self.world_ents.scenario.take() else {
@@ -427,10 +428,10 @@ impl NativeVehicleGameHost {
             self.world_ents.scenario = Some(s);
             return;
         }
-        let mut actors: Vec<_> = self
-            .players
+        let actors: Vec<_> = clients
             .iter()
-            .filter_map(|(&id, p)| {
+            .filter_map(|&id| {
+                let p = self.players.get(&id)?;
                 (!p.spectator
                     && p.health > 0
                     && p.seat.is_none()
@@ -444,7 +445,6 @@ impl NativeVehicleGameHost {
                 })
             })
             .collect();
-        actors.sort_unstable_by_key(|a| a.id);
         s.activations.clear();
         let old_storm = s.storm;
         let dt = now.saturating_sub(s.last_tick.unwrap_or(now)).clamp(0, 200);
@@ -503,7 +503,7 @@ impl NativeVehicleGameHost {
             let speed = s.velocity.min((previous.x - FINISH) * 1000. / dt as f32);
             train.move_to_pos = previous - Vec3::X * speed * train.move_duration_ms as f32 * 0.001;
         }
-        self.step_doors_and_push(now, engine);
+        self.step_doors_and_push(now, clients, engine);
         let train = &mut self.world_ents.doors[s.train];
         if train.state == MoverState::MovingToPos1 {
             train.state = MoverState::Pos1;

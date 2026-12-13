@@ -7,8 +7,8 @@ use glam::Vec3;
 use super::path_cache::SectorPathCache;
 use crate::bots::lifecycle::MAX_BOT_SLOTS;
 use crate::bots::path::{
-    DEFAULT_INFANTRY_CLEARANCE, DynamicNavState, NavPath, OffMeshAdjacencyIndex, PathFilter,
-    find_path_allowing_partial, find_path_allowing_partial_with_index,
+    AStarScratch, DEFAULT_INFANTRY_CLEARANCE, DynamicNavState, NavPath, OffMeshAdjacencyIndex,
+    PathFilter, find_path_with_options_scratch,
 };
 
 /// Default server tick rate assumed by [`BotBudgetConfig`] (`sv_fps 20`).
@@ -380,6 +380,7 @@ pub struct BotScheduler {
     astar_expansions_this_tick: usize,
     path_queries_this_tick: usize,
     hibernating_this_tick: bool,
+    astar_scratch: AStarScratch,
     telemetry: BotTickTelemetry,
 }
 
@@ -405,6 +406,7 @@ impl BotScheduler {
             astar_expansions_this_tick: 0,
             path_queries_this_tick: 0,
             hibernating_this_tick: false,
+            astar_scratch: AStarScratch::new(),
             telemetry: BotTickTelemetry::default(),
         }
     }
@@ -476,6 +478,7 @@ impl BotScheduler {
         self.astar_expansions_this_tick = 0;
         self.path_queries_this_tick = 0;
         self.hibernating_this_tick = false;
+        self.astar_scratch.clear();
     }
 
     /// Remove any queued path request belonging to a disconnected/kicked bot slot.
@@ -672,19 +675,16 @@ impl BotScheduler {
                 .min(remaining_expansions)
                 .max(1);
 
-            let planned = match offmesh_index {
-                Some(idx) => find_path_allowing_partial_with_index(
-                    nav,
-                    idx,
-                    req.start,
-                    req.goal,
-                    &capped_filter,
-                    dynamic,
-                ),
-                None => {
-                    find_path_allowing_partial(nav, req.start, req.goal, &capped_filter, dynamic)
-                }
-            };
+            let planned = find_path_with_options_scratch(
+                nav,
+                offmesh_index,
+                req.start,
+                req.goal,
+                &capped_filter,
+                dynamic,
+                true,
+                &mut self.astar_scratch,
+            );
             let expansions_used = planned
                 .as_ref()
                 .map_or(1, |p| p.expansions.max(1))

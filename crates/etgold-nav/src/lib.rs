@@ -9,6 +9,8 @@
 pub mod bsp;
 pub mod config;
 pub mod egw;
+pub mod goals_gm;
+mod grid;
 pub mod offmesh;
 pub mod poly_builder;
 pub mod way;
@@ -39,6 +41,6 @@ pub use way::{
     DEFAULT_WAY_ASTAR_EXPANSIONS, MAX_CONNECTIONS_PER_WAYPOINT, MAX_PROPERTIES_PER_WAYPOINT,
     MAX_WAY_BYTES, MAX_WAY_FLAG_ENTRIES, MAX_WAY_STRING_LEN, MAX_WAY_VERSION, MAX_WAYPOINTS,
     MIN_WAY_VERSION, WayConnection, WayDynamicGate, WayEnrichConfig, WayEnrichReport, WayError,
-    WayGateKind, WayGraph, WayPath, WayPathFilter, WayPathNode, WayWaypoint,
-    enrich_navmesh_with_way, find_way_path, way_flags,
+    WayGateKind, WayGraph, WayPath, WayPathFilter, WayPathNode, WaySearchScratch, WayWaypoint,
+    enrich_navmesh_with_way, find_way_path, find_way_path_with_scratch, way_flags,
 };

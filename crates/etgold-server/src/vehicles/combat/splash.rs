@@ -19,6 +19,7 @@ use super::super::{NativeVehicleGameHost, ServerVehicle, hull_closest_point};
 use super::damage::{DamageCause, GIB_HEALTH, Knockback};
 use crate::game_abi::HostCombatEvent;
 use crate::interest::EntityTeam;
+use crate::territory::TerritoryHostEvent;
 
 /// One explosion's splash (`G_RadiusDamage`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -330,10 +331,13 @@ impl NativeVehicleGameHost {
             );
         }
         self.explosion_shake(spec.weapon, spec.splash_damage, origin, level_time);
-        self.pending_territory_events.push(format!(
-            "explosion:{owner}:{:.2}:{:.2}:{:.2}:{:.1}:{}",
-            origin.x, origin.y, origin.z, spec.splash_radius, spec.splash_damage
-        ));
+        self.pending_territory_events
+            .push(TerritoryHostEvent::Explosion {
+                attacker_client_num: owner,
+                origin,
+                radius: spec.splash_radius,
+                damage: spec.splash_damage,
+            });
         self.objectives_blast(owner, spec.kind, team, origin);
         self.record_weapon_shot(owner, spec.weapon);
         // G_MissileImpact: the struck client takes the weapon's direct `damage`, and the splash

@@ -3,7 +3,8 @@
 
 use etgold_net::buttons;
 use etgold_physics::bg_classes::{
-    WP_BINOCULARS, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42_SET, WP_MORTAR_SET, WP_MORTAR2_SET,
+    WP_BINOCULARS, WP_DYNAMITE, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42_SET, WP_MORTAR_SET,
+    WP_MORTAR2_SET,
 };
 use etgold_physics::{EntityFlags, WeaponState};
 use glam::Vec3;
@@ -373,15 +374,11 @@ impl BotRuntime {
                     }
                 }
 
-                let friendly_positions: Vec<Vec3> = if ctx.friendly_fire {
-                    ctx.players
-                        .iter()
-                        .filter(|p| p.slot_idx != slot && p.alive && p.team == agent_team)
-                        .map(|p| p.origin)
-                        .collect()
+                if ctx.friendly_fire {
+                    self.tick_scratch.fill_friendly_positions(agent_team, slot);
                 } else {
-                    Vec::new()
-                };
+                    self.tick_scratch.friendly_positions.clear();
+                }
                 let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
                 let aim_out = {
                     let brain = self.brains.entry(slot).or_default();
@@ -396,7 +393,7 @@ impl BotRuntime {
                         obs.water_level,
                         &target,
                         difficulty,
-                        &friendly_positions,
+                        &self.tick_scratch.friendly_positions,
                         ctx.friendly_fire,
                     )
                 };
@@ -439,6 +436,15 @@ impl BotRuntime {
             }
         } else if overrides.attack {
             tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
+        }
+
+        // PM_CheckGrenade pauses the pending action on every held tick. Release only
+        // after pmove has accepted the press, and keep it released through the delay.
+        if obs.ps.weapon == WP_DYNAMITE
+            && obs.ps.weaponstate == WeaponState::Firing as i32
+            && obs.ps.weapon_delay > 0
+        {
+            tick_out.cmd.buttons &= !buttons::BUTTON_ATTACK;
         }
 
         let voice_macro = if obs.health > 0 && obs.health < (obs.max_health * 45) / 100 {

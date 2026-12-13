@@ -191,13 +191,6 @@ impl SoldierBrain {
         self.mg_overheat_cooling
     }
 
-    /// Current index into a [`MortarFireMission::targets`] cycle.
-    #[inline]
-    #[must_use]
-    pub const fn mortar_target_index(&self) -> usize {
-        self.mortar_target_idx
-    }
-
     /// Advance the Mobile MG42 prone sweep angle smoothly across `center_yaw_deg ± 0.75 * half_arc`
     /// and return a distant look point in Z-up space.
     #[must_use]

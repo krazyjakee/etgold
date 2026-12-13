@@ -17,8 +17,8 @@ use crate::ui::virtual_screen::VirtualScreen;
 
 use super::super::commands::FireteamUiState;
 use super::super::overlay::{
-    FIRETEAM_ICON_PATHS, FormattedFireteamRow, RowFormatKey, cg_class_slot, fireteam_hud_scale,
-    format_fireteam_rows, rows_signature,
+    FIRETEAM_ICON_PATHS, FormattedFireteamRow, RowFormatKey, cg_class_slot, format_fireteam_rows,
+    rows_signature,
 };
 use super::super::{
     FIRETEAM_RECT, FT_COLORLESS_NAME, FT_HEALTH_TEXT, FT_LATCHED_CLASS, FT_MINI_HEALTH_BAR,
@@ -424,7 +424,7 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
         .single()
         .map_or((1920.0, 1080.0), |w| (w.width(), w.height()));
     let inv = 1.0 / params.ui_scale.as_deref().map_or(1.0, |s| s.0).max(0.01);
-    let hud_scale = fireteam_hud_scale(&params.cvars.0, params.hud.as_deref());
+    let hud_scale = crate::ui::resolve_hud_scale(&params.cvars.0, params.hud.as_deref());
     let vs = VirtualScreen::new(win_w, win_h, hud_scale);
     let (px_x, px_y, max_w, ts) = fireteam_overlay_geometry(anchor, &vs);
 

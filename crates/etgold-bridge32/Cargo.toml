@@ -14,9 +14,11 @@ path = "src/bin/etgold_bridge32.rs"
 
 [dependencies]
 etgold-cgame.workspace = true
-etgold-net.workspace = true
 libloading = "0.9.1"
 sha2.workspace = true
+
+[dev-dependencies]
+etgold-net.workspace = true
 
 [lints]
 workspace = true

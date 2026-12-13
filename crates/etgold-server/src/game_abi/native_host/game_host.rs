@@ -27,14 +27,14 @@ pub(in crate::game_abi) struct LoadedQagame {
 
 impl LoadedQagame {
     fn open(path: &Path) -> Result<Self, ServerError> {
-        let arch = crate::game_abi::bridge_host::inspect_file_arch(path);
+        let arch = crate::game_abi::inspect_file_arch(path);
         if arch.requires_32bit_bridge() {
             return Err(ServerError::GameAbi(format!(
                 "{} is a {} binary and cannot be loaded in-process into this {} etgold-ded host; \
-                 use the optional 32-bit qagame bridge (BridgeGameHost, #241) for legacy 32-bit mods",
+                 a 32-bit qagame bridge is required for legacy 32-bit mods",
                 path.display(),
                 arch.as_str(),
-                crate::game_abi::bridge_host::BinaryArch::host().as_str()
+                crate::game_abi::BinaryArch::host().as_str()
             )));
         }
         // SAFETY: Loading a dynamic game module shared library (`qagame.mp.*`) explicitly
@@ -513,9 +513,9 @@ impl GameHost for NativeGameHost {
         bot_observe::extract_shared_entities(self.host_ctx.located)
     }
 
-    fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
+    fn bot_dynamite(&self) -> crate::bots::BotDynamite {
         let ents = bot_observe::extract_shared_entities(self.host_ctx.located);
-        bot_observe::classify_armed_dynamite(&ents, self.host_ctx.last_level_time_ms)
+        bot_observe::classify_dynamite(&ents, self.host_ctx.last_level_time_ms)
     }
 
     fn bot_smoke_clouds(&self) -> Vec<crate::bots::SmokeCloud> {

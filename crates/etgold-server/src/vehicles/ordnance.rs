@@ -28,8 +28,8 @@ pub(in crate::vehicles) use projectiles::{
     ARMORED_HULL_EXPLOSIVE_SCALE, BounceProfile, EV_GRENADE_BOUNCE, EV_MISSILE_MISS,
     EV_MISSILE_MISS_LARGE, EV_MISSILE_MISS_SMALL, EV_OBITUARY, GRENADE_MAXS, GRENADE_MINS, Launch,
     LiveOrdnance, MASK_MISSILESHOT, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion,
-    OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE, Path, PlayerBody, TANK_SHELL_SPEED, dir_to_byte,
-    launch, means_of_death, ordnance_spec, step_body, unsupported,
+    OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE, Path, ProjectileHitBody, TANK_SHELL_SPEED,
+    dir_to_byte, launch, means_of_death, ordnance_spec, step_body, unsupported,
 };
 #[cfg(test)]
 pub(in crate::vehicles) use projectiles::{ET_MISSILE, MISSILE_PRESTEP_TIME_MS};

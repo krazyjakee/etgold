@@ -52,20 +52,6 @@ impl RouteBranch {
         Self::new("", weight)
     }
 
-    /// Restrict this branch to `team_mask`.
-    #[must_use]
-    pub const fn with_team_mask(mut self, team_mask: GoalTeamMask) -> Self {
-        self.team_mask = team_mask;
-        self
-    }
-
-    /// Restrict this branch to bots matching `role_mask`.
-    #[must_use]
-    pub const fn with_role_mask(mut self, role_mask: BotRoleMask) -> Self {
-        self.role_mask = role_mask;
-        self
-    }
-
     /// Configure the initial enabled state of this branch.
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
@@ -148,16 +134,6 @@ impl RouteTriggerRule {
             target_pattern: target_pattern.into(),
             route_node: route_node.into(),
             enable: true,
-        }
-    }
-
-    /// Create a rule that closes `route_node` when a trigger matching `target_pattern` fires.
-    #[must_use]
-    pub fn close_on(target_pattern: impl Into<String>, route_node: impl Into<String>) -> Self {
-        Self {
-            target_pattern: target_pattern.into(),
-            route_node: route_node.into(),
-            enable: false,
         }
     }
 }
@@ -268,50 +244,6 @@ impl RouteTable {
         } else {
             false
         }
-    }
-
-    /// Enable or disable a specific top-level branch under `goal_pattern`.
-    pub fn set_goal_branch_enabled(
-        &mut self,
-        goal_pattern: &str,
-        target_node: &str,
-        enabled: bool,
-    ) -> bool {
-        let gkey = goal_pattern.trim().to_ascii_lowercase();
-        let tkey = target_node.trim().to_ascii_lowercase();
-        let Some(branches) = self.goal_routes.get_mut(&gkey) else {
-            return false;
-        };
-        let mut changed = false;
-        for b in branches {
-            if b.target_node.trim().to_ascii_lowercase() == tkey {
-                b.enabled = enabled;
-                changed = true;
-            }
-        }
-        changed
-    }
-
-    /// Enable or disable a nested sub-route branch under `parent_node`.
-    pub fn set_sub_branch_enabled(
-        &mut self,
-        parent_node: &str,
-        target_node: &str,
-        enabled: bool,
-    ) -> bool {
-        let pkey = parent_node.trim().to_ascii_lowercase();
-        let tkey = target_node.trim().to_ascii_lowercase();
-        let Some(node) = self.nodes.get_mut(&pkey) else {
-            return false;
-        };
-        let mut changed = false;
-        for b in &mut node.branches {
-            if b.target_node.trim().to_ascii_lowercase() == tkey {
-                b.enabled = enabled;
-                changed = true;
-            }
-        }
-        changed
     }
 
     /// Adjust the weight of a top-level branch under `goal_pattern`.

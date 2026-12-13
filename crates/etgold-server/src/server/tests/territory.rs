@@ -1,13 +1,8 @@
-use etgold_physics::{PmType, STAT_HEALTH};
-
 use super::*;
-use crate::territory::{
-    GT_WOLF_TERRITORY, MatchOutcome, NATIVE_FIRETEAM_NAMES_AXIS, TerritoryMode, WinReason,
-};
 
 #[test]
 fn egw_territory_map_initializes_engine_publishes_configstrings_and_ticks_capture() {
-    use etgold_bsp::EgwTerritoryRegion;
+    use etgold_bsp::{EGW_FORMAT_VERSION, EgwTerritoryRegion};
 
     use crate::territory::{
         CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_LINKS_BASE, CS_TERRITORY_META,
@@ -23,6 +18,12 @@ fn egw_territory_map_initializes_engine_publishes_configstrings_and_ticks_captur
     fs::create_dir_all(&maps_dir).unwrap();
 
     let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "valley_front".to_owned(),
+        world_mins: [-4096.0, -4096.0, -256.0],
+        world_maxs: [4096.0, 4096.0, 1024.0],
+        navmesh_path: None,
+        grass_mask_path: None,
         entity_string: concat!(
             "{\n\"classname\" \"worldspawn\"\n}\n",
             "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"mid\"\n",
@@ -33,6 +34,16 @@ fn egw_territory_map_initializes_engine_publishes_configstrings_and_ticks_captur
             ("axis_hq".to_owned(), "mid".to_owned()),
             ("mid".to_owned(), "allies_hq".to_owned()),
         ],
+        interior_lightmaps: Vec::new(),
+        sun: Default::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: Vec::new(),
+        instances: Vec::new(),
+        collision_brushes: Vec::new(),
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
         territories: vec![
             EgwTerritoryRegion {
                 id: "axis_hq".to_owned(),
@@ -56,11 +67,8 @@ fn egw_territory_map_initializes_engine_publishes_configstrings_and_ticks_captur
                 is_hq_team: Some("allies".to_owned()),
             },
         ],
-        ..empty_world(
-            "valley_front",
-            [-4096.0, -4096.0, -256.0],
-            [4096.0, 4096.0, 1024.0],
-        )
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
     };
     let manifest_text = manifest.to_manifest_string().expect("serialize egw");
     fs::write(maps_dir.join("valley_front.egw"), manifest_text).unwrap();
@@ -176,7 +184,7 @@ fn egw_territory_map_initializes_engine_publishes_configstrings_and_ticks_captur
 
 #[test]
 fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply() {
-    use etgold_bsp::EgwTerritoryRegion;
+    use etgold_bsp::{EGW_FORMAT_VERSION, EgwTerritoryRegion};
 
     let root = std::env::temp_dir().join(format!(
         "etgold-server-territory-full-{}",
@@ -200,12 +208,28 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
         "\"point_name\" \"AlliesHQ\"\n\"origin\" \"2200 0 48\"\n\"radius\" \"256\"\n}\n",
     );
     let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "frontline_bridge".to_owned(),
+        world_mins: [-4096.0, -4096.0, -512.0],
+        world_maxs: [4096.0, 4096.0, 2048.0],
+        navmesh_path: None,
+        grass_mask_path: None,
         entity_string: entity_lump.to_owned(),
         territory_links: vec![
             ("axis_hq".to_owned(), "mid".to_owned()),
             ("mid".to_owned(), "east".to_owned()),
             ("east".to_owned(), "allies_hq".to_owned()),
         ],
+        interior_lightmaps: Vec::new(),
+        sun: Default::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: Vec::new(),
+        instances: Vec::new(),
+        collision_brushes: Vec::new(),
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
         territories: vec![
             EgwTerritoryRegion {
                 id: "axis_hq".to_owned(),
@@ -236,11 +260,8 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
                 is_hq_team: Some("allies".to_owned()),
             },
         ],
-        ..empty_world(
-            "frontline_bridge",
-            [-4096.0, -4096.0, -512.0],
-            [4096.0, 4096.0, 2048.0],
-        )
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
     };
     fs::write(
         maps_dir.join("frontline_bridge.egw"),
@@ -447,20 +468,24 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
             .any(|c| c.contains("deployed a rally point"))
     );
 
-    // Select rally spawn for slot 0 and verify `territory_client_sync` carries `is_rally = 1`.
+    // Select rally spawn for slot 0 and verify `territory_client_sync` carries `is_rally = true`.
     server.execute_client_command(0, "setspawnpt rally", false, now);
-    let sync_val = server
+    let sync = server
         .state
-        .vm_ext_get_value("etgold_territory_client:0")
+        .territory_client_sync(0)
         .expect("territory client sync");
-    assert!(sync_val.starts_with("1|1|1|"), "got {sync_val}");
+    assert!(sync.supplied, "expected supplied=true, got {sync:?}");
+    assert!(
+        matches!(sync.preferred_spawn, Some((_, _, true))),
+        "expected rally spawn, got {sync:?}"
+    );
 
     // Verify rally consumption before step 4's explosion at Axis HQ destroys colocated spawns.
     let initial_rally_spawns =
         server.territory_engine().unwrap().rally_points()[&0].remaining_spawns;
     server
         .state
-        .cvar_set_description(TERRITORY_HOST_EVENT_KEY, "rally_consumed:0");
+        .push_territory_host_event(TerritoryHostEvent::RallyConsumed { client_num: 0 });
     server
         .tick(50, now + Duration::from_millis(125))
         .expect("tick rally consume");
@@ -485,7 +510,10 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
     // (3.0s * 25%/sec = 75%).
     server
         .state
-        .cvar_set_description(TERRITORY_HOST_EVENT_KEY, "pliers:2:3.0");
+        .push_territory_host_event(TerritoryHostEvent::PliersProgress {
+            client_num: 2,
+            dt_secs: 3.0,
+        });
     server
         .tick(50, now + Duration::from_millis(150))
         .expect("tick pliers");
@@ -501,13 +529,14 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
 
     // Enemy explosion at forward spawn origin destroys it and broadcasts ForwardSpawnDestroyed.
     let fs_origin = server.territory_engine().unwrap().forward_spawns()[&fs_id].origin;
-    server.state.cvar_set_description(
-        TERRITORY_HOST_EVENT_KEY,
-        &format!(
-            "explosion:1:{:.1}:{:.1}:{:.1}:256.0:300",
-            fs_origin.x, fs_origin.y, fs_origin.z
-        ),
-    );
+    server
+        .state
+        .push_territory_host_event(TerritoryHostEvent::Explosion {
+            attacker_client_num: 1,
+            origin: fs_origin,
+            radius: 256.0,
+            damage: 300,
+        });
     server
         .tick(50, now + Duration::from_millis(200))
         .expect("tick explosion");
@@ -589,7 +618,7 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
 
 #[test]
 fn territory_typed_bridge_sync_drains_dirty_only_and_gates_idle_configstrings() {
-    use etgold_bsp::EgwTerritoryRegion;
+    use etgold_bsp::{EGW_FORMAT_VERSION, EgwTerritoryRegion};
 
     let root = std::env::temp_dir().join(format!(
         "etgold-server-territory-perf-{}",
@@ -605,8 +634,24 @@ fn territory_typed_bridge_sync_drains_dirty_only_and_gates_idle_configstrings() 
         "{\n\"classname\" \"team_CTF_bluespawn\"\n\"origin\" \"1000 0 48\"\n}\n",
     );
     let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "rev_gate_valley".to_owned(),
+        world_mins: [-2048.0, -2048.0, -64.0],
+        world_maxs: [2048.0, 2048.0, 512.0],
+        navmesh_path: None,
+        grass_mask_path: None,
         entity_string: entity_lump.to_owned(),
         territory_links: vec![("axis_hq".to_owned(), "allies_hq".to_owned())],
+        interior_lightmaps: Vec::new(),
+        sun: Default::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: Vec::new(),
+        instances: Vec::new(),
+        collision_brushes: Vec::new(),
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
         territories: vec![
             EgwTerritoryRegion {
                 id: "axis_hq".to_owned(),
@@ -623,11 +668,8 @@ fn territory_typed_bridge_sync_drains_dirty_only_and_gates_idle_configstrings() 
                 is_hq_team: Some("allies".to_owned()),
             },
         ],
-        ..empty_world(
-            "rev_gate_valley",
-            [-2048.0, -2048.0, -64.0],
-            [2048.0, 2048.0, 512.0],
-        )
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
     };
     fs::write(
         maps_dir.join("rev_gate_valley.egw"),
@@ -680,6 +722,8 @@ fn territory_typed_bridge_sync_drains_dirty_only_and_gates_idle_configstrings() 
 
 #[test]
 fn world_bounds_tracker_warns_and_kills_oob_player_in_dedicated_server() {
+    use etgold_bsp::EGW_FORMAT_VERSION;
+
     let root =
         std::env::temp_dir().join(format!("etgold-server-world-bounds-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -696,12 +740,27 @@ fn world_bounds_tracker_warns_and_kills_oob_player_in_dedicated_server() {
         "{\n\"classname\" \"team_CTF_redspawn\"\n\"origin\" \"900 0 64\"\n}\n",
     );
     let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "bounded_valley".to_owned(),
+        world_mins: [-2048.0, -2048.0, -64.0],
+        world_maxs: [2048.0, 2048.0, 512.0],
+        navmesh_path: None,
+        grass_mask_path: None,
         entity_string: entity_lump.to_owned(),
-        ..empty_world(
-            "bounded_valley",
-            [-2048.0, -2048.0, -64.0],
-            [2048.0, 2048.0, 512.0],
-        )
+        territory_links: Vec::new(),
+        interior_lightmaps: Vec::new(),
+        sun: Default::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: Vec::new(),
+        instances: Vec::new(),
+        collision_brushes: Vec::new(),
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
+        territories: Vec::new(),
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
     };
     fs::write(
         maps_dir.join("bounded_valley.egw"),

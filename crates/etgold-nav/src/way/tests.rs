@@ -1,5 +1,6 @@
-use etgold_bsp::navmesh::{ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_WALKABLE, NavPoly, NavTile};
+use etgold_bsp::navmesh::{ENAV_FORMAT_VERSION, NAV_AREA_WALKABLE, NavPoly, NavTile};
 
+use super::codec::{WAY_HEADER_BYTES, push_len8_str, push_vec3};
 use super::*;
 
 fn sample_way_graph(version: u8) -> WayGraph {
@@ -95,7 +96,7 @@ fn sample_way_graph(version: u8) -> WayGraph {
     }
 }
 
-fn flat_navmesh_for_way_tests() -> EgwNavMesh {
+fn flat_navmesh_for_way_tests() -> etgold_bsp::navmesh::EgwNavMesh {
     let tile = NavTile {
         tx: 0,
         ty: 0,
@@ -120,7 +121,7 @@ fn flat_navmesh_for_way_tests() -> EgwNavMesh {
         }],
         links: Vec::new(),
     };
-    EgwNavMesh {
+    etgold_bsp::navmesh::EgwNavMesh {
         version: ENAV_FORMAT_VERSION,
         origin_xy: [0.0, 0.0],
         tile_size: 512.0,
@@ -300,11 +301,13 @@ fn waypoint_fallback_astar_respects_team_doors_infiltrators_and_closed_gates() {
         team_flag: way_flags::TEAM1,
         ..WayPathFilter::default()
     };
-    let axis_path = find_way_path(
+    let mut scratch = WaySearchScratch::new();
+    let axis_path = find_way_path_with_scratch(
         &way,
         Vec3::new(64.0, 64.0, 0.0),
         Vec3::new(320.0, 192.0, 0.0),
         &axis_filter,
+        &mut scratch,
     )
     .expect("axis way path");
     assert!(!axis_path.partial);
@@ -316,11 +319,12 @@ fn waypoint_fallback_astar_respects_team_doors_infiltrators_and_closed_gates() {
         is_infiltrator: false,
         ..WayPathFilter::default()
     };
-    let allies_path = find_way_path(
+    let allies_path = find_way_path_with_scratch(
         &way,
         Vec3::new(64.0, 64.0, 0.0),
         Vec3::new(320.0, 192.0, 0.0),
         &allies_filter,
+        &mut scratch,
     )
     .expect("allies way path");
     assert!(!allies_path.partial);

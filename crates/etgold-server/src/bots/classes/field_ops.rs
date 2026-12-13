@@ -205,7 +205,6 @@ impl FieldOpsBrain {
     pub fn step_full(&mut self, input: &FieldOpsSkillInput<'_>) -> ClassAction {
         let base = &input.base;
 
-        // 1. Self-resupply when critically low on ammo.
         if base.self_ammo_low && base.pack_charge_ready {
             return ClassAction::MoveAndUse {
                 target_pos: base.origin,
@@ -219,7 +218,6 @@ impl FieldOpsBrain {
             };
         }
 
-        // 2. Class-prioritized ally ammo pack tossing & rapid `NeedAmmo` response.
         if base.pack_charge_ready {
             if !input.priority_allies.is_empty() {
                 if let Some(ally) = pick_priority_ammo_ally(base.origin, input.priority_allies) {
@@ -267,7 +265,6 @@ impl FieldOpsBrain {
                 }
             }
 
-            // Spawn ammo dispensing (skipped after revive via `on_spawn(true)`).
             if self.spawn_dispense_packs > 0 {
                 let near_pos = if !input.priority_allies.is_empty() {
                     input
@@ -297,7 +294,6 @@ impl FieldOpsBrain {
             }
         }
 
-        // 3. Paired `CALLARTILLERY` -> `ARTILLERY_S` / `ARTILLERY_D` binocular fire support.
         let ff_r2 = FIRE_SUPPORT_FF_RADIUS * FIRE_SUPPORT_FF_RADIUS;
         if base.charge_ready && !input.artillery_spots.is_empty() {
             let best_arty = input
@@ -341,7 +337,6 @@ impl FieldOpsBrain {
             }
         }
 
-        // 4. Dedicated sky- and arc-validated `AIRSTRIKE` canister throw.
         if base.charge_ready
             && let Some(strike) = input.airstrike_spot
         {
@@ -396,7 +391,6 @@ impl FieldOpsBrain {
             }
         }
 
-        // 5. Legacy single `fire_support_target` path (used by `brain.rs`).
         if base.charge_ready
             && let Some(target) = base.fire_support_target
             && target.has_sky_clearance

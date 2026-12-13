@@ -1,6 +1,15 @@
-//! Binary snapshot encoding and decoding.
+//! Compact, hard-capped binary encoder and decoder for [`BotDebugSnapshot`].
 
-use super::*;
+use glam::Vec3;
+
+use super::{
+    BOT_DEBUG_MAGIC, BOT_DEBUG_VERSION, BotDebugLayers, BotDebugSnapshot, BotDebugWireError,
+    DebugBotSummary, DebugBotVital, DebugDynamicGate, DebugGateState, DebugGoalTeam, DebugLosRay,
+    DebugMapGoal, DebugNavPoly, DebugOffMeshLink, DebugPathWaypoint, DebugRouteEdge,
+    MAX_BOT_DEBUG_PAYLOAD_BYTES, MAX_DEBUG_BOT_SUMMARIES, MAX_DEBUG_GATES, MAX_DEBUG_GOALS,
+    MAX_DEBUG_LOS_RAYS, MAX_DEBUG_OFFMESH_LINKS, MAX_DEBUG_PATH_WAYPOINTS, MAX_DEBUG_POLY_VERTS,
+    MAX_DEBUG_POLYS, MAX_DEBUG_ROUTE_EDGES, MAX_DEBUG_TEXT_LEN, sanitize_radius, truncate_utf8,
+};
 
 /// Quarter-Quake-unit coordinate quantization scale (`0.25u` resolution).
 const COORD_SCALE: f32 = 4.0;
@@ -312,7 +321,6 @@ pub fn encode_bot_debug_snapshot(
     }
     w.write_u64(snapshot.nav_generation);
 
-    // 1. Navmesh polygons.
     w.write_u16(snapshot.nav_polys.len() as u16);
     for poly in &snapshot.nav_polys {
         if !(3..=MAX_DEBUG_POLY_VERTS).contains(&poly.verts.len()) {
@@ -331,7 +339,6 @@ pub fn encode_bot_debug_snapshot(
         }
     }
 
-    // 2. Dynamic gates.
     w.write_u16(snapshot.gates.len() as u16);
     for gate in &snapshot.gates {
         w.write_vec3(gate.mins);
@@ -341,7 +348,6 @@ pub fn encode_bot_debug_snapshot(
         w.write_u32(gate.area_flags);
     }
 
-    // 3. Off-mesh links.
     w.write_u16(snapshot.offmesh_links.len() as u16);
     for link in &snapshot.offmesh_links {
         w.write_vec3(link.start);
@@ -351,7 +357,6 @@ pub fn encode_bot_debug_snapshot(
         w.write_u8(u8::from(link.bidirectional));
     }
 
-    // 4. Weighted route edges.
     w.write_u16(snapshot.route_edges.len() as u16);
     for edge in &snapshot.route_edges {
         w.write_vec3(edge.from);
@@ -362,7 +367,6 @@ pub fn encode_bot_debug_snapshot(
         w.write_str(&edge.label);
     }
 
-    // 5. Active MapGoals.
     w.write_u16(snapshot.goals.len() as u16);
     for goal in &snapshot.goals {
         w.write_u64(goal.id);
@@ -380,7 +384,6 @@ pub fn encode_bot_debug_snapshot(
         w.write_u8(goal.max_in_use);
     }
 
-    // 6. Selected bot A* path + steering target.
     w.write_u16(snapshot.selected_path.len() as u16);
     for wp in &snapshot.selected_path {
         w.write_vec3(wp.pos);
@@ -389,7 +392,6 @@ pub fn encode_bot_debug_snapshot(
     }
     w.write_opt_vec3(snapshot.selected_steer_target);
 
-    // 7. Selected bot perception LOS rays.
     w.write_u16(snapshot.los_rays.len() as u16);
     for ray in &snapshot.los_rays {
         w.write_vec3(ray.start);
@@ -398,7 +400,6 @@ pub fn encode_bot_debug_snapshot(
         w.write_i16(ray.target_slot);
     }
 
-    // 8. Per-bot brain telemetry summaries.
     w.write_u16(snapshot.bots.len() as u16);
     for bot in &snapshot.bots {
         w.write_u16(bot.slot);
@@ -481,7 +482,6 @@ pub fn decode_bot_debug_snapshot(bytes: &[u8]) -> Result<BotDebugSnapshot, BotDe
     };
     let nav_generation = r.read_u64("header.nav_generation")?;
 
-    // 1. Navmesh polygons (min 11 + 3*12 = 47 bytes each).
     let poly_count = usize::from(r.read_u16("nav_polys.count")?);
     r.check_count(poly_count, MAX_DEBUG_POLYS, 47, "nav_polys")?;
     let mut nav_polys = Vec::with_capacity(poly_count);
@@ -509,7 +509,6 @@ pub fn decode_bot_debug_snapshot(bytes: &[u8]) -> Result<BotDebugSnapshot, BotDe
         });
     }
 
-    // 2. Dynamic gates (31 bytes each).
     let gate_count = usize::from(r.read_u16("gates.count")?);
     r.check_count(gate_count, MAX_DEBUG_GATES, 31, "gates")?;
     let mut gates = Vec::with_capacity(gate_count);
@@ -528,7 +527,6 @@ pub fn decode_bot_debug_snapshot(bytes: &[u8]) -> Result<BotDebugSnapshot, BotDe
         });
     }
 
-    // 3. Off-mesh links (31 bytes each).
     let link_count = usize::from(r.read_u16("offmesh.count")?);
     r.check_count(link_count, MAX_DEBUG_OFFMESH_LINKS, 31, "offmesh_links")?;
     let mut offmesh_links = Vec::with_capacity(link_count);
@@ -547,7 +545,6 @@ pub fn decode_bot_debug_snapshot(bytes: &[u8]) -> Result<BotDebugSnapshot, BotDe
         });
     }
 
-    // 4. Weighted route edges (min 29 bytes each).
     let route_count = usize::from(r.read_u16("routes.count")?);
     r.check_count(route_count, MAX_DEBUG_ROUTE_EDGES, 29, "route_edges")?;
     let mut route_edges = Vec::with_capacity(route_count);
@@ -568,7 +565,6 @@ pub fn decode_bot_debug_snapshot(bytes: &[u8]) -> Result<BotDebugSnapshot, BotDe
         });
     }
 
-    // 5. MapGoals (min 33 bytes each).
     let goal_count = usize::from(r.read_u16("goals.count")?);
     r.check_count(goal_count, MAX_DEBUG_GOALS, 33, "goals")?;
     let mut goals = Vec::with_capacity(goal_count);
@@ -603,7 +599,6 @@ pub fn decode_bot_debug_snapshot(bytes: &[u8]) -> Result<BotDebugSnapshot, BotDe
         });
     }
 
-    // 6. Selected bot path (17 bytes each) + steering target.
     let wp_count = usize::from(r.read_u16("selected_path.count")?);
     r.check_count(wp_count, MAX_DEBUG_PATH_WAYPOINTS, 17, "selected_path")?;
     let mut selected_path = Vec::with_capacity(wp_count);
@@ -619,7 +614,6 @@ pub fn decode_bot_debug_snapshot(bytes: &[u8]) -> Result<BotDebugSnapshot, BotDe
     }
     let selected_steer_target = r.read_opt_vec3("selected_steer_target")?;
 
-    // 7. Perception LOS rays (27 bytes each).
     let ray_count = usize::from(r.read_u16("los_rays.count")?);
     r.check_count(ray_count, MAX_DEBUG_LOS_RAYS, 27, "los_rays")?;
     let mut los_rays = Vec::with_capacity(ray_count);
@@ -636,7 +630,6 @@ pub fn decode_bot_debug_snapshot(bytes: &[u8]) -> Result<BotDebugSnapshot, BotDe
         });
     }
 
-    // 8. Per-bot brain telemetry summaries (min 31 bytes each).
     let bot_count = usize::from(r.read_u16("bots.count")?);
     r.check_count(bot_count, MAX_DEBUG_BOT_SUMMARIES, 31, "bots")?;
     let mut bots = Vec::with_capacity(bot_count);

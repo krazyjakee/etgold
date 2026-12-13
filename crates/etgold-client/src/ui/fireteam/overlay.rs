@@ -32,8 +32,6 @@ use super::{
     FireteamTable, MAX_FIRETEAMS, align_name, fireteam_of, truncate_visible,
 };
 
-pub use crate::ui::hud::overlay_hud_scale as fireteam_hud_scale;
-
 /// `gfx/hud/fireteam/fireteam{id + 1}` without a per-frame `format!`.
 pub(super) const FIRETEAM_ICON_PATHS: [&str; MAX_FIRETEAMS as usize] = [
     "gfx/hud/fireteam/fireteam1",
@@ -175,7 +173,7 @@ pub fn render_fireteam_system(
     };
     let state = &session.cgame.state;
     let content = ctx.content_rect();
-    let hud_scale = fireteam_hud_scale(&cvars.0, hud.as_deref());
+    let hud_scale = crate::ui::resolve_hud_scale(&cvars.0, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let ts = (vs.scale / 2.0).clamp(0.6, 2.0);
 

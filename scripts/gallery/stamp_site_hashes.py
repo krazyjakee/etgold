@@ -2,7 +2,7 @@
 """Stamp deterministic SHA-256 cache-busting query hashes into the ETGold website.
 
 Updates `index.html` in the given website checkout directory so:
-- `styles.css?v=<hash>` tracks the exact content of `styles.css`
+- `style.css?v=<hash>` tracks the exact content of `style.css`
 - `app.js?v=<hash>` tracks the exact content of `app.js`
 - `data-gallery-v="<hash>"` and initial `assets/gallery/*.webp?v=<hash>` URLs track
   `assets/gallery/gallery.json` and all `assets/gallery/*.webp` files
@@ -52,7 +52,7 @@ def gallery_hash(gallery_dir: Path) -> str | None:
 
 def stamp_site(site_dir: Path) -> tuple[str, str, str | None]:
     index_path = site_dir / "index.html"
-    css_path = site_dir / "styles.css"
+    css_path = site_dir / "style.css"
     js_path = site_dir / "app.js"
 
     for required in (index_path, css_path, js_path):
@@ -65,14 +65,14 @@ def stamp_site(site_dir: Path) -> tuple[str, str, str | None]:
 
     html = index_path.read_text(encoding="utf-8")
 
-    # 1. styles.css?v=<hash>
+    # 1. style.css?v=<hash>
     html_new, css_n = re.subn(
-        r'href="styles\.css(?:\?v=[0-9a-f]+)?"',
-        f'href="styles.css?v={css_v}"',
+        r'href="style\.css(?:\?v=[0-9a-f]+)?"',
+        f'href="style.css?v={css_v}"',
         html,
     )
     if css_n == 0:
-        sys.exit(f"ERROR: could not find styles.css link in {index_path}")
+        sys.exit(f"ERROR: could not find style.css link in {index_path}")
     html = html_new
 
     # 2. app.js?v=<hash> (plus data-gallery-v="<hash>" when gallery assets exist)

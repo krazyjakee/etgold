@@ -1,5 +1,6 @@
 //! Entity loop sounds (`CG_EntityEffects` / `CG_AddSoundWeapon` in `cg_ents.c` / `cg_weapons.c`).
 
+use etgold_net::{MAX_GENTITIES, NATIVE_MAX_GENTITIES};
 use etgold_physics::contents::MASK_WATER;
 use etgold_physics::weapon::WEAPON_TYPE_RIFLENADE;
 use etgold_physics::{ClipMap, EntityFlags, weapon_entry, weapon_has_type};
@@ -32,10 +33,91 @@ pub(super) const LOCAL_ON_FIRE_DURATION_MS: i32 = 2000;
 /// Loop slot of the listener's underwater ambience (`ENTITYNUM_NONE`: no real entity).
 pub(super) const UNDERWATER_LOOP_ENTITY: i32 = 1023;
 
-#[inline]
-pub(super) fn push_unique_entity(list: &mut Vec<i32>, entity_num: i32) {
-    if !list.contains(&entity_num) {
-        list.push(entity_num);
+/// Per-frame entity deduplication and stale-loop tracker backed by a generation-stamped dense
+/// slot table (`0..NATIVE_MAX_GENTITIES`) for `O(1)` mark and membership checks.
+#[derive(Debug, Clone, Default)]
+pub(super) struct LoopingEntityTracker {
+    /// Entities that emitted a looping sound on the previous frame.
+    active: Vec<i32>,
+    /// Entities that emitted a looping sound on the current frame.
+    frame: Vec<i32>,
+    /// Generation stamp per entity slot (`0..NATIVE_MAX_GENTITIES`).
+    seen_gen: Vec<u32>,
+    /// Fallback list for out-of-range entity numbers (`< 0` or `>= NATIVE_MAX_GENTITIES`).
+    frame_extra: Vec<i32>,
+    /// Active frame generation (`0` means empty / cleared).
+    generation: u32,
+}
+
+impl LoopingEntityTracker {
+    /// Start recording looping entities for the current frame.
+    pub(super) fn begin_frame(&mut self) {
+        self.frame.clear();
+        self.frame_extra.clear();
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.seen_gen.fill(0);
+            self.generation = 1;
+        }
+    }
+
+    /// Record `entity_num` as emitting a looping sound this frame (`O(1)` deduplication).
+    #[inline]
+    pub(super) fn mark(&mut self, entity_num: i32) {
+        if let Ok(idx) = usize::try_from(entity_num)
+            && idx < NATIVE_MAX_GENTITIES
+        {
+            if idx >= self.seen_gen.len() {
+                let new_len = if idx < MAX_GENTITIES {
+                    MAX_GENTITIES
+                } else {
+                    NATIVE_MAX_GENTITIES
+                };
+                self.seen_gen.resize(new_len, 0);
+            }
+            if self.seen_gen[idx] != self.generation {
+                self.seen_gen[idx] = self.generation;
+                self.frame.push(entity_num);
+            }
+        } else if !self.frame_extra.contains(&entity_num) {
+            self.frame_extra.push(entity_num);
+            self.frame.push(entity_num);
+        }
+    }
+
+    /// Returns `true` if `entity_num` was marked during the current frame (`O(1)`).
+    #[inline]
+    fn contains_in_frame(&self, entity_num: i32) -> bool {
+        if self.generation == 0 {
+            return false;
+        }
+        if let Ok(idx) = usize::try_from(entity_num)
+            && idx < NATIVE_MAX_GENTITIES
+        {
+            self.seen_gen.get(idx).copied() == Some(self.generation)
+        } else {
+            self.frame_extra.contains(&entity_num)
+        }
+    }
+
+    /// Notify `on_stale` for every entity that looped last frame but not this frame, then
+    /// advance the active set to this frame's looping entities.
+    pub(super) fn finish_frame(&mut self, mut on_stale: impl FnMut(i32)) {
+        for &stale_entity_num in &self.active {
+            if !self.contains_in_frame(stale_entity_num) {
+                on_stale(stale_entity_num);
+            }
+        }
+        std::mem::swap(&mut self.active, &mut self.frame);
+    }
+
+    /// Clear all tracked looping entity state (preserving backing allocations).
+    pub(super) fn clear(&mut self) {
+        self.active.clear();
+        self.frame.clear();
+        self.frame_extra.clear();
+        self.seen_gen.fill(0);
+        self.generation = 0;
     }
 }
 

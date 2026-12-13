@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use etgold_net::{
@@ -367,23 +367,6 @@ impl ServerVehicle {
             return false;
         }
         true
-    }
-
-    /// Whether an unoccupied intact vehicle may be boarded by `team`.
-    ///
-    /// Callers with player state should prefer [`Self::can_team_enter_with_crew`] so occupied
-    /// vehicles reject opposing-team boarders.
-    #[must_use]
-    pub fn can_team_enter(&self, team: EntityTeam) -> bool {
-        self.can_team_enter_with_crew(team, None)
-    }
-
-    /// Effective team of the vehicle: the active crew's team while occupied (so a commandeered
-    /// enemy vehicle fights, spots, and registers as its crew's team), otherwise the spawn team.
-    #[must_use]
-    pub fn effective_team(&self, player_teams: &HashMap<i32, EntityTeam>) -> EntityTeam {
-        self.occupant_team(|cid| player_teams.get(&cid).copied())
-            .unwrap_or(self.team)
     }
 
     /// Client numbers of currently exposed occupants (mounted gunners, open passengers).

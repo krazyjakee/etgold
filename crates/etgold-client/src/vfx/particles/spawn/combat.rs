@@ -70,7 +70,6 @@ pub(super) fn spawn_explosion(
     let (up, tangent, bitangent) = surface_basis(normal);
     let rot = Quat::from_rotation_arc(Vec3::Y, up);
 
-    // 1. Order-independent additive HDR ignition flash (0–90 ms).
     if profile.flash_scale > 0.0 {
         let flash_scale = profile.flash_scale * radius_scale;
         let flash_tf = Transform::from_translation(pos + up * (10.0 * radius_scale))
@@ -91,7 +90,6 @@ pub(super) fn spawn_explosion(
         );
     }
 
-    // 2. Subtle fast additive air-condensation / concussion shockwave pulse.
     if profile.pressure_ring_scale > 0.0 && quality != VfxQuality::Classic {
         let ring_scale = profile.pressure_ring_scale * radius_scale;
         let ring_tf = Transform::from_translation(pos + up * (14.0 * radius_scale))
@@ -106,9 +104,6 @@ pub(super) fn spawn_explosion(
         );
     }
 
-    // 3. Back-to-front depth-sorted volumetric core: hero fireball lobes (`Explosion02HD` 5x5),
-    //    internal flame tongues, velocity-stretched vertical dirt/rubble spears, surface-hugging
-    //    dust shockwave skirt, and buoyant dark charcoal smoke column.
     let (staged, lifetime_sec) = build_staged_explosion_particles(
         pos,
         up,
@@ -131,7 +126,6 @@ pub(super) fn spawn_explosion(
         );
     }
 
-    // 4. Order-independent additive shrapnel / glowing embers aligned to the struck surface.
     let ember_count = profile.embers_count * palette.spark_mult;
     if ember_count >= 1.0 && (quality != VfxQuality::Classic || kind.is_major()) {
         let ember_tf = Transform::from_translation(pos + up * 4.0)
@@ -147,7 +141,6 @@ pub(super) fn spawn_explosion(
         );
     }
 
-    // 5. Fast dark ballistic soil / masonry clods ejected along the impact normal.
     if profile.clods_count >= 1.0 && (kind.is_major() || quality != VfxQuality::Classic) {
         let dirt_tf = Transform::from_translation(pos + up * 3.0)
             .with_rotation(rot)
@@ -164,7 +157,6 @@ pub(super) fn spawn_explosion(
         );
     }
 
-    // 6. Solid 3D tumbling rock / masonry / wood debris chunks on non-Classic blasts (capped).
     if profile.mesh_chunks > 0 && quality != VfxQuality::Classic {
         let (mesh, mat) = match surface {
             ImpactSurface::Wood => (&presets.debris_wood_mesh, &presets.debris_wood_material),
@@ -203,7 +195,6 @@ pub(super) fn spawn_explosion(
         }
     }
 
-    // 7. Dynamic combat flash light illuminating surrounding walls & terrain.
     light_writer.write(SpawnCombatLightEvent {
         pos: pos + up * (18.0 * radius_scale),
         color: kind.light_color(),

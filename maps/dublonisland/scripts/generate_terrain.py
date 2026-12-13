@@ -39,6 +39,7 @@ from scipy import ndimage
 from scipy.sparse import csr_matrix, diags
 from scipy.sparse.linalg import cg
 
+from town import SHOPS
 from tunnel_portals import CELL, PORTALS
 
 # --------------------------------------------------------------------------------------------
@@ -474,11 +475,7 @@ BUILDING_CLEAR_BOXES = [
     (-11600, -16200, 250, 340),
     (-6800, -16200, 440, 220),
     # Dublon Town buildings (5 shop houses, municipal school, church, warehouse)
-    (600, -4400, 220, 190),
-    (1400, -4000, 220, 190),
-    (2200, -4400, 220, 190),
-    (800, -5100, 220, 190),
-    (2200, -5100, 220, 190),
+    *((shop.x, shop.y, 220, 190) for shop in SHOPS),
     (0, -4600, 380, 210),
     (3000, -4800, 320, 210),
     (3600, -5220, 440, 220),
@@ -517,11 +514,16 @@ WATERFRONT_CLEAR_BOXES = [
 # Each tuple gives the half-width and the approach, ending at the actual threshold.
 PATHS = [
     (53, [(0, -4900), (0, -4740)]),
-    (54, [(600, -4840), (600, -4520)]),
-    (45, [(1400, -4600), (1400, -4120)]),
-    (57, [(2200, -4750), (2200, -4520)]),
-    (46, [(800, -4790), (800, -4980)]),
-    (52, [(2200, -4760), (2200, -4980)]),
+    # Foot traffic fans out from the square, then turns into each shop.
+    *((width, [start, shop.point(bend, -230), shop.point(-16, -112)])
+      for shop, (width, start, bend) in zip(SHOPS, (
+          (54, (675, -4790), 0), (45, (1400, -4600), -36),
+          (57, (2060, -4750), -62), (46, (800, -4790), -18),
+          (52, (2200, -4760), 12)), strict=True)),
+    # The rear steps are off-centre. Laundry, shed and delivery trails are narrower.
+    *((32, [shop.point(-80, 124), shop.point(-80, 192), end])
+      for shop, end in zip(SHOPS, ((370, -4160), (1590, -3770), (1960, -3920),
+                                   (756, -5360), (2200, -5330)), strict=True)),
     (100, [(2450, -4720), (2700, -4800), (2750, -4800)]),
     (98, [(3080, -5210), (3220, -5220)]),
     (78, [(2490, -4800), (2630, -5180), (3080, -5210)]),
@@ -1217,6 +1219,23 @@ def material_fields(xs, ys, hq, slope, sdf_hi, aux_cliff, road_dist_fn, mang_m):
     paths = path_edge(xs, ys)
     worn = (1 - smoothstep(-12, 46, paths + n1 * 19)) * smoothstep(-8, 16, z) * (1 - road)
     w = w * (1 - worn[..., None]) + worn[..., None] * np.array([0.55, 0.02, 0.08, 0.35])
+
+    # Roof runoff darkens the coral under the eaves. Along the sides,
+    # damp soil collects against concrete, with patchy regrowth farther out.
+    # Keep wear at the front and back steps continuous through both bands.
+    for shop in SHOPS:
+        near = (np.abs(xs - shop.x) < 284) & (np.abs(ys - shop.y) < 246)
+        if not near.any():
+            continue
+        dx, dy = np.abs(xs[near] - shop.x), np.abs(ys[near] - shop.y)
+        edge = np.maximum(dx - 160, dy - 128) + n2[near] * 13
+        exposed = (1 - road[near]) * (1 - worn[near])
+        wet = (1 - smoothstep(9, 54, np.abs(edge - 12))) * exposed
+        bank = smoothstep(28, 60, edge) * (1 - smoothstep(60, 98, edge))
+        bank *= exposed * smoothstep(-0.35, 0.32, n3[near]) * smoothstep(114, 178, dx)
+        for weight, blend in ((wet, [0.16, 0.10, 0.17, 0.57]),
+                              (bank, [0.18, 0.58, 0.06, 0.18])):
+            w[near] += weight[:, None] * (np.array(blend) - w[near])
 
     # The strip is packed coral on the town pad. Broad shoulders, broken tyre marks,
     # and dark wet swales fade into grass with no raised slab or physical wheel ruts.

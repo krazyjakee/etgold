@@ -109,6 +109,7 @@ pub(in crate::vehicles) struct WorldEntState {
     doors: Vec<Door>,
     explosives: Vec<Explosive>,
     statics: Vec<StaticBrush>,
+    models: Vec<(EntityState, (String, bool))>,
     triggers: Vec<TriggerVolume>,
     pushers: Vec<PushTrigger>,
     relays: Vec<RelayDef>,
@@ -117,6 +118,8 @@ pub(in crate::vehicles) struct WorldEntState {
     markers: Vec<CommandMapMarker>,
     /// `level.gameManager` entity slot.
     game_manager: Option<i32>,
+    /// Reusable sorted client snapshot shared across door/trigger/hurt passes per frame.
+    clients_scratch: Vec<i32>,
 }
 
 /// `G_SoundIndex`: the `CS_SOUNDS` slot holding `path` (registering it in the first free slot),
@@ -134,6 +137,21 @@ fn sound_index(engine: &mut dyn GameEngineBridge, path: &str) -> i32 {
         }
     }
     tracing::warn!(path, "CS_SOUNDS full; sound not registered");
+    0
+}
+
+fn skin_index(engine: &mut dyn GameEngineBridge, path: &str) -> i32 {
+    const CS_SKINS: u16 = 609;
+    for i in 1..64 {
+        let current = engine.get_configstring(CS_SKINS + i);
+        if current.is_empty() {
+            engine.set_configstring(CS_SKINS + i, path);
+            return i32::from(i);
+        }
+        if current.eq_ignore_ascii_case(path) {
+            return i32::from(i);
+        }
+    }
     0
 }
 
@@ -228,7 +246,11 @@ impl NativeVehicleGameHost {
         self.world_ents_shutdown(engine);
 
         let world = engine.collision_world();
-        let parsed = parse_world_entities(entity_string, world.num_inline_models());
+        let parsed = parse_world_entities(
+            entity_string,
+            world.num_inline_models(),
+            &self.objectives.bsp,
+        );
         let hurt_bounds: Vec<Option<(Vec3, Vec3)>> = parsed
             .hurts
             .iter()
@@ -361,6 +383,33 @@ impl NativeVehicleGameHost {
                 .push(PushTrigger::new(def, mins, maxs));
         }
 
+        for model in parsed.models {
+            let modelindex = Self::register_model_index(engine, &model.path);
+            if modelindex == 0 {
+                continue;
+            }
+            let Some(number) = self.ordnance.pool.alloc(level_time) else {
+                break;
+            };
+            let state = EntityState {
+                number,
+                e_type: 19, // ET_GAMEMODEL
+                modelindex,
+                modelindex2: model
+                    .skin
+                    .as_deref()
+                    .map_or(0, |path| skin_index(engine, path)),
+                origin: model.origin,
+                pos: stationary(model.origin),
+                angles: model.angles,
+                apos: stationary(model.angles),
+                angles2: model.scale,
+                torso_anim: model.frames,
+                weapon: if model.frames > 0 { 50 } else { 0 },
+                ..Default::default()
+            };
+            self.world_ents.models.push((state, model.gate));
+        }
         self.world_ents.relays = parsed.relays;
         self.world_ents.delays = parsed.delays;
         self.world_ents.locations = parsed.locations;
@@ -434,13 +483,32 @@ impl NativeVehicleGameHost {
         now: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
-        if self.world_ents.scenario.is_some() {
-            self.norddal_step(now, engine);
-        } else {
-            self.step_doors_and_push(now, engine);
+        let needs_clients = !self.world_ents.doors.is_empty()
+            || !self.world_ents.triggers.is_empty()
+            || !self.world_ents.pushers.is_empty()
+            || !self.world_ents.hurts.is_empty();
+        let mut clients = std::mem::take(&mut self.world_ents.clients_scratch);
+        clients.clear();
+        if needs_clients && !self.players.is_empty() {
+            clients.extend(self.players.keys().copied());
+            clients.sort_unstable();
         }
-        self.step_triggers_and_delays(now, engine.collision_world());
-        self.step_hurt_triggers(now, engine.collision_world());
+        if self.world_ents.scenario.is_some() {
+            self.norddal_step(now, &clients, engine);
+        } else if !self.world_ents.doors.is_empty() {
+            self.step_doors_and_push(now, &clients, engine);
+        }
+        if !self.world_ents.pending_delays.is_empty()
+            || !self.world_ents.triggers.is_empty()
+            || !self.world_ents.pushers.is_empty()
+        {
+            self.step_triggers_and_delays(now, &clients, engine.collision_world());
+        }
+        if !self.world_ents.hurts.is_empty() && !clients.is_empty() {
+            self.step_hurt_triggers(now, &clients, engine.collision_world());
+        }
+        clients.clear();
+        self.world_ents.clients_scratch = clients;
         self.sync_world_ent_links_and_markers(engine);
     }
 
@@ -462,14 +530,12 @@ impl NativeVehicleGameHost {
         self.sync_world_ent_links_and_markers(engine);
     }
 
-    fn step_hurt_triggers(&mut self, now: i32, world: &dyn CollisionWorld) {
-        if self.world_ents.hurts.is_empty() {
+    fn step_hurt_triggers(&mut self, now: i32, clients: &[i32], world: &dyn CollisionWorld) {
+        if self.world_ents.hurts.is_empty() || clients.is_empty() {
             return;
         }
-        let mut clients: Vec<i32> = self.players.keys().copied().collect();
-        clients.sort_unstable();
         for idx in 0..self.world_ents.hurts.len() {
-            for &client in &clients {
+            for &client in clients {
                 let Some(hurt) = self.world_ents.hurts.get(idx) else {
                     break;
                 };
@@ -704,6 +770,21 @@ impl NativeVehicleGameHost {
             out.push(
                 TrackedEntity::new(es, EntityTeam::Neutral, false, e.mins, e.maxs).with_broadcast(),
             );
+        }
+        for (es, (id, built)) in &self.world_ents.models {
+            if self
+                .objectives
+                .get(id)
+                .is_some_and(|o| o.is_built() == *built)
+            {
+                out.push(TrackedEntity::new(
+                    *es,
+                    EntityTeam::Neutral,
+                    false,
+                    Vec3::splat(-64.),
+                    Vec3::splat(64.),
+                ));
+            }
         }
         for sb in &self.world_ents.statics {
             if !sb.visible {

@@ -7,7 +7,7 @@ use etgold_bsp::BspMap;
 use etgold_shader::{ShaderLibrary, normalize_shader_name};
 use etgold_vfs::Vfs;
 
-use crate::render::map_script::{split_tokens, strip_comments};
+use crate::render::map_script::{for_each_script_segment, split_tokens};
 use crate::render::material::{Q3EnhancedMaterial, shader_uses_lightmap};
 
 /// Maximum `.script` size scanned for `remapshader` commands (4 MiB, matches `map_script`).
@@ -75,43 +75,25 @@ fn normalize_map_stem(map_name: &str) -> &str {
 /// `"quoted tokens"`.
 #[must_use]
 pub fn parse_script_remap_pairs(script: &str) -> Vec<ScriptShaderRemap> {
-    let cleaned = strip_comments(script);
     let mut out = Vec::new();
     let mut seen: HashSet<ScriptShaderRemap> = HashSet::new();
 
-    for raw_line in cleaned.lines() {
-        let bytes = raw_line.as_bytes();
-        let mut seg_start = 0usize;
-        let mut in_quotes = false;
-        let mut i = 0usize;
-        while i <= bytes.len() {
-            let b = bytes.get(i).copied();
-            if b == Some(b'"') {
-                in_quotes = !in_quotes;
-                i += 1;
-                continue;
-            }
-            let is_brace = !in_quotes && matches!(b, Some(b'{') | Some(b'}'));
-            if is_brace || i == bytes.len() {
-                let seg = raw_line[seg_start..i].trim();
-                if !seg.is_empty() {
-                    let tokens = split_tokens(seg);
-                    if tokens.len() >= 3 && tokens[0].eq_ignore_ascii_case("remapshader") {
-                        let from = normalize_shader_name(&tokens[1]);
-                        let to = normalize_shader_name(&tokens[2]);
-                        if !from.is_empty() && !to.is_empty() && from != to {
-                            let pair = ScriptShaderRemap { from, to };
-                            if seen.insert(pair.clone()) {
-                                out.push(pair);
-                            }
-                        }
-                    }
-                }
-                seg_start = i + 1;
-            }
-            i += 1;
+    for_each_script_segment(script, |seg, _| {
+        if seg.is_empty() {
+            return;
         }
-    }
+        let tokens = split_tokens(seg);
+        if tokens.len() >= 3 && tokens[0].eq_ignore_ascii_case("remapshader") {
+            let from = normalize_shader_name(&tokens[1]);
+            let to = normalize_shader_name(&tokens[2]);
+            if !from.is_empty() && !to.is_empty() && from != to {
+                let pair = ScriptShaderRemap { from, to };
+                if seen.insert(pair.clone()) {
+                    out.push(pair);
+                }
+            }
+        }
+    });
     out
 }
 

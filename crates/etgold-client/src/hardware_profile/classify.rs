@@ -133,31 +133,17 @@ impl HardwareRecommendation {
     /// recommended settings, aligned with `SettingsDraft::detected_preset()`.
     #[must_use]
     pub fn graphics_preset(&self) -> GraphicsPreset {
-        if self.shadow_quality == 3
-            && !self.ssao
-            && self.bloom_intensity.abs() < 0.005
-            && self.anti_aliasing == RenderAntiAliasing::Fxaa
-            && self.water_quality == 2
-            && self.particle_quality == 3
-            && self.texture_streaming
-            && self.texture_vram_budget_mb == 0
-            && self.graduated == GraduatedEnhancements::et_gold()
-        {
-            GraphicsPreset::EtGold
-        } else if self.shadow_quality == 0
-            && !self.ssao
-            && self.bloom_intensity.abs() < 0.005
-            && self.anti_aliasing == RenderAntiAliasing::Off
-            && self.water_quality == 0
-            && self.particle_quality == 0
-            && !self.texture_streaming
-            && self.texture_vram_budget_mb == 0
-            && self.graduated == GraduatedEnhancements::classic()
-        {
-            GraphicsPreset::Classic
-        } else {
-            GraphicsPreset::Custom
-        }
+        GraphicsPreset::detect(
+            self.shadow_quality,
+            self.ssao,
+            self.bloom_intensity,
+            self.anti_aliasing,
+            self.water_quality,
+            self.particle_quality,
+            self.texture_streaming,
+            self.texture_vram_budget_mb,
+            self.graduated,
+        )
     }
 
     /// Converts the granular graphics settings into [`GraphicsOverrides`] for [`RenderSettings`].

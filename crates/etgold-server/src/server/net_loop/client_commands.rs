@@ -1,11 +1,12 @@
 use std::time::Instant;
 
 use etgold_cvar::{CmdArgs, InfoString};
-use etgold_net::parse_userinfo_etgold;
+use etgold_net::{parse_userinfo_etgold, player_configstring_index};
 use etgold_physics::PERS_TEAM;
 
-use crate::bots::BotTeam;
+use crate::bots::{BotClass, BotTeam};
 use crate::client::ServerClient;
+use crate::config::NATIVE_MAX_CLIENTS;
 use crate::game_abi::GameEngineBridge;
 use crate::pure::{ClientDownload, PureVerifyResult, WwwdlAction};
 use crate::server::{
@@ -413,6 +414,11 @@ impl DedicatedServer {
         }
 
         let is_team_cmd = cmd.eq_ignore_ascii_case("team");
+        let sync_bot_class = is_bot_sender
+            && self.state.egw_max_clients == Some(NATIVE_MAX_CLIENTS)
+            && (is_team_cmd
+                || cmd.eq_ignore_ascii_case("class")
+                || cmd.eq_ignore_ascii_case("setclass"));
 
         // Forward game-level client command to `GAME_CLIENT_COMMAND`.
         self.state.cmd_args = args;
@@ -420,6 +426,18 @@ impl DedicatedServer {
             .hosts
             .active_mut()
             .client_command(slot_idx as i32, &mut self.state);
+
+        // The host may have assigned Soldier instead of a full class. The live player state
+        // still describes this life, so use the accepted next-spawn class from CS_PLAYERS.
+        if sync_bot_class
+            && let Some(index) = player_configstring_index(slot_idx)
+            && let Some(agent) = self.bot_runtime.manager.agent_mut(slot_idx)
+        {
+            let info = self.state.world.get_configstring(index);
+            if let Some(class) = BotClass::parse(etgold_cvar::info_value_for_key(info, "lc")) {
+                agent.class = class;
+            }
+        }
 
         if is_team_cmd && self.native_fireteams_enabled() {
             self.on_territory_client_team_changed(slot_idx);

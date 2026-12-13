@@ -8,9 +8,7 @@ use crate::ui::quickmessage::{QmAction, QmMenu, QuickMessageMenu, parse_quick_me
 
 use super::commands::{FireteamNotice, FireteamPromptKind, parse_fireteam_notice, prompt_text};
 use super::menus::{FT_ADMIN_MENU, FT_MSG_MENU, fireteam_admin_menus, fireteam_message_menus};
-use super::overlay::{
-    fireteam_hud_scale, fireteam_sprite_z_offset, rows_signature, viewport_to_egui_pos,
-};
+use super::overlay::{fireteam_sprite_z_offset, rows_signature, viewport_to_egui_pos};
 use super::*;
 
 /// ET:Legacy `G_UpdateFireteamConfigString`: Allies fireteam ident 1, leader 7, members
@@ -471,7 +469,7 @@ fn fireteam_sprite_z_offset_tracks_stance_and_death() {
 fn fireteam_honors_hud_scale_and_layout_edits() {
     let mut reg = etgold_cvar::CvarRegistry::new();
     let _ = reg.register_f32("cg_hudScale", 0.8, CvarFlags::ARCHIVE);
-    assert!((fireteam_hud_scale(&reg, None) - 0.8).abs() < 1e-4);
+    assert!((crate::ui::resolve_hud_scale(&reg, None) - 0.8).abs() < 1e-4);
 
     let mut layout = HudLayout::default();
     assert!(layout.place("fireteam", FIRETEAM_RECT).is_some());

@@ -196,7 +196,6 @@ impl MedicBrain {
         self.patient = None;
         let base = &input.base;
 
-        // 1. Adrenaline boost when unlocked during heavy pushes or objective carrier escorts.
         if base.has_adrenaline_unlock
             && !base.adrenaline_active
             && (base.under_heavy_fire_or_push || input.escorting_objective_carrier)
@@ -206,8 +205,6 @@ impl MedicBrain {
 
         let max_revive_sq = MEDIC_REVIVE_SEARCH_RADIUS * MEDIC_REVIVE_SEARCH_RADIUS;
 
-        // 2. Syringe revive prioritization (closer-ally preemption + priority bonus for downed
-        //    objective carriers / planting Engineers).
         let best_downed: Option<MedicAllyInfo> = if !input.pocket_allies.is_empty() {
             input
                 .pocket_allies
@@ -265,7 +262,6 @@ impl MedicBrain {
             };
         }
 
-        // Helper lookup over either `pocket_allies` or `base.allies`.
         let find_living_ally = |entity_id: i32| -> Option<MedicAllyInfo> {
             if !input.pocket_allies.is_empty() {
                 input
@@ -285,7 +281,6 @@ impl MedicBrain {
             }
         };
 
-        // 3. Immediate post-revive medpack drop onto freshly revived teammates.
         if let Some(revived_id) = self.active_revive_target.take()
             && find_living_ally(revived_id).is_some()
         {
@@ -325,7 +320,6 @@ impl MedicBrain {
             }
         }
 
-        // 4. Pocket-healing active objective carriers and planting/building Engineers.
         if base.pack_charge_ready && !input.pocket_allies.is_empty() {
             let pocket_vip = input
                 .pocket_allies
@@ -372,7 +366,6 @@ impl MedicBrain {
             }
         }
 
-        // 5. Self-heal when injured (< 60% HP).
         if base.pack_charge_ready && base.health > 0 && base.health < (base.max_health * 60) / 100 {
             return ClassAction::MoveAndUse {
                 target_pos: base.origin,
@@ -386,7 +379,6 @@ impl MedicBrain {
             };
         }
 
-        // 6. Proactive medpack drops for injured nearby teammates (< 80% HP within 384u).
         if base.pack_charge_ready {
             let hurt: Option<MedicAllyInfo> = if !input.pocket_allies.is_empty() {
                 input
@@ -435,7 +427,7 @@ impl MedicBrain {
             }
         }
 
-        // 7. Safe self-overheal up to W:ET's Medic overheal cap (`+12.5%` above `max_health`).
+        // W:ET Medic self-overheal cap (`+12.5%` above `max_health`).
         let overheal_cap = base.max_health + (base.max_health / 8).max(12);
         if input.allow_self_overheal
             && base.pack_charge_ready
@@ -455,7 +447,6 @@ impl MedicBrain {
             };
         }
 
-        // 8. Spawn health dispensing (`goal_dispensehealth`).
         if base.pack_charge_ready && self.spawn_dispense_packs > 0 && !base.enemy_nearby {
             let near_ally: Option<MedicAllyInfo> = if !input.pocket_allies.is_empty() {
                 input

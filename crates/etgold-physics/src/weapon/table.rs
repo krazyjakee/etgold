@@ -6,23 +6,20 @@ use crate::game_profile::GameProfile;
 use super::{WP_DUMMY_MG42, WP_NUM_WEAPONS};
 
 /// `bg`-relevant columns of one `weaponTable_t` row.
+///
+/// Field names map 1:1 from `snake_case` to the corresponding `camelCase` members of ET:Legacy's
+/// `weaponTable_t` unless noted otherwise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WeaponTableEntry {
     /// `skillBased` (`skillType_t`).
     pub skill_based: i32,
-    /// `chargeTimeCoeff[2]`.
     pub charge_time_coeff: [f32; 2],
     /// `chargeTimeSkill`: skill level (of `skillBased`) that selects `chargeTimeCoeff[1]`.
     pub charge_time_skill: i32,
-    /// `weapAlts`.
     pub weap_alts: i32,
-    /// `akimboSideArm`.
     pub akimbo_side_arm: i32,
-    /// `ammoIndex`.
     pub ammo_index: i32,
-    /// `clipIndex`.
     pub clip_index: i32,
-    /// `spreadScale`.
     pub spread_scale: f32,
     /// `type` (`WEAPON_TYPE_*`).
     pub kind: i32,
@@ -30,47 +27,26 @@ pub struct WeaponTableEntry {
     pub firing_mode: i32,
     /// `attributes` (`WEAPON_ATTRIBUT_*`).
     pub attributes: i32,
-    /// `useAmmo`.
     pub use_ammo: bool,
-    /// `useClip`.
     pub use_clip: bool,
-    /// `maxAmmo`.
     pub max_ammo: i32,
-    /// `uses`.
     pub uses: i32,
-    /// `maxClip`.
     pub max_clip: i32,
-    /// `reloadTime`.
     pub reload_time: i32,
-    /// `fireDelayTime`.
     pub fire_delay_time: i32,
-    /// `nextShotTime`.
     pub next_shot_time: i32,
-    /// `grenadeTime`.
     pub grenade_time: i32,
-    /// `aimSpreadScaleAdd`.
     pub aim_spread_scale_add: i32,
-    /// `maxHeat`.
     pub max_heat: i32,
-    /// `coolRate`.
     pub cool_rate: i32,
-    /// `heatRecoveryTime`.
     pub heat_recovery_time: i32,
-    /// `switchTimeBegin`.
     pub switch_time_begin: i32,
-    /// `switchTimeFinish`.
     pub switch_time_finish: i32,
-    /// `altSwitchTimeFrom`.
     pub alt_switch_time_from: i32,
-    /// `altSwitchTimeTo`.
     pub alt_switch_time_to: i32,
-    /// `knockback`.
     pub knockback: f32,
-    /// `weapRecoilDuration`.
     pub weap_recoil_duration: i32,
-    /// `weapRecoilPitch[2]`.
     pub weap_recoil_pitch: [f32; 2],
-    /// `weapRecoilYaw[2]`.
     pub weap_recoil_yaw: [f32; 2],
 }
 

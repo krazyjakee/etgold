@@ -37,7 +37,7 @@ use crate::ui::console::ConsolePrintEvent;
 use crate::ui::state::ServerGame;
 use crate::ui::{
     ChatChannel, ChatSubmitEvent, CvarStore, DownloadOverlayState, EtDataPathConfirmedEvent,
-    GraphicsPreset, GraphicsPresetChangedEvent, LimboActionEvent, LimboViewModel, PlayerClass,
+    GraphicsPreset, GraphicsPresetChangedEvent, LimboActionEvent, LimboViewModel,
     ServerBrowserActionEvent, ServerBrowserState, Team, UiScreen, VoteActionEvent,
 };
 use crate::vfx::VfxQuality;
@@ -841,8 +841,8 @@ pub(crate) fn limbo_commit_commands(
             };
         }
     };
-    let class = class_number(limbo.selected_class);
-    let cg_class = etgold_cgame::PlayerClass::from_i32(i32::from(class)).unwrap_or_default();
+    let class = limbo.selected_class.index();
+    let cg_class = etgold_cgame::PlayerClass::from_i32(class as i32).unwrap_or_default();
     let weapon1_internal = limbo_primary_weapon_internal(&limbo.selected_weapon, game, cg_team)
         .or_else(|| {
             cgame_cmds::class_primary_weapons(game, cg_team, cg_class)
@@ -930,17 +930,6 @@ pub(crate) fn weapon_number(name: &str) -> Option<WeaponId> {
     })
 }
 
-/// `playerType` number (`PC_SOLDIER = 0` ... `PC_COVERTOPS = 4`).
-const fn class_number(class: PlayerClass) -> u8 {
-    match class {
-        PlayerClass::Soldier => 0,
-        PlayerClass::Medic => 1,
-        PlayerClass::Engineer => 2,
-        PlayerClass::FieldOps => 3,
-        PlayerClass::CovertOps => 4,
-    }
-}
-
 /// Wraps `arg` in quotes for the command tokenizer (which has no escaping, so embedded
 /// quotes and line breaks are dropped).
 pub(crate) fn quote_arg(arg: &str) -> String {
@@ -962,6 +951,3 @@ fn team_letter(team: Team) -> &'static str {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod download_system_tests;

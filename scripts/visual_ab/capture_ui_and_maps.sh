@@ -36,7 +36,8 @@ trap cleanup EXIT
 mkdir -p "$OUT/screens" "$OUT/logs"
 cd "$ROOT_DIR"
 
-cargo build -q $CARGO_PROFILE -p etgold-client --bin etgold-client --example ab_diff
+cargo build -q $CARGO_PROFILE -p etgold-client --bin etgold-client
+cargo build -q $CARGO_PROFILE -p etgold-client-lib --example ab_diff
 PROFILE_DIR=$([[ "$CARGO_PROFILE" == "--release" ]] && echo release || echo debug)
 BIN_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/$PROFILE_DIR"
 ETGOLD_BIN="$BIN_DIR/etgold-client"

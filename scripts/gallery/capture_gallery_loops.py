@@ -40,6 +40,11 @@ import tempfile
 import time
 from pathlib import Path
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from viewpoints import load_viewpoints  # noqa: E402
+
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_VIEWPOINTS = ROOT_DIR / "scripts" / "gallery" / "viewpoints.tsv"
 BUILDER_SCRIPT = ROOT_DIR / "scripts" / "gallery" / "build_gallery_assets.py"
@@ -97,38 +102,6 @@ def resolve_etgold_bin(explicit: Path | None) -> Path:
         "`cargo build --release -p etgold-client --bin etgold-client` or pass --bin"
     )
     raise AssertionError("unreachable")
-
-
-def load_viewpoints(path: Path, only: set[str] | None) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        cols = raw.split("\t")
-        if len(cols) < 9:
-            die(f"malformed viewpoints row: {raw!r}")
-        shot_id, map_name, title, caption, source, cam_pos, cam_look, pitch, yaw = [
-            c.strip() for c in cols[:9]
-        ]
-        if only and shot_id not in only:
-            continue
-        px, py, pz = [float(v.strip()) for v in cam_pos.split(",")]
-        rows.append(
-            {
-                "id": shot_id,
-                "map": map_name,
-                "title": title,
-                "caption": caption,
-                "source": source,
-                "pos": (px, py, pz),
-                "pitch": float(pitch),
-                "yaw": float(yaw),
-            }
-        )
-    if not rows:
-        die("no viewpoints matched")
-    return rows
 
 
 def find_libstdcpp() -> str:
@@ -665,7 +638,12 @@ def main() -> int:
     args = parser.parse_args()
 
     only = {s.strip() for s in args.only.split(",") if s.strip()} or None
-    viewpoints = load_viewpoints(args.viewpoints, only)
+    try:
+        viewpoints = load_viewpoints(args.viewpoints, only, round_coords=False)
+    except ValueError as exc:
+        die(str(exc))
+    if not viewpoints:
+        die("no viewpoints matched")
 
     et_dir = args.et_dir.expanduser().resolve()
     if not (et_dir / "etmain" / "pak0.pk3").is_file():

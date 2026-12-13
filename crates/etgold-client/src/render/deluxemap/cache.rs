@@ -9,6 +9,7 @@ use etgold_shader::SunLightDef;
 use image::{ImageFormat, Limits};
 use sha2::{Digest, Sha256};
 
+use crate::render::image_quality::{read_bounded_file, write_file_atomic};
 use crate::render::lighting::MapLightmaps;
 
 use super::*;
@@ -192,18 +193,9 @@ pub fn decode_dlm_bytes(
     Some(pages)
 }
 
-/// Reads a bounded file from disk (rejecting missing or oversized files before allocating).
-fn read_bounded_file(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > max_bytes as u64 {
-        return None;
-    }
-    std::fs::read(path).ok().filter(|b| b.len() <= max_bytes)
-}
-
 /// Decodes a pre-baked PNG deluxemap sidecar with strict dimension and allocation limits.
 fn decode_sidecar_png(path: &Path) -> Option<DeluxemapPageData> {
-    let bytes = read_bounded_file(path, MAX_DELUXE_FILE_BYTES)?;
+    let bytes = read_bounded_file(path, 0, MAX_DELUXE_FILE_BYTES)?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DELUXE_SIDECAR_DIM);
     limits.max_image_height = Some(MAX_DELUXE_SIDECAR_DIM);
@@ -252,7 +244,7 @@ pub fn load_deluxemap_sidecar(
 
     // 1. Prefer versioned `.dlm` sidecar (supports multi-page atlases natively).
     let dlm_path = dir.join(format!("{stem}_deluxe.dlm"));
-    if let Some(bytes) = read_bounded_file(&dlm_path, MAX_DELUXE_FILE_BYTES) {
+    if let Some(bytes) = read_bounded_file(&dlm_path, 0, MAX_DELUXE_FILE_BYTES) {
         if let Some(pages) = decode_dlm_bytes(&bytes, None, expected_pages) {
             return Some(pages);
         }
@@ -291,7 +283,7 @@ pub fn load_deluxemap_cache(
     expected_pages: usize,
 ) -> Option<Vec<DeluxemapPageData>> {
     let path = deluxemap_cache_path(homepath, map_name, bsp_hash);
-    let bytes = read_bounded_file(&path, MAX_DELUXE_FILE_BYTES)?;
+    let bytes = read_bounded_file(&path, 0, MAX_DELUXE_FILE_BYTES)?;
     let decoded = decode_dlm_bytes(&bytes, Some(bsp_hash), expected_pages);
     if decoded.is_none() {
         tracing::warn!(path = %path.display(), "ignoring corrupt or stale deluxemap cache file");
@@ -307,9 +299,6 @@ pub fn save_deluxemap_cache(
     pages: &[DeluxemapPageData],
 ) -> std::io::Result<PathBuf> {
     let path = deluxemap_cache_path(homepath, map_name, bsp_hash);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let bytes = encode_dlm_bytes(bsp_hash, pages);
     if bytes.len() > MAX_DELUXE_FILE_BYTES {
         return Err(std::io::Error::new(
@@ -317,11 +306,6 @@ pub fn save_deluxemap_cache(
             "deluxemap cache payload exceeds size cap",
         ));
     }
-    let tmp_path = path.with_extension(format!("dlm.tmp.{}", std::process::id()));
-    std::fs::write(&tmp_path, &bytes)?;
-    if let Err(err) = std::fs::rename(&tmp_path, &path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
+    write_file_atomic(&path, "dlm", &bytes)?;
     Ok(path)
 }

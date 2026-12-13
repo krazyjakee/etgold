@@ -36,6 +36,7 @@ mod map_explorer;
 mod readouts;
 mod spawn;
 mod text;
+mod vote;
 
 pub use chat::{handle_hud_interactive_input_system, update_hud_feeds_system};
 pub use crosshair_nodes::update_hud_crosshair_system;
@@ -43,38 +44,14 @@ pub use map_explorer::render_map_explorer_overlay_system;
 pub use readouts::{format_clock, update_hud_decor_system, update_hud_metrics_system};
 pub use spawn::spawn_hud_system;
 pub use text::{spawn_quake_text, update_hud_bitmap_text_system};
-
-pub(super) fn resolve_hud_scale(cvar: Option<f32>, hud: Option<&HudViewModel>) -> f32 {
-    let vm = hud
-        .map(|h| h.hud_scale)
-        .filter(|s| s.is_finite() && *s > 0.0);
-    match (cvar, vm) {
-        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
-        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
-        (Some(c), _) => c,
-        (None, Some(v)) => v,
-        (None, None) => 1.0,
-    }
-}
-
-/// Resolves the active HUD scale shared by the compass, fireteam and shoutcaster overlays.
-#[must_use]
-pub fn overlay_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
-    let cvar = cvars
-        .get_f32("cg_hudScale")
-        .filter(|s| s.is_finite() && *s > 0.0);
-    resolve_hud_scale(cvar, hud)
-}
+pub(super) use vote::update_vote_system;
 
 /// Stock ET:Legacy default HUD component rectangles (`CG_setDefaultHudValues`, 640x480).
 pub mod layout {
     use crate::ui::virtual_screen::VRect;
 
-    /// `staminabar`.
     pub const STAMINA_BAR: VRect = VRect::new(4.0, 388.0, 12.0, 72.0);
-    /// `healthbar`.
     pub const HEALTH_BAR: VRect = VRect::new(24.0, 388.0, 12.0, 72.0);
-    /// `weaponchargebar`.
     pub const CHARGE_BAR: VRect = VRect::new(624.0, 388.0, 12.0, 72.0);
     /// `hudhead` (class/3D head portrait, aligned `388..460` with bars & stats).
     pub const PORTRAIT: VRect = VRect::new(44.0, 388.0, 58.0, 72.0);
@@ -86,24 +63,18 @@ pub mod layout {
     pub const STATS: VRect = VRect::new(110.0, 388.0, 44.0, 72.0);
     /// `weaponicon` / `weaponheatbar`.
     pub const WEAPON_ICON: VRect = VRect::new(552.0, 428.0, 60.0, 32.0);
-    /// `weaponammo`.
     pub const AMMO_TEXT: VRect = VRect::new(558.0, 458.0, 57.0, 14.0);
-    /// `compass`.
     pub const COMPASS: VRect = VRect::new(504.0, 0.0, 132.0, 132.0);
     /// `roundtimer` (reinforcement + round clock).
     /// Spans the compass bezel (`compass` inset by 4) so it lines up with the objective caption.
     pub const ROUND_TIMER: VRect = VRect::new(508.0, 152.0, 124.0, 14.0);
     /// `popupmessages` (kill feed).
     pub const POPUPS: VRect = VRect::new(4.0, 245.0, 422.0, 96.0);
-    /// `votetext`.
     pub const VOTE: VRect = VRect::new(4.0, 202.0, 278.0, 28.0);
-    /// `chat`.
     pub const CHAT: VRect = VRect::new(165.0, 406.0, 364.0, 72.0);
     /// `messagemode` input line above the chat.
     pub const CHAT_INPUT: VRect = VRect::new(165.0, 388.0, 364.0, 16.0);
-    /// `centerprint`.
     pub const CENTER_PRINT: VRect = VRect::new(109.0, 378.0, 422.0, 24.0);
-    /// `crosshair`.
     pub const CROSSHAIR: VRect = VRect::new(296.0, 216.0, 48.0, 48.0);
     /// Screen centre (procedural crosshair arms origin).
     pub const CENTER: VRect = VRect::new(320.0, 240.0, 0.0, 0.0);
@@ -128,11 +99,8 @@ pub struct HudRoot;
 /// Places a node at a `640x480` virtual rectangle with screen-edge anchors.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct HudAnchor {
-    /// Virtual rectangle.
     pub rect: VRect,
-    /// Horizontal anchor.
     pub h: HAnchor,
-    /// Vertical anchor.
     pub v: VAnchor,
 }
 
@@ -162,9 +130,7 @@ pub struct HudFontPx(pub f32);
 /// Fixed in-flow node size in virtual units (e.g. kill feed icons).
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct HudSized {
-    /// Width.
     pub w: f32,
-    /// Height.
     pub h: f32,
 }
 
@@ -188,7 +154,6 @@ pub enum HudTextRole {
     Weapon,
     Ammo,
     CenterPrint,
-    Vote,
     ChatInput,
 }
 
@@ -266,7 +231,6 @@ pub struct HudChatLogContainer;
 /// HUD readout drawn with the stock W:ET `ariblk_27` glyph atlas when present in the VFS.
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct HudBitmapLabel {
-    /// Value source.
     pub role: HudTextRole,
     /// Current text (Quake colour codes allowed).
     pub text: String,

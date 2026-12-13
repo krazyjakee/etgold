@@ -39,7 +39,7 @@ else
   cargo test --profile ci --workspace --no-fail-fast
 fi
 step "Bevy-free domain crates"
-for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit etgold-server etgold-quicdl; do
+for crate in etgold-cvar etgold-vfs etgold-bsp etgold-nav etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit etgold-server etgold-quicdl etgold-bridge32; do
   if cargo tree -p "$crate" | grep -q "bevy "; then
     echo "ERROR: $crate must not depend on bevy" >&2
     exit 1

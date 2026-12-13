@@ -41,7 +41,7 @@ mkdir -p "$OUT/report"
 
 # Generate procedural CC0 PBR normal-map sidecars for `r_expPbrSidecars` into the isolated seed.
 echo "==> Generating procedural CC0 PBR sidecar fixture"
-(cd "$ROOT_DIR" && cargo run -q $CARGO_PROFILE -p etgold-client --example ab_diff -- \
+(cd "$ROOT_DIR" && cargo run -q $CARGO_PROFILE -p etgold-client-lib --example ab_diff -- \
   pbr-sidecar-fixture --et-dir "$ET_DIR" --maps oasis,goldrush,radar,battery --per-map 8 \
   --out "$SEED_HOME/etgold_pbr" >"$OUT/sidecars.tsv")
 
@@ -53,7 +53,7 @@ ETGOLD_SCENE_SEED_HOME="$SEED_HOME" \
 
 # Build the per-variant off-vs-on diff report & 4x heatmap contact sheet from manifest.tsv.
 if [[ -s "$OUT/manifest.tsv" ]] && grep -qvE '^[[:space:]]*(#|$)' "$OUT/manifest.tsv"; then
-  (cd "$ROOT_DIR" && cargo run -q $CARGO_PROFILE -p etgold-client --example ab_diff -- \
+  (cd "$ROOT_DIR" && cargo run -q $CARGO_PROFILE -p etgold-client-lib --example ab_diff -- \
     diff "$OUT/manifest.tsv" --out "$OUT/report" --thumb 426 --label-rows)
   echo "==> Visual Lab diff sheet: $OUT/report/contact_sheet.png (report: $OUT/report/report.tsv)"
 fi

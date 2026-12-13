@@ -18,7 +18,7 @@ use crate::vehicles::combat::{GIB_HEALTH, HullPose};
 use crate::vehicles::defs::LoadedVehicleDefs;
 use crate::vehicles::ordnance::{OrdnanceKind, OrdnanceState, PackKind};
 use crate::vehicles::player::{NativePlayer, compute_delta_angles, publish_player_info};
-use crate::vehicles::spawns::{parse_player_spawns, parse_vehicle_spawns_with_registry};
+use crate::vehicles::spawns::{parse_spawns_with_checkpoints, parse_vehicle_spawns_with_registry};
 use crate::vehicles::vehicle_state::{
     ServerVehicle, VEHICLE_ENTITY_BASE, VehicleSoundEvent, VehicleSoundKind,
     settle_vehicle_on_ground,
@@ -39,6 +39,7 @@ impl GameHost for NativeVehicleGameHost {
         // xorshift32 must never be seeded with zero.
         self.rng_state = (random_seed as u32) | 1;
         self.players.clear();
+        self.loadout_limits = super::loadout_limits::LoadoutLimits::init(engine);
         self.preferred_spawns.clear();
         self.classic_spawn_choices.clear();
         self.supplied_clients.clear();
@@ -51,7 +52,6 @@ impl GameHost for NativeVehicleGameHost {
         self.last_frame_time = level_time;
 
         let ent_str = engine.collision_world().entity_string().to_owned();
-        self.player_spawns = parse_player_spawns(&ent_str);
         self.vehicle_pads.reset(level_time);
         let (loaded_defs, from_cs) = LoadedVehicleDefs::load_from_bridge(engine);
         if !from_cs {
@@ -95,10 +95,20 @@ impl GameHost for NativeVehicleGameHost {
         self.round_init(restart, &ent_str, engine);
         // Reinforcement waves: limbo-time cvars, `CS_LEVEL_START_TIME`, `CS_REINFSEEDS`.
         self.reinforce_init(level_time, random_seed, engine);
-        // `misc_mg42` emplacements (S3).
-        self.mg42_init(&ent_str, level_time, engine);
         // `egw_objective` / cabinets (S2).
         self.objectives_init(&ent_str, level_time, engine);
+        if self.round.map.defending_team.is_none() {
+            self.round.map.defending_team = self.objectives.bsp.defending_team;
+            super::round::set_map_winner(engine, self.round.map.defending_team);
+        }
+        if self.round.map.win_objectives.is_empty() {
+            self.round.map.win_objectives = std::mem::take(&mut self.objectives.bsp.win_objectives);
+        }
+        self.player_spawns = parse_spawns_with_checkpoints(
+            &ent_str,
+            std::mem::take(&mut self.objectives.bsp.spawn_flags),
+        );
+        self.mg42_init(&ent_str, level_time, engine);
         self.world_ents_init(&ent_str, level_time, engine);
         // Player animation script for `legsAnim` / `torsoAnim` (E1).
         self.load_player_anims(engine);
@@ -212,6 +222,19 @@ impl GameHost for NativeVehicleGameHost {
             publish_player_info(engine, client_num, &player);
             self.players.insert(client_num, player);
             return Ok(());
+        }
+        // A restart can restore a session under tighter caps.
+        if let Some(limit) = self.loadout_refusal(
+            client_num,
+            team,
+            player.latched_class,
+            player.primary_weapon,
+        ) {
+            if limit.is_class {
+                player.latched_class = etgold_physics::bg_classes::PC_SOLDIER;
+            }
+            player.primary_weapon = 0;
+            player.secondary_weapon = 0;
         }
         player.spawn_at(spawn_origin, target_angles, delta_wire, delta_deg);
         publish_player_info(engine, client_num, &player);
@@ -432,6 +455,7 @@ impl GameHost for NativeVehicleGameHost {
         self.fire_support_frame(level_time, engine);
         self.run_ordnance(level_time, engine.collision_world());
         self.run_weapon_drops(level_time, engine.collision_world());
+        self.sync_emplacement_visibility(engine);
         self.mg42_run_frame(level_time, dt_ms, engine.collision_world());
         self.tick_player_upkeep(level_time);
         // `ClientEndFrame` -> `P_WorldEffects` (drowning, slime, lava).
@@ -825,21 +849,30 @@ impl GameHost for NativeVehicleGameHost {
         self.mg42_bot_emplacements()
     }
 
-    fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
+    fn bot_dynamite(&self) -> crate::bots::BotDynamite {
         let now = self.last_frame_time;
-        self.ordnance
-            .live
-            .iter()
-            .filter(|o| o.spec.kind == OrdnanceKind::Dynamite && o.armed)
-            .map(|o| crate::bots::ArmedDynamite {
+        let mut out = crate::bots::BotDynamite::default();
+        for o in &self.ordnance.live {
+            if o.spec.kind != OrdnanceKind::Dynamite {
+                continue;
+            }
+            let planter_team = crate::bots::BotTeam::from_entity_team(o.team);
+            if !o.armed {
+                if !o.triggered && !o.path.is_moving() {
+                    out.unarmed.push((planter_team, o.origin));
+                }
+                continue;
+            }
+            out.armed.push(crate::bots::ArmedDynamite {
                 goal_id: crate::bots::blackboard_goal_id(&format!("dyna:{}", o.entity_num)),
-                planter_team: crate::bots::BotTeam::from_entity_team(o.team),
+                planter_team,
                 pos: o.origin,
                 fuse_remaining_ms: o
                     .fuse_at_ms
                     .map_or(30_000, |f| f.saturating_sub(now).max(0) as u32),
-            })
-            .collect()
+            });
+        }
+        out
     }
 
     fn award_xp(

@@ -24,7 +24,7 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::combat::{DamageCause, GIB_HEALTH};
-use super::host::{NativeVehicleGameHost, TERRITORY_CLIENT_SYNC_PREFIX, TERRITORY_HOST_EVENT_KEY};
+use super::host::NativeVehicleGameHost;
 use super::ordnance::ordnance_spec;
 use super::player::{
     BULLET_RANGE, HitscanShot, PERS_SPAWN_COUNT, TeamChoice, bullet_weapon_params,
@@ -36,12 +36,14 @@ use crate::interest::{
     ClientInterestState, DEFAULT_CELL_SIZE, DEFAULT_SNAPSHOT_MTU_BUDGET, EntityTeam, ObserverView,
     SpatialGrid, select_entities_for_observer,
 };
+use crate::territory::{TerritoryClientSync, TerritoryHostEvent};
 
 mod anim_flow;
 mod custom_vehicles_flow;
 mod engineer_flow;
 mod follow_flow;
 mod join_chat_flow;
+mod loadout_limits;
 mod ordnance_flow;
 mod projectile_flow;
 mod reinforce_flow;
@@ -51,13 +53,15 @@ mod world_effects;
 
 struct TestBridge {
     world: Box<dyn CollisionWorld>,
+    egw_max_clients: Option<usize>,
+    cvars: HashMap<String, String>,
     now_ms: i32,
     cmds: HashMap<i32, UserCmd>,
     argv: Vec<String>,
     configstrings: HashMap<u16, String>,
     server_commands: Vec<(i32, String)>,
-    territory_sync: HashMap<i32, String>,
-    territory_events: Vec<String>,
+    territory_sync: HashMap<i32, TerritoryClientSync>,
+    territory_events: Vec<TerritoryHostEvent>,
     link_entity_calls: usize,
     vfs_files: BTreeMap<String, Vec<u8>>,
     open_files: HashMap<i32, (Vec<u8>, usize)>,
@@ -68,6 +72,8 @@ impl TestBridge {
     fn new(world: EgwCollisionWorld) -> Self {
         Self {
             world: Box::new(world),
+            egw_max_clients: None,
+            cvars: HashMap::new(),
             now_ms: 0,
             cmds: HashMap::new(),
             argv: Vec::new(),
@@ -101,8 +107,11 @@ impl GameEngineBridge for TestBridge {
     fn cvar_integer(&self, _name: &str) -> i32 {
         0
     }
-    fn cvar_string(&self, _name: &str) -> String {
-        String::new()
+    fn egw_max_clients(&self) -> Option<usize> {
+        self.egw_max_clients
+    }
+    fn cvar_string(&self, name: &str) -> String {
+        self.cvars.get(name).cloned().unwrap_or_default()
     }
     fn argc(&self) -> usize {
         self.argv.len()
@@ -225,15 +234,11 @@ impl GameEngineBridge for TestBridge {
     fn fatal_error(&self) -> Option<&str> {
         None
     }
-    fn cvar_set_description(&mut self, name: &str, description: &str) {
-        if name == TERRITORY_HOST_EVENT_KEY {
-            self.territory_events.push(description.to_owned());
-        }
+    fn push_territory_host_event(&mut self, event: TerritoryHostEvent) {
+        self.territory_events.push(event);
     }
-    fn vm_ext_get_value(&self, key: &str) -> Option<String> {
-        key.strip_prefix(TERRITORY_CLIENT_SYNC_PREFIX)
-            .and_then(|s| s.parse::<i32>().ok())
-            .and_then(|cid| self.territory_sync.get(&cid).cloned())
+    fn territory_client_sync(&self, client_num: i32) -> Option<TerritoryClientSync> {
+        self.territory_sync.get(&client_num).copied()
     }
 }
 
@@ -1182,14 +1187,12 @@ fn territory_preferred_spawn_rally_consumption_and_cutoff_resupply_blocking() {
     assert!(
         bridge
             .territory_events
-            .iter()
-            .any(|ev| ev == "player_died:0")
+            .contains(&TerritoryHostEvent::PlayerDied { client_num: 0 })
     );
     assert!(
         bridge
             .territory_events
-            .iter()
-            .any(|ev| ev == "rally_consumed:0")
+            .contains(&TerritoryHostEvent::RallyConsumed { client_num: 0 })
     );
 
     let mp40 = WP_MP40 as usize;
@@ -1225,10 +1228,10 @@ fn territory_preferred_spawn_rally_consumption_and_cutoff_resupply_blocking() {
     let forward_origin = Vec3::new(-300.0, 200.0, 32.0);
     bridge.territory_sync.insert(
         0,
-        format!(
-            "0|1|0|{:.1}|{:.1}|{:.1}|180.0",
-            forward_origin.x, forward_origin.y, forward_origin.z
-        ),
+        TerritoryClientSync {
+            supplied: false,
+            preferred_spawn: Some((forward_origin, 180.0, false)),
+        },
     );
     bridge.territory_events.clear();
     let died = wave + 1_000;
@@ -1240,8 +1243,7 @@ fn territory_preferred_spawn_rally_consumption_and_cutoff_resupply_blocking() {
     assert!(
         !bridge
             .territory_events
-            .iter()
-            .any(|ev| ev == "rally_consumed:0"),
+            .contains(&TerritoryHostEvent::RallyConsumed { client_num: 0 }),
         "forward spawn must not emit rally_consumed"
     );
 }

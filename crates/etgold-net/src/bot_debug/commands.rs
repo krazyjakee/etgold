@@ -1,6 +1,11 @@
-//! Client requests and console draw toggles.
+//! Client-to-server bot debug requests (`botdebug ...`) and console draw-layer command parsing.
 
-use super::*;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    BOT_DEBUG_CLIENT_CMD, BotDebugLayers, BotDebugWireError, DEFAULT_DEBUG_INSPECT_RADIUS,
+    MAX_DEBUG_INSPECT_RADIUS, MAX_DEBUG_TEXT_LEN, MIN_DEBUG_INSPECT_RADIUS,
+};
 
 /// Interactive goal/route authoring command sent by an authorized ETGold admin client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -366,4 +371,10 @@ fn sanitize_token(raw: &str, fallback: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// Truncate a UTF-8 string to at most `max_bytes` bytes without splitting a multi-byte char.
+#[must_use]
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    &s[..s.floor_char_boundary(max_bytes)]
 }

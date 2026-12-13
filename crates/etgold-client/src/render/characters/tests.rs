@@ -1228,6 +1228,7 @@ fn parallel_pose_eval_matches_serial_pose_eval() {
             cpu_surface_indices: vec![0],
             bone_matrices: Vec::new(),
             cpu_surfaces: Vec::new(),
+            cpu_surface_pool: Vec::new(),
             ok: false,
         })
         .collect();

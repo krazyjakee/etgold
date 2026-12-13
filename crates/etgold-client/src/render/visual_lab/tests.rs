@@ -56,6 +56,7 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
     assert!(eff_gold.hybrid_sun > 0.0);
     assert!(eff_gold.aerial_perspective > 0.0);
     assert!(eff_gold.interior_lights);
+    assert!(eff_gold.night_lighting > 0.0);
     assert!(eff_gold.foliage);
     assert!(eff_gold.water_splashes);
     assert!(eff_gold.thermal_shimmer);
@@ -146,7 +147,7 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
         thermal_shimmer: true,
         ..Default::default()
     };
-    assert_eq!(all_on.enabled_feature_count(), 47);
+    assert_eq!(all_on.enabled_feature_count(), 48);
     assert!(all_on.effective(VisualPreset::EtGold, Some("oasis")).active);
     assert_eq!(
         all_on.effective(VisualPreset::Classic, Some("oasis")),
@@ -173,6 +174,7 @@ fn graduated_et_gold_defaults_enable_core_winners_and_classic_bypasses_all() {
             && eff_no_exp.foliage
             && eff_no_exp.hybrid_sun > 0.0
             && eff_no_exp.interior_lights
+            && eff_no_exp.night_lighting > 0.0
             && eff_no_exp.water_splashes
             && eff_no_exp.thermal_shimmer
     );

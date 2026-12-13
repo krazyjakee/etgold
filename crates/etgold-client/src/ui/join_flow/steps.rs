@@ -212,7 +212,7 @@ pub(super) fn render_step_class(
         let row_w = ui.available_width();
         for (idx, class) in PlayerClass::ALL.into_iter().enumerate() {
             let selected = limbo.selected_class == class;
-            let limit = limbo_avail.map(|a| a.classes[class_index(class)]);
+            let limit = limbo_avail.map(|a| a.classes[class.index()]);
             let disabled = !selected && limit.is_some_and(|l| l.disabled);
             let fill = if selected {
                 egui_colors::ET_BUTTON_PRIMARY

@@ -190,4 +190,3 @@ def outposts(layout,brush):
         for tier in range(4):
             for i in range(5-tier):
                 layout.world.append(drum("y",x+22*i+tier*11,-4180,586+18*tier,152,11,"freight"))
-

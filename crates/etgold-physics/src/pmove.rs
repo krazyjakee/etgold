@@ -14,7 +14,10 @@ use crate::wet_move::{MAX_SPRINT_TIME, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
 
 mod world;
 
-pub use world::{CompositeWorld, DynamicEntityCollider, PmoveWorld};
+pub use world::{
+    CompositeColliderIndex, CompositeWorld, DynamicEntityCollider, IndexedCompositeWorld,
+    PmoveWorld,
+};
 
 /// Number of integer entries in `PmovePlayerState::stats` (`MAX_STATS` in W:ET).
 pub const MAX_STATS: usize = 16;

@@ -1,15 +1,8 @@
-//! Data-driven multi-layer explosion profiles and choreographed particle builders.
+//! Data-driven multi-layer explosion profiles and staged particle builders.
 //!
-//! Every land detonation composes up to six time-staged layers calibrated to WWII high-explosive
-//! ordnance (compact blinding flash, small count of large back-to-front depth-sorted hero
-//! fireball lobes with fast blackbody cooling, surface-normal-aligned dirt/rubble spears,
-//! ground-hugging surface-tinted dust shockwave skirt, additive ballistic shrapnel/sparks, and a
-//! rising dark charcoal smoke column).
-//!
-//! All alpha-blended volumetric layers (`ExplosionFire` 5x5, `FlameFire` 8x8, `Cloud01` 8x8,
-//! `WispySmoke01` 8x8) route through [`crate::vfx::sorted_smoke`] for strict back-to-front camera
-//! sorting, smooth inter-frame flipbook cross-fading, and `R16Float` scene-depth soft fading—
-//! eliminating `bevy_hanabi`'s per-frame `atomicAdd` draw-order glittering and clipping.
+//! Alpha-blended volumetric layers (`ExplosionFire` 5x5, `FlameFire` 8x8, `Cloud01` 8x8,
+//! `WispySmoke01` 8x8) route through [`crate::vfx::sorted_smoke`] for back-to-front camera
+//! sorting, flipbook cross-fading, and scene-depth soft fading.
 
 use bevy::prelude::*;
 
@@ -525,11 +518,6 @@ pub fn build_staged_explosion_particles(
     let mut out = Vec::with_capacity(fire_n + flame_n + dirt_n + dust_n + smoke_n);
     let mut max_end_sec = 1.0_f32;
 
-    // -------------------------------------------------------------------------
-    // 1. Hero Fireball Core (`Explosion02HD` 5x5, non-looping, back-to-front sorted)
-    //    Small count of bold, staggered lobes that bloom instantly in 0..120ms and cool
-    //    rapidly from blinding white-gold into thick black carbon soot.
-    // -------------------------------------------------------------------------
     let base_diam = profile.fireball_diameter * radius_scale;
     for i in 0..fire_n {
         let is_core = i == 0;
@@ -624,9 +612,6 @@ pub fn build_staged_explosion_particles(
         });
     }
 
-    // -------------------------------------------------------------------------
-    // 2. Internal Roaring Flame Tongues (`FireBall01` 8x8) for heavy ordnance & cook-offs
-    // -------------------------------------------------------------------------
     for i in 0..flame_n {
         let angle = (i as f32) * 2.399_963_2 + rng.range(-0.4, 0.4);
         let radial_dir = tangent * angle.cos() + bitangent * angle.sin();
@@ -672,15 +657,9 @@ pub fn build_staged_explosion_particles(
         });
     }
 
-    // -------------------------------------------------------------------------
-    // 3. Surface-Matched Vertical Dirt / Masonry / Snow Spears (`Cloud` dark cores + `Wispy`
-    //    stretched ejecta plumes erupting along the impact normal)
-    //    The defining silhouette of WWII HE mortars, landmines, artillery, and airstrikes.
-    //    Uses strong aerodynamic drag + gentle upward thermal drift so pulverized dust/smoke
-    //    plumes brake and billow smoothly at peak height instead of plunging back down, and locks
-    //    alignment to `launch_dir` while relaxing stretch toward `1.0` so puffs never whip 180°
-    //    in mid-air (solid `BLAST_DIRT` clods and 3D `mesh_chunks` handle ballistic fallout).
-    // -------------------------------------------------------------------------
+    // Dirt/rubble spears: strong aerodynamic drag + gentle upward drift so plumes brake at peak
+    // height, and lock `align_dir` to `launch_dir` while relaxing stretch toward `1.0` so puffs
+    // never whip 180° in mid-air (solid `BLAST_DIRT` clods and 3D `mesh_chunks` handle fallout).
     let [sr, sg, sb] = palette.spear_rgb;
     let [dr, dg, db] = palette.dust_rgb;
     for i in 0..dirt_n {
@@ -758,10 +737,6 @@ pub fn build_staged_explosion_particles(
         });
     }
 
-    // -------------------------------------------------------------------------
-    // 4. Ground-Hugging Dust Shockwave Skirt (`Cloud` atlas, tangent plane)
-    //    Replaces the floating cotton-ball donut with a fast surface-skimming dust wave.
-    // -------------------------------------------------------------------------
     for i in 0..dust_n {
         let angle =
             (i as f32 / dust_n.max(1) as f32) * std::f32::consts::TAU + rng.range(-0.18, 0.18);
@@ -809,11 +784,7 @@ pub fn build_staged_explosion_particles(
         });
     }
 
-    // -------------------------------------------------------------------------
-    // 5. Buoyant Dark Charcoal Smoke Column (`Cloud` core + `Wispy` outer wisps)
-    //    Split into ~40% crater-anchored base stem puffs and ~60% rising column cap puffs so
-    //    lingering smoke forms a grounded rising plume instead of a detached floating sphere.
-    // -------------------------------------------------------------------------
+    // Split smoke into ~40% base stem and ~60% rising column puffs so the plume stays grounded.
     for i in 0..smoke_n {
         let angle = (i as f32) * 2.399_963_2 + rng.range(-0.4, 0.4);
         let radial_dir = tangent * angle.cos() + bitangent * angle.sin();
@@ -1016,105 +987,4 @@ pub fn build_underwater_blast_particles(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_explosion_kind_produces_valid_staged_particles() {
-        for kind in ExplosionKind::ALL {
-            for surface in [
-                ImpactSurface::Dirt,
-                ImpactSurface::Stone,
-                ImpactSurface::Snow,
-                ImpactSurface::Metal,
-            ] {
-                let (particles, life) = build_staged_explosion_particles(
-                    Vec3::new(100.0, 20.0, -50.0),
-                    Vec3::Y,
-                    128.0,
-                    kind,
-                    surface,
-                    VfxQuality::Ultra,
-                    true,
-                    1,
-                );
-                assert!(!particles.is_empty(), "{kind:?}/{surface:?} empty");
-                assert!(life.is_finite() && life > 0.5);
-                let fire_count = particles
-                    .iter()
-                    .filter(|p| p.atlas == SmokeAtlas::Explosion)
-                    .count();
-                assert!(
-                    (2..=14).contains(&fire_count),
-                    "{kind:?}: expected compact hero fireball lobe count, got {fire_count}"
-                );
-                for p in &particles {
-                    assert!(p.pos.is_finite() && p.vel.is_finite());
-                    assert!(p.lifetime > 0.0 && p.start_size > 0.0 && p.end_size > 0.0);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn wall_impact_aligns_spears_outward_along_wall_normal() {
-        let wall_normal = Vec3::NEG_X;
-        let (particles, _) = build_staged_explosion_particles(
-            Vec3::ZERO,
-            wall_normal,
-            128.0,
-            ExplosionKind::Panzerfaust,
-            ImpactSurface::Stone,
-            VfxQuality::Ultra,
-            true,
-            7,
-        );
-        let spears: Vec<_> = particles
-            .iter()
-            .filter(|p| p.align_dir.length_squared() > 0.5)
-            .collect();
-        assert!(!spears.is_empty());
-        for s in spears {
-            assert!(
-                s.vel.dot(wall_normal) > 0.0,
-                "spear velocity {:?} did not erupt along wall normal",
-                s.vel
-            );
-            assert!(
-                s.align_dir.dot(wall_normal) > 0.0,
-                "spear align_dir {:?} did not point along wall normal",
-                s.align_dir
-            );
-            if s.atlas != SmokeAtlas::Flame {
-                assert!(
-                    (s.end_stretch - 1.0).abs() < 1e-4,
-                    "dirt spear should relax to unstretched cloud, got {}",
-                    s.end_stretch
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn staged_smoke_and_dust_plumes_never_fall_back_down() {
-        for kind in ExplosionKind::ALL {
-            let (particles, _) = build_staged_explosion_particles(
-                Vec3::ZERO,
-                Vec3::Y,
-                128.0,
-                kind,
-                ImpactSurface::Dirt,
-                VfxQuality::Ultra,
-                true,
-                3,
-            );
-            for p in &particles {
-                assert!(
-                    p.accel.y >= 0.0,
-                    "{kind:?} staged smoke/dust particle has downward gravity {:?}",
-                    p.accel
-                );
-            }
-        }
-    }
-}
+mod tests;

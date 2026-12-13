@@ -790,7 +790,19 @@ def validate_glb(
                     attrs = prim.get("attributes", {})
                     if "TEXCOORD_0" not in attrs:
                         warnings.append(f"render node '{nname}' missing TEXCOORD_0 UVs")
-                    if "COLOR_0" in attrs:
+                    if nname.startswith("etg_baked_"):
+                        # Static light tint, including LOD1. Match glb_override.rs.
+                        color = attrs.get("COLOR_0")
+                        if color is None:
+                            errors.append(f"baked render node '{nname}' missing COLOR_0")
+                        else:
+                            acc = gltf["accessors"][color]
+                            if (acc.get("count") != vcount or acc.get("type") != "VEC4"
+                                    or acc.get("componentType") != 5121 or not acc.get("normalized")):
+                                errors.append(f"'{nname}' expects one normalized RGBA8 tint per vertex")
+                            else:
+                                read_color0_red(gltf, bin_chunk, color)
+                    elif "COLOR_0" in attrs:
                         sway_prims += 1
                         reds = read_color0_red(gltf, bin_chunk, attrs["COLOR_0"])
                         if any(not math.isfinite(r) or r < -1e-3 or r > 1.001 for r in reds):

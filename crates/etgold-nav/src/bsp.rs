@@ -10,8 +10,8 @@ mod offmesh;
 
 use etgold_bsp::navmesh::{
     ENAV_FORMAT_VERSION, EgwNavMesh, MAX_NAV_OFFMESH_LINKS, NAV_AREA_CROUCH, NAV_AREA_DOORWAY,
-    NAV_AREA_LADDER, NAV_AREA_MINEABLE, NAV_AREA_OUTDOOR, NAV_AREA_PRONE, NAV_AREA_STAIR,
-    NAV_AREA_WALKABLE, NAV_AREA_WATER, nav_area_with_gate_id,
+    NAV_AREA_LADDER, NAV_AREA_MINEABLE, NAV_AREA_OUTDOOR, NAV_AREA_PRONE, NAV_AREA_WALKABLE,
+    NAV_AREA_WATER, nav_area_with_gate_id,
 };
 use etgold_bsp::{BspMap, EGW_HARD_COORD_BOUND};
 use etgold_physics::{
@@ -20,10 +20,10 @@ use etgold_physics::{
 use glam::Vec3;
 
 use crate::config::{
-    BakeDeadline, CellSpan, DEFAULT_NAV_TILE_SIZE, DIR_OFFSETS, DIR_OPPOSITE, MASK_HAZARD_CONTENTS,
-    MASK_WALKABLE_SOLID, MAX_BSP_LAYERS_PER_COLUMN, NavBakeConfig, NavBakeError, TileGridSpec,
+    BakeDeadline, CellSpan, DEFAULT_NAV_TILE_SIZE, MASK_HAZARD_CONTENTS, MASK_WALKABLE_SOLID,
+    MAX_BSP_LAYERS_PER_COLUMN, NavBakeConfig, NavBakeError, TileGridSpec,
 };
-use crate::egw::{horizontal_step_clear, spans_vertically_connectable};
+use crate::grid::{SpanLinkMode, connect_span_neighbors};
 use crate::offmesh::collect_step_and_drop_offmesh_links;
 use crate::poly_builder::{
     build_portal_links, build_tiles_from_spans, compute_clearance_and_vehicle_flags,
@@ -201,13 +201,14 @@ pub fn bake_bsp_navmesh_from_world(
     }
 
     deadline.check()?;
-    connect_bsp_span_neighbors(
+    connect_span_neighbors(
         world,
         &grid,
         global_cols,
         global_rows,
         config,
         deadline,
+        SpanLinkMode::WithStairBridge,
         &mut columns,
     )?;
 
@@ -675,188 +676,4 @@ fn evaluate_bsp_floor_span(
         neighbors: [None; 4],
         poly: None,
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn connect_bsp_span_neighbors(
-    world: &IbspCollisionWorld,
-    grid: &TileGridSpec,
-    global_cols: usize,
-    global_rows: usize,
-    config: &NavBakeConfig,
-    deadline: BakeDeadline,
-    columns: &mut [Vec<CellSpan>],
-) -> Result<(), NavBakeError> {
-    let sin_max = (1.0 - config.min_walk_normal * config.min_walk_normal)
-        .max(0.0)
-        .sqrt();
-    let max_slope_tan = sin_max / config.min_walk_normal;
-    let max_slope_dz = config.max_step_height + grid.cell_size * max_slope_tan + 2.0;
-
-    let mut col_idx = 0usize;
-    for gy in 0..global_rows {
-        let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
-        for gx in 0..global_cols {
-            if (col_idx & 255) == 0 {
-                deadline.check()?;
-            }
-            col_idx += 1;
-            let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
-            let idx_a = gy * global_cols + gx;
-            if columns[idx_a].is_empty() {
-                continue;
-            }
-            for dir in [1_usize, 2_usize] {
-                let (dx, dy) = DIR_OFFSETS[dir];
-                let nx = gx as isize + dx;
-                let ny = gy as isize + dy;
-                if nx < 0 || ny < 0 || nx >= global_cols as isize || ny >= global_rows as isize {
-                    continue;
-                }
-                let nx = nx as usize;
-                let ny = ny as usize;
-                let idx_b = ny * global_cols + nx;
-                if columns[idx_b].is_empty() {
-                    continue;
-                }
-                let nwx = grid.origin_xy[0] + (nx as f32 + 0.5) * grid.cell_size;
-                let nwy = grid.origin_xy[1] + (ny as f32 + 0.5) * grid.cell_size;
-
-                let a_count = columns[idx_a].len();
-                let opp = DIR_OPPOSITE[dir];
-
-                for sa in 0..a_count {
-                    let span_a = &columns[idx_a][sa];
-                    let mut best_direct: Option<(usize, f32)> = None;
-                    let mut best_stair: Option<(usize, f32)> = None;
-
-                    for (sb, span_b) in columns[idx_b].iter().enumerate() {
-                        if span_b.neighbors[opp].is_some() {
-                            continue;
-                        }
-                        let dz = (span_a.z - span_b.z).abs();
-                        if spans_vertically_connectable(
-                            span_a,
-                            span_b,
-                            nwx - wx,
-                            nwy - wy,
-                            config.max_step_height,
-                            max_slope_dz,
-                        ) {
-                            if best_direct.is_none_or(|(_, best_dz)| dz < best_dz) {
-                                best_direct = Some((sb, dz));
-                            }
-                        } else if dz <= config.max_stair_link_height
-                            && best_stair.is_none_or(|(_, best_dz)| dz < best_dz)
-                        {
-                            best_stair = Some((sb, dz));
-                        }
-                    }
-
-                    if let Some((sb, _)) = best_direct {
-                        let span_a = &columns[idx_a][sa];
-                        let span_b = &columns[idx_b][sb];
-                        if horizontal_step_clear(world, wx, wy, nwx, nwy, span_a, span_b, config) {
-                            let is_step = (span_a.z - span_b.z).abs() >= 6.0
-                                && span_a.normal.z > 0.98
-                                && span_b.normal.z > 0.98;
-                            columns[idx_a][sa].neighbors[dir] = Some(sb);
-                            columns[idx_b][sb].neighbors[opp] = Some(sa);
-                            if is_step {
-                                columns[idx_a][sa].area_flags |= NAV_AREA_STAIR;
-                                columns[idx_b][sb].area_flags |= NAV_AREA_STAIR;
-                            }
-                            continue;
-                        }
-                    }
-
-                    // Multi-step staircase bridge: when a single cell straddles two narrow W:ET
-                    // stair treads (`STEPSIZE < |dz| <= max_stair_link_height`), verify an
-                    // intermediate walkable tread exists at the midpoint.
-                    if let Some((sb, _)) = best_stair {
-                        let span_a = &columns[idx_a][sa];
-                        let span_b = &columns[idx_b][sb];
-                        if midpoint_stair_clear(world, wx, wy, nwx, nwy, span_a, span_b, config) {
-                            columns[idx_a][sa].neighbors[dir] = Some(sb);
-                            columns[idx_b][sb].neighbors[opp] = Some(sa);
-                            columns[idx_a][sa].area_flags |= NAV_AREA_STAIR;
-                            columns[idx_b][sb].area_flags |= NAV_AREA_STAIR;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn midpoint_stair_clear(
-    world: &IbspCollisionWorld,
-    wx: f32,
-    wy: f32,
-    nwx: f32,
-    nwy: f32,
-    a: &CellSpan,
-    b: &CellSpan,
-    config: &NavBakeConfig,
-) -> bool {
-    let mx = (wx + nwx) * 0.5;
-    let my = (wy + nwy) * 0.5;
-    let hi_z = a.z.max(b.z);
-    let lo_z = a.z.min(b.z);
-    let step_h = config.max_step_height;
-
-    let mid_ray = world.box_trace(
-        Vec3::new(mx, my, hi_z + step_h + 2.0),
-        Vec3::new(mx, my, lo_z - 4.0),
-        Vec3::ZERO,
-        Vec3::ZERO,
-        0,
-        MASK_WALKABLE_SOLID,
-    );
-    if mid_ray.start_solid || mid_ray.all_solid || mid_ray.fraction >= 1.0 {
-        return false;
-    }
-    let mid_normal = mid_ray.plane_normal.normalize_or_zero();
-    if mid_normal.z < config.min_walk_normal {
-        return false;
-    }
-    let mid_z = mid_ray.end_pos.z;
-    if (mid_z - a.z).abs() > step_h + 1.0 || (mid_z - b.z).abs() > step_h + 1.0 {
-        return false;
-    }
-
-    let r = (config.agent_radius - 1.0).max(1.0);
-    let min_h = if ((a.area_flags | b.area_flags) & NAV_AREA_PRONE) != 0 {
-        config.agent_prone_height
-    } else {
-        config.agent_crouch_height
-    };
-    let test_h = (min_h - 4.0).max(8.0);
-    let mins = Vec3::new(-r, -r, 0.0);
-    let maxs = Vec3::new(r, r, test_h);
-
-    let leg1_z = a.rest_z.max(mid_z) + 1.5;
-    let leg1 = world.box_trace(
-        Vec3::new(wx, wy, leg1_z),
-        Vec3::new(mx, my, leg1_z),
-        mins,
-        maxs,
-        0,
-        MASK_WALKABLE_SOLID,
-    );
-    if leg1.start_solid || leg1.all_solid || leg1.fraction < 1.0 {
-        return false;
-    }
-    let leg2_z = mid_z.max(b.rest_z) + 1.5;
-    let leg2 = world.box_trace(
-        Vec3::new(mx, my, leg2_z),
-        Vec3::new(nwx, nwy, leg2_z),
-        mins,
-        maxs,
-        0,
-        MASK_WALKABLE_SOLID,
-    );
-    !leg2.start_solid && !leg2.all_solid && leg2.fraction >= 1.0
 }

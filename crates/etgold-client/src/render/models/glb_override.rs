@@ -32,8 +32,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 use etgold_models::{
     GlbAlphaMode, GlbLimits, GlbMaterial, GlbPrimitive, GlbScene, GlbTextureRef, Md3LodSet,
-    SkinMapping, radius_from_bounds,
+    SkinMapping, glb_override_path, mesh_path_candidates, radius_from_bounds,
 };
+use etgold_vfs::Vfs;
 use tracing::{debug, warn};
 
 use super::{
@@ -43,7 +44,8 @@ use super::{
 use crate::render::bsp_loader::decode_rgba;
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::material::{
-    Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_FOLIAGE_SWAY, Q3_SURF_FOLIAGE, plain_q3_material,
+    Q3_FLAG_VERTEX_LIGHT, Q3_FLAG_VERTEX_TINT, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
+    Q3_META_ALLOW_FOLIAGE_SWAY, Q3_SURF_FOLIAGE, plain_q3_material,
 };
 use crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT;
 
@@ -77,9 +79,23 @@ impl ResolvedStaticModel {
 /// (matches `FOLIAGE_SWAY_MIN_WEIGHT` in `q3_foliage_sway.wgsl`).
 const GLB_SWAY_MIN_WEIGHT: f32 = 1e-4;
 
+/// Static building shade baked by tools/bake_building_shade.py. The explicit node
+/// convention keeps existing foliage masks and untagged community assets unchanged.
+fn baked_shade(prim: &GlbPrimitive) -> Option<&[[f32; 4]]> {
+    if !prim.node_name.as_deref()?.starts_with("etg_baked_") {
+        return None;
+    }
+    prim.colors
+        .as_deref()
+        .filter(|c| c.len() == prim.positions.len())
+}
+
 /// Extracts per-vertex GPU wind-sway weights from `prim.colors` (`COLOR_0.r`), returning `None`
 /// when absent, mismatched, or fully anchored (`<= GLB_SWAY_MIN_WEIGHT`).
 fn glb_primitive_sway_weights(prim: &GlbPrimitive) -> Option<Vec<f32>> {
+    if baked_shade(prim).is_some() {
+        return None;
+    }
     let cols = prim.colors.as_ref()?;
     if cols.len() != prim.positions.len() || cols.is_empty() {
         return None;
@@ -126,13 +142,22 @@ pub fn glb_primitive_to_bevy_mesh_with_tangents(prim: &GlbPrimitive, with_tangen
         .collect();
     let uvs: Vec<[f32; 2]> = prim.uvs.iter().map(|&uv| [uv.x, uv.y]).collect();
     let vert_count = positions.len();
-    let colors = vec![[1.0_f32; 4]; vert_count];
+    let mut colors = vec![[1.0_f32; 4]; vert_count];
+    if let Some(shade) = baked_shade(prim) {
+        for (dst, src) in colors.iter_mut().zip(shade) {
+            for i in 0..3 {
+                if src[i].is_finite() {
+                    dst[i] = src[i].clamp(0.0, 1.0);
+                }
+            }
+        }
+    }
 
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     // Unified `VERTEX_COLORS` attribute shares `q3_enhanced.wgsl` pipelines with world batches;
-    // keep it white so `COLOR_0` wind-sway masks never tint albedo shading.
+    // keep untagged meshes white so `COLOR_0` wind-sway masks never tint albedo shading.
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     if let Some(weights) = glb_primitive_sway_weights(prim) {
         mesh.insert_attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, weights);
@@ -377,6 +402,7 @@ pub fn glb_parts_q3(
     let mut decoded_images: HashMap<(usize, GlbTextureRole), Option<Handle<Image>>> =
         HashMap::new();
     let mut built_materials: HashMap<(Option<usize>, bool), ModelMaterial> = HashMap::new();
+    let mut tinted = HashMap::new();
     let mut parts = Vec::with_capacity(scene.primitives.len());
 
     for prim in &scene.primitives {
@@ -384,7 +410,7 @@ pub fn glb_parts_q3(
         let skin_override = skin.and_then(|s| resolve_glb_skin_shader(prim, glb_mat, s));
         let has_sway = glb_primitive_sway_weights(prim).is_some();
 
-        let material = if let Some(override_shader) = skin_override {
+        let mut material = if let Some(override_shader) = skin_override {
             // Honour `nodraw` skin entries even when a custom shader is active.
             let Some(skin_mat) = model_material_q3(ctx, override_shader) else {
                 continue;
@@ -401,6 +427,20 @@ pub fn glb_parts_q3(
             built
         };
 
+        // The same stock material can also be used by untinted scenery or actors.
+        // Keep those handles intact, and avoid applying vertex lighting twice.
+        if baked_shade(prim).is_some()
+            && let ModelMaterial::Enhanced(handle) = &mut material
+            && let Some(source) = ctx.q3_materials.get(&*handle)
+            && source.extension.params.flags & (Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_VERTEX_TINT) == 0
+        {
+            let mut copy = source.clone();
+            copy.extension.params.flags |= Q3_FLAG_VERTEX_TINT;
+            *handle = tinted
+                .entry(handle.id())
+                .or_insert_with(|| ctx.q3_materials.add(copy))
+                .clone();
+        }
         if has_sway
             && let ModelMaterial::Enhanced(ref handle) = material
             && let Some(mut q3_mat) = ctx.q3_materials.get_mut(handle)
@@ -414,6 +454,26 @@ pub fn glb_parts_q3(
         parts.push((mesh, material));
     }
     parts
+}
+
+/// O(1) VFS priority check for whether `model_path` (`.md3`/`.mdc`) has a priority-eligible
+/// sibling `.glb` override in `vfs`, avoiding disk/archive reads when none exists.
+#[must_use]
+pub fn glb_override_available_in_vfs(vfs: &Vfs, model_path: &str) -> bool {
+    let Some(glb_path) = glb_override_path(model_path) else {
+        return false;
+    };
+    let Some([md3_path, mdc_path]) = mesh_path_candidates(model_path) else {
+        return false;
+    };
+    let Some(override_prio) = vfs.priority(&glb_path) else {
+        return false;
+    };
+    let highest_base = [md3_path.as_str(), mdc_path.as_str()]
+        .into_iter()
+        .filter_map(|p| vfs.priority(p))
+        .min_by_key(|p| p.rank());
+    !highest_base.is_some_and(|base| !override_prio.is_at_least(base))
 }
 
 /// Loads a static prop model (`path`) with optional priority-aware `.glb` override and

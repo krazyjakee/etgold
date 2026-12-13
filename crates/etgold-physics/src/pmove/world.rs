@@ -8,7 +8,7 @@ use glam::Vec3;
 
 use crate::clipmap::{ClipMap, TraceResult};
 
-pub use composite::CompositeWorld;
+pub use composite::{CompositeColliderIndex, CompositeWorld, IndexedCompositeWorld};
 
 /// Collision query interface required by `bg_pmove` (implemented by [`ClipMap`] and dynamic worlds).
 pub trait PmoveWorld {
