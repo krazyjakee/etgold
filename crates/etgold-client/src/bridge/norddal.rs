@@ -1,4 +1,5 @@
 //! Presentation of the native Norddal scene. Brush motion and timing come from the server.
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_hanabi::{EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings};
 
@@ -220,16 +221,21 @@ fn toggle(
     }
 }
 
+#[derive(SystemParam)]
+pub(super) struct SceneAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    presets: Option<Res<'w, VfxEffectPresets>>,
+}
+
 pub(super) fn sync_scene(
     mut commands: Commands,
     session: Res<ClientGameSession>,
     map: Option<Res<LoadedMapAssets>>,
     brushes: Query<(&InlineBrushModel, &Transform)>,
     mut scene: Local<Scene>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut assets: SceneAssets,
     weather: Option<ResMut<SceneWeatherOverride>>,
-    presets: Option<Res<VfxEffectPresets>>,
 ) {
     let active = map.as_deref().and_then(|m| m.map_name.as_deref()) == Some("norddal");
     if !active {
@@ -307,8 +313,8 @@ pub(super) fn sync_scene(
         |cmd, root| {
             cmd.spawn((
                 ChildOf(root),
-                Mesh3d(meshes.add(Cuboid::new(22., 7., 14.))),
-                MeshMaterial3d(materials.add(StandardMaterial {
+                Mesh3d(assets.meshes.add(Cuboid::new(22., 7., 14.))),
+                MeshMaterial3d(assets.materials.add(StandardMaterial {
                     base_color: Color::srgb(1., 0.83, 0.55),
                     emissive: LinearRgba::rgb(2., 1.2, 0.25),
                     ..default()
@@ -440,7 +446,7 @@ pub(super) fn sync_scene(
         train.is_some(),
         train.unwrap_or_default(),
         |cmd, root| {
-            gear.spawn(cmd, root, &mut meshes, &mut materials);
+            gear.spawn(cmd, root, &mut assets.meshes, &mut assets.materials);
             mist(
                 cmd,
                 root,
@@ -493,7 +499,7 @@ pub(super) fn sync_scene(
         |cmd, root| {
             lamp(cmd, root, Vec3::Y * 90., 5_600_000., 1000.);
             mist(cmd, root, Vec3::Y * 84., 75., Vec3::new(24., 90., 8.));
-            if let Some(p) = presets.as_deref() {
+            if let Some(p) = assets.presets.as_deref() {
                 for (x, z, size) in [(0., 0., 108_f32), (-32., 26., 72.), (32., -24., 65.)] {
                     cmd.spawn((
                         ChildOf(root),
