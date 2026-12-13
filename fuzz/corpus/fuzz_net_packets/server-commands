@@ -1,7 +1,3 @@
-cs 0 "\mapname\oasis"
-bcs0 1 "\sv_serverid\7"
-bcs1 1 "77"
-bcs2 1 "7"
-print "hi"
-map_restart 0
-disconnect "bye"
+version https://git-lfs.github.com/spec/v1
+oid sha256:ecd39080567c66475911d90ef8040a411c0f1da9dbff4ef031b41ca36d1d5708
+size 112
