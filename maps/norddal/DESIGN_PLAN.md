@@ -7,7 +7,7 @@ across the ice. Between them, a single steel trestle rises out of the ravine.
 The Axis need to get the whole train across. The Allies need to bring the
 bridge down first.
 
-![Steel crossing at night](concept_art/01_norddal_crossing.png)
+![Steel crossing at night](src/levelshots/norddal.png)
 
 ## The history behind the night
 
@@ -52,9 +52,9 @@ the train can cross overhead. The escort zone never reaches the office below.
 
 | Place | Reason to go | What the other team can do |
 |---|---|---|
-| [North lookout](concept_art/05_avalanche.png) | Axis can trigger one avalanche after capturing the station. It buries the direct road between the telegraph hut and water tower. | Allies keep the raised snow shed, river approach and east stairs. The new drift gives both teams a ramp onto the shed roof. |
-| [South camp](concept_art/04_bonfire_blizzard.png) | Allies can light the enormous bonfire to signal reinforcements. The tents become a selectable Allied spawn while they hold camp. | Axis can contest the flag to suspend reinforcements. The fire stays lit, exposing movement across the clearing. Log stacks shield two exits behind the tents. |
-| [Natural ice tunnel](concept_art/03_ice_tunnel.png) | Leave the petroleum-lit tents through a dark cut in the trees. Follow the blue ice to the rear of the east watch hut. | The watch hut overlooks the upper bend. The river path splits off before the bend and reaches the west quarry steps. |
+| North lookout | Axis can trigger one avalanche after capturing the station. It buries the direct road between the telegraph hut and water tower. | Allies keep the raised snow shed, river approach and east stairs. The new drift gives both teams a ramp onto the shed roof. |
+| South camp | Allies can light the enormous bonfire to signal reinforcements. The tents become a selectable Allied spawn while they hold camp. | Axis can contest the flag to suspend reinforcements. The fire stays lit, exposing movement across the clearing. Log stacks shield two exits behind the tents. |
+| Natural ice tunnel | Leave the petroleum-lit tents through a dark cut in the trees. Follow the blue ice to the rear of the east watch hut. | The watch hut overlooks the upper bend. The river path splits off before the bend and reaches the west quarry steps. |
 | West fort and snow road | Descend behind the fort to reach the telegraph hut, or return via the quieter riverbank below the track. | Axis can reach the north road from the water tower. Separate the fort, lookout and watch hut with granite shoulders so no position sees both objectives. |
 | Inspection walk | Enter from either landing and pass under the train. Its wheels briefly mask footsteps on the grating. | Two offset office doors and a short outside bypass keep one doorway from deciding the round. |
 
@@ -70,8 +70,6 @@ bonfire useful. Give the train a distinct rhythm, the icy passage a hollow
 echo and the north hut an audible telegraph key. Keep indoor air clear.
 
 ## The train as a playable space
-
-![Boarding at the station](concept_art/02_station_boarding.png)
 
 A black locomotive and tender pull three bottle-green coaches. Give the first
 and last coach one occupied MG turret position each in the roof cupolas. Keep
@@ -119,20 +117,15 @@ then cut to the same south ridge view so the outcome reads immediately.
 | 2–6 s | From the south ridge, the last row of warm windows slips into the tunnel. Steam hangs over the intact bridge. | From the same ridge, the centre span falls. A plume of white ice climbs through the dark lattice. |
 | 6–8 s | Hold on two empty rails. A whistle echoes back from the tunnel. | Hold on the broken skyline. A last metallic echo fades into wind. |
 
-![Allied victory with the train still at the platform](concept_art/06_allied_ending.png)
-
 Keep the actual state of the storm and camp lighting in both endings. For an
 Allied win, preserve where the train stopped. Prepare a separate on-span shot
-if the train has already entered the crossing. The illustration shows the
-early-win version. The opening illustration establishes the Axis camera angle
-during the crossing.
+if the train has already entered the crossing.
 
 ## Implementation
 
 The [native pack and scenario](README.md) implement the train race, telegraph
 delivery, two optional objectives and victory sequences. See the
 [route sketch](ROUTES.svg), [dimensions](COORDINATES.md) and
-[winter palette](PALETTE.md). The six locally ignored concept frames are
-art references. The illustrations show the intended mood and framing.
+[winter palette](PALETTE.md).
 
 The timings above remain starting values for team-swapped human playtests.
