@@ -7,6 +7,7 @@ pub(super) struct Mission<'a> {
     order: i32,
     train: Vec2,
     moving: bool,
+    train_hint: Option<&'a str>,
     phase: &'a str,
     dropped: Option<Vec2>,
     return_at: i32,
@@ -38,6 +39,7 @@ impl<'a> Mission<'a> {
         let phase = hud.next()?;
         let moving = hud.next()? == "1";
         let return_at = hud.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let train_hint = hud.next();
         let dropped = match phase {
             "dropped" => Some(position(&mut fields)?),
             "waiting" | "signalling" | "ready" | "carried" | "delivered" => None,
@@ -48,6 +50,7 @@ impl<'a> Mission<'a> {
             order,
             train,
             moving,
+            train_hint,
             phase,
             dropped,
             return_at,
@@ -101,11 +104,16 @@ impl<'a> Mission<'a> {
                 );
             }
         } else {
-            let action = match (axis, self.moving) {
-                (true, true) => "Escort train",
-                (true, false) => "Board train",
-                (false, true) => "Stop train",
-                (false, false) => "Guard train",
+            let action = match (axis, self.moving, self.train_hint) {
+                (true, true, Some("station" | "siding" | "bridgehead")) => "Retake train",
+                (false, true, Some("station")) => "Back to station",
+                (false, true, Some("siding")) => "Back to siding",
+                (false, true, Some("bridgehead")) => "Back to bridgehead",
+                (false, false, Some("board")) => "Board to reverse",
+                (true, true, _) => "Escort train",
+                (true, false, _) => "Board train",
+                (false, true, _) => "Stop train",
+                (false, false, _) => "Guard train",
             };
             mark(self.train, Primary, action, None);
         }

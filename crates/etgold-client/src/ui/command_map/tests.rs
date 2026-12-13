@@ -908,6 +908,31 @@ fn territory_objective_priority_resolves_axis_allies_spectator_and_multipoint() 
 }
 
 #[test]
+fn norddal_compass_shows_reverse_opportunities_and_destination() {
+    let mut state = CGameState::new();
+    state.match_info.map_name = "norddal".into();
+    let mut live = LiveMapView {
+        team: CgTeam::Allies,
+        ..default()
+    };
+    for (motion, label) in [
+        ("0 0", "Guard train"),
+        ("0 0 board", "Board to reverse"),
+        ("1 0 station", "Back to station"),
+        ("1 0 siding", "Back to siding"),
+        ("1 0 bridgehead", "Back to bridgehead"),
+    ] {
+        let scene = format!("norddal 0 0 0 0 hud 15 0 20000 -9472 waiting {motion}");
+        state.apply_configstring(922, &scene);
+        let icons = collect_map_icons(&state, &live, &[], false, false);
+        assert_eq!(icons[0].label, label);
+    }
+    live.team = CgTeam::Axis;
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    assert_eq!(icons[0].label, "Retake train");
+}
+
+#[test]
 fn norddal_compass_replaces_landmarks_with_live_tasks_and_alerts() {
     let mut state = CGameState::new();
     state.match_info.map_name = "norddal".into();

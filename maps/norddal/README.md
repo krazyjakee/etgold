@@ -17,13 +17,20 @@ the east, the fort in the west and the telegraph hut across the northern ice.
   A teammate can recover dropped orders. They return to the hut after 20
   seconds. Use the office to start a 35-second countdown. Axis can use the
   office to cancel it. Delivery stays valid for the rest of the round.
+* **Reverse the train as Allies** by boarding any coach once all Axis riders
+  and trackside escorts are gone. Stay aboard. After braking, the train backs
+  up automatically at 45 units per second. An Axis escort or the last Allied
+  rider leaving ends the reverse. The locomotive stops at the last checkpoint
+  it reached, either the station, mountain siding or east bridgehead. Axis
+  keep their unlocked spawn.
 * **Endings** run for eight seconds before the standard intermission.
   The train wins a simultaneous finish. The server's normal time limit
   applies if neither side finishes. The arena suggests 25 minutes with
   20-second waves.
 
 The compass tracks the current objective and shows how long you still need
-to hold it. Once the train leaves, its marker follows the middle coach.
+to hold it. The train marker follows the middle coach and tells Allies when
+to board and which checkpoint they're reversing toward.
 Dropped orders and the bridge countdown take priority. Expand the command
 map for the other landmarks.
 
@@ -54,7 +61,9 @@ The timber buildings and bridge office have recessed, solid panes.
 The cab, coach sides and twin rear windows are open. Each coach has
 112 units of side door clearance and a flush threshold. The glass shader has no glow.
 Light snow falls between storms. Lamps light the hall, outposts and enclosed
-coaches. Each coach has a softer wheel loop beneath the floor.
+coaches. Each coach has a softer wheel loop beneath the floor. In the
+telegraph hut, listen for “CQ NORDDAL BRU” in Morse from the desk by the
+north wall.
 
 ## Routes
 
@@ -96,9 +105,9 @@ cargo test -p etgold-server --lib norddal -- --include-ignored
 
 The [manifest](pack.toml) references generated [TrenchBroom geometry](maps/norddal.map).
 Edit the Python sources before regenerating. Python 3, NumPy, SciPy, Pillow
-and Blender are needed only for asset generation. Regenerating the seven
-recorded cues also needs FFmpeg and the Sonniss
-GDC 2019 and 2020 libraries under `/mnt/assets/SFX`. The generator keeps
+and Blender are needed only for asset generation. Regenerating the
+recorded cues also needs FFmpeg and the Sonniss GDC 2018, 2019, 2020
+and 2024 libraries under `/mnt/assets/SFX`. The generator keeps
 the packaged recordings when those source files are unavailable. See
 [`sounds.py`](scripts/sounds.py) for the recording names, edits and credits.
 The signs and fictional newspaper use
@@ -110,8 +119,10 @@ python3 -B maps/norddal/scripts/materials.py
 python3 -B maps/norddal/scripts/sounds.py
 python3 -B maps/norddal/scripts/greybox.py
 python3 -B maps/norddal/props/fixtures/textures.py
+python3 -B maps/norddal/props/telegraph_set/textures.py
 python3 -B maps/norddal/props/taiga/textures.py
 blender --background --factory-startup --python maps/norddal/props/fixtures/build.py
+blender --background --factory-startup --python maps/norddal/props/telegraph_set/build.py
 blender --background --factory-startup --python maps/norddal/props/taiga/build.py
 blender --background --factory-startup --python maps/norddal/props/winter_rack/build.py
 ```

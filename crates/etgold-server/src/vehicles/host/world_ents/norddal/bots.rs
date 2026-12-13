@@ -121,12 +121,12 @@ impl Scenario {
         let crossing = beside && dx.abs() < 34. && dy < 144.;
         let target_y = if crossing { 0. } else { side * 116. };
         let travel = dx.hypot(local.y - target_y) / 320.;
-        let lead = if self.blocked {
-            0.
+        let distance = if self.blocked {
+            self.distance
         } else {
-            self.velocity * travel.min(6.)
+            self.projected_distance(travel.min(6.))
         };
-        let (pivot, yaw) = pose(self.distance + lead - offset);
+        let (pivot, yaw) = pose(distance - offset);
         let doorway = Vec3::new(door_x, target_y, if crossing { 40. } else { 24. });
         let mut goal = route(pivot + Quat::from_rotation_z(yaw.to_radians()) * doorway);
         goal.direct = beside && dx.abs() < 220.;
@@ -172,6 +172,20 @@ mod tests {
             )
             .activate
         );
+    }
+
+    #[test]
+    fn boarding_does_not_lead_a_reversing_coach_past_the_station() {
+        let s = Scenario {
+            station: STATION_MS,
+            distance: 40.,
+            velocity: -super::super::REVERSE_SPEED,
+            ..Default::default()
+        };
+        let coach = pose(-PIVOTS[1]).0;
+        let approach = coach + Vec3::new(156., -600., 24.);
+        let goal = s.boarding_goal(approach, 0);
+        assert_eq!(goal.target.x, coach.x + 196.);
     }
 
     #[test]

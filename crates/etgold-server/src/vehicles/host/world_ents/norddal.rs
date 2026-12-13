@@ -23,13 +23,13 @@ const COUNTDOWN_MS: i32 = 35_000;
 const WARNING_MS: i32 = 5_000;
 const STORM_MS: i32 = 600_000;
 const FILM_MS: i32 = 8_000;
-#[cfg(test)]
 const START: f32 = 0.;
 const HALL: Vec3 = Vec3::new(21632., -9920., 1868.);
 const HUT: Vec3 = Vec3::new(2048., 6656., 584.);
 const CAMP: Vec3 = Vec3::new(8448., -10496., 672.);
 const LOOKOUT: Vec3 = Vec3::new(6656., 7424., 2504.);
 const TRAIN_SPEED: f32 = 90.0;
+const REVERSE_SPEED: f32 = TRAIN_SPEED * 0.5;
 const CS_FOGVARS: u16 = 18;
 // Native map script string, below extended fireteams (923..943).
 const CS_SCENE: u16 = 922;
@@ -69,13 +69,35 @@ fn control(actors: &[Actor], area: impl Fn(Actor) -> bool, team: EntityTeam) -> 
     occupied
 }
 
-fn escorted(actors: &[Actor], distance: f32) -> bool {
+// The locomotive can never back across a spawn unlock. Derive the limit from
+// committed travel so a blocked approach cannot capture a checkpoint.
+fn checkpoint(distance: f32) -> (f32, &'static str) {
+    if distance >= BRIDGE {
+        (BRIDGE, "bridgehead")
+    } else if distance >= SIDING {
+        (SIDING, "siding")
+    } else {
+        (START, "station")
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TrainControl {
+    #[default]
+    Empty,
+    Contested,
+    Forward,
+    Reverse,
+}
+
+fn train_control(actors: &[Actor], distance: f32) -> TrainControl {
+    let mut control = TrainControl::Empty;
     for (unit, offset) in PIVOTS.into_iter().enumerate() {
         let (pivot, yaw) = pose(distance - offset);
         let (sin, cos) = yaw.to_radians().sin_cos();
         let half = if unit == 0 { 384. } else { 256. };
-        let mut rider = false;
-        let mut contested = false;
+        let mut axis = false;
+        let mut allies = false;
         for a in actors {
             let rel = a.pos - pivot;
             let x = rel.x * cos + rel.y * sin;
@@ -84,18 +106,24 @@ fn escorted(actors: &[Actor], distance: f32) -> bool {
             }
             let y = (rel.y * cos - rel.x * sin).abs();
             if (72.0..=208.0).contains(&y) && rel.z <= 80. && a.team == Axis {
-                return true;
+                return TrainControl::Forward;
             }
             if unit != 0 && y < 72. {
-                rider |= a.team == Axis;
-                contested |= a.team == Allies;
+                axis |= a.team == Axis;
+                allies |= a.team == Allies;
             }
         }
-        if rider && !contested {
-            return true;
+        // A free Axis escort anywhere wins. A contested coach prevents
+        // reversal even if Allies hold another coach by themselves.
+        if axis && !allies {
+            return TrainControl::Forward;
+        } else if axis {
+            control = TrainControl::Contested;
+        } else if allies && control == TrainControl::Empty {
+            control = TrainControl::Reverse;
         }
     }
-    false
+    control
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
@@ -121,6 +149,7 @@ pub(in crate::vehicles) struct Scenario {
     storm: bool,
     fire: bool,
     camp: bool,
+    train_control: TrainControl,
     velocity: f32,
     blocked: bool,
     last_tick: Option<i32>,
@@ -275,12 +304,28 @@ impl Scenario {
             }
             self.storm = now >= at && now < at.saturating_add(STORM_MS);
         }
-        self.velocity = if self.station == STATION_MS && escorted(actors, distance) {
-            TRAIN_SPEED
+        self.train_control = if self.station == STATION_MS {
+            train_control(actors, distance)
         } else {
-            (self.velocity - dt as f32 * 0.09).max(0.)
+            TrainControl::Empty
+        };
+        self.velocity = match self.train_control {
+            TrainControl::Forward => TRAIN_SPEED,
+            TrainControl::Reverse if self.velocity <= 0. && distance > checkpoint(distance).0 => {
+                -REVERSE_SPEED
+            }
+            // Brake before backing up. Reverse requires a rider throughout.
+            _ => (self.velocity - dt as f32 * 0.09).max(0.),
         };
         cues
+    }
+
+    fn projected_distance(&self, seconds: f32) -> f32 {
+        (self.distance + self.velocity * seconds).clamp(checkpoint(self.distance).0, FINISH)
+    }
+
+    fn rolling(&self) -> bool {
+        self.velocity != 0. && !self.blocked && self.ending.is_none()
     }
 
     fn finish(&mut self, now: i32, distance: f32) -> Option<EntityTeam> {
@@ -313,12 +358,24 @@ impl Scenario {
         };
         let x = (centre.x / 32.).round() as i32 * 32;
         let y = (centre.y / 32.).round() as i32 * 32;
-        format!(
+        let mut hud = format!(
             "hud {} {} {x} {y} {phase} {} {return_at}",
             self.station / 1000,
             self.order / 1000,
-            i32::from(self.velocity > 0. && !self.blocked),
-        )
+            i32::from(self.rolling()),
+        );
+        // Older clients still read the moving flag and ignore the optional hint.
+        let (limit, destination) = checkpoint(self.distance);
+        if self.rolling() && self.velocity < 0. {
+            hud.push(' ');
+            hud.push_str(destination);
+        } else if self.velocity == 0.
+            && self.train_control == TrainControl::Empty
+            && self.distance > limit
+        {
+            hud.push_str(" board");
+        }
+        hud
     }
 }
 
@@ -511,11 +568,11 @@ impl NativeVehicleGameHost {
 
         // Extrapolate the chord for snapshot prediction, but evaluate the exact
         // curve at each server tick. All four units advance or roll back together.
-        let next = (s.distance + s.velocity * dt as f32 * 0.001).min(FINISH);
+        let next = s.projected_distance(dt as f32 * 0.001);
         for (idx, pivot) in s.train.into_iter().zip(PIVOTS) {
             let d = &mut self.world_ents.doors[idx];
             d.state = MoverState::Pos1;
-            if next > s.distance {
+            if next != s.distance {
                 let (pos, yaw) = pose(next - pivot);
                 d.state = MoverState::MovingToPos2;
                 d.move_start_ms = now.saturating_sub(dt);
@@ -528,7 +585,7 @@ impl NativeVehicleGameHost {
             }
         }
         s.blocked = !self.step_doors_and_push(now, clients, engine, &s.train);
-        if !s.blocked && next > s.distance {
+        if !s.blocked && next != s.distance {
             // Only carry resting bodies after all four units have committed. A bouncing
             // body can still have a ground entity from an earlier contact.
             for idx in s.train {
@@ -553,9 +610,16 @@ impl NativeVehicleGameHost {
                 );
             }
             s.distance = next;
+            if s.velocity < 0. && next == checkpoint(next).0 {
+                // End snapshot extrapolation at the stop, including the arrival tick.
+                s.velocity = 0.;
+                for idx in s.train {
+                    self.world_ents.doors[idx].state = MoverState::Pos1;
+                }
+            }
         }
         let winner = s.finish(now, s.distance);
-        let rolling = winner.is_none() && !s.blocked && s.velocity > 0.;
+        let rolling = s.rolling();
         let loco = &self.world_ents.doors[s.train[0]];
         let loco_origin = loco.cur_origin;
         let axis = glam::Quat::from_rotation_z(loco.cur_angles.y.to_radians()) * Vec3::X;
@@ -713,10 +777,36 @@ mod tests {
         let boarder = actor(2, Allies, 21400., -9472., 1832.);
         let neighbour = actor(3, Axis, 21930., -9472., 1832.);
         let guard = actor(4, Axis, 21580., -9344., 1820.);
-        assert!(!escorted(&[rider, boarder], 0.));
-        assert!(escorted(&[rider, boarder, neighbour], 0.));
-        assert!(escorted(&[rider, boarder, guard], 0.));
-        assert!(!escorted(&[actor(1, Axis, 0., 0., 1432.)], BRIDGE + 3840.));
+        let office = actor(1, Axis, 0., 0., 1432.);
+        let control = |actors: &[Actor]| train_control(actors, START);
+        assert_eq!(control(&[rider, boarder]), TrainControl::Contested);
+        assert_eq!(control(&[rider, boarder, neighbour]), TrainControl::Forward);
+        assert_eq!(control(&[rider, boarder, guard]), TrainControl::Forward);
+        assert_eq!(control(&[boarder, neighbour]), TrainControl::Forward);
+        let second_ally = Actor {
+            team: Allies,
+            ..neighbour
+        };
+        assert_eq!(
+            control(&[rider, boarder, second_ally]),
+            TrainControl::Contested
+        );
+        assert_eq!(
+            control(&[boarder, neighbour, second_ally]),
+            TrainControl::Contested
+        );
+        assert_eq!(control(&[boarder]), TrainControl::Reverse);
+        assert_eq!(
+            control(&[Actor {
+                team: Allies,
+                ..guard
+            }]),
+            TrainControl::Empty
+        );
+        assert_eq!(
+            train_control(&[office], BRIDGE + 3840.),
+            TrainControl::Empty
+        );
     }
 
     #[test]
@@ -725,17 +815,71 @@ mod tests {
         let (centre, yaw) = pose(distance - PIVOTS[1]);
         let pos = centre + glam::Quat::from_rotation_z(yaw.to_radians()) * Vec3::X * 190.;
         let rider = actor(1, Axis, pos.x, pos.y, 1832.);
-        assert!(escorted(&[rider], distance));
-        assert!(!escorted(
-            &[
-                rider,
-                Actor {
-                    team: Allies,
-                    ..rider
-                }
-            ],
-            distance
-        ));
+        let ally = Actor {
+            team: Allies,
+            ..rider
+        };
+        assert_eq!(train_control(&[rider], distance), TrainControl::Forward);
+        assert_eq!(train_control(&[ally], distance), TrainControl::Reverse);
+        assert_eq!(
+            train_control(&[rider, ally], distance),
+            TrainControl::Contested
+        );
+    }
+
+    #[test]
+    fn allied_riders_can_only_reverse_to_the_last_spawn_unlock() {
+        for (stop, name) in [
+            (START, "station"),
+            (SIDING, "siding"),
+            (BRIDGE, "bridgehead"),
+        ] {
+            let mut s = Scenario {
+                station: STATION_MS,
+                distance: stop + 3.,
+                ..Default::default()
+            };
+            let centre = pose(s.distance - PIVOTS[2]).0;
+            let ally = actor(2, Allies, centre.x, centre.y, 1832.);
+            assert!(s.hud(&[]).ends_with("0 0 board"));
+            s.advance(0, &[ally], s.distance);
+            assert_eq!(s.velocity, -REVERSE_SPEED);
+            assert!(s.hud(&[]).ends_with(&format!("1 0 {name}")));
+            assert_eq!(s.projected_distance(0.2), stop);
+            s.distance = stop;
+            s.advance(200, &[ally], s.distance);
+            assert_eq!(s.velocity, 0.);
+            assert!(!s.rolling());
+            assert_eq!(s.projected_distance(0.2), stop);
+            let axis = Actor { team: Axis, ..ally };
+            s.advance(400, &[axis], s.distance);
+            assert_eq!(s.velocity, TRAIN_SPEED);
+        }
+    }
+
+    #[test]
+    fn reverse_brakes_forward_motion_and_requires_continuous_control() {
+        let mut s = Scenario {
+            station: STATION_MS,
+            distance: 100.,
+            velocity: TRAIN_SPEED,
+            last_tick: Some(0),
+            ..Default::default()
+        };
+        let ally = actor(1, Allies, 21404., -9472., 1832.);
+        let axis = actor(2, Axis, 21404., -9472., 1832.);
+        for tick in 1..=5 {
+            s.advance(tick * 200, &[ally], s.distance);
+            assert!(s.velocity >= 0.);
+        }
+        assert_eq!(s.velocity, 0.);
+        s.advance(1200, &[ally], s.distance);
+        assert_eq!(s.projected_distance(0.2), 91.);
+        s.advance(1400, &[ally, axis], s.distance);
+        assert_eq!(s.velocity, 0.);
+        s.advance(1600, &[ally], s.distance);
+        s.advance(1800, &[], s.distance);
+        assert_eq!(s.velocity, 0.);
     }
 
     #[test]

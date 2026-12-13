@@ -155,6 +155,18 @@ class Layout:
             )
         )
 
+    def telegraph_set(self, x, y, z, yaw=270):
+        self.entities.append(
+            entity(
+                "misc_gltf_prop",
+                (x, y, z),
+                angle=yaw,
+                model="models/norddal/telegraph_set.glb",
+                lod1_model="models/norddal/telegraph_set_lod1.glb",
+                lod1_dist=1400,
+            )
+        )
+
     def permanent_way(self):
         """Lay timber sleepers, steel rails and idle catenary masts along the curved railway."""
         # Sleepers every 96 u along the full track (skip open middle bridge span where trestle owns them).

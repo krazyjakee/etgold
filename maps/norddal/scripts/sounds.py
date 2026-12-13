@@ -1,6 +1,6 @@
 """Build Norddal's mono PCM WAV loops and one-shot cues.
 
-Train, bell, steam and clock sounds are sourced from real recordings in
+Train, bell, steam, clock and telegraph sounds are sourced from real recordings in
 /mnt/assets/SFX (Sonniss GDC royalty-free game audio bundles) when present,
 leaving the packaged cues untouched on machines without that mount.
 """
@@ -89,9 +89,196 @@ def make_seamless_loop(sig, crossfade_s=0.35, rate=REAL_RATE):
     return body
 
 
+def build_telegraph_key(rate=REAL_RATE):
+    """Build an authentic 1940s railway Morse telegraph loop ('CQ NORDDAL BRU').
+
+    Combines real Sonniss electromagnetic relay down-stroke clacks, lighter mechanical
+    brass up-stroke release clicks, 50 Hz European transformer coil hum, subtle line
+    static, and a warm CW telegraph monitor tone with timber-hut early reflections.
+    Falls back gracefully to synthesized brass sounder transients when SFX_ROOT is absent.
+    """
+    morse_table = {
+        "A": ".-",
+        "B": "-...",
+        "C": "-.-.",
+        "D": "-..",
+        "L": ".-..",
+        "N": "-.",
+        "O": "---",
+        "Q": "--.-",
+        "R": ".-.",
+        "U": "..-",
+    }
+    message = "CQ NORDDAL BRU"
+    dit = 0.072  # ~16.7 WPM wartime railway operator pace
+    trng = np.random.default_rng(19400415)
+
+    # Collect (start_s, duration_s) for every dit and dah.
+    events = []
+    cursor = 0.45
+    for wi, word in enumerate(message.split(" ")):
+        if wi > 0:
+            cursor += dit * 7.0
+        for li, ch in enumerate(word):
+            if li > 0:
+                cursor += dit * 3.0
+            code = morse_table[ch]
+            for si, sym in enumerate(code):
+                if si > 0:
+                    cursor += dit * 1.0
+                # Slight human operator micro-timing variation (+-4%).
+                dur = dit * (3.0 if sym == "-" else 1.0) * (1.0 + trng.uniform(-0.04, 0.04))
+                events.append((cursor, dur))
+                cursor += dur
+    total_s = cursor + 1.35
+    n_samples = int(round(total_s * rate))
+    t = np.arange(n_samples) / rate
+
+    # Load real mechanical relay / brass click transients & coil hum if available.
+    relay_path = (
+        "Sonniss.com - GDC 2018 - Game Audio Bundle/"
+        "Omar Alvarado - Household, kitchen and hotel sounds/"
+        "Electric power surge protector turned on with beep and loud relay clicks, pause, relay click with buzz2.wav"
+    )
+    halda_path = (
+        "Sonniss.com - GDC 2019 - Game Audio Bundle/Pole Position - Typewriters/"
+        "Typewriter_t5_Halda_classroom_small_close_dist.wav"
+    )
+    hum_path = (
+        "Sonniss.com - GDC 2024 - Game Audio Bundle/InMotionAudio - Morse Code/"
+        "ELECEmf_Hum03_InMotionAudio_MorseCodeSamples.wav"
+    )
+    static_path = (
+        "Sonniss.com - GDC 2018 - Game Audio Bundle/CFry – Shortwave/Radio Static 9.wav"
+    )
+
+    def clicks(path, offsets, duration, fade_s):
+        clips = []
+        for offset in offsets:
+            seg = load_real(path, offset, duration, rate=rate)
+            if seg is None or len(seg) < 3:
+                continue
+            peak = np.max(np.abs(seg))
+            if peak <= 1e-5:
+                continue
+            seg /= peak
+            fade = min(len(seg) // 3, int(fade_s * rate))
+            seg[-fade:] *= np.linspace(1.0, 0.0, fade)
+            clips.append(seg)
+        return clips
+
+    down_clicks = clicks(relay_path, (9.708, 1.282), 0.055, 0.015)
+    up_clicks = clicks(halda_path, (4.572, 5.856), 0.045, 0.012)
+    used_real = bool(down_clicks and up_clicks)
+
+    def synth_click(dur_s, freq_a, freq_b, decay):
+        ct = np.arange(int(dur_s * rate)) / rate
+        burst = trng.standard_normal(len(ct)) * np.exp(-ct * 260.0)
+        body = (np.sin(2 * np.pi * freq_a * ct) + 0.55 * np.sin(2 * np.pi * freq_b * ct)) * np.exp(-ct * decay)
+        sig = 0.65 * burst + 0.55 * body
+        return sig / max(float(np.max(np.abs(sig))), 1e-6)
+
+    if not down_clicks:
+        down_clicks = [synth_click(0.045, 1950.0, 3420.0, 95.0)]
+    if not up_clicks:
+        up_clicks = [synth_click(0.035, 2650.0, 4600.0, 130.0)]
+
+    # Mahogany plinth resonance impulse (adds warm wooden desk body to the brass sounder).
+    wt = np.arange(int(0.055 * rate)) / rate
+    wood_thump = (
+        0.70 * np.sin(2 * np.pi * 315.0 * wt) * np.exp(-wt * 72.0)
+        + 0.38 * np.sin(2 * np.pi * 680.0 * wt) * np.exp(-wt * 115.0)
+    )
+
+    mech = np.zeros(n_samples, dtype=np.float64)
+    cw_env = np.zeros(n_samples, dtype=np.float64)
+    ramp_n = int(0.0045 * rate)
+    ramp_up = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, ramp_n))
+    ramp_dn = ramp_up[::-1]
+
+    def stamp(buf, start_idx, clip, gain, stretch=1.0):
+        if abs(stretch - 1.0) > 1e-3:
+            xp = np.arange(len(clip))
+            xq = np.linspace(0, len(clip) - 1, max(8, int(round(len(clip) / stretch))))
+            clip = np.interp(xq, xp, clip)
+        end = min(start_idx + len(clip), len(buf))
+        if start_idx >= 0 and end > start_idx:
+            buf[start_idx:end] += clip[: end - start_idx] * gain
+
+    for idx, (start_s, dur_s) in enumerate(events):
+        i0 = int(round(start_s * rate))
+        i1 = min(int(round((start_s + dur_s) * rate)), n_samples - 1)
+        # Mechanical brass sounder down-stroke (heavier anvil clack + mahogany plinth thump).
+        d_clip = down_clicks[idx % len(down_clicks)]
+        d_gain = trng.uniform(0.78, 0.96)
+        stamp(mech, i0, d_clip, d_gain, stretch=trng.uniform(0.95, 1.06))
+        stamp(mech, i0, wood_thump, d_gain * 0.28)
+        # Lighter spring-return up-stroke release click on the upper brass screw.
+        u_clip = up_clicks[idx % len(up_clicks)]
+        u_gain = trng.uniform(0.36, 0.48)
+        stamp(mech, i1, u_clip, u_gain, stretch=trng.uniform(1.04, 1.15))
+        stamp(mech, i1, wood_thump, u_gain * 0.14)
+        # Smooth CW telegraph tone envelope for this dit/dah.
+        seg_len = max(i1 - i0, 2 * ramp_n)
+        if i0 + seg_len <= n_samples:
+            env = np.ones(seg_len, dtype=np.float64)
+            env[:ramp_n] = ramp_up
+            env[-ramp_n:] = ramp_dn
+            cw_env[i0 : i0 + seg_len] = np.maximum(cw_env[i0 : i0 + seg_len], env)
+
+    # Warm vintage 685 Hz CW receiver monitor sidetone with gentle coil harmonics & subtle drift.
+    wobble = 0.0018 * np.sin(2 * np.pi * 1.3 * t)
+    phase = 2 * np.pi * 685.0 * (t + wobble)
+    cw_wave = (
+        0.84 * np.sin(phase)
+        + 0.14 * np.sin(2.0 * phase + 0.4)
+        + 0.04 * np.sin(3.0 * phase + 0.9)
+    )
+    cw_sig = cw_wave * cw_env
+
+    # Band-shape the combined sounder + CW slightly for warm vintage realism.
+    lp_mech = butter(2, 7200.0, fs=rate, output="sos")
+    hp_mech = butter(2, 110.0, btype="highpass", fs=rate, output="sos")
+    mech = sosfilt(lp_mech, sosfilt(hp_mech, mech))
+
+    dry = mech * 0.72 + cw_sig * 0.34
+
+    # Small wooden telegraph hut early reflections for spatial realism.
+    wet = dry.copy()
+    for delay_ms, gain in ((11.0, 0.16), (23.0, 0.11), (39.0, 0.06)):
+        d_n = int(round(delay_ms * 0.001 * rate))
+        wet[d_n:] += dry[:-d_n] * gain
+
+    # Subtle continuous European 50 Hz transformer coil hum + faint overhead wire static.
+    hum = load_real(hum_path, 1.0, total_s + 0.6, rate=rate)
+    if hum is not None and len(hum) >= n_samples:
+        hum = hum[:n_samples]
+        hum = hum / max(float(np.max(np.abs(hum))), 1e-6)
+        lp_hum = butter(2, 420.0, fs=rate, output="sos")
+        wet += sosfilt(lp_hum, hum) * 0.055
+    else:
+        wet += (0.025 * np.sin(2 * np.pi * 50.0 * t) + 0.015 * np.sin(2 * np.pi * 150.0 * t))
+
+    static = load_real(static_path, 4.0, total_s + 0.6, rate=rate)
+    if static is not None and len(static) >= n_samples:
+        static = static[:n_samples]
+        static = static / max(float(np.max(np.abs(static))), 1e-6)
+        bp = butter(2, [450.0, 2800.0], btype="bandpass", fs=rate, output="sos")
+        wet += sosfilt(bp, static) * 0.028
+
+    return make_seamless_loop(wet, 0.30, rate=rate), used_real
+
+
 def install_real_train_sounds():
-    """Replace Norddal's train, whistle, steam, bell and clock audio with real SFX."""
+    """Replace Norddal's train, whistle, steam, bell, clock and telegraph audio with real SFX."""
     installed = set()
+
+    # 0. Telegraph hut brass Morse sounder + CW monitor loop ('CQ NORDDAL BRU').
+    telegraph_sig, telegraph_real = build_telegraph_key(rate=REAL_RATE)
+    if telegraph_real or not (OUT / "key.wav").exists():
+        write("key", telegraph_sig, rate=REAL_RATE, fade_samples=0, peak=0.84)
+    if telegraph_real:
+        installed.add("key")
 
     # 1. Moving steam train loop (Royal Hudson 4-6-4 rhythmic engine + rail clatter + sizzle).
     wheels = load_real(
@@ -212,7 +399,6 @@ def generate():
     for tick in (0.1, 0.23, 0.51, 0.71, 0.89, 1.6, 1.94, 2.16, 2.32, 2.65, 3.26):
         dt = np.maximum(t - tick, 0)
         key += (tone(dt, 1050) + 0.6 * tone(dt, 1750)) * np.exp(-dt * 74)
-    write("key", key)
     write("ice", air(t, 400) * 0.2 + tone(t, 312) * np.sin(t * np.pi / 4) ** 8 + np.roll(key, 5120) * 0.08)
     crackle = RNG.random(t.shape) ** 560
     write("fire", air(t, 650) * 0.19 + crackle * air(t, 6200))

@@ -165,11 +165,12 @@ impl RunningGear {
             if previous == pos {
                 return;
             }
-            // The route always travels west. A jump east is a round reset.
-            if pos.x > previous.x {
+            // The locomotive pivot is 384 units east of the starting nose.
+            // X decreases on every forward segment, including both bends.
+            if pos.x >= 20480. + 384. {
                 self.distance = 0.;
             } else {
-                self.distance += previous.distance(pos);
+                self.distance += previous.distance(pos).copysign(previous.x - pos.x);
             }
         }
         let phase = |sign: f32, r: f32| {

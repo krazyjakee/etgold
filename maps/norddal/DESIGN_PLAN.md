@@ -32,8 +32,16 @@ the platform past the water tower and over the ravine. One player riding in
 a coach or alongside on the rail deck moves the train at full speed. More
 escorts add no speed. An Allied boarder contests the coach they're in. At
 least one uncontested occupied Axis coach or a free escort on the deck keeps
-the train moving. No escort means it coasts to a stop and keeps its progress.
+the train moving. Without an escort the train coasts to a stop.
 The last coach reaching the tunnel wins, even during an Allied countdown.
+
+**Allies · Take the train back.** Once all Axis escorts leave, an Allied
+rider in any coach can reverse the train after it brakes. One rider gives
+the full reverse speed of 45 u/s. Stepping off the last occupied coach or
+letting an Axis escort return ends the reverse. Each Axis spawn unlock
+sets a permanent limit for that round. The locomotive can back up to the
+station, then the mountain siding, then the east bridgehead. The compass
+names the current destination while the train backs up.
 
 **Allies · North to centre.** Secure the telegraph hut to receive the bridge
 order. Time accumulates while an Allied player holds the hut uncontested.

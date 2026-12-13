@@ -51,18 +51,24 @@ def bench(layout, x, y, z):
         b(x, y + 5, z + 30 + i * 8, x + 116, y + 9, z + 37 + i * 8, "timber")
 
 
-def desk(layout, x, y, z):
-    """Shift ledger, loose slips, a receiver and lamp on the work surface."""
+def desk(layout, x, y, z, hero_telegraph=False):
+    """Shift ledger, loose slips, a receiver (or hero telegraph prop) and lamp on the work surface."""
     b = layout.box
     b(x, y, z, x + 94, y + 32, z + 32, "timber")
     b(x - 2, y - 1, z + 32, x + 96, y + 33, z + 36, "freight")
-    b(x + 6, y + 8, z + 36, x + 30, y + 24, z + 40, "saddle")
-    b(x + 9, y + 7, z + 40, x + 26, y + 21, z + 41, "drift")
-    b(x + 37, y + 7, z + 36, x + 65, y + 24, z + 40, "soot")
-    for u in (x + 43, x + 58):
-        layout.world.append(drum("y", u, y + 8, z + 47, 8, 7, "brass"))
-    b(x + 39, y + 21, z + 40, x + 62, y + 23, z + 44, "iron")
-    lantern(layout, x + 81, y + 14, z + 36, 0.66)
+    if hero_telegraph:
+        b(x + 3, y + 7, z + 36, x + 25, y + 23, z + 40, "saddle")
+        b(x + 6, y + 6, z + 40, x + 22, y + 20, z + 41, "drift")
+        layout.telegraph_set(x + 51, y + 17, z + 36, yaw=270)
+        lantern(layout, x + 83, y + 14, z + 36, 0.66)
+    else:
+        b(x + 6, y + 8, z + 36, x + 30, y + 24, z + 40, "saddle")
+        b(x + 9, y + 7, z + 40, x + 26, y + 21, z + 41, "drift")
+        b(x + 37, y + 7, z + 36, x + 65, y + 24, z + 40, "soot")
+        for u in (x + 43, x + 58):
+            layout.world.append(drum("y", u, y + 8, z + 47, 8, 7, "brass"))
+        b(x + 39, y + 21, z + 40, x + 62, y + 23, z + 44, "iron")
+        lantern(layout, x + 81, y + 14, z + 36, 0.66)
 
 
 def station(layout, brush):
@@ -183,7 +189,7 @@ def station(layout, brush):
 def outposts(layout, brush):
     for name in ("Telegraph hut", "Watch hut", "Avalanche lookout"):
         x, y, _, _, z = PADS[name]
-        desk(layout, x - 104, y + 58, z + 6)
+        desk(layout, x - 104, y + 58, z + 6, hero_telegraph=(name == "Telegraph hut"))
         bench(layout, x - 102, y - 94, z + 6)
     tx, ty, _, _, tz = PADS["Telegraph hut"]
     layout.world.append(plaque(brush, tx - 150, ty, tz + 151, "W", 168, 36, "telegraph"))

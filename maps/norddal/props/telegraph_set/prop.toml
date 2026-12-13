@@ -1,0 +1,23 @@
+[prop]
+map = "norddal"
+name = "telegraph_set"
+category = "interior"
+author = "ETGold"
+license = "CC0-1.0"
+description = "1940 NSB railway Morse paper-tape telegraph register, straight key, and galvanometer apparatus"
+dimensions = [22, 42, 30]
+original_textures = [
+  "textures/mahogany.png",
+  "textures/aged_brass.png",
+  "textures/cast_iron.png",
+  "textures/copper_coil.png",
+  "textures/bakelite.png",
+  "textures/porcelain.png",
+  "textures/paper_tape.png",
+  "textures/paper_roll.png",
+  "textures/galvo_dial.png",
+]
+models = [
+  "models/norddal/telegraph_set.glb",
+  "models/norddal/telegraph_set_lod1.glb",
+]

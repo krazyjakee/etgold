@@ -1316,6 +1316,54 @@ fn dublon_spawns_clear_of_solids_and_active_hazards() {
     assert!(!checked.is_empty() && checked.iter().all(|&seen| seen));
 }
 
+#[test]
+#[ignore = "requires NORDDAL_ETMAIN pointing to a loose pack build"]
+fn norddal_compiled_reverse_carries_rider_and_stops_at_station() {
+    let root = std::path::PathBuf::from(std::env::var_os("NORDDAL_ETMAIN").unwrap());
+    let (manifest, mut bridge) = compiled_world(&root, "norddal");
+    let mut host = host_with_pool();
+    bridge.cvar_set("gamestate", "0");
+    host.world_ents_init(&manifest.entity_string, 0, &mut bridge);
+    host.players.insert(
+        0,
+        player(Vec3::new(21632., -9920., 1824.), EntityTeam::Axis, 0.),
+    );
+    for i in 0..=150 {
+        host.world_ents_frame(i * 100, &mut bridge);
+    }
+    let coach = host
+        .world_ents
+        .doors
+        .iter()
+        .position(|d| d.def.targetname == "norddal_car2")
+        .unwrap();
+    let start = host.world_ents.doors[coach].cur_origin;
+    let seat = start + Vec3::Z * 40.125;
+    let mut rider = player(seat, EntityTeam::Axis, 0.);
+    rider.pm_ps.ground_entity_num = host.world_ents.doors[coach].entity_num;
+    host.players.insert(0, rider);
+    for i in 151..=170 {
+        host.world_ents_frame(i * 100, &mut bridge);
+    }
+    assert!(host.players[&0].wire_ps.origin.x < seat.x - 170.);
+    host.players.get_mut(&0).unwrap().team = EntityTeam::Allies;
+    for i in 171..=190 {
+        host.world_ents_frame(i * 100, &mut bridge);
+    }
+    assert!(bridge.get_configstring(922).ends_with("1 0 station"));
+    let turning = host.players[&0].wire_ps.origin;
+    for i in 191..=250 {
+        host.world_ents_frame(i * 100, &mut bridge);
+        assert!(host.players[&0].wire_ps.origin.x >= turning.x);
+        assert!(host.players[&0].wire_ps.origin.x <= seat.x + 0.01);
+    }
+    let stopped = &host.world_ents.doors[coach];
+    assert!(stopped.cur_origin.distance(start) < 0.01);
+    assert_eq!(stopped.state, MoverState::Pos1);
+    assert!(host.players[&0].wire_ps.origin.distance(seat) < 0.01);
+    assert!(bridge.get_configstring(922).ends_with("0 0"));
+}
+
 /// Exercise the same compiled heightfields, cutouts and linked movers used on a live map.
 #[test]
 #[ignore = "requires NORDDAL_ETMAIN pointing to a loose pack build"]
