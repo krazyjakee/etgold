@@ -657,6 +657,21 @@ impl NativePlayer {
         self.wire_ps.on_fire_start = 0;
     }
 
+    /// Publish the view and its command offsets together. Even noclip can change the offsets
+    /// when `PM_UpdateViewAngles` clamps pitch.
+    pub(in crate::vehicles) fn sync_pmove_view(&mut self, old_delta_angles: Vec3) {
+        self.wire_ps.viewangles = self.pm_ps.view_angles;
+        self.wire_ps.viewheight = self.pm_ps.view_height;
+        self.wire_ps.leanf = self.pm_ps.leanf;
+        if self.pm_ps.delta_angles != old_delta_angles {
+            self.wire_ps.delta_angles = self
+                .pm_ps
+                .delta_angles
+                .to_array()
+                .map(|a| i32::from(angle2short(a)));
+        }
+    }
+
     /// Become a free-flying noclip spectator; caller must have already vacated any vehicle seat.
     pub(in crate::vehicles) fn become_spectator(&mut self) {
         self.spectator = true;
@@ -669,6 +684,7 @@ impl NativePlayer {
         self.pm_ps.pm_flags = PmFlags::empty();
         self.pm_ps.eflags = EntityFlags::empty();
         self.pm_ps.velocity = Vec3::ZERO;
+        self.pm_ps.leanf = 0.0;
         self.pm_ps.speed = 640;
         self.pm_ps.weapons = [0; 2];
         self.pm_ps.weapon = 0;
@@ -679,6 +695,7 @@ impl NativePlayer {
         self.wire_ps.pm_flags = 0;
         self.wire_ps.e_flags = 0;
         self.wire_ps.velocity = Vec3::ZERO;
+        self.wire_ps.leanf = 0.0;
         self.wire_ps.speed = 640;
         self.wire_ps.team_num = TEAM_SPECTATOR;
         self.wire_ps.persistant[PERS_TEAM] = TEAM_SPECTATOR as i16;
@@ -686,9 +703,10 @@ impl NativePlayer {
         self.wire_ps.viewlocked = 0;
         self.wire_ps.viewlocked_ent_num = 0;
         encode_player_vehicle_seat(&mut self.wire_ps, None);
-        // Spectators report nominal 100 wire health (`ClientSpawn`), while `self.health == 0`
-        // keeps them excluded from damage, spawn-pad, and resupply checks.
-        sync_pmove_weapon_state(&self.pm_ps, &mut self.wire_ps, 100);
+        // Noclip skips view updates at non-positive health. Give pmove the same nominal health
+        // as prediction even after death, keeping self.health at zero for gameplay checks.
+        self.pm_ps.stats[STAT_HEALTH] = 100;
+        sync_pmove_weapon_state(&self.pm_ps, &mut self.wire_ps, self.pm_ps.health());
     }
 }
 

@@ -75,7 +75,10 @@ impl NativeVehicleGameHost {
                     short2angle(cmd.angles[2] as i16),
                 ),
                 buttons: Buttons::from_bits_truncate(u32::from(cmd.buttons)),
-                wbuttons: WButtons::empty(),
+                // CL_KeyMove encodes activate + A/D as lean. Let pmove resolve it just as
+                // prediction does, including strafing while holding activate after follow.
+                wbuttons: WButtons::from_bits_truncate(u32::from(cmd.wbuttons))
+                    & (WButtons::LEANLEFT | WButtons::LEANRIGHT),
                 forward_move: cmd.forward_move,
                 right_move: cmd.right_move,
                 up_move: cmd.up_move,
@@ -83,6 +86,7 @@ impl NativeVehicleGameHost {
                 weapon: 0,
             };
             p.pm_ps.pm_type = PmType::Noclip;
+            let old_delta_angles = p.pm_ps.delta_angles;
             clamp_pmove_stall_gap(&mut p.pm_ps, cmd.server_time);
             let world_adapter =
                 CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
@@ -93,8 +97,7 @@ impl NativeVehicleGameHost {
             p.wire_ps.speed = p.pm_ps.speed;
             p.wire_ps.origin = p.pm_ps.origin;
             p.wire_ps.velocity = p.pm_ps.velocity;
-            p.wire_ps.viewangles = p.pm_ps.view_angles;
-            p.wire_ps.viewheight = p.pm_ps.view_height;
+            p.sync_pmove_view(old_delta_angles);
             p.wire_ps.pm_flags = p.pm_ps.pm_flags.bits() as i32;
             return Ok(());
         }
@@ -484,26 +487,14 @@ impl NativeVehicleGameHost {
             player.wire_ps.command_time = player.pm_ps.command_time;
             player.wire_ps.origin = player.pm_ps.origin;
             player.wire_ps.velocity = player.pm_ps.velocity;
-            player.wire_ps.viewangles = player.pm_ps.view_angles;
-            player.wire_ps.viewheight = player.pm_ps.view_height;
+            player.sync_pmove_view(old_delta_angles);
             player.wire_ps.ground_entity_num = player.pm_ps.ground_entity_num;
             player.wire_ps.pm_flags = player.pm_ps.pm_flags.bits() as i32;
             player.wire_ps.pm_time = player.pm_ps.pm_time;
             player.wire_ps.e_flags = player.pm_ps.eflags.bits() as i32 & !EF_VEHICLE_SEATED;
             player.wire_ps.bob_cycle = player.pm_ps.bob_cycle;
             player.wire_ps.movement_dir = player.pm_ps.movement_dir;
-            player.wire_ps.leanf = player.pm_ps.leanf;
             player.wire_ps.viewlocked = player.pm_ps.viewlocked;
-            if player.pm_ps.delta_angles != old_delta_angles {
-                for (dst, angle) in player
-                    .wire_ps
-                    .delta_angles
-                    .iter_mut()
-                    .zip(player.pm_ps.delta_angles.to_array())
-                {
-                    *dst = i32::from(angle2short(angle));
-                }
-            }
             sync_pmove_weapon_state(&player.pm_ps, &mut player.wire_ps, player.health);
             anim::animate_after_pmove(
                 self.player_anims.as_deref(),

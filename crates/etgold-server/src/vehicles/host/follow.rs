@@ -377,7 +377,7 @@ impl NativeVehicleGameHost {
         client: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> bool {
-        let Some(p) = self.players.get(&client) else {
+        let Some(p) = self.players.get_mut(&client) else {
             return false;
         };
         let spectator = p.spectator;
@@ -389,6 +389,14 @@ impl NativeVehicleGameHost {
             return false;
         }
         let following = f.target.is_some();
+        if spectator && following {
+            // StopFollowing rebases the target's view against this command, including any
+            // mouse motion on the frame that released the camera.
+            p.last_raw_cmd_angles = cmd.angles;
+            p.last_cmd_time = cmd.server_time;
+            p.pm_ps.command_time = cmd.server_time;
+            p.wire_ps.command_time = cmd.server_time;
+        }
         let held = |b: u8| cmd.buttons & b != 0;
         let pressed = |b: u8| held(b) && old & b == 0;
         if spectator && !following {
@@ -417,17 +425,8 @@ impl NativeVehicleGameHost {
         } else if spectator && (pressed(buttons::BUTTON_ACTIVATE) || cmd.up_move > 0) {
             self.stop_following(client);
         }
-        if !spectator {
-            // Limbo: the dead body's think continues.
-            return false;
-        }
-        if let Some(p) = self.players.get_mut(&client) {
-            p.last_cmd_time = cmd.server_time;
-            p.last_raw_cmd_angles = cmd.angles;
-            p.pm_ps.command_time = cmd.server_time;
-            p.wire_ps.command_time = cmd.server_time;
-        }
-        true
+        // Limbo: the dead body's think continues.
+        spectator
     }
 
     /// g_client.c:limbo's follow pick: the same teammate as last time (`G_FollowSame`), else

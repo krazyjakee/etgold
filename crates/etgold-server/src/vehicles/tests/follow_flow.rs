@@ -1,7 +1,7 @@
 //! Spectator and limbo follow-cam (`follow`, `follownext`, `followprev`, `PMF_FOLLOW`, #188) and
 //! the wounded medic view lock (`WolfFindMedic`).
 
-use etgold_net::{PlayerVehicleSeat, UserCmd, buttons};
+use etgold_net::{PlayerVehicleSeat, UserCmd, angle2short, buttons};
 use etgold_physics::bg_classes::PC_MEDIC;
 use etgold_physics::{CONTENTS_SOLID, ENTITYNUM_NONE, LinkedEntity, PmFlags, STAT_PLAYER_CLASS};
 use glam::Vec3;
@@ -24,17 +24,86 @@ fn cmd(server_time: i32, pressed: u8) -> UserCmd {
 }
 
 #[test]
-fn spectators_follow_cycle_and_drop_back_to_free_flight() {
+fn spectator_after_death_moves_relative_to_the_new_heading() {
+    // Start each key from rest so residual noclip velocity cannot mask a stale heading.
+    for (yaw, forward, right, direction) in [
+        (180.0, 127, 0, Vec3::NEG_X),
+        (-90.0, 0, -127, Vec3::X),
+        (90.0, -127, 0, Vec3::NEG_Y),
+        (180.0, 0, 127, Vec3::Y),
+    ] {
+        let mut bridge = TestBridge::new(duel_test_world());
+        let mut host = test_host();
+        host.init(1000, 1, false, &mut bridge).expect("init");
+        host.client_begin(0, &mut bridge).expect("begin");
+        host.kill_player(0, 1000, bridge.collision_world());
+        bridge.set_argv(&["team", "s"]);
+        host.client_command(0, &mut bridge).expect("spectate");
+        assert!(host.players[&0].spectator);
+        assert_eq!(host.players[&0].health, 0);
+        let start = host.client_view_state(0).origin;
+        let mut input = cmd(1048, 0);
+        input.set_view_angles(0.0, yaw, 0.0);
+        input.forward_move = forward;
+        input.right_move = right;
+        think(&mut host, &mut bridge, 0, input);
+
+        let view = host.client_view_state(0);
+        let movement = (view.origin - start).normalize_or_zero();
+        assert!(
+            movement.dot(direction) > 0.999,
+            "{input:?} moved {movement:?}"
+        );
+    }
+}
+
+fn free_spectator() -> (NativeVehicleGameHost, TestBridge) {
     let mut bridge = TestBridge::new(duel_test_world());
     let mut host = test_host();
     host.init(0, 1, false, &mut bridge).expect("init");
-    // A fresh human (spectator), then Allies 1 and Axis 2.
     host.client_connect(0, true, false, &mut bridge)
         .expect("connect");
-    for cid in [0, 1, 2] {
+    host.client_begin(0, &mut bridge).expect("begin");
+    assert!(host.players[&0].spectator);
+    (host, bridge)
+}
+
+#[test]
+fn spectator_pitch_clamp_publishes_the_offset_used_for_flight() {
+    // Hit the pitch limit, then back away. Prediction reconstructs pitch from cmd + delta.
+    for sign in [-1_i16, 1] {
+        let (mut host, mut bridge) = free_spectator();
+        for (time, pitch) in [(48, 90.0), (96, 45.0)] {
+            let mut input = cmd(time, 0);
+            input.set_view_angles(f32::from(sign) * pitch, 0.0, 0.0);
+            think(&mut host, &mut bridge, 0, input);
+            let view = host.client_view_state(0);
+            let predicted = (input.angles[0] + view.delta_angles[0]) as i16;
+            assert_eq!(predicted, sign * (16000 - angle2short(90.0 - pitch)));
+            assert_eq!(angle2short(view.viewangles.x), predicted);
+        }
+    }
+}
+
+#[test]
+fn spectator_can_strafe_while_holding_activate() {
+    let (mut host, mut bridge) = free_spectator();
+    let start = host.client_view_state(0).origin;
+    let mut input = cmd(48, buttons::BUTTON_ACTIVATE);
+    input.set_view_angles(0.0, 90.0, 0.0);
+    input.wbuttons = buttons::WBUTTON_LEANRIGHT;
+    think(&mut host, &mut bridge, 0, input);
+    let movement = host.client_view_state(0).origin - start;
+    assert!(movement.normalize_or_zero().dot(Vec3::X) > 0.999);
+}
+
+#[test]
+fn spectators_follow_cycle_and_drop_back_to_free_flight() {
+    // A fresh human (spectator), then Allies 1 and Axis 2.
+    let (mut host, mut bridge) = free_spectator();
+    for cid in [1, 2] {
         host.client_begin(cid, &mut bridge).expect("begin");
     }
-    assert!(host.players[&0].spectator);
     assert_eq!(follows(&host, 0), None);
 
     bridge.set_argv(&["follow", "2"]);
@@ -63,17 +132,23 @@ fn spectators_follow_cycle_and_drop_back_to_free_flight() {
     assert_eq!(follows(&host, 0), Some(1));
     think(&mut host, &mut bridge, 0, cmd(100, 0));
     assert_eq!(follows(&host, 0), Some(1));
-    think(
-        &mut host,
-        &mut bridge,
-        0,
-        cmd(150, buttons::BUTTON_ACTIVATE),
-    );
+    let mut release = cmd(150, buttons::BUTTON_ACTIVATE);
+    release.set_view_angles(45.0, -90.0, 0.0);
+    think(&mut host, &mut bridge, 0, release);
     assert_eq!(follows(&host, 0), None);
     assert_eq!(
         host.client_player_state(0).origin,
         host.client_player_state(1).origin
     );
+    // Mouse motion while detaching must not turn the first free-flight step.
+    let mut fly = cmd(200, 0);
+    fly.angles = release.angles;
+    fly.forward_move = 127;
+    think(&mut host, &mut bridge, 0, fly);
+    let target = host.client_player_state(1);
+    let movement = host.client_view_state(0).origin - target.origin;
+    let (forward, _, _) = etgold_physics::angle_vectors(target.viewangles);
+    assert!(movement.normalize_or_zero().dot(forward) > 0.999);
 
     // A playing team member cannot follow anyone.
     bridge.set_argv(&["follow", "2"]);
