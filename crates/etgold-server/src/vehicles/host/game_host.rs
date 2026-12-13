@@ -263,7 +263,8 @@ impl GameHost for NativeVehicleGameHost {
         self.exit_vehicle(client_num, world);
         // `ClientDisconnect` -> `TossWeapons` outside limbo.
         self.toss_weapon_on_disconnect(client_num, self.last_frame_time, world);
-        self.world_ents.norddal_drop(client_num, self.last_frame_time);
+        self.world_ents
+            .norddal_drop(client_num, self.last_frame_time);
         self.players.remove(&client_num);
         self.classic_spawn_choices.remove(&client_num);
         self.spectator_joins.remove(&client_num);
