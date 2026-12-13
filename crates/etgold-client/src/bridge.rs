@@ -78,6 +78,14 @@ impl ClientGameSession {
     pub fn in_intermission(&self) -> bool {
         cgame_in_intermission(&self.cgame)
     }
+
+    /// Norddal uses PM_INTERMISSION for the ending camera while the round is still
+    /// playing. Keep input frozen, but wait for GS_INTERMISSION before showing results.
+    pub(crate) fn ready_for_debriefing(&self) -> bool {
+        self.in_intermission()
+            && !(self.cgame.state.match_info.game_state == etgold_cgame::GameStateKind::Playing
+                && norddal::scenario_active(&self.cgame.state))
+    }
 }
 
 /// End-of-round intermission: `GS_INTERMISSION` or a `PM_INTERMISSION` snapshot.

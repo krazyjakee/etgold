@@ -3,6 +3,33 @@ use crate::ui::PlayerClass;
 use etgold_cvar::CmdArgs;
 
 #[test]
+fn norddal_camera_precedes_debriefing_without_changing_other_intermission_snapshots() {
+    let mut session = ClientGameSession::default();
+    session
+        .cgame
+        .interpolator
+        .push_snapshot(etgold_net::Snapshot {
+            valid: true,
+            player_state: etgold_net::PlayerState {
+                pm_type: etgold_cgame::bg_public::PM_INTERMISSION,
+                ..default()
+            },
+            ..default()
+        });
+    assert!(session.ready_for_debriefing());
+    let state = &mut session.cgame.state;
+    state.apply_configstring(CS_SERVERINFO, r"\mapname\norddal");
+    state.apply_configstring(922, "norddal 0 0 0 0");
+    assert!(session.in_intermission());
+    assert!(!session.ready_for_debriefing());
+    session
+        .cgame
+        .state
+        .apply_configstring(etgold_cgame::CS_WOLFINFO, r"\gamestate\3");
+    assert!(session.ready_for_debriefing());
+}
+
+#[test]
 fn cgame_cvars_register_without_clobbering_and_uinfo_is_userinfo() {
     let mut reg = CvarRegistry::new();
     let _ = reg.register("cg_fov", "100", CvarFlags::ARCHIVE);

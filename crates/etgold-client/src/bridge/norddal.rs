@@ -11,6 +11,17 @@ use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 use crate::vfx::sprites::VfxSpriteTextures;
 use crate::vfx::{SceneWeatherOverride, WeatherKind};
 
+const CS_SCENE: u16 = 922;
+
+pub(super) fn scenario_active(state: &etgold_cgame::CGameState) -> bool {
+    let slot = i32::from(CS_SCENE - etgold_cgame::objectives::CS_STRINGS);
+    state.match_info.map_name == "norddal"
+        && state
+            .cs_strings
+            .get(&slot)
+            .is_some_and(|scene| scene.starts_with("norddal "))
+}
+
 #[derive(Default)]
 pub(super) struct Scene {
     train_model: Option<usize>,
@@ -275,7 +286,7 @@ pub(super) fn sync_scene(
         .net
         .as_ref()
         .and_then(|n| n.gamestate())
-        .and_then(|gs| gs.configstrings.get(&922))
+        .and_then(|gs| gs.configstrings.get(&CS_SCENE))
         .map_or("", String::as_str)
         .split_ascii_whitespace();
     let live = active && fields.next() == Some("norddal");
