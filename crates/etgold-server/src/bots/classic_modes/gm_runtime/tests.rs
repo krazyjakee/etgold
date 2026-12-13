@@ -222,31 +222,31 @@ fn sandbox_rejects_infinite_loops_deep_recursion_and_memory_bombs() {
 
     // 2. Infinite recursion must terminate with StackOverflow.
     let rec = "global boom = function() { boom(); }; \
-               global OnMapLoad = function() { boom(); };";
+                   global OnMapLoad = function() { boom(); };";
     let mut rt_rec = GmRuntime::load_script(rec).expect("parse recursion");
     assert_eq!(rt_rec.run_on_map_load(0), Err(GmError::StackOverflow));
 
     // 3. String doubling bomb must terminate with MemoryLimitExceeded in < 20 iterations.
     let str_bomb = r#"
-        global OnMapLoad = function() {
-            local s = "aaaaaaaaaaaaaaaa";
-            for (local i = 0; i < 30; i += 1) {
-                s = s + s;
-            }
-        };
-    "#;
+            global OnMapLoad = function() {
+                local s = "aaaaaaaaaaaaaaaa";
+                for (local i = 0; i < 30; i += 1) {
+                    s = s + s;
+                }
+            };
+        "#;
     let mut rt_str = GmRuntime::load_script(str_bomb).expect("parse str bomb");
     assert_eq!(rt_str.run_on_map_load(0), Err(GmError::MemoryLimitExceeded));
 
     // 4. Table allocation bomb must terminate with MemoryLimitExceeded.
     let tbl_bomb = r#"
-        global OnMapLoad = function() {
-            local big = {};
-            for (local i = 0; i < 30000; i += 1) {
-                big[i] = {};
-            }
-        };
-    "#;
+            global OnMapLoad = function() {
+                local big = {};
+                for (local i = 0; i < 30000; i += 1) {
+                    big[i] = {};
+                }
+            };
+        "#;
     let mut rt_tbl = GmRuntime::load_script(tbl_bomb).expect("parse tbl bomb");
     let tbl_res = rt_tbl.run_on_map_load(0);
     assert!(matches!(
@@ -260,4 +260,23 @@ fn sandbox_rejects_infinite_loops_deep_recursion_and_memory_bombs() {
         GmRuntime::load_script(&deep),
         Err(GmError::AstDepthExceeded)
     ));
+}
+
+#[test]
+fn binary_operators_preserve_precedence_associativity_and_depth_limits() {
+    let rt = GmRuntime::load_script(
+        "global value = 20 - 3 - 2 * 4; global bits = 1 | 2 ^ 3 & 1 << 1 + 1; \
+             global logic = true or false and false; global compare = 2 < 3 == true;",
+    )
+    .unwrap();
+    assert!(matches!(rt.globals.get("value"), Some(GmValue::Int(9))));
+    assert_eq!(rt.globals["bits"].as_i64(), Some(3));
+    assert!(rt.globals["logic"].is_truthy());
+    assert!(rt.globals["compare"].is_truthy());
+    let chain = " + 1".repeat(MAX_GM_AST_DEPTH);
+    assert!(matches!(
+        GmRuntime::load_script(&format!("global x = 1{chain} - 1;")),
+        Err(GmError::AstDepthExceeded)
+    ));
+    assert!(GmRuntime::load_script(&format!("global x = 1{chain} * 1;")).is_ok());
 }

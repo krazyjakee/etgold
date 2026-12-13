@@ -68,7 +68,7 @@ impl BotDebugClientRequest {
                 BotGoalAuthorAction::AddGoal { kind, name, radius } => {
                     let k = sanitize_token(kind, "camp");
                     let n = sanitize_token(name, "GOAL_custom");
-                    let r = clamp_positive_f32(*radius, 8.0, 512.0, 64.0).round() as i32;
+                    let r = clamp_finite(*radius, 8.0, 512.0, 64.0).round() as i32;
                     format!("{BOT_DEBUG_CLIENT_CMD} author addgoal {k} {n} {r}")
                 }
                 BotGoalAuthorAction::ToggleGoal { name, enable } => {
@@ -78,7 +78,7 @@ impl BotDebugClientRequest {
                 }
                 BotGoalAuthorAction::SetPriority { name, priority } => {
                     let n = sanitize_token(name, "goal");
-                    let p = clamp_positive_f32(*priority, 0.0, 2.0, 0.5);
+                    let p = clamp_finite(*priority, 0.0, 2.0, 0.5);
                     format!("{BOT_DEBUG_CLIENT_CMD} author priority {n} {p:.2}")
                 }
                 BotGoalAuthorAction::AddRouteNode { name } => {
@@ -88,7 +88,7 @@ impl BotDebugClientRequest {
                 BotGoalAuthorAction::LinkRoute { from, to, weight } => {
                     let f = sanitize_token(from, "goal");
                     let t = sanitize_token(to, "ROUTE_node");
-                    let w = clamp_positive_f32(*weight, 0.05, 100.0, 1.0);
+                    let w = clamp_finite(*weight, 0.05, 100.0, 1.0);
                     format!("{BOT_DEBUG_CLIENT_CMD} author linkroute {f} {t} {w:.2}")
                 }
             },
@@ -165,7 +165,7 @@ impl BotDebugClientRequest {
                         let radius = tokens
                             .get(5)
                             .and_then(|s| s.parse::<f32>().ok())
-                            .map_or(64.0, |v| clamp_positive_f32(v, 8.0, 512.0, 64.0));
+                            .map_or(64.0, |v| clamp_finite(v, 8.0, 512.0, 64.0));
                         Ok(Self::AuthorGoal(BotGoalAuthorAction::AddGoal {
                             kind,
                             name,
@@ -201,7 +201,7 @@ impl BotDebugClientRequest {
                                 tokens[4]
                             ))
                         })?;
-                        let priority = clamp_positive_f32(parsed, 0.0, 2.0, 0.5);
+                        let priority = clamp_finite(parsed, 0.0, 2.0, 0.5);
                         Ok(Self::AuthorGoal(BotGoalAuthorAction::SetPriority {
                             name,
                             priority,
@@ -222,7 +222,7 @@ impl BotDebugClientRequest {
                         let weight = tokens
                             .get(5)
                             .and_then(|s| s.parse::<f32>().ok())
-                            .map_or(1.0, |v| clamp_positive_f32(v, 0.05, 100.0, 1.0));
+                            .map_or(1.0, |v| clamp_finite(v, 0.05, 100.0, 1.0));
                         Ok(Self::AuthorGoal(BotGoalAuthorAction::LinkRoute {
                             from,
                             to,
@@ -344,14 +344,15 @@ pub fn parse_bot_draw_command(args: &[&str]) -> Option<BotDebugDrawToggle> {
 #[inline]
 #[must_use]
 pub fn sanitize_radius(radius: f32) -> f32 {
-    if radius.is_finite() {
-        radius.clamp(MIN_DEBUG_INSPECT_RADIUS, MAX_DEBUG_INSPECT_RADIUS)
-    } else {
-        DEFAULT_DEBUG_INSPECT_RADIUS
-    }
+    clamp_finite(
+        radius,
+        MIN_DEBUG_INSPECT_RADIUS,
+        MAX_DEBUG_INSPECT_RADIUS,
+        DEFAULT_DEBUG_INSPECT_RADIUS,
+    )
 }
 
-fn clamp_positive_f32(val: f32, min: f32, max: f32, fallback: f32) -> f32 {
+fn clamp_finite(val: f32, min: f32, max: f32, fallback: f32) -> f32 {
     if val.is_finite() {
         val.clamp(min, max)
     } else {
@@ -375,12 +376,5 @@ fn sanitize_token(raw: &str, fallback: &str) -> String {
 /// Truncate a UTF-8 string to at most `max_bytes` bytes without splitting a multi-byte char.
 #[must_use]
 pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    &s[..s.floor_char_boundary(max_bytes)]
 }

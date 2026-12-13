@@ -1,7 +1,6 @@
-//! Shared navmesh tile-grid budgeting and 4-neighbor span linking helpers used by both the
-//! `.egw` ([`crate::egw`]) and `.bsp` ([`crate::bsp`]) navmesh bakers.
+//! Shared 4-neighbor span linking for the EGW and BSP navmesh bakers.
 
-use etgold_bsp::navmesh::{MAX_NAV_TILES, NAV_AREA_PRONE, NAV_AREA_STAIR};
+use etgold_bsp::navmesh::{NAV_AREA_PRONE, NAV_AREA_STAIR};
 use etgold_physics::CollisionWorld;
 use glam::Vec3;
 
@@ -9,60 +8,6 @@ use crate::config::{
     BakeDeadline, CellSpan, DIR_OFFSETS, DIR_OPPOSITE, MASK_WALKABLE_SOLID, NavBakeConfig,
     NavBakeError, TileGridSpec,
 };
-
-/// Fit a navmesh tile grid covering `(span_x, span_y)` anchored at `origin_xy` within
-/// [`MAX_NAV_TILES`] and [`NavBakeConfig::budget`]'s `max_total_columns` cap.
-#[must_use]
-pub(crate) fn fit_tile_grid_to_budget(
-    origin_xy: [f32; 2],
-    span_x: f32,
-    span_y: f32,
-    initial_tile_size: f32,
-    min_z: f32,
-    max_z: f32,
-    config: &NavBakeConfig,
-) -> TileGridSpec {
-    let mut tile_size = initial_tile_size;
-    let mut cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    let mut rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    while cols.saturating_mul(rows) > MAX_NAV_TILES {
-        tile_size *= 2.0;
-        cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-        rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-    }
-
-    let mut cells_per_tile = (tile_size / config.cell_size)
-        .round()
-        .clamp(4.0, config.max_cells_per_tile_axis as f32) as usize;
-    while cols
-        .saturating_mul(cells_per_tile)
-        .saturating_mul(rows.saturating_mul(cells_per_tile))
-        > config.budget.max_total_columns
-    {
-        if cells_per_tile > 4 {
-            cells_per_tile = (cells_per_tile / 2).max(4);
-        } else {
-            tile_size *= 2.0;
-            cols = ((span_x / tile_size) - 1e-4).ceil().max(1.0) as usize;
-            rows = ((span_y / tile_size) - 1e-4).ceil().max(1.0) as usize;
-            if cols == 1 && rows == 1 {
-                break;
-            }
-        }
-    }
-    let cell_size = tile_size / cells_per_tile as f32;
-
-    TileGridSpec {
-        origin_xy,
-        tile_size,
-        cols,
-        rows,
-        cells_per_tile,
-        cell_size,
-        min_z,
-        max_z,
-    }
-}
 
 /// Strategy controlling horizontal clearance shortcuts and stair-bridge fallback during
 /// [`connect_span_neighbors`].

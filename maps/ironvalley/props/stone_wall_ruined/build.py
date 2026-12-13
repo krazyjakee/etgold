@@ -8,7 +8,6 @@ fallen rubble blocks along the base. Sunk skirt at Z=-6u prevents slope gaps.
 
 from __future__ import annotations
 
-import argparse
 import sys
 from pathlib import Path
 
@@ -26,14 +25,6 @@ PROP_NAME = PROP_DIR.name
 
 VFS_WALL = "textures/town_wall/town_c38a"
 VFS_ROCK = "textures/temperate_sd/rock_grayvar"
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def _make_materials(preview_manifest: dict[str, dict]):
@@ -158,7 +149,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
     build_lod0(preview_manifest)
     if not args.skip_preview:

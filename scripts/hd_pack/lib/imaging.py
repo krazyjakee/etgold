@@ -11,6 +11,7 @@ from PIL import Image
 from scipy import ndimage
 
 import build_hd_pbr_pack as pipe
+from .pbr import write_pbr_sidecars
 from .rules import compute_tile_pack
 
 
@@ -133,16 +134,10 @@ def dilate_rgb_into_transparent(rgba: np.ndarray) -> np.ndarray:
     return rgb[indices[0], indices[1]]
 
 
-def pre_condition_stock(
-    stock_rgba: np.ndarray,
-    is_jpeg: bool,
-    has_alpha: bool,
-    is_tiling: bool,
-) -> tuple[np.ndarray, tuple[int, int], int]:
-    """Produces a strictly palette-locked 1:1 square pre-AI conditioned RGB uint8 image.
-
-    Returns `(pre_ai_rgb, tile_pack, wrap_pad_px)` where `wrap_pad_px` is in pre-AI pixel space.
-    """
+def _condition_rgb(
+    stock_rgba: np.ndarray, is_jpeg: bool, has_alpha: bool, is_tiling: bool,
+    width: int, height: int, sharpness: float,
+) -> np.ndarray:
     sh, sw = stock_rgba.shape[:2]
     rgb_u8 = dilate_rgb_into_transparent(stock_rgba) if has_alpha else stock_rgba[..., :3]
     rgb = rgb_u8.astype(np.float32) / 255.0
@@ -167,19 +162,33 @@ def pre_condition_stock(
     L_enh = np.clip(L_clean + 0.28 * (L_clean - L_low), 0.0, 1.0)
     L_enh = np.clip(L_enh + (L.mean() - L_enh.mean()), 0.0, 1.0)
 
-    # 2x Catmull-Rom pre-scale (capped at 512 on the larger edge before square packing).
-    scale_pre = 2 if max(sw, sh) <= 256 else 1
-    pw, ph = sw * scale_pre, sh * scale_pre
     lab_clean = np.stack((L_enh, a_clean, b_clean), axis=-1)
-    if scale_pre > 1:
-        lab_pre = catmull_rom_resize(lab_clean, ph, pw)
+    if (width, height) != (sw, sh):
+        lab_pre = catmull_rom_resize(lab_clean, height, width)
     else:
         lab_pre = lab_clean
 
-    L_pre = cas_sharpen_luma(np.clip(lab_pre[..., 0], 0.0, 1.0), sharpness=0.60)
+    L_pre = cas_sharpen_luma(np.clip(lab_pre[..., 0], 0.0, 1.0), sharpness=sharpness)
     L_pre = np.clip(L_pre + (L.mean() - L_pre.mean()), 0.0, 1.0)
     out_lin = pipe.oklab_to_linear_rgb(np.stack((L_pre, lab_pre[..., 1], lab_pre[..., 2]), axis=-1))
-    pre_u8 = np.clip(np.round(pipe.linear_to_srgb(out_lin) * 255.0), 0, 255).astype(np.uint8)
+    return np.clip(np.round(pipe.linear_to_srgb(out_lin) * 255.0), 0, 255).astype(np.uint8)
+
+
+def pre_condition_stock(
+    stock_rgba: np.ndarray,
+    is_jpeg: bool,
+    has_alpha: bool,
+    is_tiling: bool,
+) -> tuple[np.ndarray, tuple[int, int], int]:
+    """Produces a strictly palette-locked 1:1 square pre-AI conditioned RGB uint8 image.
+
+    Returns `(pre_ai_rgb, tile_pack, wrap_pad_px)` where `wrap_pad_px` is in pre-AI pixel space.
+    """
+    sh, sw = stock_rgba.shape[:2]
+    # 2x Catmull-Rom pre-scale (capped at 512 on the larger edge before square packing).
+    scale_pre = 2 if max(sw, sh) <= 256 else 1
+    pw, ph = sw * scale_pre, sh * scale_pre
+    pre_u8 = _condition_rgb(stock_rgba, is_jpeg, has_alpha, is_tiling, pw, ph, 0.60)
 
     # Pack into 1:1 square so AI image generation keeps exact square pixels with zero distortion.
     nx, ny = compute_tile_pack(pw, ph)
@@ -210,39 +219,14 @@ def prepare_subtile_pre_ai_images(
     overwrite: bool = False,
 ) -> list[dict[str, Any]]:
     """Prepares palette-locked 1:1 square pre-AI conditioned crops for every overlapping sub-tile."""
-    sh, sw = stock_rgba.shape[:2]
-    rgb_u8 = dilate_rgb_into_transparent(stock_rgba) if has_alpha else stock_rgba[..., :3]
-    rgb = rgb_u8.astype(np.float32) / 255.0
-    lab = pipe.linear_rgb_to_oklab(pipe.srgb_to_linear(rgb))
-    L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
-    if is_jpeg:
-        L_clean = deblock_jpeg_8x8(L, threshold=0.028, strength=0.65)
-        L_clean = bilateral_2d(L_clean, radius=2, sigma_s=1.25, sigma_r=0.015)
-        a_clean = bilateral_2d(a, radius=2, sigma_s=1.9, sigma_r=0.020)
-        b_clean = bilateral_2d(b, radius=2, sigma_s=1.9, sigma_r=0.020)
-    else:
-        L_clean = bilateral_2d(L, radius=1, sigma_s=1.0, sigma_r=0.010)
-        a_clean = bilateral_2d(a, radius=1, sigma_s=1.2, sigma_r=0.012)
-        b_clean = bilateral_2d(b, radius=1, sigma_s=1.2, sigma_r=0.012)
-    L_low = ndimage.gaussian_filter(L_clean, sigma=3.5, mode="nearest")
-    L_enh = np.clip(L_clean + 0.28 * (L_clean - L_low), 0.0, 1.0)
-    L_enh = np.clip(L_enh + (L.mean() - L_enh.mean()), 0.0, 1.0)
-    # Preserve exact aspect ratio of target, capped at 1024 on the larger edge before cropping subtiles
+    # Preserve exact aspect ratio of target
     if tw >= th:
         pre_full_w = min(tw, 1024)
         pre_full_h = max(1, int(round(pre_full_w * th / tw)))
     else:
         pre_full_h = min(th, 1024)
         pre_full_w = max(1, int(round(pre_full_h * tw / th)))
-    lab_clean = np.stack((L_enh, a_clean, b_clean), axis=-1)
-    if (pre_full_w, pre_full_h) != (sw, sh):
-        lab_pre = catmull_rom_resize(lab_clean, pre_full_h, pre_full_w)
-    else:
-        lab_pre = lab_clean
-    L_pre = cas_sharpen_luma(np.clip(lab_pre[..., 0], 0.0, 1.0), sharpness=0.55)
-    L_pre = np.clip(L_pre + (L.mean() - L_pre.mean()), 0.0, 1.0)
-    out_lin = pipe.oklab_to_linear_rgb(np.stack((L_pre, lab_pre[..., 1], lab_pre[..., 2]), axis=-1))
-    full_pre_u8 = np.clip(np.round(pipe.linear_to_srgb(out_lin) * 255.0), 0, 255).astype(np.uint8)
+    full_pre_u8 = _condition_rgb(stock_rgba, is_jpeg, has_alpha, False, pre_full_w, pre_full_h, 0.55)
     full_im = Image.fromarray(full_pre_u8, "RGB")
 
     out_tiles: list[dict[str, Any]] = []
@@ -308,17 +292,17 @@ def stitch_ai_subtiles(
     return np.clip(pipe.linear_to_srgb(stitched_lin), 0.0, 1.0)
 
 
-def oklab_color_lock(
-    stock_rgba: np.ndarray,
-    ai_rgb: np.ndarray,
-    sw: int,
-    sh: int,
-    tw: int,
-    th: int,
-    has_alpha: bool,
-    tiling: bool,
+def hf_laplacian_std(pil_im: Image.Image) -> float:
+    arr = np.asarray(pil_im.convert("L"), dtype=np.float32)
+    return float(ndimage.laplace(arr).std())
+
+
+def color_lock_remaster(
+    stock_rgba: np.ndarray, ai_rgb: np.ndarray, has_alpha: bool, tiling: bool,
 ) -> np.ndarray:
-    """OKLab frequency-separation color lock (wrap for seamless tiles, nearest for UV props)."""
+    """Keep the stock palette with wrap boundaries for seamless tiles and edge padding for UVs."""
+    sh, sw = stock_rgba.shape[:2]
+    th, tw = ai_rgb.shape[:2]
     ref_rgb_u8 = dilate_rgb_into_transparent(stock_rgba) if has_alpha else stock_rgba[..., :3]
     ref_rgb = (
         np.asarray(Image.fromarray(ref_rgb_u8, "RGB").resize((tw, th), Image.Resampling.LANCZOS), dtype=np.float32)
@@ -353,40 +337,63 @@ def oklab_color_lock(
     out_b = ref_b_low + (cand_lab[..., 2] - cand_b_low) * 0.50
 
     out_lin = pipe.oklab_to_linear_rgb(np.stack((out_L, out_a, out_b), axis=-1))
+    final_rgb = np.clip(np.round(pipe.linear_to_srgb(out_lin) * 255.0), 0, 255).astype(np.uint8)
+
+    # Seamless edge crossfade (4px cosine blend) for tiling world textures to guarantee 0 seam
+    if tiling and tw >= 64 and th >= 64:
+        b = 4
+        t = np.linspace(0.0, 1.0, b, dtype=np.float32)
+        w_blend = 0.5 - 0.5 * np.cos(math.pi * t)
+        arr = final_rgb.astype(np.float32)
+        # Blend left/right edges symmetrically
+        left = arr[:, :b]
+        right = arr[:, -b:]
+        avg_lr = 0.5 * (left + right[:, ::-1])
+        arr[:, :b] = left * w_blend[None, :, None] + avg_lr * (1.0 - w_blend[None, :, None])
+        arr[:, -b:] = right * w_blend[None, ::-1, None] + avg_lr[:, ::-1] * (1.0 - w_blend[None, ::-1, None])
+        # Blend top/bottom edges symmetrically
+        top = arr[:b, :]
+        bot = arr[-b:, :]
+        avg_tb = 0.5 * (top + bot[::-1, :])
+        arr[:b, :] = top * w_blend[:, None, None] + avg_tb * (1.0 - w_blend[:, None, None])
+        arr[-b:, :] = bot * w_blend[::-1, None, None] + avg_tb[::-1, :] * (1.0 - w_blend[::-1, None, None])
+        final_rgb = np.clip(np.round(arr), 0, 255).astype(np.uint8)
+    return final_rgb
+
+
+def procedural_upscale(item: dict[str, Any], stock_rgba: np.ndarray, has_alpha: bool) -> np.ndarray:
+    tw, th = int(item["target_size"][0]), int(item["target_size"][1])
+    stem = item["stem"]
+    profile = pipe.PROFILES.get(item["material_class"], pipe.PROFILES["generic"])
+
+    rgb_u8 = dilate_rgb_into_transparent(stock_rgba) if has_alpha else stock_rgba[..., :3]
+    lab = pipe.linear_rgb_to_oklab(pipe.srgb_to_linear(rgb_u8.astype(np.float32) / 255.0))
+    L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
+    if item.get("is_jpeg", False):
+        L = deblock_jpeg_8x8(L, threshold=0.028, strength=0.65)
+        L = bilateral_2d(L, radius=2, sigma_s=1.25, sigma_r=0.015)
+        a = bilateral_2d(a, radius=2, sigma_s=1.9, sigma_r=0.020)
+        b = bilateral_2d(b, radius=2, sigma_s=1.9, sigma_r=0.020)
+    lab_up = catmull_rom_resize(np.stack((L, a, b), axis=-1), th, tw)
+    L_up = cas_sharpen_luma(np.clip(lab_up[..., 0], 0.0, 1.0), sharpness=0.72)
+    seed = (hash(stem) & 0xFFFF_FFFF) ^ 0xE760_FB00
+    grain = pipe.synthesize_zero_mean_grain(th, tw, profile, seed) * 0.55
+    L_up = np.clip(L_up + grain, 0.0, 1.0)
+    L_up = np.clip(L_up + (L.mean() - L_up.mean()), 0.0, 1.0)
+
+    out_lin = pipe.oklab_to_linear_rgb(np.stack((L_up, lab_up[..., 1], lab_up[..., 2]), axis=-1))
     return np.clip(np.round(pipe.linear_to_srgb(out_lin) * 255.0), 0, 255).astype(np.uint8)
 
 
-def seamless_edge_crossfade(final_rgb: np.ndarray, border_px: int = 4) -> np.ndarray:
-    """Symmetric raised-cosine edge crossfade for tiling world textures to guarantee 0 seam."""
-    b = border_px
-    t = np.linspace(0.0, 1.0, b, dtype=np.float32)
-    w_blend = 0.5 - 0.5 * np.cos(math.pi * t)
-    arr = final_rgb.astype(np.float32)
-    # Blend left/right edges symmetrically
-    left = arr[:, :b]
-    right = arr[:, -b:]
-    avg_lr = 0.5 * (left + right[:, ::-1])
-    arr[:, :b] = left * w_blend[None, :, None] + avg_lr * (1.0 - w_blend[None, :, None])
-    arr[:, -b:] = right * w_blend[None, ::-1, None] + avg_lr[:, ::-1] * (1.0 - w_blend[None, ::-1, None])
-    # Blend top/bottom edges symmetrically
-    top = arr[:b, :]
-    bot = arr[-b:, :]
-    avg_tb = 0.5 * (top + bot[::-1, :])
-    arr[:b, :] = top * w_blend[:, None, None] + avg_tb * (1.0 - w_blend[:, None, None])
-    arr[-b:, :] = bot * w_blend[::-1, None, None] + avg_tb[::-1, :] * (1.0 - w_blend[::-1, None, None])
-    return np.clip(np.round(arr), 0, 255).astype(np.uint8)
 
-
-def save_final_hd_image(
-    work_dir: Path,
-    stem: str,
-    final_rgb: np.ndarray,
-    stock_im: Image.Image,
-    tw: int,
-    th: int,
-    has_alpha: bool,
-) -> tuple[np.ndarray, Path]:
-    """Attach pinned cutout alpha (if present) and save the final HD image under `<work_dir>/final_hd/`."""
+def save_texture(
+    work_dir: Path, item: dict[str, Any], stock_im: Image.Image, final_rgb: np.ndarray,
+    has_alpha: bool, *, pbr_stem_hint: str = "",
+) -> tuple[Path, list[str], dict[str, float]]:
+    """Only AI remasters use the per-atlas material hints for sidecar synthesis."""
+    stem = item["stem"]
+    th, tw = final_rgb.shape[:2]
+    # Pin cutout alpha at fully transparent and opaque source pixels.
     if has_alpha:
         alpha_arr = np.asarray(
             stock_im.getchannel("A").resize((tw, th), Image.Resampling.LANCZOS),
@@ -407,9 +414,17 @@ def save_final_hd_image(
         final_hd_path = work_dir / "final_hd" / f"{stem}.jpg"
         final_hd_path.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(final_rgb, "RGB").save(final_hd_path, quality=94, subsampling=0)
-    return final_rgba, final_hd_path
 
+    pbr_paths: list[str] = []
+    if item.get("pbr_eligible", False):
+        profile = pipe.PROFILES.get(item["material_class"], pipe.PROFILES["generic"])
+        pbr_paths = write_pbr_sidecars(
+            work_dir, stem, final_rgba, profile,
+            is_tiling=bool(item["is_tiling"]), sidecar_stem=pbr_stem_hint,
+        )
 
-def hf_laplacian_std(pil_im: Image.Image) -> float:
-    arr = np.asarray(pil_im.convert("L"), dtype=np.float32)
-    return float(ndimage.laplace(arr).std())
+    metrics = pipe.measure_color_drift(np.asarray(stock_im, dtype=np.uint8), final_rgba)
+    lanc_hf = hf_laplacian_std(stock_im.convert("RGB").resize((tw, th), Image.Resampling.LANCZOS))
+    final_hf = hf_laplacian_std(Image.fromarray(final_rgb, "RGB"))
+    metrics["hf_ratio"] = round(final_hf / max(lanc_hf, 1e-4), 2)
+    return final_hd_path, pbr_paths, metrics

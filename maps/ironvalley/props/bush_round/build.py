@@ -25,7 +25,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import json
 import math
 import struct
@@ -58,14 +57,6 @@ FALLBACK_TRUNK_SRGB = (0.1179, 0.0993, 0.0761)
 # Full unclipped shrub bounds on `leaves_temperate2` (identical alpha silhouette on stock & HD):
 # U=0.00 and U=1.00 are 0% opaque, V=0.96 is 0% opaque, and V=0.00 is only the 3.5%-wide central stem.
 LEAF_UV_FULL = (0.00, 1.00, 0.00, 0.96)
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def _hash01(*vals: float) -> float:
@@ -741,7 +732,7 @@ def ensure_glb_foliage_alpha_mask(glb_path: Path) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # Build LOD0, render 2x2 verification sheet with preview textures, then export stripped GLB

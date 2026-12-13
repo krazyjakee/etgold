@@ -1,0 +1,27 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "shrine_offering_box"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [36.0, 66.0, 36.0]
+forward_axis = "+X"
+description = "Slatted timber shrine offering box"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "tobruk_shutterbrown"
+source = "vfs"
+vfs_path = "textures/tobruk_windows_sd/tobruk_shutterbrown"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

@@ -22,7 +22,7 @@ use etgold_bsp::{
 use glam::Vec3;
 use image::ImageReader;
 
-use crate::probes::entity_aabb;
+use crate::trenchbroom::entity_aabb;
 
 /// Compact, bit-packed per-tile heightfield cutout mask (`1` = punched hole, `0` = solid cell).
 pub type HeightfieldCutoutMask = etgold_bsp::egw::EgwHeightfieldCutoutMask;

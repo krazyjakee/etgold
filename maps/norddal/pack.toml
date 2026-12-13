@@ -1,0 +1,151 @@
+[pack]
+name = "norddal"
+version = 1
+
+[world]
+map = "norddal"
+trenchbroom_map = "maps/norddal.map"
+title = "Norddal"
+description = "Ofoten Line, April 1940. Axis capture the ticket hall and escort the relief train west. Allies hold the telegraph hut and deliver orders to the office under the bridge. Use the office to start or cancel its countdown."
+gametypes = ["wolfmp"]
+command_map = "auto"
+timelimit = 20
+axis_respawntime = 20
+allied_respawntime = 20
+allow_stock_models = true
+grass_mask = "maps/norddal/grass_mask.png"
+
+[world.sun]
+direction = [0.5, -0.5, -0.7071]
+color = [0.62, 0.76, 1.0]
+intensity = 1.15
+ambient = [0.10, 0.15, 0.24]
+
+[world.bounds]
+mode = "clip_wall"
+mins_xy = [-8192.0, -6144.0]
+maxs_xy = [12800.0, 7168.0]
+inset = 0.0
+
+[[world.tiles]]
+origin_xy = [-16384.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_00_height.png"
+min_z = -512.0
+max_z = 4608.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_0.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [0.0, -16384.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_10_height.png"
+min_z = -512.0
+max_z = 4608.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_1.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [-16384.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_01_height.png"
+min_z = -512.0
+max_z = 4608.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_2.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.tiles]]
+origin_xy = [0.0, 0.0]
+tile_size = 16384.0
+heightmap = "terrain/tile_11_height.png"
+min_z = -512.0
+max_z = 4608.0
+surface_flags = "snow"
+splat_path = "maps/norddal/splat_3.png"
+material_layers = ["terrain/drift", "terrain/packed", "terrain/granite", "terrain/ballast"]
+
+[[world.materials]]
+name = "terrain/drift"
+fallback_path = "textures/norddal/drift.png"
+normal_fallback_path = "textures/norddal/drift_n.png"
+orm_fallback_path = "textures/norddal/drift_orm.png"
+surface_flags = "snow"
+uv_world_size = 256.0
+
+[[world.materials]]
+name = "terrain/packed"
+fallback_path = "textures/norddal/packed.png"
+normal_fallback_path = "textures/norddal/packed_n.png"
+orm_fallback_path = "textures/norddal/packed_orm.png"
+surface_flags = "snow"
+uv_world_size = 224.0
+
+[[world.materials]]
+name = "terrain/granite"
+fallback_path = "textures/norddal/granite.png"
+normal_fallback_path = "textures/norddal/granite_n.png"
+orm_fallback_path = "textures/norddal/granite_orm.png"
+surface_flags = "rock"
+uv_world_size = 320.0
+
+[[world.materials]]
+name = "terrain/ballast"
+fallback_path = "textures/norddal/ballast.png"
+normal_fallback_path = "textures/norddal/ballast_n.png"
+orm_fallback_path = "textures/norddal/ballast_orm.png"
+surface_flags = "gravel"
+uv_world_size = 224.0
+
+[[world.scatter]]
+name = "taiga"
+seed = 19400414
+density_mask = "terrain/forest.png"
+exclusion_mask = "terrain/exclusions.png"
+splat_channel = 0
+min_spacing = 202.0
+density = 0.93
+max_count = 2600
+min_slope_deg = 0.0
+max_slope_deg = 33.0
+min_z = 96.0
+max_z = 2912.0
+scale_range = [0.66, 1.32]
+random_yaw = true
+z_offset = -8.0
+clearance = 108.0
+
+[[world.scatter.props]]
+model = "models/norddal/spruce.glb"
+weight = 1.0
+lod1_model = "models/norddal/spruce_lod1.glb"
+lod1_dist = 2688.0
+gameplay_occluder = true
+
+[[world.grass]]
+name = "winter_sedge"
+texture = "textures/norddal/sedge.png"
+material_weights = { "terrain/drift" = 0.84, "terrain/packed" = 0.05 }
+density = 1.3
+min_z = 52.0
+max_z = 1984.0
+min_normal_z = 0.88
+max_normal_z = 1.0
+width_range = [14.0, 31.0]
+height_range = [9.0, 21.0]
+patch_scale = 294.0
+patch_threshold = 0.33
+edge_bias = 0.45
+moisture_bias = 0.5
+max_distance = 1800.0
+tint_base = [0.47, 0.43, 0.38]
+tint_tip = [0.67, 0.63, 0.55]
+wind_strength = 0.35
+seed = 1939
+cards = 3
+alpha_cutoff = 0.45
+roughness = 0.88
+base_shade = 0.65
+fade_start = 0.78

@@ -5,6 +5,8 @@
 //! [`Transform`] instances so characters, weapons, heads, helmets, and backpacks cast real-time
 //! CSM shadows and sample the BSP lightgrid.
 
+use crate::render::coords::ends_with_ignore_ascii_case;
+
 mod glb_override;
 mod materials;
 mod mesh_convert;
@@ -37,3 +39,16 @@ pub use parts::{
     HasModelDeform, md3_parts_q3, md3_parts_q3_animated, md3_parts_q3_custom,
     md3_parts_q3_or_custom, mds_parts_q3, missing_model_placeholder, tag_model_deform_entity,
 };
+
+/// Whether a server model path is a vertex model the bridge can load (`.md3`, or `.mdc`
+/// which `Md3Model::load_from_vfs` falls back to).
+#[must_use]
+pub(crate) fn is_vertex_model_path(path: &str) -> bool {
+    ends_with_ignore_ascii_case(path, ".md3") || ends_with_ignore_ascii_case(path, ".mdc")
+}
+
+/// Whether a server model path is a legacy combined skeletal `.mds` model.
+#[must_use]
+pub(crate) fn is_mds_model_path(path: &str) -> bool {
+    ends_with_ignore_ascii_case(path, ".mds")
+}

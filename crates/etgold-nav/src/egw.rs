@@ -18,7 +18,7 @@ use crate::config::{
     BakeDeadline, CellSpan, DEFAULT_NAV_TILE_SIZE, MASK_HAZARD_CONTENTS, MASK_WALKABLE_SOLID,
     MAX_LAYERS_PER_COLUMN, NavBakeConfig, TileGridSpec,
 };
-use crate::grid::{SpanLinkMode, connect_span_neighbors, fit_tile_grid_to_budget};
+use crate::grid::{SpanLinkMode, connect_span_neighbors};
 use crate::offmesh::{collect_egw_ladder_offmesh_links, collect_step_and_drop_offmesh_links};
 use crate::poly_builder::{
     build_portal_links, build_tiles_from_spans, compute_clearance_and_vehicle_flags,
@@ -352,8 +352,13 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
 
     let span_x = (max_x - origin_xy[0]).max(tile_size);
     let span_y = (max_y - origin_xy[1]).max(tile_size);
-    Some(fit_tile_grid_to_budget(
-        origin_xy, span_x, span_y, tile_size, min_z, max_z, config,
+    Some(TileGridSpec::fit_budget(
+        config,
+        origin_xy,
+        [span_x, span_y],
+        tile_size,
+        min_z,
+        max_z,
     ))
 }
 

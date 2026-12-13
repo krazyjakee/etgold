@@ -1,0 +1,42 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "utility_pole"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [52.0, 92.0, 348.0]
+forward_axis = "+X"
+description = "Timber power and telephone pole: double crossarm with insulators, transformer can and shaded street lamp"
+
+[[material]]
+slot = "dublon_enamel_white"
+name = "dublon_enamel_white"
+source = "factor"
+
+[[material]]
+slot = "dublon_glaze_black"
+name = "dublon_glaze_black"
+source = "factor"
+
+[[material]]
+slot = "dublon_lantern_paper"
+name = "dublon_lantern_paper"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m04g2"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

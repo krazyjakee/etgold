@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use etgold_bsp::{BspEntity, EgwInstance};
 use image::{ImageReader, RgbaImage};
 
-use crate::manifest::WorldSpec;
+use crate::manifest::{WorldSpec, is_allowed_stock_path};
 use crate::terrain_import::read_bounded_file;
 use crate::world::WorldspawnMetadata;
 use crate::{Contents, EntrySource, ModkitError, SOURCE_DIR};
@@ -41,16 +41,6 @@ pub(super) fn is_excluded_world_src_ext(ext: &str) -> bool {
     ext == "gltf" || is_blender_source_ext(ext)
 }
 
-pub(crate) fn clean_pack_path(pack_dir: &Path, rel: &Path) -> PathBuf {
-    let mut out = pack_dir.to_path_buf();
-    for c in rel.components() {
-        if let Component::Normal(part) = c {
-            out.push(part);
-        }
-    }
-    out
-}
-
 pub(super) fn src_vfs_lower(path: &Path, src_root: &Path) -> Option<String> {
     let rel = path.strip_prefix(src_root).ok()?;
     let parts = rel
@@ -58,18 +48,6 @@ pub(super) fn src_vfs_lower(path: &Path, src_root: &Path) -> Option<String> {
         .map(|c| c.as_os_str().to_str())
         .collect::<Option<Vec<_>>>()?;
     Some(parts.join("/").to_ascii_lowercase())
-}
-
-pub(crate) fn is_allowed_stock_path(vfs_path: &str, allow_stock_paths: &[String]) -> bool {
-    let lower = vfs_path.to_ascii_lowercase();
-    allow_stock_paths.iter().any(|allowed| {
-        let allowed_lower = allowed.to_ascii_lowercase();
-        if allowed_lower.ends_with('/') {
-            lower.starts_with(&allowed_lower)
-        } else {
-            lower == allowed_lower
-        }
-    })
 }
 
 fn is_allowed_stock_model(vfs_path: &str, world: &WorldSpec) -> bool {

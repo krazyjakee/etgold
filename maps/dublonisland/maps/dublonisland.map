@@ -14628,6 +14628,22 @@
 }
 {
 "classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/rifle_rack.glb"
+"lod1_model" "models/dublonisland/props/rifle_rack_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-11522 -16340 88.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/radio_set_table.glb"
+"lod1_model" "models/dublonisland/props/radio_set_table_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-11705 -16462 88.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
 "model" "models/dublonisland/buildings/jp_navy_warehouse.glb"
 "lod1_model" "models/dublonisland/buildings/jp_navy_warehouse_lod1.glb"
 "lod1_dist" "4096"
@@ -14640,7 +14656,7 @@
 "model" "models/dublonisland/props/workshop_bench.glb"
 "lod1_model" "models/dublonisland/props/workshop_bench_lod1.glb"
 "lod1_dist" "1536"
-"origin" "-7000 -16078 80.01"
+"origin" "-7120 -16078 80.01"
 "angle" "180"
 }
 {
@@ -14661,26 +14677,18 @@
 }
 {
 "classname" "misc_gltf_prop"
-"model" "models/dublonisland/props/burlap_sack_stack.glb"
-"lod1_model" "models/dublonisland/props/burlap_sack_stack_lod1.glb"
+"model" "models/dublonisland/props/torpedo_trolley.glb"
+"lod1_model" "models/dublonisland/props/torpedo_trolley_lod1.glb"
 "lod1_dist" "1536"
-"origin" "-6920 -16300 80.01"
-"angle" "15"
+"origin" "-6925 -16330 80.01"
+"angle" "0"
 }
 {
 "classname" "misc_gltf_prop"
-"model" "models/dublonisland/props/burlap_sack_stack.glb"
-"lod1_model" "models/dublonisland/props/burlap_sack_stack_lod1.glb"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
 "lod1_dist" "1536"
-"origin" "-6560 -16300 80.01"
-"angle" "90"
-}
-{
-"classname" "misc_gltf_prop"
-"model" "models/dublonisland/props/supply_crate.glb"
-"lod1_model" "models/dublonisland/props/supply_crate_lod1.glb"
-"lod1_dist" "1536"
-"origin" "-6800 -16300 80.01"
+"origin" "-6548 -16320 80.01"
 "angle" "0"
 }
 {
@@ -14736,6 +14744,22 @@
 }
 {
 "classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_noren.glb"
+"lod1_model" "models/dublonisland/props/shop_noren_lod1.glb"
+"lod1_dist" "1536"
+"origin" "584 -4482 112.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_kanban_general_store.glb"
+"lod1_model" "models/dublonisland/props/shop_kanban_general_store_lod1.glb"
+"lod1_dist" "1536"
+"origin" "724 -4510 102.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
 "model" "models/dublonisland/buildings/jp_shop_house.glb"
 "lod1_model" "models/dublonisland/buildings/jp_shop_house_lod1.glb"
 "lod1_dist" "3584"
@@ -14765,6 +14789,22 @@
 "lod1_model" "models/dublonisland/props/filing_cabinet_steel_lod1.glb"
 "lod1_dist" "1536"
 "origin" "1440 -3901 228.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_noren.glb"
+"lod1_model" "models/dublonisland/props/shop_noren_lod1.glb"
+"lod1_dist" "1536"
+"origin" "1384 -4082 112.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_kanban_post_office.glb"
+"lod1_model" "models/dublonisland/props/shop_kanban_post_office_lod1.glb"
+"lod1_dist" "1536"
+"origin" "1524 -4110 102.01"
 "angle" "0"
 }
 {
@@ -14810,6 +14850,14 @@
 }
 {
 "classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_noren.glb"
+"lod1_model" "models/dublonisland/props/shop_noren_lod1.glb"
+"lod1_dist" "1536"
+"origin" "2184 -4482 112.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
 "model" "models/dublonisland/buildings/jp_shop_house.glb"
 "lod1_model" "models/dublonisland/buildings/jp_shop_house_lod1.glb"
 "lod1_dist" "3584"
@@ -14840,6 +14888,14 @@
 "lod1_dist" "1536"
 "origin" "937 -5086 228.01"
 "angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_noren.glb"
+"lod1_model" "models/dublonisland/props/shop_noren_lod1.glb"
+"lod1_dist" "1536"
+"origin" "816 -5018 112.01"
+"angle" "90"
 }
 {
 "classname" "misc_gltf_prop"
@@ -14881,6 +14937,14 @@
 "lod1_dist" "1536"
 "origin" "2308 -5102 228.01"
 "angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_noren.glb"
+"lod1_model" "models/dublonisland/props/shop_noren_lod1.glb"
+"lod1_dist" "1536"
+"origin" "2216 -5018 112.01"
+"angle" "90"
 }
 {
 "classname" "misc_gltf_prop"
@@ -14970,7 +15034,7 @@
 "model" "models/dublonisland/props/workshop_bench.glb"
 "lod1_model" "models/dublonisland/props/workshop_bench_lod1.glb"
 "lod1_dist" "1536"
-"origin" "3400 -5098 112.01"
+"origin" "3280 -5098 112.01"
 "angle" "180"
 }
 {
@@ -15064,10 +15128,10 @@
 }
 {
 "classname" "misc_gltf_prop"
-"model" "models/dublonisland/props/officer_desk_set.glb"
-"lod1_model" "models/dublonisland/props/officer_desk_set_lod1.glb"
+"model" "models/dublonisland/props/operating_table.glb"
+"lod1_model" "models/dublonisland/props/operating_table_lod1.glb"
 "lod1_dist" "1536"
-"origin" "6440 -1592 240.01"
+"origin" "6498 -1584 240.01"
 "angle" "0"
 }
 {
@@ -15087,6 +15151,14 @@
 "origin" "9200 -2800 480.02"
 "angle" "270"
 "gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_offering_box.glb"
+"lod1_model" "models/dublonisland/props/shrine_offering_box_lod1.glb"
+"lod1_dist" "1536"
+"origin" "9142 -2723 504.02"
+"angle" "180"
 }
 {
 "classname" "misc_gltf_prop"
@@ -15671,6 +15743,22 @@
 }
 {
 "classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/radio_set_table.glb"
+"lod1_model" "models/dublonisland/props/radio_set_table_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-1262 1385 280.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/hinomaru_wall_flag.glb"
+"lod1_model" "models/dublonisland/props/hinomaru_wall_flag_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-964.50 1234 280.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
 "model" "models/dublonisland/buildings/jp_shop_house.glb"
 "lod1_model" "models/dublonisland/buildings/jp_shop_house_lod1.glb"
 "lod1_dist" "3584"
@@ -15704,6 +15792,22 @@
 }
 {
 "classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_noren.glb"
+"lod1_model" "models/dublonisland/props/shop_noren_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-11816 6278 400.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_kanban_canteen.glb"
+"lod1_model" "models/dublonisland/props/shop_kanban_canteen_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-11676 6250 390.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
 "model" "models/dublonisland/buildings/jp_navy_warehouse.glb"
 "lod1_model" "models/dublonisland/buildings/jp_navy_warehouse_lod1.glb"
 "lod1_dist" "4096"
@@ -15716,7 +15820,7 @@
 "model" "models/dublonisland/props/workshop_bench.glb"
 "lod1_model" "models/dublonisland/props/workshop_bench_lod1.glb"
 "lod1_dist" "1536"
-"origin" "-11272 5600 400.01"
+"origin" "-11272 5480 400.01"
 "angle" "270"
 }
 {
@@ -15810,6 +15914,22 @@
 }
 {
 "classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/rifle_rack.glb"
+"lod1_model" "models/dublonisland/props/rifle_rack_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-1700 13098 272.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/hinomaru_wall_flag.glb"
+"lod1_model" "models/dublonisland/props/hinomaru_wall_flag_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-1855.50 13260 272.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
 "model" "models/dublonisland/props/tunnel_switchboard_desk.glb"
 "lod1_model" "models/dublonisland/props/tunnel_switchboard_desk_lod1.glb"
 "lod1_dist" "1536"
@@ -15838,6 +15958,22 @@
 "lod1_model" "models/dublonisland/props/officer_desk_set_lod1.glb"
 "lod1_dist" "1536"
 "origin" "-1748 13128 400.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/wall_map_board.glb"
+"lod1_model" "models/dublonisland/props/wall_map_board_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-1870 13098 400.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/hinomaru_wall_flag.glb"
+"lod1_model" "models/dublonisland/props/hinomaru_wall_flag_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-2195.50 13240 400.01"
 "angle" "0"
 }
 {
@@ -15897,6 +16033,30 @@
 "lod1_dist" "1536"
 "origin" "-4606 17958 744.02"
 "angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/rifle_rack.glb"
+"lod1_model" "models/dublonisland/props/rifle_rack_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-4540 17922 744.02"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/radio_set_table.glb"
+"lod1_model" "models/dublonisland/props/radio_set_table_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-4662 18105 744.02"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/hinomaru_wall_flag.glb"
+"lod1_model" "models/dublonisland/props/hinomaru_wall_flag_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-4364.50 17954 744.02"
+"angle" "180"
 }
 {
 "classname" "misc_gltf_prop"
@@ -16406,7 +16566,7 @@
 "objective_name" "Combined Fleet Cipher Book #1"
 "team" "allies"
 "model" "models/dublonisland/props/ijn_cipher_books.glb"
-"origin" "-2040 13200 432.01"
+"origin" "-2040 13160 432.01"
 "radius" "56"
 "return_secs" "30"
 "defender_return" "1"
@@ -16421,7 +16581,7 @@
 "objective_name" "Combined Fleet Cipher Book #2"
 "team" "allies"
 "model" "models/dublonisland/props/ijn_cipher_books.glb"
-"origin" "-1960 13200 432.01"
+"origin" "-1960 13160 432.01"
 "radius" "56"
 "return_secs" "30"
 "defender_return" "1"
@@ -19231,4 +19391,3872 @@
 "classname" "target_location"
 "message" "Hospital Munitions Rail Depot"
 "origin" "13200 16800 384.01"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/seaplane_float_dolly.glb"
+"lod1_model" "models/dublonisland/props/seaplane_float_dolly_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9300 -16850 64.01"
+"angle" "20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/seaplane_float_dolly.glb"
+"lod1_model" "models/dublonisland/props/seaplane_float_dolly_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8250 -16900 64.01"
+"angle" "160"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/torpedo_trolley.glb"
+"lod1_model" "models/dublonisland/props/torpedo_trolley_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9050 -16350 64.01"
+"angle" "75"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/torpedo_trolley.glb"
+"lod1_model" "models/dublonisland/props/torpedo_trolley_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7500 -16480 64.01"
+"angle" "10"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9500 -15450 64.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7350 -15550 64.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_no_flames.glb"
+"lod1_model" "models/dublonisland/props/sign_board_no_flames_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7350 -15650 63.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9600 -15000 63.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_ring_half.glb"
+"lod1_model" "models/dublonisland/props/sandbag_ring_half_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9600 -15000 63.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9340 -15020 63.01"
+"angle" "60"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8900 -15900 63.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9700 -16500 63.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7900 -16550 63.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8500 -15400 63.01"
+"angle" "30"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7000 -15500 63.01"
+"angle" "150"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11000 -15300 63.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-10250 -15300 63.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9500 -15300 63.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8750 -15300 63.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8000 -15300 63.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7250 -15300 63.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6790 -10480 192.01"
+"angle" "30"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5350 -9650 192.01"
+"angle" "100"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_no_flames.glb"
+"lod1_model" "models/dublonisland/props/sign_board_no_flames_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6560 -10300 191.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6520 -8800 191.01"
+"angle" "20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5200 -9000 191.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7090 -10480 191.01"
+"angle" "60"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5640 -10790 191.01"
+"angle" "300"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_ring_half.glb"
+"lod1_model" "models/dublonisland/props/sandbag_ring_half_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5640 -10790 191.01"
+"angle" "300"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/jp_rain_cistern.glb"
+"lod1_model" "models/dublonisland/props/jp_rain_cistern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-350 -4480 95.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/school_hoanden.glb"
+"lod1_model" "models/dublonisland/props/school_hoanden_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-250 -4290 95.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/jp_rain_cistern.glb"
+"lod1_model" "models/dublonisland/props/jp_rain_cistern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1196 -4030 95.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/market_stall.glb"
+"lod1_model" "models/dublonisland/props/market_stall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1250 -5050 96.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/market_stall.glb"
+"lod1_model" "models/dublonisland/props/market_stall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1540 -5050 96.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_kanban_ice.glb"
+"lod1_model" "models/dublonisland/props/shop_kanban_ice_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1330 -5005 96.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "560 -5130 96.01"
+"angle" "80"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1090 -5150 96.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fish_drying_rack.glb"
+"lod1_model" "models/dublonisland/props/fish_drying_rack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2440 -5120 96.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shop_kanban_barber.glb"
+"lod1_model" "models/dublonisland/props/shop_kanban_barber_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2392 -4990 96.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/cookhouse_kamado.glb"
+"lod1_model" "models/dublonisland/props/cookhouse_kamado_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2270 -4212 96.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/air_raid_dugout.glb"
+"lod1_model" "models/dublonisland/props/air_raid_dugout_lod1.glb"
+"lod1_dist" "3072"
+"origin" "900 -3720 95.01"
+"angle" "270"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_air_raid_shelter.glb"
+"lod1_model" "models/dublonisland/props/sign_board_air_raid_shelter_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1040 -3890 95.01"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/burned_shop_ruin.glb"
+"lod1_model" "models/dublonisland/props/burned_shop_ruin_lod1.glb"
+"lod1_dist" "3072"
+"origin" "3340 -4190 95.01"
+"angle" "0"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/jp_rain_cistern.glb"
+"lod1_model" "models/dublonisland/props/jp_rain_cistern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5870 -1388 223.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stretcher_trestle.glb"
+"lod1_model" "models/dublonisland/props/stretcher_trestle_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6050 -1700 224.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stretcher_trestle.glb"
+"lod1_model" "models/dublonisland/props/stretcher_trestle_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6340 -1705 224.01"
+"angle" "8"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/air_raid_dugout.glb"
+"lod1_model" "models/dublonisland/props/air_raid_dugout_lod1.glb"
+"lod1_dist" "3072"
+"origin" "6900 -1900 239.76"
+"angle" "180"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sake_barrel_stack.glb"
+"lod1_model" "models/dublonisland/props/sake_barrel_stack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "9140 -3004 480.02"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-610 1420 255.01"
+"angle" "45"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1385 1420 256.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1250 1010 255.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1330 1130 255.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/jp_rain_cistern.glb"
+"lod1_model" "models/dublonisland/props/jp_rain_cistern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-870 1518 255.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-12200 5750 383.01"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-12300 6050 383.01"
+"angle" "30"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11420 6230 384.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sentry_box.glb"
+"lod1_model" "models/dublonisland/props/sentry_box_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-12590 5470 383.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/jp_rain_cistern.glb"
+"lod1_model" "models/dublonisland/props/jp_rain_cistern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2458 13300 255.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1500 13500 255.01"
+"angle" "30"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/air_raid_dugout.glb"
+"lod1_model" "models/dublonisland/props/air_raid_dugout_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-1850 13660 255.01"
+"angle" "270"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-3900 17950 719.02"
+"angle" "320"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5100 17700 719.02"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_ring_half.glb"
+"lod1_model" "models/dublonisland/props/sandbag_ring_half_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5100 17700 719.02"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stretcher_trestle.glb"
+"lod1_model" "models/dublonisland/props/stretcher_trestle_lod1.glb"
+"lod1_dist" "1792"
+"origin" "10180 15385 320.01"
+"angle" "5"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stretcher_trestle.glb"
+"lod1_model" "models/dublonisland/props/stretcher_trestle_lod1.glb"
+"lod1_dist" "1792"
+"origin" "10700 15375 320.01"
+"angle" "175"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stretcher_trestle.glb"
+"lod1_model" "models/dublonisland/props/stretcher_trestle_lod1.glb"
+"lod1_dist" "1792"
+"origin" "9600 15385 320.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/jp_rain_cistern.glb"
+"lod1_model" "models/dublonisland/props/jp_rain_cistern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "9238 15650 319.01"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/jp_rain_cistern.glb"
+"lod1_model" "models/dublonisland/props/jp_rain_cistern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11512 15650 319.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "15230 -1760 1279.03"
+"angle" "225"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_ring_half.glb"
+"lod1_model" "models/dublonisland/props/sandbag_ring_half_lod1.glb"
+"lod1_dist" "1792"
+"origin" "15230 -1760 1279.03"
+"angle" "225"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "15880 -590 1279.03"
+"angle" "70"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "15960 -1560 1280.03"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sentry_box.glb"
+"lod1_model" "models/dublonisland/props/sentry_box_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11187.11 -14777.06 63.01"
+"angle" "105.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/checkpoint_barrier.glb"
+"lod1_model" "models/dublonisland/props/checkpoint_barrier_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11312.65 -14738.05 63.01"
+"angle" "15.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11164.58 -14710.31 73.23"
+"angle" "195.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11328.59 -14827.89 63.01"
+"angle" "105.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_seaplane_base.glb"
+"lod1_model" "models/dublonisland/props/sign_board_seaplane_base_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11052.22 -14703.16 72.88"
+"angle" "195.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11427.35 -14791.62 63.01"
+"angle" "105.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-11055.93 -14817.58 64.01"
+"angle" "125.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-8094.17 -14063.39 92.95"
+"angle" "181.46"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8239.67 -14163.67 96.15"
+"angle" "134.46"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7910.05 -14103.66 96.75"
+"angle" "299.46"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6943.12 -13508.91 159.01"
+"angle" "213.02"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7098.65 -13526.51 160.01"
+"angle" "133.02"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7005.79 -13651.02 150.86"
+"angle" "198.02"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/burlap_sack_stack.glb"
+"lod1_model" "models/dublonisland/props/burlap_sack_stack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6866.82 -13387.75 160.01"
+"angle" "123.02"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/supply_crate.glb"
+"lod1_model" "models/dublonisland/props/supply_crate_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6817.35 -13427.16 160.01"
+"angle" "143.02"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7022.35 -13405.36 159.01"
+"angle" "213.02"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6905.18 -13347.09 160.01"
+"angle" "213.02"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-6832.51 -11326.03 191.12"
+"angle" "14.99"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6687.63 -11184.05 191.01"
+"angle" "79.99"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6744.75 -11519.22 189.81"
+"angle" "349.99"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6866.69 -11116.91 191.09"
+"angle" "79.99"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6962.85 -11374.11 193.82"
+"angle" "29.99"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sentry_box.glb"
+"lod1_model" "models/dublonisland/props/sentry_box_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5375.24 -8603.82 191.01"
+"angle" "305.54"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/checkpoint_barrier.glb"
+"lod1_model" "models/dublonisland/props/checkpoint_barrier_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5243.88 -8598.47 191.01"
+"angle" "215.54"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_oil_store.glb"
+"lod1_model" "models/dublonisland/props/sign_board_oil_store_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5477.54 -8718.67 191.01"
+"angle" "35.54"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5153.79 -8509.54 191.03"
+"angle" "305.54"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5512.42 -8609.63 192.01"
+"angle" "325.54"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-4860.61 -8364.15 196.68"
+"angle" "6.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-4723.57 -8252.58 203.77"
+"angle" "319.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5047.36 -8338.68 197.85"
+"angle" "124.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-3856.75 -8132.77 182.83"
+"angle" "284.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-3648.17 -8101.24 172.46"
+"angle" "14.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/memorial_stele.glb"
+"lod1_model" "models/dublonisland/props/memorial_stele_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2935.24 -8139.81 140.40"
+"angle" "114.90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2877.74 -8085.56 136.55"
+"angle" "114.90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-3013.79 -8148.72 141.79"
+"angle" "114.90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2909.97 -8194.23 130.69"
+"angle" "204.90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2423.04 -7509.51 138.53"
+"angle" "294.90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-912.09 -6659.61 83.25"
+"angle" "228.81"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-1124.69 -6872.21 81.38"
+"angle" "240.81"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1135.04 -6663.84 83.80"
+"angle" "228.81"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/ceramic_jar_cluster.glb"
+"lod1_model" "models/dublonisland/props/ceramic_jar_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1057.43 -6658.67 80.51"
+"angle" "138.81"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1040.03 -6494.51 87.98"
+"angle" "228.81"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fish_drying_rack.glb"
+"lod1_model" "models/dublonisland/props/fish_drying_rack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-906.44 -6425.37 89.06"
+"angle" "138.81"
+}
+{
+"classname" "target_speaker"
+"origin" "-1010.86 -6772.50 212.87"
+"noise" "sound/world/wind_forest.wav"
+"volume" "90"
+"radius" "1100"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1011.77 -5721.66 108.76"
+"angle" "338.20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-978.35 -5476.54 109.89"
+"angle" "3.20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1110.19 -5563.82 117.88"
+"angle" "338.20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1110.19 -5913.85 107.99"
+"angle" "68.20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_keep_out.glb"
+"lod1_model" "models/dublonisland/props/sign_board_keep_out_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-957.92 -5904.75 99.99"
+"angle" "68.20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4756.97 -4928.94 73.13"
+"angle" "239.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4926.76 -5054.13 63.01"
+"angle" "329.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1178.01 -35.65 253.26"
+"angle" "8.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_ring_half.glb"
+"lod1_model" "models/dublonisland/props/sandbag_ring_half_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1178.01 -35.65 255.01"
+"angle" "8.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1272.95 192.79 255.01"
+"angle" "33.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1342.67 50.88 255.82"
+"angle" "8.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1165.89 -251.24 250.53"
+"angle" "98.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_keep_out.glb"
+"lod1_model" "models/dublonisland/props/sign_board_keep_out_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1039.06 -166.49 246.99"
+"angle" "98.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/octagonal_water_tank.glb"
+"lod1_model" "models/dublonisland/props/octagonal_water_tank_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-1074.17 -930.14 233.61"
+"angle" "98.53"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1222.51 -952.40 239.25"
+"angle" "98.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-825.39 -1515.24 200.29"
+"angle" "95.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-935.41 -1376.96 210.97"
+"angle" "48.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-341.72 -1944.90 178.09"
+"angle" "193.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-312.54 -2153.82 164.47"
+"angle" "283.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/memorial_stele.glb"
+"lod1_model" "models/dublonisland/props/memorial_stele_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-579.18 -2484.57 151.34"
+"angle" "13.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-537.49 -2551.74 141.27"
+"angle" "13.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-572.23 -2405.82 148.07"
+"angle" "13.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-637.55 -2498.47 163.64"
+"angle" "103.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sentry_box.glb"
+"lod1_model" "models/dublonisland/props/sentry_box_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-187.34 -3606.58 95.01"
+"angle" "46.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/checkpoint_barrier.glb"
+"lod1_model" "models/dublonisland/props/checkpoint_barrier_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-218.34 -3478.82 95.01"
+"angle" "316.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-118.49 -3591.62 95.01"
+"angle" "136.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-303.61 -3511.28 95.01"
+"angle" "46.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_town.glb"
+"lod1_model" "models/dublonisland/props/sign_board_town_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-54.65 -3684.37 95.01"
+"angle" "136.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-323.21 -3407.92 95.01"
+"angle" "46.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-154.73 -3739.95 96.01"
+"angle" "66.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "4311.37 1127.94 97.24"
+"angle" "358.21"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "4610.60 1098.58 107.52"
+"angle" "10.21"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4456.14 958.34 103.48"
+"angle" "358.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/ceramic_jar_cluster.glb"
+"lod1_model" "models/dublonisland/props/ceramic_jar_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4402.89 1015.03 98.57"
+"angle" "268.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4264.99 924.29 105.03"
+"angle" "358.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fish_drying_rack.glb"
+"lod1_model" "models/dublonisland/props/fish_drying_rack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4126.77 983.64 96.34"
+"angle" "268.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/outrigger_canoe.glb"
+"lod1_model" "models/dublonisland/props/outrigger_canoe_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4147.78 1637.19 30.92"
+"angle" "201.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/outrigger_canoe.glb"
+"lod1_model" "models/dublonisland/props/outrigger_canoe_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4465.29 1758.80 28.54"
+"angle" "15.28"
+}
+{
+"classname" "target_speaker"
+"origin" "4306.54 1697.99 81.26"
+"noise" "sound/world/water_01.wav"
+"volume" "110"
+"radius" "900"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "4461.30 1123.26 233.36"
+"noise" "sound/world/wind_forest.wav"
+"volume" "90"
+"radius" "1100"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "3689.02 422.04 122.86"
+"angle" "63.21"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "3527.79 545.13 102.43"
+"angle" "178.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "3867.68 536.51 112.63"
+"angle" "88.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "3755.24 299.91 125.86"
+"angle" "128.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "2689.51 453.27 110.77"
+"angle" "170.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1937.09 1028.05 55.98"
+"angle" "268.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2146.37 1001.50 53.72"
+"angle" "358.21"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/memorial_stele.glb"
+"lod1_model" "models/dublonisland/props/memorial_stele_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1208.50 641.62 138.50"
+"angle" "92.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1282.56 669.28 119.89"
+"angle" "92.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1132.65 663.92 131.35"
+"angle" "92.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "430.45 902 196.01"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "574.45 902 182.35"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "14034.02 167.36 959.02"
+"angle" "110.56"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "14242.35 224.12 947.42"
+"angle" "200.56"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_keep_out.glb"
+"lod1_model" "models/dublonisland/props/sign_board_keep_out_lod1.glb"
+"lod1_dist" "1792"
+"origin" "14133.03 330.51 959.02"
+"angle" "200.56"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12505.54 418.91 822.50"
+"angle" "174.64"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12362.17 432.35 811.34"
+"angle" "174.64"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11171.25 460.89 652.08"
+"angle" "10.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "10133.76 224.30 510.50"
+"angle" "170.54"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "9991.72 247.97 501.15"
+"angle" "170.54"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8843.89 652.92 346.25"
+"angle" "349.88"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8985.65 627.60 352.50"
+"angle" "349.88"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "7518.30 487.67 221.11"
+"angle" "174.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7361.08 407.01 204.47"
+"angle" "127.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7695.68 423.96 221.68"
+"angle" "292.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6487.92 317.14 167.87"
+"angle" "175.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6353.26 396.94 160.24"
+"angle" "95.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6352.19 241.62 160.89"
+"angle" "160.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/burlap_sack_stack.glb"
+"lod1_model" "models/dublonisland/props/burlap_sack_stack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6621.86 367.72 169.53"
+"angle" "85.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/supply_crate.glb"
+"lod1_model" "models/dublonisland/props/supply_crate_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6637.54 306.45 165.47"
+"angle" "105.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6487.21 447.52 173.20"
+"angle" "175.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6615.81 423.30 173.56"
+"angle" "175.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "5894.79 434.70 148.76"
+"angle" "105.91"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5738.61 564.15 139.29"
+"angle" "175.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6077.89 541.92 153.48"
+"angle" "85.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5690.31 379.12 148.02"
+"angle" "175.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5956.06 310.01 152.24"
+"angle" "125.91"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4650.41 -3764.80 133.43"
+"angle" "132.88"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4482.91 -3893.04 122.32"
+"angle" "222.88"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "5204.37 -3265.33 176.64"
+"angle" "219.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5151.93 -3434.07 175.13"
+"angle" "172.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5374.04 -3183.24 192.04"
+"angle" "337.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "5201.60 -2585.92 213.52"
+"angle" "297.62"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5399.99 -2543.57 204.56"
+"angle" "47.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5172.29 -2796.08 192.74"
+"angle" "317.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5284.70 -2391.00 218.90"
+"angle" "47.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5065.78 -2556.74 214.95"
+"angle" "357.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/octagonal_water_tank.glb"
+"lod1_model" "models/dublonisland/props/octagonal_water_tank_lod1.glb"
+"lod1_dist" "3072"
+"origin" "6720.47 -2625.22 274.23"
+"angle" "179.43"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6718.97 -2775.21 270.34"
+"angle" "179.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "7464.07 -3496.01 229.90"
+"angle" "119.05"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "7335.86 -3224.05 243.02"
+"angle" "131.05"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7535.46 -3284.76 233.87"
+"angle" "119.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/ceramic_jar_cluster.glb"
+"lod1_model" "models/dublonisland/props/ceramic_jar_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7514.09 -3359.55 231.48"
+"angle" "29.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7662.69 -3431.42 231.49"
+"angle" "119.05"
+}
+{
+"classname" "target_speaker"
+"origin" "7391.22 -3364.89 369.72"
+"noise" "sound/world/wind_forest.wav"
+"volume" "90"
+"radius" "1100"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "8322.07 -4019.55 221.35"
+"angle" "32.13"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8264.27 -3825.10 221.04"
+"angle" "142.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8533.88 -4032.27 228.06"
+"angle" "52.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8121.22 -3952.01 214.93"
+"angle" "142.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8303.65 -4157.25 211.23"
+"angle" "92.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "10135.83 -3210.27 532.94"
+"angle" "35.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "9960.74 -3280.05 529.38"
+"angle" "153.53"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "10941.18 -2714.57 599.44"
+"angle" "45"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11043.00 -2612.75 618.20"
+"angle" "45"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12282.33 -1828.28 802.94"
+"angle" "21.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12416.73 -1776.59 813.33"
+"angle" "21.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "13439.72 -1470.77 958.92"
+"angle" "12.99"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "13580.04 -1438.39 977.72"
+"angle" "12.99"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "14257.33 -1894.53 1135.99"
+"angle" "108.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "14716.87 -2264.77 1182.70"
+"angle" "341.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "14853.48 -2310.31 1196.51"
+"angle" "341.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sentry_box.glb"
+"lod1_model" "models/dublonisland/props/sentry_box_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-219.60 13102.45 222.22"
+"angle" "273.37"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/checkpoint_barrier.glb"
+"lod1_model" "models/dublonisland/props/checkpoint_barrier_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-105.56 13037.04 215.17"
+"angle" "183.37"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-256.12 13042.21 221.78"
+"angle" "3.37"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-70.45 13121.25 217.65"
+"angle" "273.37"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_fleet_hq.glb"
+"lod1_model" "models/dublonisland/props/sign_board_fleet_hq_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-367.34 13059.70 226.12"
+"angle" "3.37"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "18.05 13064.34 211.90"
+"angle" "273.37"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-338.80 13170.57 229.44"
+"angle" "293.37"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "449.50 13090.35 205.12"
+"angle" "346.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "569.30 12989.61 204.63"
+"angle" "266.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "595.75 13142.67 203.79"
+"angle" "331.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/burlap_sack_stack.glb"
+"lod1_model" "models/dublonisland/props/burlap_sack_stack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "309.09 13062.35 207.13"
+"angle" "256.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/supply_crate.glb"
+"lod1_model" "models/dublonisland/props/supply_crate_lod1.glb"
+"lod1_dist" "1792"
+"origin" "303.65 13125.36 207.26"
+"angle" "276.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "428.89 12961.61 206.88"
+"angle" "346.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "305.98 13006.53 208.93"
+"angle" "346.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "1594.20 12717.93 169.73"
+"angle" "338.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1767.28 12753.52 167.27"
+"angle" "291.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1440.37 12826.84 165.13"
+"angle" "96.50"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "2742.10 12546.48 197.64"
+"angle" "290.43"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2897.17 12415.70 204.88"
+"angle" "355.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2947.05 12600.31 205.10"
+"angle" "355.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2681.90 12671.68 188.58"
+"angle" "305.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "4293.94 12507.60 238.38"
+"angle" "355.43"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "4591.39 12463.74 236.83"
+"angle" "7.43"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4430.31 12331.17 236.85"
+"angle" "355.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/ceramic_jar_cluster.glb"
+"lod1_model" "models/dublonisland/props/ceramic_jar_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4379.87 12390.38 235.93"
+"angle" "265.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4237.72 12306.45 236.26"
+"angle" "355.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_meeting_house.glb"
+"lod1_model" "models/dublonisland/props/chuuk_meeting_house_lod1.glb"
+"lod1_dist" "3072"
+"origin" "4469.78 12824.59 252.53"
+"angle" "355.43"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4616.51 12276.14 239.30"
+"angle" "355.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fish_drying_rack.glb"
+"lod1_model" "models/dublonisland/props/fish_drying_rack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4102.56 12372.43 236.41"
+"angle" "265.43"
+}
+{
+"classname" "target_speaker"
+"origin" "4443.47 12495.64 377.07"
+"noise" "sound/world/wind_forest.wav"
+"volume" "90"
+"radius" "1100"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5364.73 12782.88 259"
+"angle" "309.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_ring_half.glb"
+"lod1_model" "models/dublonisland/props/sandbag_ring_half_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5364.73 12782.88 260.34"
+"angle" "309.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5513.16 12980.79 263.26"
+"angle" "334.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5355.51 12968.66 261.73"
+"angle" "309.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5185.25 12662.83 251.37"
+"angle" "39.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_keep_out.glb"
+"lod1_model" "models/dublonisland/props/sign_board_keep_out_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5322.72 12596.71 253.61"
+"angle" "39.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "5974.22 13142.80 267.12"
+"angle" "31.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6051.10 13301.91 271.03"
+"angle" "344.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "5794.26 13086.78 267.99"
+"angle" "149.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6682.42 13812.57 246.46"
+"angle" "323.97"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "6822.12 13970.64 230.38"
+"angle" "53.97"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sentry_box.glb"
+"lod1_model" "models/dublonisland/props/sentry_box_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7631.13 14779.40 188.61"
+"angle" "284.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/checkpoint_barrier.glb"
+"lod1_model" "models/dublonisland/props/checkpoint_barrier_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7755.30 14736.23 188.52"
+"angle" "194.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7606.39 14713.43 188.19"
+"angle" "14.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7774.22 14825.48 191.95"
+"angle" "284.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_naval_hospital.glb"
+"lod1_model" "models/dublonisland/props/sign_board_naval_hospital_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7493.85 14710.03 190.82"
+"angle" "14.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7871.72 14785.95 190.54"
+"angle" "284.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "7501.37 14824.27 192.34"
+"angle" "304.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/memorial_stele.glb"
+"lod1_model" "models/dublonisland/props/memorial_stele_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8512.74 14963.73 246.37"
+"angle" "284.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8446.05 14921.28 231.30"
+"angle" "284.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8591.57 14957.66 247.89"
+"angle" "284.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6750.24 2804.57 101.28"
+"angle" "81.47"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6954.95 2855.50 89.25"
+"angle" "171.47"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-7359.34 2830.26 89.85"
+"angle" "180.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7507.12 2733.38 96.85"
+"angle" "133.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7176.20 2785.71 92.16"
+"angle" "298.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-7832.39 2606.10 111.39"
+"angle" "188.13"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-8132.21 2583.48 119.19"
+"angle" "200.13"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8004.22 2748.23 104.79"
+"angle" "188.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/ceramic_jar_cluster.glb"
+"lod1_model" "models/dublonisland/props/ceramic_jar_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7941.99 2701.56 105.75"
+"angle" "98.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7821.79 2814.70 100.54"
+"angle" "188.13"
+}
+{
+"classname" "target_speaker"
+"origin" "-7980.88 2584.89 249.89"
+"noise" "sound/world/wind_forest.wav"
+"volume" "90"
+"radius" "1100"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9121.18 2968.19 143.90"
+"angle" "57.99"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9288.66 3096.45 157.43"
+"angle" "147.99"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-10241.59 3666.82 223.57"
+"angle" "20"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-10032.99 3627.93 219.04"
+"angle" "45"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-10276.94 3532.47 206.90"
+"angle" "85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-10598.68 4542.93 309.72"
+"angle" "315"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-10496.86 4441.10 300.53"
+"angle" "315"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/memorial_stele.glb"
+"lod1_model" "models/dublonisland/props/memorial_stele_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9506.46 7690.82 42.17"
+"angle" "159.44"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9503.53 7769.83 40.87"
+"angle" "159.44"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9450.28 7669.76 31.02"
+"angle" "249.44"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9556.82 8912.15 229.21"
+"angle" "70.56"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-9508.89 9047.94 253.29"
+"angle" "70.56"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8642.57 10014.68 347.81"
+"angle" "206.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-8771.37 9950.28 358.87"
+"angle" "206.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-7362.20 10982.61 164.96"
+"angle" "309.04"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7173.50 10908.15 153.02"
+"angle" "14.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7502.87 10823.75 173.56"
+"angle" "284.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-7459.21 11082.05 166.40"
+"angle" "324.04"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6531.12 11648.89 114.45"
+"angle" "93.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6469.99 11792.99 109.94"
+"angle" "13.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6624.07 11773.34 114.83"
+"angle" "78.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/burlap_sack_stack.glb"
+"lod1_model" "models/dublonisland/props/burlap_sack_stack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6463.13 11522.89 112.20"
+"angle" "3.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/supply_crate.glb"
+"lod1_model" "models/dublonisland/props/supply_crate_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6521.77 11499.19 114.92"
+"angle" "23.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6402.00 11666.98 109.26"
+"angle" "93.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6408.86 11536.30 111.67"
+"angle" "93.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-6473.73 12253.65 107.08"
+"angle" "85.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6558.57 12408.66 107.89"
+"angle" "38.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6532.68 12074.63 111.20"
+"angle" "203.58"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-6447.52 13047.29 96.08"
+"angle" "60.26"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-6281.31 13297.84 92.02"
+"angle" "72.26"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6229.84 13095.66 91.17"
+"angle" "60.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/ceramic_jar_cluster.glb"
+"lod1_model" "models/dublonisland/props/ceramic_jar_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6304.88 13075.20 90.46"
+"angle" "330.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6289.38 12910.85 94.94"
+"angle" "60.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fish_drying_rack.glb"
+"lod1_model" "models/dublonisland/props/fish_drying_rack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-6406.59 12816.58 95.13"
+"angle" "330.26"
+}
+{
+"classname" "target_speaker"
+"origin" "-6373.10 13177.52 229.97"
+"noise" "sound/world/wind_forest.wav"
+"volume" "90"
+"radius" "1100"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sentry_box.glb"
+"lod1_model" "models/dublonisland/props/sentry_box_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5759.75 13978.79 85.64"
+"angle" "330.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/checkpoint_barrier.glb"
+"lod1_model" "models/dublonisland/props/checkpoint_barrier_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5642.66 14038.57 83.75"
+"angle" "240.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5729.23 13915.28 84.88"
+"angle" "60.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5694.01 14113.99 88.36"
+"angle" "330.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_keep_out.glb"
+"lod1_model" "models/dublonisland/props/sign_board_keep_out_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5804.65 13831.68 85.54"
+"angle" "60.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5598.01 14157.03 86.35"
+"angle" "330.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5881.92 13916.15 88.89"
+"angle" "350.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/memorial_stele.glb"
+"lod1_model" "models/dublonisland/props/memorial_stele_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-14709.06 3953.28 324.12"
+"angle" "309.81"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-14750.67 3886.06 318.32"
+"angle" "309.81"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-14635.43 3982.09 328.35"
+"angle" "309.81"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-14747.47 3999.38 311.38"
+"angle" "39.81"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-15244.87 4325.33 229.08"
+"angle" "222.27"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16873.32 3058.73 78.16"
+"angle" "167.47"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16938.40 2858.07 87.46"
+"angle" "257.47"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-17911.54 895.47 179.52"
+"angle" "258.19"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-17847.34 730.84 187.39"
+"angle" "211.19"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-17830.05 1065.43 177.06"
+"angle" "16.19"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-18505.22 183.39 170.10"
+"angle" "86.19"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-18465.31 481.39 172.93"
+"angle" "98.19"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18330.61 322.08 175.58"
+"angle" "86.19"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/ceramic_jar_cluster.glb"
+"lod1_model" "models/dublonisland/props/ceramic_jar_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18389.14 270.86 171.36"
+"angle" "356.19"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18303.33 129.84 181.33"
+"angle" "86.19"
+}
+{
+"classname" "target_speaker"
+"origin" "-18495.24 333.05 306.86"
+"noise" "sound/world/wind_forest.wav"
+"volume" "90"
+"radius" "1100"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/memorial_stele.glb"
+"lod1_model" "models/dublonisland/props/memorial_stele_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18137.18 -2689.38 396.33"
+"angle" "178.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18160.30 -2613.78 376.43"
+"angle" "178.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18164.04 -2763.74 381.55"
+"angle" "178.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18077.20 -2690.88 413.67"
+"angle" "268.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18184.41 -4418.74 342.61"
+"angle" "178.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18209.66 -4628.18 337.65"
+"angle" "268.57"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18228.53 -6388.10 548.81"
+"angle" "279.93"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-18203.71 -6529.95 552.79"
+"angle" "279.93"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/memorial_stele.glb"
+"lod1_model" "models/dublonisland/props/memorial_stele_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-17794.53 -8415.64 335.26"
+"angle" "189.93"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-17832.08 -8346.07 334.69"
+"angle" "189.93"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/shrine_stone_lantern.glb"
+"lod1_model" "models/dublonisland/props/shrine_stone_lantern_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-17806.22 -8493.83 313.93"
+"angle" "189.93"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/coconut_log_bunker.glb"
+"lod1_model" "models/dublonisland/props/coconut_log_bunker_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-16967.46 -10761.76 171.34"
+"angle" "229.36"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16989.42 -10963.42 166.96"
+"angle" "299.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-17157.85 -10668.06 165.12"
+"angle" "209.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16808.40 -10901.75 171.20"
+"angle" "299.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16897.19 -10641.92 174.26"
+"angle" "249.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-16378.61 -11635.24 184.71"
+"angle" "299.36"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_thatch_hut.glb"
+"lod1_model" "models/dublonisland/props/chuuk_thatch_hut_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-16248.96 -11906.52 186.71"
+"angle" "311.36"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/copra_drying_tray.glb"
+"lod1_model" "models/dublonisland/props/copra_drying_tray_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16448.88 -11846.87 181.71"
+"angle" "299.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/ceramic_jar_cluster.glb"
+"lod1_model" "models/dublonisland/props/ceramic_jar_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16427.90 -11771.97 182.44"
+"angle" "209.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16576.89 -11700.88 178.14"
+"angle" "299.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/chuuk_meeting_house.glb"
+"lod1_model" "models/dublonisland/props/chuuk_meeting_house_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-16017.45 -11604.19 192.62"
+"angle" "299.36"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16390.59 -12032.08 182.73"
+"angle" "299.36"
+}
+{
+"classname" "target_speaker"
+"origin" "-16305.07 -11765.98 324.39"
+"noise" "sound/world/wind_forest.wav"
+"volume" "90"
+"radius" "1100"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/aa_gun_25mm_twin.glb"
+"lod1_model" "models/dublonisland/props/aa_gun_25mm_twin_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16577.43 -12607.59 186.27"
+"angle" "29.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_ring_half.glb"
+"lod1_model" "models/dublonisland/props/sandbag_ring_half_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16577.43 -12607.59 186.48"
+"angle" "29.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/searchlight_150cm.glb"
+"lod1_model" "models/dublonisland/props/searchlight_150cm_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16747.39 -12427.83 184.00"
+"angle" "54.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16762.10 -12585.26 180.52"
+"angle" "29.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16489.46 -12804.78 184.59"
+"angle" "119.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_keep_out.glb"
+"lod1_model" "models/dublonisland/props/sign_board_keep_out_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16401.05 -12680.48 185.91"
+"angle" "119.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-16093.71 -13253.37 183.71"
+"angle" "111.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16237.52 -13150.69 185.80"
+"angle" "64.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-16068.92 -13440.22 176.80"
+"angle" "229.36"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-13197.96 -14610 193.34"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-13057.96 -14680 191.29"
+"angle" "280"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-13067.96 -14525 191.09"
+"angle" "345"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/burlap_sack_stack.glb"
+"lod1_model" "models/dublonisland/props/burlap_sack_stack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-13327.96 -14670 193.51"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/supply_crate.glb"
+"lod1_model" "models/dublonisland/props/supply_crate_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-13347.96 -14610 196.06"
+"angle" "290"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-13187.96 -14740 190.61"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-13317.96 -14725 192.17"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-879.76 13888.39 274.01"
+"angle" "247.38"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-847.58 13714.64 270.55"
+"angle" "200.38"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-767.86 14040.06 270.20"
+"angle" "5.38"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1196.11 14515.08 296.44"
+"angle" "105.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1235.67 14653.54 300.75"
+"angle" "105.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1014.52 15546.66 313.50"
+"angle" "195.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-976.05 15339.25 310.60"
+"angle" "285.95"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2038.39 16094.14 520.42"
+"angle" "135"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2140.21 16195.96 542.90"
+"angle" "135"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2835.14 17067.66 684.83"
+"angle" "322.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/stone_wall_basalt_short.glb"
+"lod1_model" "models/dublonisland/props/stone_wall_basalt_short_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2721.48 16979.26 667.76"
+"angle" "322.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/air_raid_dugout.glb"
+"lod1_model" "models/dublonisland/props/air_raid_dugout_lod1.glb"
+"lod1_dist" "3072"
+"origin" "11913.44 15051.08 342.75"
+"angle" "165.26"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_air_raid_shelter.glb"
+"lod1_model" "models/dublonisland/props/sign_board_air_raid_shelter_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11796.27 15226.68 337.19"
+"angle" "255.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11694.32 14984.65 329.45"
+"angle" "255.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/palm_log_pile.glb"
+"lod1_model" "models/dublonisland/props/palm_log_pile_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12017.78 15644.05 337.71"
+"angle" "255.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11914.46 15526.47 336.55"
+"angle" "175.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12066.90 15496.69 339.51"
+"angle" "240.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/burlap_sack_stack.glb"
+"lod1_model" "models/dublonisland/props/burlap_sack_stack_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11992.84 15785.03 334.68"
+"angle" "165.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/supply_crate.glb"
+"lod1_model" "models/dublonisland/props/supply_crate_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12055.95 15789.11 335.78"
+"angle" "185.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11889.52 15667.46 332.88"
+"angle" "255.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11937.11 15789.36 331.30"
+"angle" "255.26"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/truck_wreck_burnt.glb"
+"lod1_model" "models/dublonisland/props/truck_wreck_burnt_lod1.glb"
+"lod1_dist" "3072"
+"origin" "12250.78 16121.45 323.39"
+"angle" "234.35"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12242.98 15944.91 329.34"
+"angle" "187.35"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/handcart_rearcar.glb"
+"lod1_model" "models/dublonisland/props/handcart_rearcar_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12393.99 16243.99 320.36"
+"angle" "352.35"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/log_barricade.glb"
+"lod1_model" "models/dublonisland/props/log_barricade_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12647.57 16379.15 319.01"
+"angle" "112.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sandbag_wall.glb"
+"lod1_model" "models/dublonisland/props/sandbag_wall_lod1.glb"
+"lod1_dist" "1792"
+"origin" "12446.03 16316.85 319.24"
+"angle" "202.62"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-761.08 -5498.82 95.01"
+"angle" "338.20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-567.96 -5016.02 95.01"
+"angle" "338.20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "537.74 -4685.80 95.01"
+"angle" "272.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "1057.29 -4664.15 95.01"
+"angle" "272.39"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2410.30 -4471.64 95.01"
+"angle" "320.71"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "2994.97 -4312.29 95.01"
+"angle" "266.46"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "3513.98 -4344.39 95.01"
+"angle" "266.46"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "4049.41 -4472.40 95.01"
+"angle" "254.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "281.16 -3545.48 95.01"
+"angle" "226.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "572.98 -3819.06 95.01"
+"angle" "226.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "864.79 -4092.63 95.01"
+"angle" "226.85"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-2051.69 12408.60 255.01"
+"angle" "17.70"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1905.75 11951.32 224.89"
+"angle" "17.70"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-1830.15 11516.72 193.46"
+"angle" "4.09"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "9993.06 15041.17 319.01"
+"angle" "87.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "10852.20 15002.56 319.01"
+"angle" "87.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "11281.76 14983.25 319.01"
+"angle" "87.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "8794.53 15022.96 272.67"
+"angle" "288.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "9126.57 15133.64 316.42"
+"angle" "288.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/utility_pole.glb"
+"lod1_model" "models/dublonisland/props/utility_pole_lod1.glb"
+"lod1_dist" "1792"
+"origin" "9458.61 15244.32 319.01"
+"angle" "288.43"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_pipeline_run.glb"
+"lod1_model" "models/dublonisland/props/fuel_pipeline_run_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5462.44 -10416.53 191.01"
+"angle" "119.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_pipeline_run.glb"
+"lod1_model" "models/dublonisland/props/fuel_pipeline_run_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-5337.15 -10642.06 191.01"
+"angle" "119.05"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_town.glb"
+"lod1_model" "models/dublonisland/props/sign_board_town_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-378.55 -5436.43 95.01"
+"angle" "248.20"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/sign_board_keep_out.glb"
+"lod1_model" "models/dublonisland/props/sign_board_keep_out_lod1.glb"
+"lod1_dist" "1792"
+"origin" "-3123.87 17393.58 719.02"
+"angle" "322.13"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/barge_wreck_daihatsu.glb"
+"lod1_model" "models/dublonisland/props/barge_wreck_daihatsu_lod1.glb"
+"lod1_dist" "3072"
+"origin" "1792 -7040 14.04"
+"angle" "179"
+"gameplay_occluder" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "1792 -7040 66.82"
+"noise" "sound/world/water_01.wav"
+"volume" "110"
+"radius" "900"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/barge_wreck_daihatsu.glb"
+"lod1_model" "models/dublonisland/props/barge_wreck_daihatsu_lod1.glb"
+"lod1_dist" "3072"
+"origin" "3200 1536 12.45"
+"angle" "19"
+"gameplay_occluder" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "3200 1536 66.57"
+"noise" "sound/world/water_01.wav"
+"volume" "110"
+"radius" "900"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/barge_wreck_daihatsu.glb"
+"lod1_model" "models/dublonisland/props/barge_wreck_daihatsu_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-2688 -9216 12.20"
+"angle" "200"
+"gameplay_occluder" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-2688 -9216 65.70"
+"noise" "sound/world/water_01.wav"
+"volume" "110"
+"radius" "900"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/barge_wreck_daihatsu.glb"
+"lod1_model" "models/dublonisland/props/barge_wreck_daihatsu_lod1.glb"
+"lod1_dist" "3072"
+"origin" "-8320 3456 12.88"
+"angle" "352"
+"gameplay_occluder" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-8320 3456 67.51"
+"noise" "sound/world/water_01.wav"
+"volume" "110"
+"radius" "900"
+"spawnflags" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/seaplane_float_dolly.glb"
+"lod1_model" "models/dublonisland/props/seaplane_float_dolly_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-8860 -13640 74"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/torpedo_trolley.glb"
+"lod1_model" "models/dublonisland/props/torpedo_trolley_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-9560 -13420 74"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/fuel_drum_cluster.glb"
+"lod1_model" "models/dublonisland/props/fuel_drum_cluster_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-8850 -13420 74"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/radio_set_table.glb"
+"lod1_model" "models/dublonisland/props/radio_set_table_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-4690 1250 128"
+"angle" "270"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/rifle_rack.glb"
+"lod1_model" "models/dublonisland/props/rifle_rack_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-4918 1850 128"
+"angle" "90"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/wall_map_board.glb"
+"lod1_model" "models/dublonisland/props/wall_map_board_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-13200 5818 384"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/radio_set_table.glb"
+"lod1_model" "models/dublonisland/props/radio_set_table_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-13440 5822 384"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/rifle_rack.glb"
+"lod1_model" "models/dublonisland/props/rifle_rack_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-13150 5370 384"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/mess_table_set.glb"
+"lod1_model" "models/dublonisland/props/mess_table_set_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-13150 5480 384"
+"angle" "0"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/hinomaru_wall_flag.glb"
+"lod1_model" "models/dublonisland/props/hinomaru_wall_flag_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-13032.50 5750 384"
+"angle" "180"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/dublonisland/props/rifle_rack.glb"
+"lod1_model" "models/dublonisland/props/rifle_rack_lod1.glb"
+"lod1_dist" "1536"
+"origin" "-3600 15910 512"
+"angle" "0"
+}
+{
+"classname" "light"
+"origin" "-9200 -13400 244"
+"light" "420"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "light"
+"origin" "-9200 -13700 244"
+"light" "380"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "light"
+"origin" "-8300 -13220 204"
+"light" "300"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "light"
+"origin" "-4800 1300 248"
+"light" "300"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "light"
+"origin" "-4800 2100 248"
+"light" "300"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "light"
+"origin" "-13360 5600 488"
+"light" "320"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "light"
+"origin" "-13400 4800 474"
+"light" "260"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "light"
+"origin" "-3600 15790 632"
+"light" "280"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "light"
+"origin" "-3600 14900 642"
+"light" "260"
+"_color" "1.0 0.82 0.52"
+}
+{
+"classname" "target_speaker"
+"origin" "-8600 -18300 -79.99"
+"noise" "sound/world/wind_ocean.wav"
+"volume" "120"
+"radius" "1800"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "2000 -6900 84.49"
+"noise" "sound/world/wind_ocean.wav"
+"volume" "110"
+"radius" "1800"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-1600 5800 -52.00"
+"noise" "sound/world/wind_ocean.wav"
+"volume" "120"
+"radius" "2000"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-17800 4200 44.01"
+"noise" "sound/world/wind_ocean.wav"
+"volume" "110"
+"radius" "1600"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-4600 12400 -59.99"
+"noise" "sound/world/wind_ocean.wav"
+"volume" "110"
+"radius" "1600"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "8600 12900 -59.99"
+"noise" "sound/world/wind_ocean.wav"
+"volume" "110"
+"radius" "1600"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "1400 9900 -49.99"
+"noise" "sound/world/water_02.wav"
+"volume" "110"
+"radius" "1200"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-3600 -11000 -59.99"
+"noise" "sound/world/water_02.wav"
+"volume" "110"
+"radius" "1200"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-4720 1700 528.01"
+"noise" "sound/world/machine_02.wav"
+"volume" "140"
+"radius" "700"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "15900 -1400 1340.03"
+"noise" "sound/world/machine_02.wav"
+"volume" "140"
+"radius" "700"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-4690 1250 508.01"
+"noise" "sound/world/radio_static_01.wav"
+"volume" "120"
+"radius" "520"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-13440 5822 923.55"
+"noise" "sound/world/radio_static_02.wav"
+"volume" "120"
+"radius" "520"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-9200 -13000 789.37"
+"noise" "sound/world/dripping_01.wav"
+"volume" "120"
+"radius" "700"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-13400 4700 828.02"
+"noise" "sound/world/dripping_02.wav"
+"volume" "120"
+"radius" "600"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "2270 -4230 126.01"
+"noise" "sound/world/fire_01.wav"
+"volume" "110"
+"radius" "360"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "1400 -4000 286.01"
+"noise" "sound/world/hum.wav"
+"volume" "60"
+"radius" "300"
+"spawnflags" "1"
 }

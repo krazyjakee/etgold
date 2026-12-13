@@ -26,7 +26,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -117,14 +116,6 @@ RIGHT_OPENINGS = [
     (-128.0, -32.0, FLOOR_Z + 176.0, FLOOR_Z + 232.0, "window"),   # y=-80, 96w
     (80.0, 160.0, FLOOR_Z, FLOOR_Z + 112.0, "door"),         # y=+120, 80w x 112h
 ]
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 # ---------------------------------------------------------------------------
@@ -1543,7 +1534,7 @@ def build_lod1(manifest: dict[str, dict]) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # 1. Build LOD0, render preview while preview textures are active, then export LOD0 GLB

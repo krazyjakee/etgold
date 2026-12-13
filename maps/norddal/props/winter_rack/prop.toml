@@ -1,0 +1,62 @@
+[prop]
+map = "norddal"
+name = "winter_rack"
+category = "clutter"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [22.0, 89.0, 84.0]
+forward_axis = "+X"
+description = "Freestanding coat rail, boot shelf and ash skis for the railway crew."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "oak"
+source = "original"
+albedo = "textures/oak.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "ash"
+source = "original"
+albedo = "textures/ash.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "navy"
+source = "original"
+albedo = "textures/navy.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "moss"
+source = "original"
+albedo = "textures/moss.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "linen"
+source = "original"
+albedo = "textures/linen.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "rust"
+source = "original"
+albedo = "textures/rust.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "saddle"
+source = "original"
+albedo = "textures/saddle.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "brass"
+source = "original"
+albedo = "textures/brass.png"
+license = "ETGold, procedural in scripts/materials.py"

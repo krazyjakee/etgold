@@ -11,7 +11,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -38,14 +37,6 @@ LY = 36.0
 LZ = 36.0
 HX = LX * 0.5  # 24.0
 HY = LY * 0.5  # 18.0
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 def _append_part_to_bmesh(
@@ -250,37 +241,6 @@ def _add_mitered_diagonal_brace(
         return (u_tex, v_tex)
 
     _append_part_to_bmesh(target_bm, bm, brace_uv)
-    bm.free()
-
-
-def _add_tube_segment(
-    target_bm: bmesh.BMesh,
-    p0: Vector,
-    p1: Vector,
-    radius: float,
-    *,
-    segments: int = 4,
-    uv_fn,
-) -> None:
-    """Add a compact forged-iron bar segment between p0 and p1."""
-    vec = p1 - p0
-    length = vec.length
-    if length < 1e-4:
-        return
-    bm = bmesh.new()
-    bmesh.ops.create_cone(
-        bm,
-        cap_ends=True,
-        cap_tris=False,
-        segments=segments,
-        radius1=radius,
-        radius2=radius,
-        depth=length,
-    )
-    rot_q = Vector((0.0, 0.0, 1.0)).rotation_difference(vec.normalized())
-    mat = Matrix.Translation((p0 + p1) * 0.5) @ rot_q.to_matrix().to_4x4()
-    bmesh.ops.transform(bm, matrix=mat, verts=bm.verts)
-    _append_part_to_bmesh(target_bm, bm, uv_fn)
     bm.free()
 
 
@@ -785,7 +745,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # Build LOD0, render 2x2 preview sheet with preview textures, then export stripped GLB

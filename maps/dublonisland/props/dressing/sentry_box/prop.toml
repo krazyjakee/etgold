@@ -1,0 +1,37 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "sentry_box"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [66.0, 64.0, 118.0]
+forward_axis = "+X"
+description = "Timber sentry box with pyramid roof, open to +X"
+
+[[material]]
+slot = "dublon_paint_white"
+name = "dublon_paint_white"
+source = "factor"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "mroof_m01a"
+source = "vfs"
+vfs_path = "textures/miltary_wall/mroof_m01a"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

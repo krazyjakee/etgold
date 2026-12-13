@@ -1,0 +1,28 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "sign_board_naval_hospital"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [6.0, 104.0, 82.0]
+forward_axis = "+X"
+description = "Whitewashed two-post direction board (naval hospital), lettered right to left"
+
+[[material]]
+slot = "dublon_signs_kanji"
+name = "dublon_signs_kanji"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

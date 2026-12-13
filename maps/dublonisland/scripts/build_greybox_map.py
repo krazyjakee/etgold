@@ -3,23 +3,21 @@
 
 All coordinates strictly follow maps/dublonisland/COORDINATES.md (360-degree
 circumnavigable Pacific island inside [-20500, +20500] surrounded by open sea).
-If maps/dublonisland/terrain/site_elevations.json exists, site ground heights
-are automatically validated and snapped to the authored heightfield.
+Ground heights are sampled from the authored heightfield tiles when available.
 """
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 from typing import Iterable
 
+import set_dressing
 from town import SHOPS, Shop
 from tunnel_portals import CELL, LARGE, PORTALS, Portal
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_MAP = ROOT / "maps" / "dublonisland.map"
-ELEV_JSON = ROOT / "terrain" / "site_elevations.json"
 
 # Stock pak0.pk3 shaders (referenced strictly by VFS path via allow_stock_paths)
 TEX_CONCRETE = "textures/miltary_wall/concrete_m01"
@@ -34,7 +32,6 @@ TEX_PLANK = "textures/town_wood/wood_c08"
 TEX_RUBBLE = "textures/rubble/debri_m01"
 TEX_SANDBAG = "textures/props/bags_m01"
 TEX_WATER = "textures/liquids_sd/siwa_water"
-TEX_CAULK = "textures/common/caulk"
 TEX_TRIGGER = "textures/common/trigger"
 TEX_TEAK = "textures/wood/wood_m13"
 TEX_BOARDS = "textures/town_wood/wood_c01"
@@ -135,39 +132,6 @@ def entity_block(props: dict[str, object], brushes: Iterable[str] = (), comment:
         lines.append(b)
     lines.append("}")
     return "\n".join(lines)
-
-
-def hollow_building_brushes(
-    cx: float,
-    cy: float,
-    z: float,
-    sx: float,
-    sy: float,
-    sh: float,
-    wall_t: float = 16.0,
-    door_w: float = 96.0,
-    tex_wall: str = TEX_CONCRETE,
-    tex_roof: str = TEX_METAL_DARK,
-) -> list[str]:
-    """Build a simple enterable greybox room with doors on +Y and -Y faces."""
-    x0, x1 = cx - sx / 2, cx + sx / 2
-    y0, y1 = cy - sy / 2, cy + sy / 2
-    brushes = [
-        # Floor slab + roof slab
-        box_brush(x0, y0, z - 16, x1, y1, z, tex_wall),
-        box_brush(x0 - 16, y0 - 16, z + sh, x1 + 16, y1 + 16, z + sh + 16, tex_roof),
-        # West & East solid walls
-        box_brush(x0, y0, z, x0 + wall_t, y1, z + sh, tex_wall),
-        box_brush(x1 - wall_t, y0, z, x1, y1, z + sh, tex_wall),
-    ]
-    # South & North walls split around centered doorways (door_h = 112)
-    door_h = min(112.0, sh - 16.0)
-    dx0, dx1 = cx - door_w / 2, cx + door_w / 2
-    for wy0, wy1 in ((y0, y0 + wall_t), (y1 - wall_t, y1)):
-        brushes.append(box_brush(x0 + wall_t, wy0, z, dx0, wy1, z + sh, tex_wall))
-        brushes.append(box_brush(dx1, wy0, z, x1 - wall_t, wy1, z + sh, tex_wall))
-        brushes.append(box_brush(dx0, wy0, z + door_h, dx1, wy1, z + sh, tex_wall))
-    return brushes
 
 
 def stairs_brushes_x(
@@ -713,24 +677,6 @@ def add_sealed_cutout(
         {"classname": "func_terrain_cutout", "targetname": "cutout_" + portal.name},
         brushes=[box_brush(x0 + 2, y0 + 2, z - 4, x1 - 2, y1 - 2, lintel, TEX_TRIGGER)],
     ))
-
-
-def load_site_elevations() -> dict[str, float]:
-    if not ELEV_JSON.exists():
-        return {}
-    try:
-        data = json.loads(ELEV_JSON.read_text())
-        if isinstance(data, dict):
-            out: dict[str, float] = {}
-            for k, v in data.items():
-                if isinstance(v, (int, float)):
-                    out[k] = float(v)
-                elif isinstance(v, dict) and "z" in v:
-                    out[k] = float(v["z"])
-            return out
-    except Exception as exc:
-        print(f"Warning: could not parse {ELEV_JSON}: {exc}")
-    return {}
 
 
 def add_spawn_cluster(
@@ -1368,10 +1314,10 @@ def build_map() -> str:
         ("medical_screen", -220, 44, 0),
         ("medical_screen", 220, 44, 0),
         ("officer_desk_set", -240, 8, 0),
-        ("officer_desk_set", 240, 8, 0),
+        ("operating_table", 298, 16, 0),  # east wing is the operating room
     ]
     WAREHOUSE_INT = [
-        ("workshop_bench", -200, 122, 180),
+        ("workshop_bench", -320, 122, 180),  # clear of the personnel door at x = -200
         ("wooden_shelving_goods", -40, 128, 180),
         ("wooden_shelving_goods", 110, 128, 180),
         ("burlap_sack_stack", -120, -100, 15),
@@ -1407,6 +1353,8 @@ def build_map() -> str:
                           shop.x, shop.y, 160, 128, yaw=shop.yaw, lod1_dist=3584)
         for level, items in zip((16, 132), shop_rooms[shop.use], strict=True):
             add_interior(shop.x, shop.y, bz, shop.yaw, level, items)
+        for level, items in set_dressing.shop_frontage(shop.use):
+            add_interior(shop.x, shop.y, bz, shop.yaw, level, items)
 
     SCHOOL_INT = [
         ("officer_desk_set", 0, 72, 180),
@@ -1435,9 +1383,9 @@ def build_map() -> str:
 
     # Nukan Seaplane Base (Allies HQ): Seaplane HQ + Assembly Hangar + Wharf Crane + Wrecked Jake Floatplane
     bz = add_building("models/dublonisland/buildings/ijn_seaplane_hq.glb", -11600, -16200, 200, 290, yaw=90)
-    add_interior(-11600, -16200, bz, 90, 24.0, SEAPLANE_HQ_INT)
+    add_interior(-11600, -16200, bz, 90, 24.0, SEAPLANE_HQ_INT + set_dressing.HQ_BLOCK_EXTRA["seaplane"])
     bz = add_building("models/dublonisland/buildings/jp_navy_warehouse.glb", -6800, -16200, 384, 160, yaw=0)
-    add_interior(-6800, -16200, bz, 0, 16.0, WAREHOUSE_INT)
+    add_interior(-6800, -16200, bz, 0, 16.0, set_dressing.HANGAR_INT)
     add_prop("models/dublonisland/props/wharf_crane_10t.glb", -4600, -18500, 64, yaw=180, lod1_dist=4096)
     add_prop("models/dublonisland/props/seaplane_wreck_jake.glb", -8800, -16750, ground_z(-8800, -16750, z_apron), yaw=35, lod1_dist=3584)
 
@@ -1455,7 +1403,9 @@ def build_map() -> str:
     bz = add_building("models/dublonisland/buildings/chuuk_civil_hospital.glb", 6200, -1600, 384, 176, yaw=0)
     add_interior(6200, -1600, bz, 0, 16.0, CIVIL_HOSPITAL_INT)
     add_prop("models/dublonisland/props/jp_gate_pillars.glb", 6200, -2060, footprint_min_z(6200, -2060, 144, 24, z_civil), yaw=0, lod1_dist=3072)
-    add_building("models/dublonisland/buildings/truk_shinto_shrine.glb", 9200, -2800, 144, 120, yaw=270)
+    bz = add_building("models/dublonisland/buildings/truk_shinto_shrine.glb", 9200, -2800, 144, 120, yaw=270)
+    # Offering box on the veranda floor beside the doorway (the 96 u door bay stays clear).
+    add_interior(9200, -2800, bz, 270, 24.0, [("shrine_offering_box", -77, -58, 270)])
     add_prop("models/dublonisland/buildings/truk_torii_gate.glb", 8780, -2800, footprint_min_z(8780, -2800, 24, 80, z_shrine), yaw=90, lod1_dist=3584)
     for ly in (-2888, -2712):
         add_prop("models/dublonisland/props/shrine_stone_lantern.glb", 8940, ly, ground_z(8940, ly, z_shrine), yaw=0, lod1_dist=2560, occluder=False)
@@ -1501,18 +1451,18 @@ def build_map() -> str:
 
     # Comms Ridge Concrete Admin Bunker & Roro IJA 52nd Div HQ Village Compound
     bz = add_building("models/dublonisland/buildings/ijn_seaplane_hq.glb", -1000, 1280, 288, 192, yaw=0)
-    add_interior(-1000, 1280, bz, 0, 24.0, SEAPLANE_HQ_INT)
+    add_interior(-1000, 1280, bz, 0, 24.0, SEAPLANE_HQ_INT + set_dressing.HQ_BLOCK_EXTRA["comms"])
     add_shop(Shop("cove", -11800, 6360, 0))
     bz = add_building("models/dublonisland/buildings/jp_navy_warehouse.glb", -11150, 5800, 160, 384, yaw=90)
     add_interior(-11150, 5800, bz, 90, 16.0, WAREHOUSE_INT)
 
     # 4th Fleet Naval HQ (2-story Cipher Books landmark) + Gate Pillars + Axis Citadel Command Block
     z_hq_actual = add_building("models/dublonisland/buildings/ijn_4th_fleet_hq.glb", -2000, 13200, 416, 224, yaw=0)
-    add_interior(-2000, 13200, z_hq_actual, 0, 16.0, HQ_4TH_FLEET_G_INT)
-    add_interior(-2000, 13200, z_hq_actual, 0, 144.0, HQ_4TH_FLEET_F2_INT)
+    add_interior(-2000, 13200, z_hq_actual, 0, 16.0, HQ_4TH_FLEET_G_INT + set_dressing.FLEET_HQ_G_EXTRA)
+    add_interior(-2000, 13200, z_hq_actual, 0, 144.0, HQ_4TH_FLEET_F2_INT + set_dressing.FLEET_HQ_F2_EXTRA)
     add_prop("models/dublonisland/props/jp_gate_pillars.glb", -1600, 10680, footprint_min_z(-1600, 10680, 144, 24, 128), yaw=0, lod1_dist=3072)
     bz = add_building("models/dublonisland/buildings/ijn_seaplane_hq.glb", -4400, 18000, 288, 192, yaw=0)
-    add_interior(-4400, 18000, bz, 0, 24.0, SEAPLANE_HQ_INT)
+    add_interior(-4400, 18000, bz, 0, 24.0, SEAPLANE_HQ_INT + set_dressing.HQ_BLOCK_EXTRA["citadel"])
 
     # 4th Fleet Naval Hospital: 3x NIDS Blueprint Enterable Ward Pavilions
     for hx, hy, hyaw in ((9800, 15650, 0), (10950, 15650, 0), (10400, 14650, 0)):
@@ -1796,7 +1746,7 @@ def build_map() -> str:
                     "objective_name": f"Combined Fleet Cipher Book #{idx}",
                     "team": "allies",
                     "model": "models/dublonisland/props/ijn_cipher_books.glb",
-                    "origin": f"{ox} 13200 {fmt(z_hq_actual + 176)}",
+                    "origin": f"{ox} 13160 {fmt(z_hq_actual + 176)}",  # on the chart table (local y -60..-20)
                     "radius": "56",
                     "return_secs": "30",
                     "defender_return": "1",
@@ -2211,6 +2161,16 @@ def build_map() -> str:
     ]
     for msg, lx, ly, lz in locations:
         entities.append(entity_block({"classname": "target_location", "message": msg, "origin": f"{fmt(lx)} {fmt(ly)} {fmt(lz)}"}))
+
+    # ------------------------------------------------------------------
+    # 11. SET DRESSING: building surroundings, roadside works, shore life, tunnel fittings, ambience
+    # (runs last so every placement is checked against the spawns, pads, MGs and props above)
+    # ------------------------------------------------------------------
+    set_dressing.emit(
+        entities=entities, entity_block=entity_block, fmt=fmt, add_prop=add_prop, add_interior=add_interior,
+        ground_z=ground_z,
+        floors={"cav": z_cav, "t1": z_t1, "roro": z_roro, "roro_west": z_roro_west, "t4": z_t4},
+    )
 
     return "\n".join(entities) + "\n"
 

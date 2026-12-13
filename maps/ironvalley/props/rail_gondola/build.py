@@ -12,7 +12,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -33,11 +32,6 @@ import blender_prop_lib as prop_lib  # noqa: E402
 
 PROP_NAME = PROP_DIR.name
 
-# Exact target dimensions in id Tech 3 Z-up units (32u = 1m)
-LX = 360.0  # X in [-180.0, +180.0] (buffers at +/-180.0)
-LY = 112.0  # Y in [-56.0, +56.0]  (outer stanchions at +/-56.0)
-LZ = 92.0   # Z in [0.0, 92.0]     (wheels at 0.0, top steel coping at 92.0)
-
 # Primary structural coordinates
 BODY_HX = 160.0       # Main wagon body X in [-160.0, +160.0] (320u long)
 WALL_OUTER_Y = 53.2   # Outer face of side timber walls
@@ -46,8 +40,6 @@ WALL_OUTER_X = 159.5  # Outer face of end timber walls
 WALL_INNER_X = 154.5  # Inner face of end timber walls (309u clear interior length)
 
 CHASSIS_Z0 = 25.5     # Bottom of chassis side sill (leaves full wheel/spring silhouette readable)
-CHASSIS_Z1 = 36.0
-FLOOR_Z0 = 35.5
 FLOOR_Z1 = 38.0       # Walkable interior plank deck at Z = 38.0u
 WALL_WOOD_TOP = 89.5  # Top of timber wall boards
 RIM_TOP_Z = 92.0      # Top of steel perimeter coping channel
@@ -57,14 +49,6 @@ AXLE_Z = 15.0         # Wheel radius 15.0u (Ø30u), bottom strictly at Z = 0.0
 WHEEL_CENTER_Y = 27.5 # Standard-gauge wheelsets clearly visible from 3/4, end & side views
 BUFFER_Y = 28.0       # European buffer spacing 56u (1.75m)
 BUFFER_Z = 34.0       # Buffer & drawbar centerline on headstock
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 # ---------------------------------------------------------------------------
@@ -809,7 +793,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # Build LOD0, render 2x2 verification sheet with preview textures, then export stripped GLB

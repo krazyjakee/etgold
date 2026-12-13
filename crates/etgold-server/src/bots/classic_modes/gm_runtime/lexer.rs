@@ -6,6 +6,7 @@ pub(super) enum Tok {
     Int(i64),
     Float(f64),
     Str(String),
+    // Keywords
     Global,
     Local,
     Member,
@@ -25,6 +26,7 @@ pub(super) enum Tok {
     False,
     Null,
     This,
+    // Delimiters
     LParen,
     RParen,
     LBrace,
@@ -36,6 +38,7 @@ pub(super) enum Tok {
     Dot,
     Colon,
     Question,
+    // Operators
     Assign,
     PlusAssign,
     MinusAssign,
@@ -87,6 +90,7 @@ pub(super) fn tokenize_gm(src: &str) -> Result<Vec<Tok>, GmError> {
             i += 1;
             continue;
         }
+        // Comments
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             i += 2;
             while i < len && bytes[i] != b'\n' {
@@ -184,6 +188,7 @@ pub(super) fn tokenize_gm(src: &str) -> Result<Vec<Tok>, GmError> {
             }
             continue;
         }
+        // Identifiers & keywords
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
@@ -215,6 +220,7 @@ pub(super) fn tokenize_gm(src: &str) -> Result<Vec<Tok>, GmError> {
             push_tok(&mut out, tok)?;
             continue;
         }
+        // Two-char operators
         if i + 1 < len {
             let pair = (b, bytes[i + 1]);
             let two = match pair {
@@ -240,6 +246,7 @@ pub(super) fn tokenize_gm(src: &str) -> Result<Vec<Tok>, GmError> {
                 continue;
             }
         }
+        // Single-char operators & punctuation
         let single = match b {
             b'(' => Tok::LParen,
             b')' => Tok::RParen,

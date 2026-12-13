@@ -22,7 +22,6 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
 import math
 import sys
 from pathlib import Path
@@ -106,14 +105,6 @@ STAIR_RISE = (LOFT_TOP_Z - FLOOR_Z) / STAIR_STEPS   # 14.5u risers
 S_LOFT_X = (-24.0, INNER_X)
 LADDER_Y = (-176.0, -144.0)
 PARAPET_H = 40.0           # Loft-edge plank parapets: crouch cover with drop-down gaps
-
-
-def parse_args() -> argparse.Namespace:
-    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
-    p = argparse.ArgumentParser()
-    p.add_argument("--preview-manifest", help="JSON manifest from et_textures.py extract")
-    p.add_argument("--skip-preview", action="store_true")
-    return p.parse_args(argv)
 
 
 # ---------------------------------------------------------------------------
@@ -1873,7 +1864,7 @@ def build_lod1(mats: dict[str, bpy.types.Material]) -> None:
 
 
 def main() -> None:
-    args = parse_args()
+    args = prop_lib.parse_build_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
 
     # Build LOD0

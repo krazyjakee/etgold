@@ -1,0 +1,27 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "fish_drying_rack"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [40.0, 132.0, 84.0]
+forward_axis = "+X"
+description = "Bonito drying rack: timber A-frames and rails hung with split fish"
+
+[[material]]
+slot = "dublon_dried_fish"
+name = "dublon_dried_fish"
+source = "factor"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

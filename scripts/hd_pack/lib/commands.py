@@ -12,20 +12,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-import build_hd_pbr_pack as pipe
-from .imaging import (
-    bilateral_2d,
-    cas_sharpen_luma,
-    catmull_rom_resize,
-    deblock_jpeg_8x8,
-    dilate_rgb_into_transparent,
-    hf_laplacian_std,
-    oklab_color_lock,
-    save_final_hd_image,
-    seamless_edge_crossfade,
-    stitch_ai_subtiles,
-)
-from .pbr import write_pbr_sidecars
+from .imaging import color_lock_remaster, procedural_upscale, save_texture, stitch_ai_subtiles
 from .state import atomic_write_json, load_state, state_lock, utc_now, write_progress_markdown
 
 
@@ -177,29 +164,10 @@ def cmd_finalize(args: argparse.Namespace) -> int:
 
     ai_rgb, ai_dst = _load_ai_rgb_for_finalize(work_dir, stem, it, args, tw, th)
 
-    # 3. OKLab frequency-separation color lock (wrap for seamless tiles, nearest for UV props)
-    final_rgb = oklab_color_lock(stock_rgba, ai_rgb, sw, sh, tw, th, has_alpha=has_alpha, tiling=tiling)
-
-    # 4. Seamless edge crossfade (4px cosine blend) for tiling world textures to guarantee 0 seam
-    if tiling and tw >= 64 and th >= 64:
-        final_rgb = seamless_edge_crossfade(final_rgb, border_px=4)
-
-    # 5. Alpha preservation + exact 0/255 pinning for cutout textures
-    final_rgba, final_hd_path = save_final_hd_image(work_dir, stem, final_rgb, stock_im, tw, th, has_alpha)
-
-    # 6. Paired PBR sidecars (_n, _orm, _h)
-    pbr_paths: list[str] = []
-    if it.get("pbr_eligible", False):
-        profile = pipe.PROFILES.get(it["material_class"], pipe.PROFILES["generic"])
-        pbr_paths = write_pbr_sidecars(
-            work_dir, stem, final_rgba, profile, is_tiling=tiling, sidecar_stem=stem
-        )
-
-    # 7. Metrics (drift + HF sharpness gain vs Lanczos stock)
-    metrics = pipe.measure_color_drift(stock_rgba, final_rgba)
-    lanc_hf = hf_laplacian_std(stock_im.convert("RGB").resize((tw, th), Image.Resampling.LANCZOS))
-    final_hf = hf_laplacian_std(Image.fromarray(final_rgb, "RGB"))
-    metrics["hf_ratio"] = round(final_hf / max(lanc_hf, 1e-4), 2)
+    final_rgb = color_lock_remaster(stock_rgba, ai_rgb, has_alpha, tiling)
+    final_hd_path, pbr_paths, metrics = save_texture(
+        work_dir, it, stock_im, final_rgb, has_alpha, pbr_stem_hint=stem
+    )
 
     with state_lock(work_dir):
         manifest, progress = load_state(work_dir)
@@ -264,41 +232,10 @@ def cmd_fallback_procedural(args: argparse.Namespace) -> int:
         has_alpha = bool(
             it["has_alpha"] and (stock_rgba[..., 3] < 250).any() and (stock_rgba[..., 3] > 12).any()
         )
-        tiling = bool(it["is_tiling"])
-        profile = pipe.PROFILES.get(it["material_class"], pipe.PROFILES["generic"])
-
-        rgb_u8 = dilate_rgb_into_transparent(stock_rgba) if has_alpha else stock_rgba[..., :3]
-        lab = pipe.linear_rgb_to_oklab(pipe.srgb_to_linear(rgb_u8.astype(np.float32) / 255.0))
-        L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
-        if it.get("is_jpeg", False):
-            L = deblock_jpeg_8x8(L, threshold=0.028, strength=0.65)
-            L = bilateral_2d(L, radius=2, sigma_s=1.25, sigma_r=0.015)
-            a = bilateral_2d(a, radius=2, sigma_s=1.9, sigma_r=0.020)
-            b = bilateral_2d(b, radius=2, sigma_s=1.9, sigma_r=0.020)
-        lab_up = catmull_rom_resize(np.stack((L, a, b), axis=-1), th, tw)
-        L_up = cas_sharpen_luma(np.clip(lab_up[..., 0], 0.0, 1.0), sharpness=0.72)
-        seed = (hash(stem) & 0xFFFF_FFFF) ^ 0xE760_FB00
-        grain = pipe.synthesize_zero_mean_grain(th, tw, profile, seed) * 0.55
-        L_up = np.clip(L_up + grain, 0.0, 1.0)
-        L_up = np.clip(L_up + (L.mean() - L_up.mean()), 0.0, 1.0)
-
-        out_lin = pipe.oklab_to_linear_rgb(np.stack((L_up, lab_up[..., 1], lab_up[..., 2]), axis=-1))
-        final_rgb = np.clip(np.round(pipe.linear_to_srgb(out_lin) * 255.0), 0, 255).astype(np.uint8)
-
-        final_rgba, final_hd_path = save_final_hd_image(
-            work_dir, stem, final_rgb, stock_im, tw, th, has_alpha
+        final_rgb = procedural_upscale(it, stock_rgba, has_alpha)
+        final_hd_path, pbr_paths, metrics = save_texture(
+            work_dir, it, stock_im, final_rgb, has_alpha
         )
-
-        pbr_paths: list[str] = []
-        if it.get("pbr_eligible", False):
-            pbr_paths = write_pbr_sidecars(
-                work_dir, stem, final_rgba, profile, is_tiling=tiling, sidecar_stem=""
-            )
-
-        metrics = pipe.measure_color_drift(stock_rgba, final_rgba)
-        lanc_hf = hf_laplacian_std(stock_im.convert("RGB").resize((tw, th), Image.Resampling.LANCZOS))
-        final_hf = hf_laplacian_std(Image.fromarray(final_rgb, "RGB"))
-        metrics["hf_ratio"] = round(final_hf / max(lanc_hf, 1e-4), 2)
 
         with state_lock(work_dir):
             manifest, progress = load_state(work_dir)

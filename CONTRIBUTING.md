@@ -19,7 +19,7 @@ Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating in is
 ## Prerequisites
 
 - **Rust:** `1.97.1+` (edition 2024) via [`rustup`](https://rustup.rs/), with `rustfmt` and `clippy` components.
-- **Git LFS:** Required for `.glb` static prop assets tracked in the repository (`git lfs install`).
+- **Git LFS:** Required (`git lfs install`). Models, images, audio, video, fonts and other binary assets are stored in LFS; see `.gitattributes`, and add new binary types there before committing them.
 - **Linux system headers** (Debian / Ubuntu):
   ```bash
   sudo apt-get install -y lld pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev

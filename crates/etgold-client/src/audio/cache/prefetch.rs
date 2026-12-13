@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use etgold_vfs::Vfs;
 
-use super::{candidate_vfs_paths, normalize_sound_path, read_sound_bytes};
+use super::{normalize_sound_path, read_sound_candidate};
 use crate::audio::scripts::{SoundScripts, has_sound_extension};
 use crate::audio::speakers::parse_speaker_script;
 use crate::audio::stream::parse_wav_header;
@@ -19,8 +19,8 @@ const MAX_PRECACHE_SOUND_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 /// One sound payload read off the main thread during map load.
 #[derive(Debug, Clone)]
 pub enum PrefetchedSoundPayload {
-    /// Valid 8/16-bit PCM `.wav` bytes ready to wrap in [`crate::audio::stream::StreamedWav`]
-    /// without copying, plus its parsed duration in milliseconds.
+    /// Valid 8/16-bit PCM `.wav` bytes ready to wrap in [`crate::audio::stream::StreamedWav`] without copying, plus its
+    /// parsed duration in milliseconds.
     PcmWav {
         wav_path: String,
         bytes: Arc<[u8]>,
@@ -29,6 +29,25 @@ pub enum PrefetchedSoundPayload {
     /// Non-PCM format (`.ogg`, compressed `.wav`) awaiting temporary `EmbeddedAssetRegistry`
     /// staging for Symphonia decoding.
     Encoded { vfs_path: String, bytes: Vec<u8> },
+}
+
+impl PrefetchedSoundPayload {
+    pub(super) fn from_bytes(path: String, bytes: Vec<u8>) -> Self {
+        if path.ends_with(".wav")
+            && let Some(info) = parse_wav_header(&bytes)
+        {
+            Self::PcmWav {
+                wav_path: path,
+                bytes: Arc::from(bytes),
+                duration_ms: info.duration_ms(),
+            }
+        } else {
+            Self::Encoded {
+                vfs_path: path,
+                bytes,
+            }
+        }
+    }
 }
 
 /// Batch of server-registered (`CS_SOUNDS`) and map-speaker sounds read from [`Vfs`] off the main
@@ -128,14 +147,6 @@ pub fn collect_map_precache_sound_paths(
 pub fn prefetch_sounds_from_vfs(vfs: &Arc<Vfs>, raw_paths: &[String]) -> PrefetchedSounds {
     let vfs_ptr = Arc::as_ptr(vfs) as usize;
     let vfs_sig = vfs.active_layer_signature();
-    if raw_paths.is_empty() {
-        return PrefetchedSounds {
-            vfs_ptr,
-            vfs_sig,
-            ..PrefetchedSounds::default()
-        };
-    }
-
     let mut keys: Vec<String> = raw_paths
         .iter()
         .map(|raw| normalize_sound_path(raw))
@@ -152,52 +163,17 @@ pub fn prefetch_sounds_from_vfs(vfs: &Arc<Vfs>, raw_paths: &[String]) -> Prefetc
         if total_bytes >= MAX_PRECACHE_SOUND_TOTAL_BYTES {
             break;
         }
-        let mut found = false;
-        let mut skipped_for_budget = false;
-        for candidate in candidate_vfs_paths(&key) {
-            match read_sound_bytes(vfs, &candidate) {
-                Ok(bytes) if !bytes.is_empty() => {
-                    found = true;
-                    let byte_len = bytes.len();
-                    if byte_len > MAX_PRECACHE_SOUND_FILE_BYTES
-                        || total_bytes.saturating_add(byte_len) > MAX_PRECACHE_SOUND_TOTAL_BYTES
-                    {
-                        skipped_for_budget = true;
-                        break;
-                    }
-                    total_bytes = total_bytes.saturating_add(byte_len);
-                    if candidate.ends_with(".wav")
-                        && let Some(info) = parse_wav_header(&bytes)
-                    {
-                        entries.push((
-                            key.clone(),
-                            PrefetchedSoundPayload::PcmWav {
-                                wav_path: candidate,
-                                bytes: Arc::from(bytes),
-                                duration_ms: info.duration_ms(),
-                            },
-                        ));
-                    } else {
-                        entries.push((
-                            key.clone(),
-                            PrefetchedSoundPayload::Encoded {
-                                vfs_path: candidate,
-                                bytes,
-                            },
-                        ));
-                    }
-                    break;
-                }
-                Ok(_) => {
-                    found = false;
-                    break;
-                }
-                Err(_) => continue,
-            }
-        }
-        if !found && !skipped_for_budget {
+        let Ok((path, bytes)) = read_sound_candidate(vfs, &key) else {
             missing.push(key);
+            continue;
+        };
+        if bytes.len() > MAX_PRECACHE_SOUND_FILE_BYTES
+            || total_bytes.saturating_add(bytes.len()) > MAX_PRECACHE_SOUND_TOTAL_BYTES
+        {
+            continue;
         }
+        total_bytes += bytes.len();
+        entries.push((key, PrefetchedSoundPayload::from_bytes(path, bytes)));
     }
 
     PrefetchedSounds {
