@@ -1,0 +1,18 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "sandbag_ring_half"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [104.0, 204.0, 46.0]
+forward_axis = "+X"
+description = "Half-ring sandbag emplacement open to -X"
+
+[[material]]
+slot = "dublon_burlap"
+name = "dublon_burlap"
+source = "original"
+license = "Original / ETGold"

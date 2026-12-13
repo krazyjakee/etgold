@@ -1,0 +1,32 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "memorial_stele"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [48.0, 72.0, 144.0]
+forward_axis = "+X"
+description = "Basalt memorial stele with bronze inscription plate on a stepped concrete base"
+
+[[material]]
+slot = "dublon_bronze"
+name = "dublon_bronze"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "mxrock3_a"
+source = "vfs"
+vfs_path = "textures/stone/mxrock3_a"

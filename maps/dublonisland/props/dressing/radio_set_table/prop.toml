@@ -1,0 +1,57 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "radio_set_table"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [64.0, 50.0, 78.0]
+forward_axis = "+X"
+description = "Field wireless station with transceiver, power unit, key, headphones and stool"
+
+[[material]]
+slot = "dublon_bronze"
+name = "dublon_bronze"
+source = "factor"
+
+[[material]]
+slot = "dublon_cast_iron"
+name = "dublon_cast_iron"
+source = "factor"
+
+[[material]]
+slot = "dublon_enamel_white"
+name = "dublon_enamel_white"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m04g2"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "box_m05a"
+source = "vfs"
+vfs_path = "textures/props/box_m05a"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

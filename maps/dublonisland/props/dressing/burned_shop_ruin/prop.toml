@@ -1,0 +1,42 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "burned_shop_ruin"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [320.0, 256.0, 166.0]
+forward_axis = "+X"
+description = "Bombed-out shop house: scorched slab, charred wall stubs and posts, standing stove chimney, fallen roofing"
+
+[[material]]
+slot = "stucco02"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco02"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "mroof_m01a"
+source = "vfs"
+vfs_path = "textures/miltary_wall/mroof_m01a"
+
+[[material]]
+slot = "burn_flr_m01"
+source = "vfs"
+vfs_path = "textures/rubble/burn_flr_m01"

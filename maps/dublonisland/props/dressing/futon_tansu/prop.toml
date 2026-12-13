@@ -1,0 +1,42 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "futon_tansu"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [125.0, 37.0, 64.0]
+forward_axis = "+X"
+description = "Stacked tansu clothes chest with folded bedding"
+
+[[material]]
+slot = "dublon_cast_iron"
+name = "dublon_cast_iron"
+source = "factor"
+
+[[material]]
+slot = "dublon_cloth_indigo"
+name = "dublon_cloth_indigo"
+source = "factor"
+
+[[material]]
+slot = "dublon_cloth_madder"
+name = "dublon_cloth_madder"
+source = "factor"
+
+[[material]]
+slot = "dublon_cloth_white"
+name = "dublon_cloth_white"
+source = "factor"
+
+[[material]]
+slot = "tobruk_shutterbrown"
+source = "vfs"
+vfs_path = "textures/tobruk_windows_sd/tobruk_shutterbrown"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

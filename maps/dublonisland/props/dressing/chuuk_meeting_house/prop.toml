@@ -1,0 +1,45 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "chuuk_meeting_house"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [440.0, 280.0, 224.0]
+forward_axis = "+X"
+description = "Open-sided village meeting house: stone platform, palm posts, low plaited screens, great thatch roof"
+
+[[material]]
+slot = "dublon_ash"
+name = "dublon_ash"
+source = "factor"
+
+[[material]]
+slot = "dublon_palm_log"
+name = "dublon_palm_log"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "dublon_thatch"
+name = "dublon_thatch"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "dublon_woven_mat"
+name = "dublon_woven_mat"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "town_c38a"
+source = "vfs"
+vfs_path = "textures/town_wall/town_c38a"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

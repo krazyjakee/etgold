@@ -1,0 +1,46 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "air_raid_dugout"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [264.0, 208.0, 116.0]
+forward_axis = "+X"
+description = "Earth-covered timber air-raid shelter with log roof, sandbagged door posts and a bench; walk-in from +X"
+
+[[material]]
+slot = "dublon_burlap"
+name = "dublon_burlap"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "dublon_earthwork_mud"
+name = "dublon_earthwork_mud"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "dublon_earthwork_turf"
+name = "dublon_earthwork_turf"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "dublon_palm_log"
+name = "dublon_palm_log"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

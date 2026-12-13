@@ -1,0 +1,18 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "sandbag_wall"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [152.0, 36.0, 46.0]
+forward_axis = "+X"
+description = "Straight chest-high sandbag wall two bags deep"
+
+[[material]]
+slot = "dublon_burlap"
+name = "dublon_burlap"
+source = "original"
+license = "Original / ETGold"

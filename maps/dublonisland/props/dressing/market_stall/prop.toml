@@ -1,0 +1,52 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "market_stall"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [88.0, 124.0, 110.0]
+forward_axis = "+X"
+description = "Street vendor stall: produce crates on a trestle counter under a sloped canvas awning"
+
+[[material]]
+slot = "dublon_coconut_husk"
+name = "dublon_coconut_husk"
+source = "factor"
+
+[[material]]
+slot = "dublon_produce_brown"
+name = "dublon_produce_brown"
+source = "factor"
+
+[[material]]
+slot = "dublon_produce_green"
+name = "dublon_produce_green"
+source = "factor"
+
+[[material]]
+slot = "siwa_canvas1"
+source = "vfs"
+vfs_path = "textures/egypt_props_sd/siwa_canvas1"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "box_m05a"
+source = "vfs"
+vfs_path = "textures/props/box_m05a"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

@@ -1,0 +1,37 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "octagonal_water_tank"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [180.0, 204.0, 99.0]
+forward_axis = "+X"
+description = "Octagonal reinforced-concrete hillside water tank with hatch, rungs and outlet valve"
+
+[[material]]
+slot = "dublon_paint_red"
+name = "dublon_paint_red"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "concrete_m01"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"

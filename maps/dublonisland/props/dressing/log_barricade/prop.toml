@@ -1,0 +1,18 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "log_barricade"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [60.0, 176.0, 62.0]
+forward_axis = "+X"
+description = "Coconut-log crib barricade between paired posts"
+
+[[material]]
+slot = "dublon_palm_log"
+name = "dublon_palm_log"
+source = "original"
+license = "Original / ETGold"

@@ -1,0 +1,47 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "checkpoint_barrier"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [28.0, 100.0, 240.0]
+forward_axis = "+X"
+description = "Counterweighted red-and-white road barrier pole, raised"
+
+[[material]]
+slot = "dublon_paint_red"
+name = "dublon_paint_red"
+source = "factor"
+
+[[material]]
+slot = "dublon_paint_white"
+name = "dublon_paint_white"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+
+[[material]]
+slot = "rope_m01"
+source = "vfs"
+vfs_path = "textures/props/rope_m01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

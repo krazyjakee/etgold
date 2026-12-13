@@ -1,0 +1,32 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "searchlight_150cm"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [92.0, 92.0, 122.0]
+forward_axis = "+X"
+description = "150 cm searchlight drum on a yoke and turntable over a concrete pad"
+
+[[material]]
+slot = "dublon_lens_glass"
+name = "dublon_lens_glass"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m04g2"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"

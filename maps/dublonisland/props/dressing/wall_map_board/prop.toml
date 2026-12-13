@@ -1,0 +1,43 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "wall_map_board"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [112.0, 30.0, 98.0]
+forward_axis = "+X"
+description = "Lagoon operations chart on a timber easel"
+
+[[material]]
+slot = "dublon_chart_truk"
+name = "dublon_chart_truk"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "dublon_cloth_indigo"
+name = "dublon_cloth_indigo"
+source = "factor"
+
+[[material]]
+slot = "dublon_paint_red"
+name = "dublon_paint_red"
+source = "factor"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "wood_c01"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

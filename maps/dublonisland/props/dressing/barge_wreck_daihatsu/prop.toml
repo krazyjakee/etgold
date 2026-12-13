@@ -1,0 +1,27 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "barge_wreck_daihatsu"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [486.0, 104.0, 98.0]
+forward_axis = "+X"
+description = "Beached 14 m landing barge wreck with dropped bow ramp, helmsman's shield and open cargo well"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "burn_flr_m01"
+source = "vfs"
+vfs_path = "textures/rubble/burn_flr_m01"

@@ -1,0 +1,27 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "aa_gun_25mm_twin"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [116.0, 68.0, 104.0]
+forward_axis = "+X"
+description = "Twin 25 mm naval anti-aircraft mount on a conical pedestal with layers' seats and box magazines"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m04g2"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m04g2"
+
+[[material]]
+slot = "concrete_c05"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"

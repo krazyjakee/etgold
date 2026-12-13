@@ -1,0 +1,33 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "shop_noren"
+category = "prop"
+solid = false
+has_lod1 = true
+wind_sway = false
+dimensions_et = [14.0, 150.0, 112.0]
+forward_axis = "+X"
+description = "Indigo shop-door curtain on a rod with a hanging paper lantern (no collision)"
+
+[[material]]
+slot = "dublon_lantern_paper"
+name = "dublon_lantern_paper"
+source = "factor"
+
+[[material]]
+slot = "dublon_noren"
+name = "dublon_noren"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

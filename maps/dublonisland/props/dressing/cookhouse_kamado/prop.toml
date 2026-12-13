@@ -1,0 +1,47 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "cookhouse_kamado"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [118.0, 54.0, 68.0]
+forward_axis = "+X"
+description = "Plastered twin-pot cooking range with iron rice cauldrons, flue and firewood"
+
+[[material]]
+slot = "dublon_ash"
+name = "dublon_ash"
+source = "factor"
+
+[[material]]
+slot = "dublon_cast_iron"
+name = "dublon_cast_iron"
+source = "factor"
+
+[[material]]
+slot = "stucco02"
+source = "vfs"
+vfs_path = "textures/egypt_walls_sd/stucco02"
+
+[[material]]
+slot = "ametal_m04a"
+source = "vfs"
+vfs_path = "textures/metal_misc/ametal_m04a"
+
+[[material]]
+slot = "metal_m06"
+source = "vfs"
+vfs_path = "textures/metal_misc/metal_m06"
+
+[[material]]
+slot = "town_c38a"
+source = "vfs"
+vfs_path = "textures/town_wall/town_c38a"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"

@@ -1,0 +1,17 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "stone_wall_basalt_short"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [128.0, 34.0, 60.0]
+forward_axis = "+X"
+description = "Short dry-laid basalt wall for steep ground and road cuttings, skirted to -48 u"
+
+[[material]]
+slot = "mxrock3_a"
+source = "vfs"
+vfs_path = "textures/stone/mxrock3_a"

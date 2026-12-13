@@ -1,0 +1,34 @@
+# Dublon Island set-dressing prop. Built by ../build_dressing.py.
+
+[prop]
+map = "dublonisland"
+name = "sake_barrel_stack"
+category = "prop"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [46.0, 92.0, 84.0]
+forward_axis = "+X"
+description = "Three straw-matted sake casks stacked on a timber stand"
+
+[[material]]
+slot = "dublon_sake_komo"
+name = "dublon_sake_komo"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "dublon_woven_mat"
+name = "dublon_woven_mat"
+source = "original"
+license = "Original / ETGold"
+
+[[material]]
+slot = "rope_m01"
+source = "vfs"
+vfs_path = "textures/props/rope_m01"
+
+[[material]]
+slot = "wood_m13"
+source = "vfs"
+vfs_path = "textures/wood/wood_m13"
