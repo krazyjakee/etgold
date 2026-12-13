@@ -1,6 +1,6 @@
 //! Command map / compass icon kinds and the per-frame icon list (`CG_DrawMap` entity pass).
 
-mod norddal;
+pub(super) mod norddal;
 
 use std::collections::HashMap;
 

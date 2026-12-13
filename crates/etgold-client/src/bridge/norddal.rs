@@ -15,10 +15,9 @@ const CS_SCENE: u16 = 922;
 
 pub(crate) fn scene_string(state: &etgold_cgame::CGameState) -> Option<&str> {
     let slot = i32::from(CS_SCENE - etgold_cgame::objectives::CS_STRINGS);
-    if state.match_info.map_name != "norddal" {
-        return None;
-    }
-    state.cs_strings.get(&slot)?.strip_prefix("norddal ")
+    let scene = state.cs_strings.get(&slot)?.strip_prefix("norddal ")?;
+    let name = &state.match_info.map_name;
+    (name == "norddal" || super::net_loop::normalize_map_name(name) == "norddal").then_some(scene)
 }
 
 pub(super) fn scenario_active(state: &etgold_cgame::CGameState) -> bool {

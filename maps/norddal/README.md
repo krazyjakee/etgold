@@ -28,6 +28,10 @@ the east, the fort in the west and the telegraph hut across the northern ice.
   applies if neither side finishes. The arena suggests 25 minutes with
   20-second waves.
 
+A panel above the crosshair shows capture progress and contested zones even
+with the compass hidden. It also shows when to use the lookout, bonfire and
+bridge office, and warns both teams before the avalanche.
+
 The compass tracks the current objective and shows how long you still need
 to hold it. The train marker follows the middle coach and tells Allies when
 to board and which checkpoint they're reversing toward.
@@ -43,7 +47,7 @@ tents remain available while Allies hold the clearing.
 
 After capture, Axis can use the lookout once. A five-second warning precedes
 the avalanche. Snow covers the direct road and forms a ramp onto the shed.
-The blizzard lasts 600 seconds on the server clock. The drift remains until
+The blizzard lasts five minutes on the server clock. The drift remains until
 the next round. The covered path, river and east stairs stay open.
 
 ## Railway setting

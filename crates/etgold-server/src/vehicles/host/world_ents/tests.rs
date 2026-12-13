@@ -1317,6 +1317,57 @@ fn dublon_spawns_clear_of_solids_and_active_hazards() {
 }
 
 #[test]
+fn norddal_mounted_rider_escorts_and_seat_predicts_with_coach() {
+    let ents = r#"
+        { "classname" "func_door" "model" "*1" "targetname" "norddal_loco" "origin" "20864 -9472 1792" }
+        { "classname" "func_door" "model" "*2" "targetname" "norddal_car1" "origin" "21504 -9472 1792" }
+        { "classname" "func_door" "model" "*3" "targetname" "norddal_car2" "origin" "22016 -9472 1792" }
+        { "classname" "func_door" "model" "*4" "targetname" "norddal_car3" "origin" "22528 -9472 1792" }
+        { "classname" "misc_mg42" "origin" "21540 -9520 1836" "angle" "270" "spawnflags" "2" }
+    "#;
+    let floor = inline_box_model([-256., -68., 8.], [256., 68., 16.]);
+    let mut bridge = MiniBridge::new(world_with_models(vec![], vec![floor; 4], ents));
+    bridge.cvar_set("gamestate", "0");
+    let mut host = host_with_pool();
+    host.mg42_init(ents, 0, &mut bridge);
+    host.world_ents_init(ents, 0, &mut bridge);
+    host.players.insert(
+        0,
+        player(Vec3::new(21632., -9920., 1824.), EntityTeam::Axis, 0.),
+    );
+    for i in 0..=150 {
+        host.world_ents_frame(i * 100, &mut bridge);
+    }
+    let start = Vec3::new(21540., -9484., 1832.125);
+    host.players.insert(
+        0,
+        player_with_yaw(start.round(), EntityTeam::Axis, 0., 270.),
+    );
+    assert!(host.mg42_activate(0, bridge.collision_world()));
+    for tick in 1..=20 {
+        let now = 15000 + tick * 50;
+        host.mg42_after_pmove(0, now, bridge.collision_world());
+        host.world_ents_frame(now, &mut bridge);
+        let rider = &host.players[&0].wire_ps;
+        let expected = start - Vec3::X * (tick as f32 * 4.5);
+        assert!(rider.origin.distance(expected) < 0.01);
+        let seat = host.mg42_entity_states()[0];
+        assert_eq!(seat.pos.tr_type, TrajectoryType::LinearStop);
+        assert_eq!(seat.pos.tr_time, now);
+        assert_eq!(seat.pos.tr_base.x, rider.origin.x);
+        assert!((seat.pos.tr_delta.x + 90.).abs() < 0.01);
+    }
+    assert_eq!(
+        host.world_ent_tracked()
+            .iter()
+            .filter(|e| e.full_rate)
+            .count(),
+        4
+    );
+    assert!(host.mg42_tracked_entities()[0].full_rate);
+}
+
+#[test]
 #[ignore = "requires NORDDAL_ETMAIN pointing to a loose pack build"]
 fn norddal_compiled_reverse_carries_rider_and_stops_at_station() {
     let root = std::path::PathBuf::from(std::env::var_os("NORDDAL_ETMAIN").unwrap());
@@ -1544,6 +1595,14 @@ fn norddal_compiled_crossing_and_reset() {
         assert_eq!(loop_sound.looping, !host.world_ents.norddal_ending());
         assert_eq!(loop_sound.def.origin.truncate(), rear.cur_origin.truncate());
         assert!(body.distance(rear.cur_origin + Vec3::Z * 40.125) < 1.);
+        if i == 201 {
+            assert!(
+                bridge
+                    .get_configstring(922)
+                    .starts_with("norddal 320100 1 ")
+            );
+            assert!(bridge.get_configstring(18).contains("2950"));
+        }
         if i == 2000 {
             assert_eq!(
                 host.world_ents.norddal_spawn(EntityTeam::Axis, None),
@@ -1580,12 +1639,8 @@ fn norddal_compiled_crossing_and_reset() {
         .unwrap();
     assert_eq!(snow.entity_num, drift.entity_num);
     assert!(!snow.start_solid && (snow.fraction - 0.5).abs() < 0.01);
-    assert!(
-        bridge
-            .get_configstring(922)
-            .starts_with("norddal 620100 1 ")
-    );
-    assert!(bridge.get_configstring(18).contains("2950"));
+    assert!(bridge.get_configstring(922).starts_with("norddal 0 1 -1 "));
+    assert_eq!(bridge.get_configstring(18), "0 0 0 0 0 0 900");
     assert!(bridge.get_configstring(757).contains(r"\t\1\"));
     assert!(bridge.get_configstring(759).contains(r"\t\2\"));
     host.players.retain(|id, _| *id == 0);

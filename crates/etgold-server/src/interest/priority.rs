@@ -412,8 +412,9 @@ fn evaluate_relevancy_and_priority(
         }
         let mut inc =
             entity_priority_increment(dist, entity.is_player || entity.is_vehicle, is_enemy_target);
-        if is_far_noise_entity(&entity.state) {
-            // A 400 ms far noise cue must go out at once, not on a distant throttled cadence.
+        // Distant props can wait eight ticks. Short mover trajectories and
+        // transient sound cues would expire between updates at that cadence.
+        if entity.full_rate || is_far_noise_entity(&entity.state) {
             inc = inc.max(PRIORITY_SEND_THRESHOLD);
         }
         let acc = interest_state

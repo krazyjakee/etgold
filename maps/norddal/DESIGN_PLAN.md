@@ -68,7 +68,7 @@ the train can cross overhead. The escort zone never reaches the office below.
 
 The slide gives a rumble and a visible crest of powder before the road changes.
 Move players clear of the changed surface. Once the slide settles, start
-**exactly 600 seconds of blizzard** on the server clock. Give late arrivals
+**exactly 300 seconds of blizzard** on the server clock. Give late arrivals
 the remaining duration. Keep the buried road and new ramp after the air clears.
 The slide cannot repeat. Neither side objective is required for victory.
 
@@ -111,7 +111,7 @@ Try 12v12 first. These figures are starting points for a human playtest.
   from each end and outcomes with and without the storm. Watch for one-sided
   reinforcement times, especially from the camp. Try a longer camp spawn wave
   before moving the tunnel. Choose the round limit and draw rules after timing
-  the first rounds. A 600-second storm can outlast the remaining round.
+  the first rounds. A five-minute storm can outlast the remaining round.
 
 ## Two ending cutscenes
 

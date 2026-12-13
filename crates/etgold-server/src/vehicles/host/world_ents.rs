@@ -756,11 +756,16 @@ impl NativeVehicleGameHost {
                 tracked
             });
         }
-        for d in &self.world_ents.doors {
+        for (idx, d) in self.world_ents.doors.iter().enumerate() {
             let es = d.to_entity_state();
-            out.push(
-                TrackedEntity::new(es, EntityTeam::Neutral, false, d.mins, d.maxs).with_broadcast(),
-            );
+            let mut tracked =
+                TrackedEntity::new(es, EntityTeam::Neutral, false, d.mins, d.maxs).with_broadcast();
+            tracked.full_rate = self
+                .world_ents
+                .scenario
+                .as_ref()
+                .is_some_and(|s| s.is_train(idx));
+            out.push(tracked);
         }
         for e in &self.world_ents.explosives {
             if !e.is_solid_and_drawn() {

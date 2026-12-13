@@ -86,6 +86,9 @@ pub struct TrackedEntity {
     /// landmark models of map objectives (a radar dish seen across the valley). Enemy LOS
     /// filtering still applies to players and vehicles; this only bypasses the view radius.
     pub broadcast: bool,
+    /// Keep short, synchronized mover trajectories eligible each snapshot.
+    /// View distance, visibility and the packet budget still apply.
+    pub full_rate: bool,
     /// `r.snapshotCallback` team secret (e.g. an unspotted armed landmine,
     /// `G_LandmineSnapshotCallback`): when `Some`, observers on the opposing team receive this
     /// entity only if their client number is listed.
@@ -113,6 +116,7 @@ impl TrackedEntity {
             estimated_wire_bytes: DEFAULT_ENTITY_WIRE_BYTES,
             single_client: None,
             broadcast: false,
+            full_rate: false,
             enemy_reveal: None,
         }
     }

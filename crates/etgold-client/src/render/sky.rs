@@ -107,6 +107,8 @@ const SKY_FLAG_CLEAR_FOG: u32 = 1 << 9;
 /// Sky flag: render a detailed procedural lunar disc (maria, craters, limb darkening, star
 /// occlusion, and cool lunar corona) instead of a flat solar halo on night/moonlit maps.
 const SKY_FLAG_MOON: u32 = 1 << 10;
+/// Match the opaque horizon of Norddal's server-driven snowstorm.
+const SKY_FLAG_BLIZZARD: u32 = 1 << 11;
 
 /// Render layer of `.egw` / `sky_camera` standalone 3D vista meshes and portal sunlight,
 /// isolated from [`SKY_PORTAL_SCENE_LAYER`] so playable `.egw` brushes, cabinets, and flags
@@ -708,9 +710,18 @@ pub fn update_sky_system(
             && view_fog_linear.is_some();
         set_flag(&mut new_flags, SKY_FLAG_CLEAR_FOG, clear_fog);
 
+        // Norddal's farbox has no skyfogvars. Use the displayed world fog
+        // (including colour transitions) even with Visual Lab atmosphere off.
+        let blizzard = main_view
+            && !portal_mode
+            && !has_sky_fog
+            && view_fog_linear.is_some()
+            && loaded_map.as_deref().and_then(|m| m.map_name.as_deref()) == Some("norddal")
+            && fog_state.as_deref().is_some_and(|f| f.server.is_some());
+        set_flag(&mut new_flags, SKY_FLAG_BLIZZARD, blizzard);
         let new_fog = if has_sky_fog {
             p_ref.fog
-        } else if clear_fog || cvars.fast_sky {
+        } else if clear_fog || cvars.fast_sky || blizzard {
             view_fog_linear.unwrap_or(Vec4::ZERO)
         } else {
             Vec4::ZERO

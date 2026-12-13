@@ -5,6 +5,7 @@ mod track;
 
 use std::collections::HashSet;
 
+use etgold_net::{EntityState, Trajectory, TrajectoryType};
 use etgold_physics::{CONTENTS_SOLID, EntityFlags, PmFlags, PmType, STAND_MAXS, STAND_MINS};
 use glam::Vec3;
 
@@ -21,13 +22,16 @@ const ORDER_MS: i32 = 90_000;
 const RETURN_MS: i32 = 20_000;
 const COUNTDOWN_MS: i32 = 35_000;
 const WARNING_MS: i32 = 5_000;
-const STORM_MS: i32 = 600_000;
+const STORM_MS: i32 = 300_000;
 const FILM_MS: i32 = 8_000;
 const START: f32 = 0.;
 const HALL: Vec3 = Vec3::new(21632., -9920., 1868.);
 const HUT: Vec3 = Vec3::new(2048., 6656., 584.);
 const CAMP: Vec3 = Vec3::new(8448., -10496., 672.);
 const LOOKOUT: Vec3 = Vec3::new(6656., 7424., 2504.);
+// The first and last coaches have a mounted seat, in map spawn order.
+const SEAT_UNITS: [usize; 2] = [1, 3];
+const PREDICT_MS: i32 = 100;
 const TRAIN_SPEED: f32 = 90.0;
 const REVERSE_SPEED: f32 = TRAIN_SPEED * 0.5;
 const CS_FOGVARS: u16 = 18;
@@ -45,6 +49,14 @@ struct Actor {
 impl Actor {
     fn inside(self, centre: Vec3, half: Vec3) -> bool {
         (self.pos - centre).abs().cmple(half).all()
+    }
+
+    fn hall(self) -> bool {
+        self.inside(HALL, Vec3::new(500., 180., 76.))
+    }
+
+    fn camp(self) -> bool {
+        self.inside(CAMP, Vec3::new(360., 192., 64.))
     }
 
     fn office(self) -> bool {
@@ -217,9 +229,7 @@ impl Scenario {
             .saturating_sub(self.last_tick.replace(now).unwrap_or(now))
             .clamp(0, 200);
         let mut cues = Vec::new();
-        if self.station < STATION_MS
-            && control(actors, |a| a.inside(HALL, Vec3::new(500., 180., 76.)), Axis)
-        {
+        if self.station < STATION_MS && control(actors, Actor::hall, Axis) {
             self.station = (self.station + dt).min(STATION_MS);
             if self.station == STATION_MS {
                 cues.push("station");
@@ -281,9 +291,8 @@ impl Scenario {
                 cues.push("bell");
             }
         }
-        let camp = |a: Actor| a.inside(CAMP, Vec3::new(360., 192., 64.));
-        let held = control(actors, camp, Allies);
-        if !self.fire && held && allied().any(|a| camp(*a) && a.activate) {
+        let held = control(actors, Actor::camp, Allies);
+        if !self.fire && held && allied().any(|a| a.camp() && a.activate) {
             self.fire = true;
             cues.push("fire");
         }
@@ -375,6 +384,21 @@ impl Scenario {
         {
             hud.push_str(" board");
         }
+        // Extend the scene only on a contest. Clients cannot infer this
+        // from visible players, and a stalled timer alone is ambiguous.
+        let contested = |area: fn(Actor) -> bool| {
+            actors.iter().any(|a| a.team == Axis && area(*a))
+                && actors.iter().any(|a| a.team == Allies && area(*a))
+        };
+        if self.station < STATION_MS && contested(Actor::hall) {
+            hud.push_str(" hall-contested");
+        }
+        if self.order < ORDER_MS && contested(Actor::hut) {
+            hud.push_str(" hut-contested");
+        }
+        if contested(Actor::camp) {
+            hud.push_str(" camp-contested");
+        }
         hud
     }
 }
@@ -391,6 +415,36 @@ impl WorldEntState {
 
     pub(in crate::vehicles) fn on_train(&self, ground: i32) -> bool {
         self.train_unit(ground).is_some()
+    }
+
+    pub(in crate::vehicles) fn train_seat_ground(&self, seat: usize) -> Option<(i32, f32)> {
+        let unit = *SEAT_UNITS.get(seat)?;
+        let coach = &self.doors[self.scenario.as_ref()?.train[unit]];
+        // Coach floor top in railway.py, relative to the moving pivot.
+        Some((coach.entity_num, coach.cur_origin.z + 16.))
+    }
+
+    /// The view lock follows the seat's network origin between snapshots. Start
+    /// at the committed position, with the same prediction horizon as the coach.
+    pub(in crate::vehicles) fn predict_train_seat(&self, seat: usize, es: &mut EntityState) {
+        let Some((ground, _)) = self.train_seat_ground(seat) else {
+            return;
+        };
+        let velocity = self.train_velocity(ground, es.origin);
+        if velocity != Vec3::ZERO {
+            es.pos = Trajectory {
+                tr_type: TrajectoryType::LinearStop,
+                tr_type_raw: TrajectoryType::LinearStop as i32,
+                tr_base: es.origin,
+                tr_delta: velocity,
+                tr_time: self
+                    .scenario
+                    .as_ref()
+                    .and_then(|s| s.last_tick)
+                    .unwrap_or(0),
+                tr_duration: PREDICT_MS,
+            };
+        }
     }
 
     /// Velocity of a point on the last committed mover chord, including yaw on bends.
@@ -570,7 +624,7 @@ impl NativeVehicleGameHost {
             engine.set_configstring(
                 CS_FOGVARS,
                 if s.storm {
-                    "350 2950 1 0.45 0.56 0.68 900"
+                    "350 2950 1 0.31 0.39 0.49 900"
                 } else {
                     "0 0 0 0 0 0 900"
                 },
@@ -587,7 +641,7 @@ impl NativeVehicleGameHost {
                 let (pos, yaw) = pose(next - pivot);
                 d.state = MoverState::MovingToPos2;
                 d.move_start_ms = now.saturating_sub(dt);
-                d.move_duration_ms = dt + 100;
+                d.move_duration_ms = dt + PREDICT_MS;
                 let scale = d.move_duration_ms as f32 / dt as f32;
                 d.move_from_pos = d.cur_origin;
                 d.move_to_pos = d.cur_origin + (pos - d.cur_origin) * scale;
@@ -610,7 +664,7 @@ impl NativeVehicleGameHost {
                     }
                 }
             }
-            for (seat, unit) in [1, 3].into_iter().enumerate() {
+            for (seat, unit) in SEAT_UNITS.into_iter().enumerate() {
                 let d = &self.world_ents.doors[s.train[unit]];
                 self.move_train_seat(
                     seat,
@@ -917,6 +971,7 @@ mod tests {
             s.advance(i * 100, &[hall, guard, deck], START);
         }
         assert_eq!(s.station, 0);
+        assert!(s.hud(&[hall, guard]).ends_with("hall-contested"));
         assert_eq!(s.velocity, 0.);
         for i in 151..=300 {
             s.advance(i * 100, &[hall, deck], START);
@@ -964,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn slide_has_a_warning_then_exactly_ten_minutes_and_persists() {
+    fn slide_has_a_warning_then_exactly_five_minutes_and_persists() {
         let mut s = Scenario::default();
         let mut lookout = actor(1, Axis, 6656., 7424., 2466.);
         lookout.activate = true;
@@ -976,9 +1031,9 @@ mod tests {
         assert!(!s.buried && !s.storm);
         assert!(s.advance(5100, &[], START).contains(&"drift"));
         assert!(s.buried && s.storm);
-        s.advance(605099, &[], START);
+        s.advance(305099, &[], START);
         assert!(s.storm);
-        s.advance(605100, &[lookout], START);
+        s.advance(305100, &[lookout], START);
         assert!(s.buried && !s.storm);
         assert_eq!(s.slide_at, Some(5100));
     }

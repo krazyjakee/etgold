@@ -185,6 +185,52 @@ pub(in crate::ui::compass) fn spawn_compass_hud_system(
         ))
         .id();
 
+    // Separate root so hiding the minimap never hides a local interaction.
+    let prompt_text = commands
+        .spawn((
+            Text::new(""),
+            TextFont::from_font_size(FontSize::Px(12.0)),
+            TextColor(theme::TEXT_PARCHMENT),
+            TextLayout::no_wrap(),
+        ))
+        .id();
+    let prompt_fill = commands
+        .spawn((
+            Node {
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            BackgroundColor(theme::ACCENT_GOLD),
+        ))
+        .id();
+    let prompt_track = commands
+        .spawn((
+            Node {
+                width: Val::Percent(92.0),
+                height: Val::Percent(16.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgba_u8(96, 104, 96, 200)),
+        ))
+        .add_child(prompt_fill)
+        .id();
+    let prompt_root = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceEvenly,
+                border: UiRect::all(Val::Px(1.0)),
+                ..abs_box()
+            },
+            BackgroundColor(Color::srgba_u8(10, 14, 10, 224)),
+            BorderColor::all(theme::ACCENT_GOLD),
+            Visibility::Hidden,
+            GlobalZIndex(11),
+        ))
+        .add_children(&[prompt_text, prompt_track])
+        .id();
+
     let outer = commands.spawn(abs_box()).id();
 
     let decor = commands
@@ -389,6 +435,10 @@ pub(in crate::ui::compass) fn spawn_compass_hud_system(
         cardinals_layer,
         cardinals,
         cardinal_texts,
+        prompt_root,
+        prompt_text,
+        prompt_track,
+        prompt_fill,
         caption_root,
         caption_tab_text,
         caption_bar,

@@ -2,6 +2,45 @@
 use super::{CgTeam, LiveMapView, MapIcon, MapIconKind, MapIconPriority, Vec2, Vec3, next_icon};
 use std::fmt::Write;
 
+// Match the server's interaction volumes, including the vertical separation
+// between the ticket hall and cellar, and the bridge deck and office.
+struct Zone {
+    centre: Vec3,
+    half: Vec3,
+}
+
+impl Zone {
+    const fn new(centre: Vec3, half: Vec3) -> Self {
+        Self { centre, half }
+    }
+
+    fn contains(&self, origin: Vec3) -> bool {
+        (origin - self.centre).abs().cmple(self.half).all()
+    }
+}
+
+const HALL: Zone = Zone::new(Vec3::new(21632., -9920., 1868.), Vec3::new(500., 180., 76.));
+const HUT: Zone = Zone::new(Vec3::new(2048., 6656., 584.), Vec3::new(132., 100., 72.));
+const OFFICE: Zone = Zone::new(Vec3::new(0., 32., 1466.), Vec3::new(212., 108., 58.));
+const CAMP: Zone = Zone::new(Vec3::new(8448., -10496., 672.), Vec3::new(360., 192., 64.));
+const LOOKOUT: Zone = Zone::new(Vec3::new(6656., 7424., 2504.), Vec3::new(132., 100., 72.));
+
+pub(in crate::ui) struct MissionPrompt {
+    pub text: &'static str,
+    pub seconds: Option<i32>,
+    pub progress: Option<f32>,
+    pub urgent: bool,
+}
+
+pub(in crate::ui) fn norddal_prompt(
+    state: &etgold_cgame::CGameState,
+    team: CgTeam,
+    origin: Vec3,
+) -> Option<MissionPrompt> {
+    let mission = Mission::read(crate::bridge::norddal::scene_string(state)?)?;
+    mission.prompt(team, origin, state.server_time_ms)
+}
+
 pub(super) struct Mission<'a> {
     station: i32,
     order: i32,
@@ -14,6 +53,9 @@ pub(super) struct Mission<'a> {
     countdown: i32,
     slide: i32,
     fire: bool,
+    hall_contested: bool,
+    hut_contested: bool,
+    camp_contested: bool,
 }
 
 fn position(fields: &mut std::str::SplitAsciiWhitespace<'_>) -> Option<Vec2> {
@@ -39,7 +81,19 @@ impl<'a> Mission<'a> {
         let phase = hud.next()?;
         let moving = hud.next()? == "1";
         let return_at = hud.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-        let train_hint = hud.next();
+        let mut train_hint = None;
+        let mut hall_contested = false;
+        let mut hut_contested = false;
+        let mut camp_contested = false;
+        for hint in hud {
+            match hint {
+                "hall-contested" => hall_contested = true,
+                "hut-contested" => hut_contested = true,
+                "camp-contested" => camp_contested = true,
+                "board" | "station" | "siding" | "bridgehead" => train_hint = Some(hint),
+                _ => {}
+            }
+        }
         let dropped = match phase {
             "dropped" => Some(position(&mut fields)?),
             "waiting" | "signalling" | "ready" | "carried" | "delivered" => None,
@@ -57,7 +111,88 @@ impl<'a> Mission<'a> {
             countdown,
             slide,
             fire,
+            hall_contested,
+            hut_contested,
+            camp_contested,
         })
+    }
+
+    fn prompt(&self, team: CgTeam, origin: Vec3, now: i32) -> Option<MissionPrompt> {
+        if !matches!(team, CgTeam::Axis | CgTeam::Allies) {
+            return None;
+        }
+        let axis = team == CgTeam::Axis;
+        let message = |text, urgent| MissionPrompt {
+            text,
+            seconds: None,
+            progress: None,
+            urgent,
+        };
+        let timer = |text, end: i32| MissionPrompt {
+            seconds: Some(end.saturating_sub(now).saturating_add(999) / 1000),
+            ..message(text, true)
+        };
+        let capture = |text, elapsed: i32, total: i32, contested| MissionPrompt {
+            seconds: Some(total - elapsed),
+            progress: Some(elapsed as f32 / total as f32),
+            ..message(text, contested)
+        };
+        if self.slide > now {
+            return Some(timer("Avalanche! Clear the road", self.slide));
+        }
+        if OFFICE.contains(origin) && self.countdown > now {
+            let action = if axis {
+                "Use to cancel"
+            } else {
+                "Guard the office"
+            };
+            return Some(timer(action, self.countdown));
+        }
+        if self.station < 15 && HALL.contains(origin) {
+            let text = if self.hall_contested {
+                "Ticket hall contested"
+            } else if axis {
+                "Capturing ticket hall"
+            } else {
+                "Defending ticket hall"
+            };
+            return Some(capture(text, self.station, 15, self.hall_contested));
+        }
+        if self.order < 90 && HUT.contains(origin) {
+            let text = if self.hut_contested {
+                "Telegraph hut contested"
+            } else if axis {
+                "Blocking dispatch"
+            } else {
+                "Capturing telegraph hut"
+            };
+            return Some(capture(text, self.order, 90, self.hut_contested));
+        }
+        if axis && LOOKOUT.contains(origin) && self.slide == 0 {
+            let text = if self.station < 15 {
+                "Capture the ticket hall first"
+            } else {
+                "Use to trigger avalanche"
+            };
+            return Some(message(text, false));
+        }
+        if !axis && CAMP.contains(origin) {
+            let text = if self.camp_contested {
+                "South camp contested"
+            } else if self.fire {
+                "South camp spawn active"
+            } else {
+                "Use to light the bonfire"
+            };
+            return Some(message(text, self.camp_contested));
+        }
+        if !axis && OFFICE.contains(origin) && self.phase == "delivered" {
+            return Some(message("Use to start bridge countdown", false));
+        }
+        if self.countdown > now {
+            return Some(timer("Bridge countdown", self.countdown));
+        }
+        None
     }
 
     pub(super) fn append(
@@ -70,9 +205,7 @@ impl<'a> Mission<'a> {
         use MapIconPriority::{Primary, Urgent};
         let axis = live.team == CgTeam::Axis;
         let allied = live.team == CgTeam::Allies;
-        let inside = |centre: Vec3, half: Vec3| (live.origin - centre).abs().cmple(half).all();
-        let office = Vec3::new(0., 32., 1466.);
-        let at_office = inside(office, Vec3::new(212., 108., 58.));
+        let at_office = OFFICE.contains(live.origin);
         let mut mark = |pos, priority, text: &str, seconds: Option<i32>| {
             let icon = next_icon(out, n, pos, MapIconKind::Objective, live.team);
             icon.priority = priority;
@@ -89,7 +222,7 @@ impl<'a> Mission<'a> {
                 _ => "Guard office",
             };
             let left = seconds_left(self.countdown);
-            mark(office.truncate(), Urgent, action, Some(left));
+            mark(OFFICE.centre.truncate(), Urgent, action, Some(left));
             return;
         }
 
@@ -97,7 +230,7 @@ impl<'a> Mission<'a> {
             if !allied || self.station > 0 {
                 let action = if allied { "Guard hall" } else { "Take hall" };
                 mark(
-                    Vec2::new(21632., -9920.),
+                    HALL.centre.truncate(),
                     Primary,
                     action,
                     Some(15 - self.station),
@@ -118,7 +251,7 @@ impl<'a> Mission<'a> {
             mark(self.train, Primary, action, None);
         }
 
-        let hut = Vec2::new(2048., 6656.);
+        let hut = HUT.centre.truncate();
         match self.phase {
             "waiting" | "signalling" if allied => {
                 mark(hut, Primary, "Hold hut", Some(90 - self.order))
@@ -138,7 +271,7 @@ impl<'a> Mission<'a> {
                 } else {
                     "Lower office"
                 };
-                mark(office.truncate(), Urgent, action, None);
+                mark(OFFICE.centre.truncate(), Urgent, action, None);
             }
             _ => {
                 if let Some(pos) = self.dropped {
@@ -148,18 +281,31 @@ impl<'a> Mission<'a> {
                 }
             }
         }
-        let camp = Vec3::new(8448., -10496., 672.);
-        let lookout = Vec3::new(6656., 7424., 2504.);
         if self.slide > now {
-            mark(Vec2::new(5632., 5376.), Urgent, "Avalanche!", None);
-        } else if allied && !self.fire && inside(camp, Vec3::new(360., 192., 64.)) {
-            mark(camp.truncate(), Urgent, "Use to light fire", None);
-        } else if axis
-            && self.station == 15
-            && self.slide == 0
-            && inside(lookout, Vec3::new(132., 100., 72.))
-        {
-            mark(lookout.truncate(), Urgent, "Use for avalanche", None);
+            mark(
+                Vec2::new(5632., 5376.),
+                Urgent,
+                "Avalanche!",
+                Some(seconds_left(self.slide)),
+            );
+        } else if axis && self.station == 15 && self.slide == 0 {
+            if LOOKOUT.contains(live.origin) {
+                mark(LOOKOUT.centre.truncate(), Urgent, "Use for avalanche", None);
+            } else {
+                mark(
+                    LOOKOUT.centre.truncate(),
+                    MapIconPriority::Normal,
+                    "Avalanche lookout",
+                    None,
+                );
+            }
+        } else if allied && !self.fire && CAMP.contains(live.origin) {
+            let action = if self.camp_contested {
+                "Camp contested"
+            } else {
+                "Use to light fire"
+            };
+            mark(CAMP.centre.truncate(), Urgent, action, None);
         }
     }
 }

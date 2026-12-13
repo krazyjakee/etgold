@@ -74,6 +74,7 @@ const SKY_FLAG_RADIAL: u32 = 1u << 7u;
 const SKY_FLAG_VIEW_CENTRED: u32 = 1u << 8u;
 const SKY_FLAG_CLEAR_FOG: u32 = 1u << 9u;
 const SKY_FLAG_MOON: u32 = 1u << 10u;
+const SKY_FLAG_BLIZZARD: u32 = 1u << 11u;
 
 // Mirrors `SKY_FACE_RADIUS` / `SKY_VIEW_RADIUS` in `render/sky.rs`.
 const SKY_FACE_RADIUS: f32 = 22800.0;
@@ -775,6 +776,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     color.a = 1.0;
     if (sky.flags & SKY_FLAG_SDR_GRADING) != 0u {
         color = vec4<f32>(sky_sdr_grade(color.rgb), 1.0);
+    }
+
+    if (sky.flags & SKY_FLAG_BLIZZARD) != 0u {
+        // Grade the sky before mixing so the ridgeline and opaque fog agree.
+        let elevation = normalize(in.world_position.xyz - view.world_position).y;
+        let clear = 0.78 * smoothstep(0.20, 0.88, elevation);
+        color = vec4<f32>(mix(sky.fog.rgb, color.rgb, clear), 1.0);
     }
 
 @if(TONEMAP_IN_SHADER) {

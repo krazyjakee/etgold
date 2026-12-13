@@ -374,6 +374,43 @@ fn sky_params(app: &App, h: &Handle<SkyMaterial>) -> SkyUniform {
 }
 
 #[test]
+fn norddal_blizzard_follows_displayed_fog_and_clears_with_the_storm() {
+    use super::super::fog::GlobalFogState;
+    let (mut app, main, _) = atmosphere_app();
+    let world = app.world_mut();
+    world.resource_mut::<LoadedMapAssets>().map_name = Some("norddal".into());
+    world
+        .resource_mut::<Assets<SkyMaterial>>()
+        .get_mut(&main)
+        .unwrap()
+        .params
+        .flags = SKY_FLAG_FARBOX;
+    world
+        .resource_mut::<GlobalFogState>()
+        .apply_cs_fogvars("350 2950 1 0.31 0.39 0.49 900");
+    let visible = Color::srgb(0.25, 0.3, 0.4);
+    world.insert_resource(crate::vfx::MapFogSettings {
+        fog: Some(bevy::pbr::DistanceFog {
+            color: visible,
+            ..default()
+        }),
+    });
+    app.update();
+    let sky = sky_params(&app, &main);
+    assert_ne!(sky.flags & SKY_FLAG_BLIZZARD, 0);
+    let color = visible.to_linear();
+    assert_eq!(
+        sky.fog.truncate(),
+        Vec3::new(color.red, color.green, color.blue)
+    );
+    app.world_mut()
+        .resource_mut::<GlobalFogState>()
+        .apply_cs_fogvars("0 0 0 0 0 0 900");
+    app.update();
+    assert_eq!(sky_params(&app, &main).flags & SKY_FLAG_BLIZZARD, 0);
+}
+
+#[test]
 fn sky_atmosphere_bypasses_portal_fast_sky_missing_sun_and_classic() {
     use super::super::visual_lab::{VisualLabConfig, VisualLabRuntimeAssets};
     let (mut app, main, portal) = atmosphere_app();

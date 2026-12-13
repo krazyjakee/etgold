@@ -933,6 +933,60 @@ fn norddal_compass_shows_reverse_opportunities_and_destination() {
 }
 
 #[test]
+fn norddal_local_objectives_show_progress_actions_and_warnings() {
+    let mut state = CGameState::new();
+    state.match_info.map_name = "maps/Norddal.egw".into();
+    let hall = Vec3::new(21632., -9920., 1824.);
+    let hut = Vec3::new(2048., 6656., 540.);
+    let lookout = Vec3::new(6656., 7424., 2466.);
+    state.apply_configstring(
+        922,
+        "norddal 0 0 0 0 hud 6 45 22016 -9472 signalling 0 0 hut-contested",
+    );
+    let capture = norddal_prompt(&state, CgTeam::Axis, hall).unwrap();
+    assert_eq!(capture.seconds, Some(9));
+    assert_eq!(capture.progress, Some(0.4));
+    let contest = norddal_prompt(&state, CgTeam::Allies, hut).unwrap();
+    assert!(contest.urgent);
+    assert_eq!(contest.progress, Some(0.5));
+    assert!(norddal_prompt(&state, CgTeam::Axis, hall - Vec3::Z * 200.).is_none());
+    assert!(norddal_prompt(&state, CgTeam::Spectator, hall).is_none());
+    state.apply_configstring(922, "norddal 0 0 0 0 hud 15 45 22016 -9472 waiting 0 0");
+    assert!(norddal_prompt(&state, CgTeam::Axis, hall).is_none());
+    assert_eq!(
+        norddal_prompt(&state, CgTeam::Axis, lookout).unwrap().text,
+        "Use to trigger avalanche"
+    );
+    assert!(norddal_prompt(&state, CgTeam::Allies, lookout).is_none());
+    state.apply_configstring(922, "norddal 0 0 6000 0 hud 15 45 22016 -9472 waiting 0 0");
+    state.server_time_ms = 1200;
+    let warning = norddal_prompt(&state, CgTeam::Allies, hut).unwrap();
+    assert!(warning.urgent);
+    assert_eq!(warning.seconds, Some(5));
+    state.server_time_ms = 6000;
+    assert!(norddal_prompt(&state, CgTeam::Axis, lookout).is_none());
+
+    let camp = Vec3::new(8448., -10496., 674.);
+    let office = Vec3::new(0., 32., 1434.);
+    state.apply_configstring(922, "norddal 306000 0 -1 0 hud 15 90 1000 0 delivered 1 0");
+    assert_eq!(
+        norddal_prompt(&state, CgTeam::Allies, camp).unwrap().text,
+        "Use to light the bonfire"
+    );
+    assert_eq!(
+        norddal_prompt(&state, CgTeam::Allies, office).unwrap().text,
+        "Use to start bridge countdown"
+    );
+    state.apply_configstring(
+        922,
+        "norddal 306000 1 -1 41000 hud 15 90 1000 0 delivered 1 0",
+    );
+    let cancel = norddal_prompt(&state, CgTeam::Axis, office).unwrap();
+    assert_eq!(cancel.text, "Use to cancel");
+    assert_eq!(cancel.seconds, Some(35));
+}
+
+#[test]
 fn norddal_compass_replaces_landmarks_with_live_tasks_and_alerts() {
     let mut state = CGameState::new();
     state.match_info.map_name = "norddal".into();
@@ -946,7 +1000,8 @@ fn norddal_compass_replaces_landmarks_with_live_tasks_and_alerts() {
         .push(ent(map_entity_type::COMMANDMAP_MARKER, live.team, 0));
     state.apply_configstring(922, "norddal 0 0 0 0 hud 15 0 20000 -9472 waiting 1");
     let icons = collect_map_icons(&state, &live, &[], false, false);
-    assert_eq!(icons.len(), 2); // Train and local player.
+    assert_eq!(icons.len(), 3); // Train, avalanche lookout and local player.
+    assert_eq!(icons[1].label, "Avalanche lookout");
     assert_eq!(icons[0].world, Vec2::new(20000., -9472.));
     assert_eq!(icons[0].label, "Escort train");
     let expanded = collect_map_icons(&state, &live, &[], false, true);

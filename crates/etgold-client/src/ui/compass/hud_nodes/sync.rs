@@ -2,7 +2,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::image::TRANSPARENT_IMAGE_HANDLE;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use etgold_cgame::GameStateKind;
+use etgold_cgame::{GameStateKind, Team};
+use etgold_physics::pmove::{PERS_TEAM, STAT_HEALTH};
 use glam::Vec2;
 
 use super::build::spawn_icon_slot;
@@ -11,8 +12,8 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::command_map::{
     AutomapState, CommandMapData, MapIcon, MapIconKind, MapIconPriority, MapProjection,
-    collect_map_icons_into, map_distance_cache_key, objective_breathe_alpha,
-    primary_objective_summary, write_map_distance,
+    MissionPrompt, collect_map_icons_into, map_distance_cache_key, norddal_prompt,
+    objective_breathe_alpha, primary_objective_summary, write_map_distance,
 };
 use crate::ui::compass::math::{
     AUTOMAP_ICON_SIZE, COMPASS_CARDINAL_POINTS, COMPASS_DECOR, COMPASS_POINT_TOWARD_NORTH,
@@ -161,6 +162,79 @@ fn update_caption_cache(
     }
 }
 
+fn local_prompt(session: &ClientGameSession) -> Option<MissionPrompt> {
+    let snap = &session.cgame.interpolator.snap()?.player_state;
+    if *snap.stats.get(STAT_HEALTH)? <= 0 || session.in_intermission() {
+        return None;
+    }
+    let team = Team::from_i32(i32::from(*snap.persistant.get(PERS_TEAM)?));
+    let origin = session.cgame.prediction.predicted_player_state().origin;
+    norddal_prompt(&session.cgame.state, team, origin)
+}
+
+fn update_prompt(
+    ui: &mut CompassUiQueries<'_, '_>,
+    nodes: &CompassHudEntities,
+    prompt: MissionPrompt,
+    vs: &VirtualScreen,
+    center_x: f32,
+    inv: f32,
+    label: &mut String,
+) {
+    let accent = if prompt.urgent {
+        theme::ACCENT_URGENT
+    } else {
+        theme::ACCENT_GOLD
+    };
+    let scale = vs.px(1.0).max(1.0);
+    let rect = CompassRect::from_center_size(
+        Vec2::new(center_x, 52.0 * scale),
+        Vec2::new(222.0, 26.0) * scale,
+    );
+    if let Ok(mut node) = ui.nodes.get_mut(nodes.prompt_root) {
+        set_box_px(&mut node, rect, inv);
+    }
+    if let Ok(mut border) = ui.borders.get_mut(nodes.prompt_root) {
+        border.set_if_neq(BorderColor::all(accent));
+    }
+    if let Ok((mut text, mut font, _)) = ui.texts.get_mut(nodes.prompt_text) {
+        label.clear();
+        label.push_str(prompt.text);
+        if let Some(left) = prompt.seconds {
+            use std::fmt::Write;
+            let _ = write!(label, "   {left}s");
+        }
+        if text.0 != *label {
+            text.0.clone_from(label);
+        }
+        let size = FontSize::Px(11.0 * scale * inv);
+        if font.font_size != size {
+            font.font_size = size;
+        }
+    }
+    if let Ok(mut track) = ui.nodes.get_mut(nodes.prompt_track) {
+        let display = if prompt.progress.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if track.display != display {
+            track.display = display;
+        }
+    }
+    if let Some(progress) = prompt.progress {
+        if let Ok(mut fill) = ui.nodes.get_mut(nodes.prompt_fill) {
+            let width = Val::Percent(100.0 * progress);
+            if fill.width != width {
+                fill.width = width;
+            }
+        }
+        if let Ok(mut bg) = ui.bgs.get_mut(nodes.prompt_fill) {
+            bg.set_if_neq(BackgroundColor(accent));
+        }
+    }
+}
+
 /// Updates the native `bevy_ui` compass minimap and objective caption every frame during gameplay
 /// without touching `bevy_egui`.
 #[allow(clippy::too_many_lines)]
@@ -191,14 +265,21 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         state.active_capture_zone.is_some(),
     );
 
-    if !in_game || !draw_compass {
-        if let Ok(mut vis) = ui.vis.get_mut(entities_ref.root) {
-            vis.set_if_neq(Visibility::Hidden);
-        }
-        return;
+    let prompt = (in_game && cache.cvars.draw_2d && !params.automap.expanded)
+        .then(|| local_prompt(&params.session))
+        .flatten();
+    if let Ok(mut vis) = ui.vis.get_mut(entities_ref.prompt_root) {
+        vis.set_if_neq(visible_if(prompt.is_some()));
     }
     if let Ok(mut vis) = ui.vis.get_mut(entities_ref.root) {
-        vis.set_if_neq(Visibility::Visible);
+        vis.set_if_neq(if in_game && draw_compass {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        });
+    }
+    if !in_game || (!draw_compass && prompt.is_none()) {
+        return;
     }
 
     let (win_w, win_h) = params
@@ -208,6 +289,20 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
     let inv = 1.0 / params.ui_scale.as_deref().map_or(1.0, |s| s.0).max(0.01);
     let hud_scale = resolve_hud_scale_from_cvar(cache.cvars.hud_scale, params.hud.as_deref());
     let vs = VirtualScreen::new(win_w, win_h, hud_scale);
+    if let Some(prompt) = prompt {
+        update_prompt(
+            &mut ui,
+            entities_ref,
+            prompt,
+            &vs,
+            win_w * 0.5,
+            inv,
+            &mut cache.caption.scratch,
+        );
+    }
+    if !draw_compass {
+        return;
+    }
     let now_secs = params.time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
     // Quantize highlight, pulse, rim-beacon, and caption breathing animations to 20 Hz so steady
     // gameplay at 125–250 FPS doesn't invalidate Taffy layout or redraw colours every frame.

@@ -194,13 +194,18 @@ impl NativeVehicleGameHost {
 
     /// Networked MG42 gun and tripod entities.
     pub(super) fn mg42_entity_states(&self) -> Vec<EntityState> {
-        self.mg42.entity_states()
+        let mut states = self.mg42.entity_states();
+        for es in &mut states {
+            if let Some(index) = self.mg42.index_of_entity(es.number) {
+                self.world_ents.predict_train_seat(index, es);
+            }
+        }
+        states
     }
 
     /// MG42 entities for the interest engine (never LOS-hidden; distance-culled like props).
     pub(super) fn mg42_tracked_entities(&self) -> Vec<TrackedEntity> {
-        self.mg42
-            .entity_states()
+        self.mg42_entity_states()
             .into_iter()
             .map(|es| {
                 let (mins, maxs) = if es.e_type == ET_MG42_BARREL {
@@ -208,7 +213,13 @@ impl NativeVehicleGameHost {
                 } else {
                     (BASE_MINS, BASE_MAXS)
                 };
-                TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs)
+                let mut tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
+                tracked.full_rate = self
+                    .mg42
+                    .index_of_entity(es.number)
+                    .and_then(|idx| self.world_ents.train_seat_ground(idx))
+                    .is_some();
+                tracked
             })
             .collect()
     }
@@ -529,14 +540,17 @@ impl NativeVehicleGameHost {
         let Some(idx) = self.mg42.index_of_gunner(client_num) else {
             return;
         };
+        let coach = self.world_ents.train_seat_ground(idx);
         let (gun_angles, gun_origin, gun_entity, pre_seq) = {
             let g = &self.mg42.guns[idx];
-            (
-                evaluate(&g.apos, level_time),
-                g.origin,
-                g.gun_entity,
-                g.pre_pmove_event_sequence,
-            )
+            // Keep the passenger's collision box fixed in the coach aisle as
+            // the view turns. Swinging it into the fittings blocks the mover.
+            let angles = if coach.is_some() {
+                g.angles
+            } else {
+                evaluate(&g.apos, level_time)
+            };
+            (angles, g.origin, g.gun_entity, g.pre_pmove_event_sequence)
         };
         let Some(p) = self.players.get_mut(&client_num) else {
             return;
@@ -544,7 +558,15 @@ impl NativeVehicleGameHost {
         let (forward, _, _) = angle_vectors(gun_angles);
         let mut point = gun_origin - forward * GUNNER_BACK_OFFSET;
         point.z = p.pm_ps.origin.z;
-        snap_vector(&mut point);
+        if let Some((ground, floor)) = coach {
+            // Rounding removes pmove's fractional floor clearance and can
+            // make the next coupled push roll back all four cars.
+            point.z = floor - STAND_MINS.z + etgold_physics::SURFACE_CLIP_EPSILON;
+            p.pm_ps.ground_entity_num = ground;
+            p.wire_ps.ground_entity_num = ground;
+        } else {
+            snap_vector(&mut point);
+        }
         if point.is_finite() {
             p.pm_ps.origin = point;
             p.wire_ps.origin = point;

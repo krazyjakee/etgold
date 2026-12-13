@@ -51,6 +51,7 @@ fn make_entity(
         vehicle_exposed_occupants: Vec::new(),
         single_client: None,
         broadcast: false,
+        full_rate: false,
         enemy_reveal: None,
     }
 }
@@ -458,7 +459,11 @@ fn spatial_grid_radius_query_is_exact_and_deterministic() {
 #[test]
 fn priority_accumulator_emits_near_every_tick_and_throttles_far() {
     let world = IbspCollisionWorld::empty();
+    let mut train =
+        make_entity(30, Vec3::X * 8000., EntityTeam::Neutral, false, 32).with_broadcast();
+    train.full_rate = true;
     let entities = vec![
+        train,
         make_entity(10, Vec3::new(400.0, 0.0, 0.0), EntityTeam::Allies, true, 32),
         make_entity(
             20,
@@ -487,6 +492,7 @@ fn priority_accumulator_emits_near_every_tick_and_throttles_far() {
     for _ in 0..20 {
         let (selected, _) =
             select_entities_for_observer(&world, &grid, &entities, &observer, &mut state);
+        assert!(selected.iter().any(|e| e.number == 30));
         if selected.iter().any(|e| e.number == 10) {
             near_count += 1;
         }

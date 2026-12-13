@@ -3,6 +3,17 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [Unreleased]
+
+### Changed
+
+- Norddal’s blizzard lasts five minutes. The night sky fades into the snow at the horizon.
+
+### Fixed
+
+- Smoothed Norddal’s distant train and mounted view, and fixed the train stalling when a rider takes a mounted seat.
+- Norddal shows capture progress, contested zones, avalanche warnings and local objective prompts even with the compass hidden.
+
 ## [0.3.1]
 
 ### Added
