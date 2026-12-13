@@ -225,6 +225,8 @@ struct BotBrainState {
     foot_anchor: Option<(Vec3, i32)>,
     /// Longer window for bots circling a failed approach across multiple replans.
     approach_anchor: Option<(Vec3, i32)>,
+    /// Grounded escape destination and deadline while leaving a failed EGW approach.
+    foot_escape: Option<(Vec3, i32)>,
     resupply_retry_ms: i32,
     reserved_goal_id: Option<u64>,
     /// Blackboard goal ID of the vehicle seat this foot bot currently reserved (`veh_seat:*`),
@@ -274,6 +276,7 @@ impl Default for BotBrainState {
             classic_decision: None,
             foot_anchor: None,
             approach_anchor: None,
+            foot_escape: None,
             resupply_retry_ms: 0,
             reserved_goal_id: None,
             reserved_vehicle_seat_goal: None,

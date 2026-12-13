@@ -28,6 +28,7 @@ impl BotRuntime {
             if !obs.alive || obs.seat.is_some() {
                 brain.foot_anchor = None;
                 brain.approach_anchor = None;
+                brain.foot_escape = None;
                 brain.resupply_retry_ms = 0;
             }
             if obs.alive && !brain.was_alive {

@@ -13,7 +13,7 @@ use etgold_physics::weapon::WP_SATCHEL_DET;
 use glam::Vec3;
 
 use self::actions::{FootClassOverrides, resolve_default_weapon};
-use super::detour::direct_walk_clear;
+use super::detour::{direct_walk_clear, find_foot_escape};
 use crate::bots::BotTickInput;
 use crate::bots::classes::ClassAction;
 use crate::bots::classic_modes::ClassicActionKind;
@@ -381,6 +381,45 @@ impl BotRuntime {
             }
         }
 
+        let stationary_work = overrides.is_stationary_work();
+        let in_combat = best_target.is_some_and(|t| t.currently_visible);
+        let active = self.manager.match_phase() == BotMatchPhase::Active;
+        let travelling = obs.alive
+            && active
+            && !in_combat
+            && !obs.on_ladder
+            && obs.water_level < 2
+            && hazard_avoid.is_none();
+        // Keep a short escape leg through tactical refreshes and class approaches.
+        // Drop it as soon as the bot can work, needs to fight, or reaches safety.
+        if let Some(brain) = self.brains.get_mut(&slot)
+            && let Some((exit, until)) = brain.foot_escape
+        {
+            if travelling
+                && objective_goal.is_some()
+                && !stationary_work
+                && !obs.deployed_heavy
+                && ctx.level_time_ms < until
+                && obs.origin.truncate().distance(exit.truncate()) > 32.0
+            {
+                goal_override = Some(exit);
+                foot_owned_goal = true;
+                direct_goal = true;
+                brain.foot_goal_ms = ctx.level_time_ms;
+            } else {
+                brain.foot_escape = None;
+                brain.foot_goal_ms = i32::MIN / 2;
+                // Preserve escalation if even the escape leg was blocked. The
+                // tactical pass will replace it on the next objective query.
+                if let Some(agent) = self.manager.agent_mut(slot)
+                    && (!agent.locomotion.is_stalled() || objective_goal.is_none())
+                {
+                    agent.goal = None;
+                    agent.locomotion.clear_path();
+                }
+            }
+        }
+
         // Without a navmesh, maintain a direct-waypoint fallback path so locomotion moves.
         if ctx.navmesh.is_none()
             && let Some(goal) = goal_override
@@ -443,7 +482,6 @@ impl BotRuntime {
             }
         }
 
-        let stationary_work = overrides.is_stationary_work();
         let ignore_vehicle = target_vehicle_ent.or_else(|| {
             if agent_class != BotClass::Engineer {
                 return None;
@@ -545,10 +583,10 @@ impl BotRuntime {
             weapon: default_weapon,
             ammo_in_clip: obs.ammo_in_clip,
             ammo_reserve: obs.ammo_reserve,
-            in_combat: best_target.is_some_and(|t| t.currently_visible),
+            in_combat,
             urgent: urgent && !stationary_work,
             post_revive_grace_ms: if stationary_work { 1_000 } else { 0 },
-            match_active: self.manager.match_phase() == BotMatchPhase::Active,
+            match_active: active,
         };
         let vital_input = BotVitalInput {
             is_wounded: obs.wounded,
@@ -617,20 +655,34 @@ impl BotRuntime {
         // Time out a failed approach even if the class brain has taken over the
         // last few steps. Leave actual construction and other interactions alone.
         let supplying = overrides.weapon == Some(WP_AMMO as u8);
-        let approaching = committed && matches!(class_action, ClassAction::MoveAndUse { .. });
-        let track = obs.alive
-            && loco_obs.match_active
-            && !loco_obs.in_combat
+        let approaching = (committed || objective_goal.is_some())
+            && matches!(class_action, ClassAction::MoveAndUse { .. });
+        let track = travelling
             && !climbing
-            && obs.water_level < 2
             && (supplying || (!stationary_work && (!foot_owned_goal || approaching)));
-        self.check_classic_progress(
+        if self.check_foot_progress(
             obs,
             ctx.level_time_ms,
             track,
             supplying,
             tick_out.reached_goal,
-        );
+        ) && let Some(goal) = objective_goal
+            && let Some(agent) = self.manager.agent_mut(slot)
+            && let Some(exit) = find_foot_escape(ctx, obs, goal, agent.locomotion.is_stalled())
+        {
+            // A queued continuation from the dead end would overwrite the escape.
+            self.scheduler.remove_bot(slot);
+            let brain = self.brains.entry(slot).or_default();
+            brain.foot_escape = Some((exit, ctx.level_time_ms.saturating_add(1_500)));
+            brain.foot_goal_ms = ctx.level_time_ms;
+            agent.goal = Some(exit);
+            agent
+                .locomotion
+                .set_path_keeping_stuck(direct_fallback_path(obs.origin, exit, dyn_gen));
+            tracing::debug!(
+                bot = slot, origin = ?obs.origin, ?exit, ?goal, "bot leaving stalled approach"
+            );
+        }
 
         // Preserve swimming heading and vertical controls through the final command.
         if !obs.alive

@@ -199,3 +199,143 @@ fn corner_legs_run_along_the_edge_not_through_it() {
     }
     assert!(hull.segment_hits(c[0], c[2]));
 }
+
+#[test]
+fn dublon_town_bot_leaves_a_repeated_partial_endpoint_and_reaches_the_flag() {
+    run_town_approach(false);
+}
+
+#[test]
+fn dublon_town_bot_goes_around_a_blocked_exit_from_the_partial_route() {
+    run_town_approach(true);
+}
+
+fn run_town_approach(blocked: bool) {
+    use crate::bots::tests::{empty_tile, make_navmesh, push_quad_poly};
+    use crate::bots::{BotClass, BotTeam, EgwObjectiveMap};
+    use crate::objectives::MapObjectives;
+    use etgold_physics::{
+        EgwCollisionWorld, PERS_TEAM, PmType, PmoveInput, PmovePlayerState, STAT_HEALTH, pmove,
+    };
+
+    // Dublon Town Square with a synthetic gap in the mesh over a walkable floor.
+    // A* can only return the spawn polygon's centre until the bot leaves it.
+    let entities = r#"
+        { "classname" "worldspawn" "egw_defending_team" "axis" }
+        { "classname" "egw_objective" "objective_id" "seawall_breach"
+          "origin" "5200 -5400 64" "kind" "destructible" "team" "axis" }
+        { "classname" "egw_capture_flag" "flag_id" "flag_dublon_town"
+          "initial_team" "axis" "origin" "1400 -4800 96.01" "radius" "112" }
+    "#;
+    let objectives = MapObjectives::from_entity_string(entities);
+    let flags = objectives.bot_capture_flags();
+    let targets = objectives.bot_targets();
+    let mut map = test_map();
+    map.world_mins = [800., -5000., 0.];
+    map.world_maxs = [1600., -4600., 256.];
+    map.collision_brushes = vec![solid_box(
+        Vec3::from_array(map.world_mins),
+        Vec3::new(1600., -4600., 96.),
+    )];
+    if blocked {
+        map.collision_brushes.push(solid_box(
+            Vec3::new(1070., -4812., 96.),
+            Vec3::new(1090., -4788., 208.),
+        ));
+    }
+    let world = EgwCollisionWorld::from_manifest(&map, vec![]);
+    let mut tile = empty_tile(0, 0);
+    for (left, right) in [(936., 1064.), (1110., 1500.)] {
+        push_quad_poly(
+            &mut tile,
+            0,
+            left,
+            -4960.,
+            right,
+            -4640.,
+            96.,
+            NAV_AREA_WALKABLE,
+            48.,
+        );
+    }
+    let mut nav = make_navmesh(vec![tile], [1, 1], vec![]);
+    nav.origin_xy = [800., -5000.];
+    nav.tile_size = 800.;
+
+    let mut runtime = BotRuntime::new();
+    runtime.egw_objective_map = Some(EgwObjectiveMap::from_entity_string(entities));
+    runtime
+        .manager
+        .register_bot_slot(0, BotTeam::Allies, Some(BotClass::Soldier), None, true)
+        .unwrap();
+    runtime.on_bot_added(0);
+    let mut body = PmovePlayerState {
+        origin: Vec3::new(1000., -4800., 120.125),
+        ..Default::default()
+    };
+    let mut saw_partial = false;
+    let mut sidestepped = false;
+    for tick in 0..140 {
+        let mut ps = etgold_net::PlayerState {
+            origin: body.origin,
+            velocity: body.velocity,
+            viewangles: body.view_angles,
+            pm_type: PmType::Normal as i32,
+            ..Default::default()
+        };
+        ps.persistant[PERS_TEAM] = 2;
+        ps.stats[STAT_HEALTH] = 100;
+        let players = [BotPlayerObservation::from_player_state(
+            0, true, ps, None, &world,
+        )];
+        let ctx = BotWorldContext {
+            tick,
+            level_time_ms: (tick as i32 + 1) * 50,
+            dt_ms: 50,
+            sv_fps: 20,
+            human_count: 1,
+            friendly_fire: false,
+            world: &world,
+            navmesh: Some(&nav),
+            players: &players,
+            vehicles: &[],
+            smoke_clouds: &[],
+            hazards: &[],
+            pickups: &[],
+            armed_dynamite: &[],
+            unarmed_dynamite: &[],
+            team_landmines: (0, 0),
+            map_objectives: &targets,
+            capture_flags: &flags,
+            carryable_tasks: &[],
+            mg42_emplacements: &[],
+        };
+        let batch = runtime.step_tick(&ctx, None, None);
+        let agent = runtime.manager.agent(0).unwrap();
+        saw_partial |= agent.locomotion.path().is_some_and(|p| p.partial);
+        let action = &batch.actions[0];
+        assert!(!action.client_commands.iter().any(|c| c == "kill"));
+        let cmd = &action.cmd;
+        let input = PmoveInput {
+            server_time: cmd.server_time,
+            angles: Vec3::from_array(cmd.angles.map(|a| etgold_net::short2angle(a as i16))),
+            forward_move: cmd.forward_move,
+            right_move: cmd.right_move,
+            up_move: cmd.up_move,
+            ..Default::default()
+        };
+        pmove(&mut body, &input, &world, &Default::default());
+        sidestepped |= (body.origin.y - flags[0].pos.y).abs() > 48.;
+    }
+    assert!(saw_partial);
+    if blocked {
+        assert!(sidestepped, "bot must move around the obstruction");
+    }
+    assert_eq!(runtime.debug_job_label(0), "ObjFlag@flag_dublon_town");
+    assert!(
+        body.origin.distance(flags[0].pos) < flags[0].radius,
+        "bot stopped at {:?} en route to {:?}",
+        body.origin,
+        flags[0].pos
+    );
+}

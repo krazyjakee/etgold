@@ -454,6 +454,18 @@ Check `bot show_scripts` after the first tick. A loaded GameMonkey script can ch
 
 ### Finding bot stalls in hosted matches
 
+The Dublon Island regression uses the built world pack in a local installation and a
+temporary server home. It follows seven bots for the first two minutes of active play
+at 20 Hz. The test fails if any bot never moves or spends five seconds in one place
+while trying to travel. It counts a distant goal with a missing, partial or exhausted route even
+when the bot stops issuing movement commands. The failure report includes the first
+stall per slot, its time, job, position, goal and waypoint.
+
+```sh
+ETGOLD_PROBE_ROOT=/path/to/installation \
+  cargo test --release -p etgold-server --lib hosted_dublon_bots_keep_moving_on_approach -- --ignored
+```
+
 Run the ignored `hosted_bot_activity` test with a local installation containing `etmain/`.
 Each map gets a fresh loopback host, temporary home, real collision and AI ticks, and a
 simulated clock. The test needs no client, graphics device or human player. For a quick

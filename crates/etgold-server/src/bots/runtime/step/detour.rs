@@ -138,6 +138,80 @@ pub(super) fn direct_walk_clear(world: &dyn CollisionWorld, origin: Vec3, target
         .is_some_and(|end| (end.z - target.z).abs() <= MAX_DROP)
 }
 
+/// Leave a dead end even when the path queue keeps returning the same last polygon.
+/// Walk toward the real objective from a short path, but change heading if the
+/// bot was already walking into an obstacle. Vary the preferred side over time.
+pub(super) fn find_foot_escape(
+    ctx: &BotWorldContext<'_>,
+    obs: &BotPlayerObservation,
+    goal: Vec3,
+    blocked: bool,
+) -> Option<Vec3> {
+    let origin = obs.origin;
+    if !origin.is_finite() || !goal.is_finite() {
+        return None;
+    }
+    let to_goal = (goal - origin).truncate();
+    let forward = to_goal.normalize_or(Vec2::X);
+    let side = if (obs.slot_idx ^ (ctx.level_time_ms / 4_000) as usize) & 1 == 0 {
+        forward.perp()
+    } else {
+        -forward.perp()
+    };
+    let hulls = nearby_hulls(ctx, origin, SEARCH_RADIUS, None);
+    for distance in [192.0_f32, 96.0] {
+        for dir in [
+            forward,
+            (forward + side).normalize(),
+            (forward - side).normalize(),
+            side,
+            -side,
+            (side - forward).normalize(),
+            (-side - forward).normalize(),
+            -forward,
+        ] {
+            let length = if dir == forward {
+                distance.min(to_goal.length())
+            } else {
+                distance
+            };
+            if length < 64.0 || (blocked && dir == forward) {
+                continue;
+            }
+            let Some(end) = walk_far(ctx.world, origin, dir, length) else {
+                continue;
+            };
+            if hulls.iter().any(|h| {
+                // A bot pressed against a hull is already inside its clearance
+                // margin. Allow it to step out through the nearest edge.
+                if h.blocks_point(origin) {
+                    let outward = h.push_out(origin.truncate()) - origin.truncate();
+                    outward.dot(dir) <= 0.0 || h.blocks_point(end)
+                } else {
+                    h.blocks_segment(origin, end)
+                }
+            }) {
+                continue;
+            }
+            // Static world sweeps do not see a teammate plugging the doorway.
+            let occupied = ctx.players.iter().any(|p| {
+                let rel = p.origin - origin;
+                let along = rel.truncate().dot(dir);
+                p.slot_idx != obs.slot_idx
+                    && p.alive
+                    && rel.z.abs() < 64.0
+                    && along > 0.0
+                    && along < length + 36.0
+                    && rel.truncate().perp_dot(dir).abs() < 36.0
+            });
+            if !occupied {
+                return Some(end);
+            }
+        }
+    }
+    None
+}
+
 /// Horizontal lookahead distance (Quake units) when probing for a blocking wall ahead.
 const WALL_LOOKAHEAD: f32 = 160.0;
 /// Maximum distance backed away along the blocking surface normal to escape U-shaped bays/corners.
@@ -452,6 +526,35 @@ impl HullFootprint {
     }
 }
 
+/// Maximum distance to the centre of a hull considered for local recovery.
+const SEARCH_RADIUS: f32 = 640.0;
+
+fn nearby_hulls(
+    ctx: &BotWorldContext<'_>,
+    origin: Vec3,
+    radius: f32,
+    ignore_vehicle: Option<i32>,
+) -> Vec<HullFootprint> {
+    let mut hulls: Vec<HullFootprint> = ctx
+        .vehicles
+        .iter()
+        .filter(|v| {
+            ignore_vehicle != Some(v.entity_num)
+                && v.move_state.origin.truncate().distance(origin.truncate()) <= radius
+        })
+        .filter_map(|v| {
+            HullFootprint::new(
+                v.move_state.origin,
+                v.move_state.hull_angles.y,
+                v.spec.hull_mins,
+                v.spec.hull_maxs,
+            )
+        })
+        .collect();
+    add_objective_hulls(&mut hulls, ctx.map_objectives, origin, radius);
+    hulls
+}
+
 /// The work list also includes construction sites whose boxes describe the *future*
 /// structure. Only a currently destroyable objective has its intact boxes in play.
 fn add_objective_hulls(
@@ -748,8 +851,6 @@ impl BotRuntime {
         proactive: bool,
         ignore_vehicle: Option<i32>,
     ) -> bool {
-        /// Hulls whose centre is farther than this from the bot are ignored.
-        const SEARCH_RADIUS: f32 = 640.0;
         /// Proactive probing only reacts to hulls whose centre is this close.
         const PROACTIVE_RADIUS: f32 = 384.0;
 
@@ -766,27 +867,7 @@ impl BotRuntime {
         } else {
             SEARCH_RADIUS
         };
-        let mut hulls: Vec<HullFootprint> = ctx
-            .vehicles
-            .iter()
-            .filter(|v| {
-                ignore_vehicle != Some(v.entity_num)
-                    && v.move_state
-                        .origin
-                        .truncate()
-                        .distance(obs.origin.truncate())
-                        <= radius
-            })
-            .filter_map(|v| {
-                HullFootprint::new(
-                    v.move_state.origin,
-                    v.move_state.hull_angles.y,
-                    v.spec.hull_mins,
-                    v.spec.hull_maxs,
-                )
-            })
-            .collect();
-        add_objective_hulls(&mut hulls, ctx.map_objectives, obs.origin, radius);
+        let mut hulls = nearby_hulls(ctx, obs.origin, radius, ignore_vehicle);
         if has_classic_movers && let Some(observer) = self.classic_observer.as_ref() {
             for (&model_idx, entry) in &observer.inline_models {
                 if entry.kind != BspInlineEntityKind::ScriptMover {

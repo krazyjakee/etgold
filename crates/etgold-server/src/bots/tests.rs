@@ -11,7 +11,7 @@ use super::*;
 
 /// Build a CCW Z-up axis-aligned quad polygon in `tile` and return its [`NavPolyRef`].
 #[allow(clippy::too_many_arguments)]
-fn push_quad_poly(
+pub(super) fn push_quad_poly(
     tile: &mut NavTile,
     tile_idx: u16,
     x0: f32,
@@ -63,7 +63,7 @@ fn install_tile_links(tile: &mut NavTile, entries: &[(u16, NavLink)]) {
     }
 }
 
-fn empty_tile(tx: u16, ty: u16) -> NavTile {
+pub(super) fn empty_tile(tx: u16, ty: u16) -> NavTile {
     NavTile {
         tx,
         ty,
@@ -75,7 +75,7 @@ fn empty_tile(tx: u16, ty: u16) -> NavTile {
     }
 }
 
-fn make_navmesh(
+pub(super) fn make_navmesh(
     tiles: Vec<NavTile>,
     grid_dims: [u16; 2],
     offmesh_links: Vec<NavOffMeshLink>,

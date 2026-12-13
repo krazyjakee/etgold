@@ -7,6 +7,7 @@ struct Motion {
     anchor: Option<Vec3>,
     stationary_ms: u32,
     commanded_ms: u32,
+    travel_ms: u32,
     longest_ms: u32,
     stops: u32,
     moved: bool,
@@ -36,8 +37,34 @@ impl Motion {
         self.anchor = pos;
         self.stationary_ms = 0;
         self.commanded_ms = 0;
+        self.travel_ms = 0;
         false
     }
+
+    // A quiet post may turn into a blocked departure without the bot ever
+    // leaving the stationary window. Start timing travel independently.
+    fn stalled(&mut self, travelling: bool, dt: u32, threshold: u32) -> bool {
+        if !travelling {
+            self.travel_ms = 0;
+            return false;
+        }
+        let previous = self.travel_ms;
+        self.travel_ms += dt;
+        previous < threshold && self.travel_ms >= threshold
+    }
+}
+
+#[test]
+fn travel_stall_can_start_after_a_quiet_hold_and_ends_on_displacement() {
+    let mut track = Motion::default();
+    for tick in 0..10 {
+        track.sample(Some(Vec3::ZERO), false, 50, 100);
+        assert_eq!(track.stalled(tick >= 6, 50, 100), tick == 7);
+    }
+    track.sample(Some(Vec3::X * 100.), true, 50, 100);
+    assert!(!track.stalled(true, 50, 100));
+    track.sample(None, false, 50, 100);
+    assert!(!track.stalled(true, 50, 100));
 }
 
 #[test]
@@ -107,16 +134,39 @@ fn hosted_bot_activity() {
         server.shutdown(now);
         fs::remove_dir_all(home).unwrap();
         match result {
-            Ok((moved, stops, winner))
-                if moved == bots
-                    && stops <= max_stops
+            Ok(report)
+                if report.moved == bots
+                    && report.stops <= max_stops
                     && expected
                         .as_deref()
-                        .is_none_or(|team| team.eq_ignore_ascii_case(winner)) => {}
-            other => failed.push(format!("{map} (bots moved, stops, outcome) = {other:?}")),
+                        .is_none_or(|team| team.eq_ignore_ascii_case(report.outcome)) => {}
+            other => failed.push(format!("{map} = {other:?}")),
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+#[ignore = "requires ETGOLD_PROBE_ROOT with the built Dublon Island world pack"]
+fn hosted_dublon_bots_keep_moving_on_approach() {
+    let (mut server, home) = open_match("dublon-approach", 20);
+    let mut now = Instant::now();
+    let result = server
+        .load_map_by_name("dublonisland")
+        .and_then(|()| measure(&mut server, &mut now, "dublonisland", 20, 120, 5_000));
+    server.shutdown(now);
+    fs::remove_dir_all(home).unwrap();
+    let report = result.unwrap();
+    assert_eq!(report.moved, 7, "{report:#?}");
+    assert!(report.stalls.is_empty(), "{report:#?}");
+}
+
+#[derive(Debug)]
+struct Activity {
+    moved: usize,
+    stops: u32,
+    outcome: &'static str,
+    stalls: std::collections::BTreeMap<usize, String>,
 }
 
 fn measure(
@@ -126,12 +176,13 @@ fn measure(
     fps: u32,
     seconds: u32,
     threshold: u32,
-) -> Result<(usize, u32, &'static str), ServerError> {
+) -> Result<Activity, ServerError> {
     let dt = 1000 / fps;
     let start = Instant::now();
     let mut elapsed = 0;
     let mut outcome = "unfinished";
     let mut tracks = std::collections::BTreeMap::<usize, Motion>::new();
+    let mut stalls = std::collections::BTreeMap::new();
     let mut previous = None;
     tracing::info!(target: "bot_probe", map, fps, seconds, threshold, "start");
     // Bound warmup separately so a stalled countdown cannot hang the test.
@@ -204,13 +255,29 @@ fn measure(
             let cmd = &client.last_usercmd;
             let moving = cmd.forward_move != 0 || cmd.right_move != 0 || cmd.up_move > 0;
             let track = tracks.entry(slot).or_default();
-            if !track.sample(Some(pos), moving, dt, threshold) {
-                continue;
-            }
+            let stopped = track.sample(Some(pos), moving, dt, threshold);
             let Some(agent) = runtime.manager.agent(slot) else {
                 continue;
             };
             let waypoint = agent.locomotion.current_waypoint().map(|w| w.pos);
+            let partial = agent.locomotion.path().is_some_and(|p| p.partial);
+            // A complete path may also stop at a snapped endpoint on the
+            // wrong floor. Ignore stationary interactions such as building.
+            let stranded = cmd.buttons & etgold_net::buttons::BUTTON_ATTACK == 0
+                && agent.goal.is_some_and(|g| g.distance(pos) > 128.)
+                && (partial || waypoint.is_none_or(|w| w.distance(pos) < 80.));
+            if track.stalled(moving || stranded, dt, threshold) {
+                stalls.entry(slot).or_insert_with(|| {
+                    format!(
+                        "{elapsed}ms {} at {pos:?} goal={:?} waypoint={waypoint:?} partial={partial}",
+                        runtime.debug_job_label(slot),
+                        agent.goal
+                    )
+                });
+            }
+            if !stopped {
+                continue;
+            }
             let nearby: Vec<_> = positions
                 .iter()
                 .filter_map(|&(other, p)| (other != slot && p.distance(pos) < 64.).then_some(other))
@@ -235,7 +302,7 @@ fn measure(
             );
             tracing::info!(target: "bot_probe", map, elapsed, slot, team = ?agent.team, intent,
                 job = %runtime.debug_job_label(slot),
-                partial = agent.locomotion.path().is_some_and(|p| p.partial),
+                partial,
                 class = ?agent.class, ?pos, goal = ?agent.goal, ?waypoint, ?nearby,
                 command_ms = track.commanded_ms, buttons = cmd.buttons,
                 stalled = agent.locomotion.is_stalled(), ground_normal = ?ground.plane_normal,
@@ -253,5 +320,10 @@ fn measure(
     }
     let speed = f64::from(elapsed) / 1000. / start.elapsed().as_secs_f64();
     tracing::info!(target: "bot_probe", map, elapsed, moved, stops, outcome, speed, "summary");
-    Ok((moved, stops, outcome))
+    Ok(Activity {
+        moved,
+        stops,
+        outcome,
+        stalls,
+    })
 }
