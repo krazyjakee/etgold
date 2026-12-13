@@ -498,6 +498,15 @@ pub fn evaluate_hazard_avoidance_with_skill(
     hazards: &[WorldHazard],
     move_skill: BotMoveSkill,
 ) -> Option<HazardAvoidance> {
+    evaluate_task_hazards(bot_origin, hazards, move_skill, None)
+}
+
+pub(super) fn evaluate_task_hazards(
+    bot_origin: Vec3,
+    hazards: &[WorldHazard],
+    move_skill: BotMoveSkill,
+    mut defuse_target: Option<Vec3>,
+) -> Option<HazardAvoidance> {
     if !bot_origin.is_finite() || hazards.is_empty() {
         return None;
     }
@@ -513,6 +522,12 @@ pub fn evaluate_hazard_avoidance_with_skill(
 
     for hazard in hazards {
         if !hazard.origin.is_finite() {
+            continue;
+        }
+        // Both host observations use the same entity origin this tick. Exempt only
+        // one charge, even if another explosive occupies the same spot.
+        if hazard.kind == HazardKind::ArmedDynamite && defuse_target == Some(hazard.origin) {
+            defuse_target = None;
             continue;
         }
         let radius = hazard.effective_radius() * scale.clamp(0.75, 1.25);

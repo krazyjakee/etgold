@@ -15,13 +15,13 @@ use glam::Vec3;
 use self::actions::{FootClassOverrides, resolve_default_weapon};
 use super::detour::{direct_walk_clear, find_foot_escape};
 use crate::bots::BotTickInput;
-use crate::bots::classes::ClassAction;
+use crate::bots::classes::{ClassAction, DynamitePhase};
 use crate::bots::classic_modes::ClassicActionKind;
 use crate::bots::lifecycle::{BotClass, BotMatchPhase, BotVitalInput, BotVitalState};
-use crate::bots::locomotion::{BotLocomotionObservation, StuckRecoveryAction};
+use crate::bots::locomotion::{BotLocomotionObservation, BotMoveSkill, StuckRecoveryAction};
 use crate::bots::objectives::ObjectiveDirectiveKind;
 use crate::bots::path::PathFilter;
-use crate::bots::perception::{BotPosture, evaluate_hazard_avoidance};
+use crate::bots::perception::{BotPosture, evaluate_task_hazards};
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
 use crate::bots::runtime::{
@@ -58,8 +58,6 @@ impl BotRuntime {
         }
         let mut extra_cmds: Vec<String> = Vec::new();
 
-        let hazard_avoid = evaluate_hazard_avoidance(obs.origin, ctx.hazards);
-
         let best_target = self
             .brains
             .get(&slot)
@@ -77,6 +75,20 @@ impl BotRuntime {
         } else {
             ClassAction::None
         };
+
+        // The engineer checks travel time and fuse every tick. A strategic assignment
+        // alone can outlive that window and must never suppress escape.
+        let defuse_target = if agent_class == BotClass::Engineer
+            && let ClassAction::MoveAndUse { target_pos, .. } = class_action
+            && let Some(brain) = self.brains.get(&slot)
+            && brain.engineer.dynamite_phase() == DynamitePhase::Defusing
+        {
+            Some(target_pos)
+        } else {
+            None
+        };
+        let hazard_avoid =
+            evaluate_task_hazards(obs.origin, ctx.hazards, BotMoveSkill::Agile, defuse_target);
 
         let fireteam_dir = if obs.alive
             && let Some(fireteams) = fireteams

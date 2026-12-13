@@ -65,7 +65,7 @@ Rather than a symmetrical conquest tug-of-war, **Dublon Island** plays as a **la
   ===============================================================================
        ├──(Center)─> [FLAG] Comms Ridge Courtyard (Recapturable Forward Spawn — locks after Stage 2!)
        │             [OPTIONAL DYNAMIC] Detonate 100 m Tunnel Sea-Sluice Valve (comms_sluice_valve)
-       │                   └─> 🌊 DYNAMIC: Tunnel floods +64 u chest-deep, kills MG campers, red lights!
+       │                   └─> 🌊 DYNAMIC: Generator hall floods after a four-second warning. Both galleries stay dry.
        │             [2A] Rebuild Kuchua Causeway Span (constructible) + Blow 4th Fleet Stone Gatehouse
        │                  (causeway_gatehouse, permanent) — OR flank by Gunboat / Troop Launch / Dinghy!
        │
@@ -106,7 +106,7 @@ Rather than a symmetrical conquest tug-of-war, **Dublon Island** plays as a **la
 | **1** | `flag_dublon_town` | Forward Capture Flag | Recapturable → Locks Allies | *(locks after Stage 1)* | Grants forward infantry spawns in Dublon Town square; recapturable by Axis until all three Stage 1 objectives complete. |
 | **2** | `kuchua_causeway` | `egw_objective` (`constructible`, `effect "bridge"`) | Allies / `rebuildable "1"` | `oil_tank_inferno;seawall_breach;aa_battery_sabotage` | Rebuildable center span of the 400 m Kuchua Stone Causeway (Axis engineers can dynamite it again to stall Allied armor!). |
 | **2** | `bay_footbridge_w` / `_e` | `egw_objective` (`constructible`, `effect "bridge"`) | Allies / `rebuildable "1"` | `oil_tank_inferno;seawall_breach;aa_battery_sabotage` | Optional engineer-built flanking timber footbridges across narrow mangrove/sandbar necks of Mwanon Bay. |
-| **2** | `comms_sluice_valve` | `egw_objective` (`destructible`, `satchel "1"`) | Axis / `rebuildable "0"` | `oil_tank_inferno;seawall_breach;aa_battery_sabotage` | Optional tactical target inside the 100 m Comms Tunnel. Triggers **Dynamic Event #4** (floods the entire tunnel `+64 u` chest-deep!). |
+| **2** | `comms_sluice_valve` | `egw_objective` (`destructible`, `satchel "1"`) | Axis / `rebuildable "0"` | `oil_tank_inferno;seawall_breach;aa_battery_sabotage` | Optional tactical target inside the 100 m Comms Tunnel. Triggers **Dynamic Event #4** in the recessed generator hall. |
 | **2** | `causeway_gatehouse` | `egw_objective` (`destructible`) | Axis / `rebuildable "0"` | `oil_tank_inferno;seawall_breach;aa_battery_sabotage` | Permanent breach of the northern 4th Fleet Stone Gatehouse blocking vehicle access onto the Kuchua north road. |
 | **2** | `roro_hq_collapse` | `egw_objective` (`destructible`) | Axis / `rebuildable "0"` | `oil_tank_inferno;seawall_breach;aa_battery_sabotage` | Permanent demolition of Roro IJA 52nd Div Underground HQ pillars. Triggers **Dynamic Event #5** (full subterranean cave-in killing everyone inside!). |
 | **2** | `flag_comms_ridge` | Forward Capture Flag | Recapturable → Locks Allies | Stage 1 → Locks Stage 2 | Contested forward spawn on Comms Ridge at the southern head of Kuchua Causeway. |
@@ -130,10 +130,8 @@ Every dynamic event uses **zero custom map scripts**—built entirely from ETGol
    - `on_destroyed_target` chains three staggered `target_delay (0.6s, 1.4s, 2.2s)` blasts inside the 12.7 cm gun pits (`func_explosive` ammo crates + brief `trigger_hurt`), while `aa_cliff_landslide` (`func_static`, Start Invisible) drops massive volcanic boulders across the Axis upper switchback road—cutting off Axis vehicle reinforcements to Enin Hill!
 4. **🌊 Event #4 — Flooding the 100 m Communications Tunnel (`comms_sluice_valve`):**
    - Located in the central Generator Hall of the **100 m Communications Tunnel**, a reinforced concrete sea-sluice wall holds back a tidal surge reservoir.
-   - When blown (`satchel "1"` or dynamite), `tunnel_flood_alarm` (`target_speaker`) gives a **4-second warning**, then:
-     - `tunnel_surge_hurt` (`trigger_hurt`, Start Off + Once, `dmg 200`) sweeps out defenders camped at the sluice mouth;
-     - `tunnel_flood_water` (`func_door`, `CONTENTS_WATER` brush, `angle -1` straight UP, `speed 18`, `wait -1`) **smoothly raises the tunnel water level by `+64 u`** (from `10 u` ankle-deep to `74 u` chest/neck-deep across the full 110 m bore!);
-     - Lower tunnel lights toggle off (`func_static` lamp swaps) leaving moody emergency illumination. The tunnel permanently shifts from a fast dry-ish sprint corridor to a tense **deep flooded swim/wade infiltration route**!
+   - A four-second warning gives players time to reach either ramp. The surge at the sluice can deal damage once during the rise.
+   - The `ev4_flood_water` mover raises the water 64 u at 18 u/s. Its surface starts 4 u below the floor and stops 60 u above it. Both entrances and the approach galleries remain dry. Players can wade across the hall once the surge ends.
 5. **🪨 Event #5 — Roro IJA Underground HQ Total Cave-In (`roro_hq_collapse`):**
    - Planting dynamite on the central concrete bunker support columns inside Roro's underground command war room triggers a **5-second seismic rumble & dust-cloud warning** (`target_speaker` + `target_delay (5.0s)`):
      - `roro_cavein_kill` (`trigger_hurt`, Start Off + Once, `dmg 999`, `spawnflags 8` No Protection) **instantly crushes every player still trapped inside the subterranean war room**;

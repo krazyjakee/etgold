@@ -1168,6 +1168,127 @@ fn compiled_dublon() -> (EgwManifest, MiniBridge) {
 
 #[test]
 #[ignore = "requires ETGOLD_PROBE_ROOT with the built Dublon Island world pack"]
+fn dublon_sluice_floods_the_hall_from_the_floor_and_keeps_both_portals_dry() {
+    use etgold_physics::CONTENTS_WATER;
+
+    let (manifest, mut bridge) = compiled_dublon();
+    let mut host = host_with_pool();
+    host.objectives_init(&manifest.entity_string, 0, &mut bridge);
+    host.world_ents_init(&manifest.entity_string, 0, &mut bridge);
+    let wet = |bridge: &MiniBridge, x, y, z| {
+        bridge.point_contents(Vec3::new(x, y, z), ENTITYNUM_NONE) & CONTENTS_WATER != 0
+    };
+    let check_galleries = |bridge: &MiniBridge| {
+        let south = [(-3860., 968.), (-4500., 968.)];
+        let north = [(-5200., 2432.), (-6000., 2432.)];
+        for (x, y) in south.into_iter().chain(north) {
+            for z in [130., 160., 200.] {
+                assert!(!wet(bridge, x, y, z), "water in gallery at {x}, {y}, {z}");
+            }
+        }
+    };
+    check_galleries(&bridge);
+    let index = host
+        .objectives
+        .objectives()
+        .iter()
+        .position(|o| o.def.id == "comms_sluice_valve")
+        .unwrap();
+    assert!(host.objectives.destroy(index, EntityTeam::Allies));
+    host.objectives_frame(100, &mut bridge);
+    host.world_ents_frame(4_100, &mut bridge);
+    assert!(!wet(&bridge, -4800., 1350., 57.));
+    host.world_ents_frame(6_000, &mut bridge);
+    assert!(wet(&bridge, -4800., 1350., 57.));
+    assert!(!wet(&bridge, -4800., 1350., 100.));
+    host.world_ents_frame(8_100, &mut bridge);
+    check_galleries(&bridge);
+    for z in [57., 80., 115.] {
+        assert!(wet(&bridge, -4800., 1350., z), "gap in raised water at {z}");
+    }
+    assert!(!wet(&bridge, -4800., 1350., 117.));
+    let surge = host
+        .world_ents
+        .hurts
+        .iter()
+        .find(|h| h.def.targetname == "ev4_surge")
+        .unwrap();
+    assert!(!surge.active);
+}
+
+#[test]
+#[ignore = "requires ETGOLD_PROBE_ROOT with the built Dublon Island world pack"]
+fn dublon_kuchua_wreck_collision_follows_the_bridge_state() {
+    use crate::objectives::BuildOutcome;
+    use etgold_physics::MASK_PLAYERSOLID;
+
+    let (manifest, mut bridge) = compiled_dublon();
+    let mut host = host_with_pool();
+    host.objectives_init(&manifest.entity_string, 0, &mut bridge);
+    host.world_ents_init(&manifest.entity_string, 0, &mut bridge);
+    let index = host
+        .objectives
+        .objectives()
+        .iter()
+        .position(|o| o.def.id == "kuchua_causeway")
+        .unwrap();
+
+    let check_wreck = |bridge: &MiniBridge, broken: bool| {
+        // Probe below the intact deck so a stale wreck cannot hide under it.
+        for (hinge, direction, angle) in [(5288., 1., 20.5_f32), (6312., -1., 22.)] {
+            let y = hinge + direction * 240.;
+            let slope = angle.to_radians();
+            for (x, height) in [(-1600., 0.), (-1760., 36.), (-1440., 36.)] {
+                let z = 80. - 240. * slope.tan() + height / slope.cos();
+                let p = Vec3::new(x, y, z);
+                let tr = bridge.trace(
+                    p + Vec3::Z * 8.,
+                    p - Vec3::Z * 8.,
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    ENTITYNUM_NONE,
+                    MASK_PLAYERSOLID,
+                    false,
+                );
+                assert_eq!(tr.fraction < 1., broken, "wrong collision at {p:?}");
+                if broken {
+                    assert!(!tr.start_solid && (tr.end_pos.z - z).abs() < 1.);
+                    assert!(tr.plane_normal.z > 0.9);
+                }
+            }
+        }
+        let mid = Vec3::new(-1600., 5800., 80.);
+        let tr = bridge.trace(
+            mid + Vec3::Z * 64.,
+            mid - Vec3::Z * 128.,
+            STAND_MINS,
+            STAND_MAXS,
+            ENTITYNUM_NONE,
+            MASK_PLAYERSOLID,
+            true,
+        );
+        assert_eq!(
+            tr.fraction >= 1.,
+            broken,
+            "only the intact span crosses the gap"
+        );
+    };
+
+    check_wreck(&bridge, true);
+    assert_eq!(
+        host.objectives
+            .contribute_build(index, EntityTeam::Allies, 15_000, 15_000),
+        Some(BuildOutcome::Completed)
+    );
+    host.objectives_frame(15_000, &mut bridge);
+    check_wreck(&bridge, false);
+    assert!(host.objectives.destroy(index, EntityTeam::Axis));
+    host.objectives_frame(16_000, &mut bridge);
+    check_wreck(&bridge, true);
+}
+
+#[test]
+#[ignore = "requires ETGOLD_PROBE_ROOT with the built Dublon Island world pack"]
 fn dublon_swimmers_can_rejoin_both_causeway_approaches() {
     use etgold_physics::{PmoveConfig, PmoveInput, pmove};
 

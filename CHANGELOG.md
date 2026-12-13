@@ -7,11 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Changed
 
+- Dublon Island’s comms tunnel starts dry. The sluice now floods only the generator hall, keeping the entrances clear and cutting down on splashing.
 - Iron Valley, Dublon Island and Norddal now use framed black-and-white map previews in the style of the original maps.
 - Norddal’s blizzard lasts five minutes. The night sky fades into the snow at the horizon.
 
 ### Fixed
 
+- Engineer bots no longer run back and forth at the edge of the blast radius when trying to defuse dynamite.
+- Players can stand on both broken halves of Dublon Island’s Kuchua Causeway and its side walls.
 - Smoothed Norddal’s distant train and mounted view, and fixed the train stalling when a rider takes a mounted seat.
 - Norddal shows capture progress, contested zones, avalanche warnings and local objective prompts even with the compass hidden.
 

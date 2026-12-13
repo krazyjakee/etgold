@@ -418,6 +418,102 @@ fn all_classes_receive_coherent_attacker_and_defender_roles() {
 }
 
 #[test]
+fn engineer_crosses_blast_radius_and_works_on_the_charge_while_time_allows() {
+    use crate::bots::{HazardKind, WorldHazard};
+    use etgold_net::buttons::BUTTON_ATTACK;
+
+    let gate = Vec3::new(5200.0, -5400.0, 64.0);
+    let entities = assault_map_entities(gate, false);
+    let objectives = MapObjectives::from_entity_string(&entities).bot_targets();
+    let world = EgwCollisionWorld::empty();
+    let mut runtime = BotRuntime::new();
+    runtime.egw_objective_map = Some(EgwObjectiveMap::from_entity_string(&entities));
+    runtime
+        .manager
+        .register_bot_slot(0, BotTeam::Axis, Some(BotClass::Engineer), None, true)
+        .unwrap();
+    runtime.on_bot_added(0);
+
+    // The host reports the same charge as both a job and a hazard.
+    let pos = gate - Vec3::X * 64.0;
+    let mut step = |tick: u64, distance: f32, fuse: u32, extra: Option<WorldHazard>| {
+        let origin = pos - Vec3::X * distance + Vec3::Z * 24.0;
+        let mut eng = make_player_obs(0, BotTeam::Axis, BotClass::Engineer, origin, &world);
+        let eye = origin + Vec3::Z * eng.posture.eye_height();
+        let (pitch, yaw) = crate::bots::locomotion::look_angles_to(eye, pos + Vec3::Z * 4.0);
+        eng.view_angles = Vec3::new(pitch, yaw, 0.0);
+        eng.ps.viewangles = eng.view_angles;
+        eng.weapon = WP_PLIERS as u8;
+        eng.ps.weapon = WP_PLIERS;
+        let mut hazards = vec![WorldHazard {
+            kind: HazardKind::ArmedDynamite,
+            origin: pos,
+            radius: 384.0,
+            fuse_remaining_ms: Some(fuse),
+        }];
+        hazards.extend(extra);
+        let ctx = BotWorldContext {
+            tick,
+            level_time_ms: 1_000 + tick as i32 * 50,
+            dt_ms: 50,
+            sv_fps: 20,
+            human_count: 1,
+            friendly_fire: false,
+            world: &world,
+            navmesh: None,
+            players: &[eng],
+            vehicles: &[],
+            smoke_clouds: &[],
+            hazards: &hazards,
+            pickups: &[],
+            armed_dynamite: &[ArmedDynamite {
+                goal_id: 1,
+                planter_team: BotTeam::Allies,
+                pos,
+                fuse_remaining_ms: fuse,
+            }],
+            unarmed_dynamite: &[],
+            team_landmines: (0, 0),
+            map_objectives: &objectives,
+            capture_flags: &[],
+            carryable_tasks: &[],
+            mg42_emplacements: &[],
+        };
+        let batch = runtime.step_tick(&ctx, None, None);
+        let goal = runtime.manager.agent(0).unwrap().goal.unwrap();
+        (goal, batch.actions.into_iter().next().unwrap().cmd)
+    };
+
+    for (tick, distance) in [(0, 480.0), (1, 240.0), (2, 80.0)] {
+        let (goal, cmd) = step(tick, distance, 20_000, None);
+        assert_eq!(goal, pos);
+        assert_eq!(cmd.buttons & BUTTON_ATTACK, 0);
+    }
+    let (goal, cmd) = step(3, 40.0, 19_000, None);
+    assert_eq!(goal, pos);
+    assert_eq!(cmd.weapon, WP_PLIERS as u8);
+    assert_ne!(cmd.buttons & BUTTON_ATTACK, 0);
+    assert_eq!((cmd.forward_move, cmd.right_move), (0, 0));
+
+    let grenade = WorldHazard {
+        kind: HazardKind::LiveGrenade,
+        origin: pos,
+        radius: 256.0,
+        fuse_remaining_ms: Some(400),
+    };
+    let (escape, _) = step(4, 40.0, 18_950, Some(grenade));
+    assert!(escape.x < pos.x - 256.0);
+    let second_charge = WorldHazard {
+        kind: HazardKind::ArmedDynamite,
+        ..grenade
+    };
+    let (escape, _) = step(5, 40.0, 18_900, Some(second_charge));
+    assert!(escape.x < pos.x - 256.0);
+    let (escape, _) = step(6, 40.0, 1_000, None);
+    assert!(escape.x < pos.x - 384.0);
+}
+
+#[test]
 fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineers() {
     let far_win_pos = Vec3::new(14_000.0, 0.0, 0.0);
     let ent_str = assault_map_entities(far_win_pos, true);

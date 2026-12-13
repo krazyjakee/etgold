@@ -7135,12 +7135,12 @@
 ( 5136 6700 32 ) ( 5136 7000 32 ) ( 5264 6700 32 ) textures/town_wood/wood_c01 0 0 0 1 1
 }
 {
-( -4928 888 104 ) ( -4928 2512 104 ) ( -4928 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4672 888 104 ) ( -4672 888 128 ) ( -4672 2512 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4928 888 104 ) ( -4928 888 128 ) ( -4672 888 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4928 2512 104 ) ( -4672 2512 104 ) ( -4928 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4928 888 104 ) ( -4672 888 104 ) ( -4928 2512 104 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4928 888 128 ) ( -4928 2512 128 ) ( -4672 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 32 ) ( -4928 2512 32 ) ( -4928 888 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 888 32 ) ( -4672 888 56 ) ( -4672 2512 32 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 32 ) ( -4928 888 56 ) ( -4672 888 32 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2512 32 ) ( -4672 2512 32 ) ( -4928 2512 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 32 ) ( -4672 888 32 ) ( -4928 2512 32 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 56 ) ( -4928 2512 56 ) ( -4672 888 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -4952 864 272 ) ( -4952 2536 272 ) ( -4952 864 296 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -7151,27 +7151,27 @@
 ( -4952 864 296 ) ( -4952 2536 296 ) ( -4648 864 296 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4952 864 128 ) ( -4952 890 128 ) ( -4952 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4648 864 128 ) ( -4648 864 272 ) ( -4648 890 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 864 128 ) ( -4952 864 272 ) ( -4648 864 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 890 128 ) ( -4648 890 128 ) ( -4952 890 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 864 128 ) ( -4648 864 128 ) ( -4952 890 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 56 ) ( -4952 890 56 ) ( -4952 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 864 56 ) ( -4648 864 272 ) ( -4648 890 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 56 ) ( -4952 864 272 ) ( -4648 864 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 890 56 ) ( -4648 890 56 ) ( -4952 890 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 864 56 ) ( -4648 864 56 ) ( -4952 890 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -4952 864 272 ) ( -4952 890 272 ) ( -4648 864 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4952 2512 128 ) ( -4952 2536 128 ) ( -4952 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4648 2512 128 ) ( -4648 2512 272 ) ( -4648 2536 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 2512 128 ) ( -4952 2512 272 ) ( -4648 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 2536 128 ) ( -4648 2536 128 ) ( -4952 2536 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 2512 128 ) ( -4648 2512 128 ) ( -4952 2536 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2512 56 ) ( -4952 2536 56 ) ( -4952 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 2512 56 ) ( -4648 2512 272 ) ( -4648 2536 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2512 56 ) ( -4952 2512 272 ) ( -4648 2512 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2536 56 ) ( -4648 2536 56 ) ( -4952 2536 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2512 56 ) ( -4648 2512 56 ) ( -4952 2536 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -4952 2512 272 ) ( -4952 2536 272 ) ( -4648 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4952 890 128 ) ( -4952 2350 128 ) ( -4952 890 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4926 890 128 ) ( -4926 890 272 ) ( -4926 2350 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 890 128 ) ( -4952 890 272 ) ( -4926 890 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 2350 128 ) ( -4926 2350 128 ) ( -4952 2350 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4952 890 128 ) ( -4926 890 128 ) ( -4952 2350 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 890 56 ) ( -4952 2350 56 ) ( -4952 890 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4926 890 56 ) ( -4926 890 272 ) ( -4926 2350 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 890 56 ) ( -4952 890 272 ) ( -4926 890 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 2350 56 ) ( -4926 2350 56 ) ( -4952 2350 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4952 890 56 ) ( -4926 890 56 ) ( -4952 2350 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -4952 890 272 ) ( -4952 2350 272 ) ( -4926 890 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
@@ -7191,12 +7191,44 @@
 ( -4674 890 272 ) ( -4674 1050 272 ) ( -4648 890 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
-( -4674 1050 128 ) ( -4674 2512 128 ) ( -4674 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4648 1050 128 ) ( -4648 1050 272 ) ( -4648 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 1050 128 ) ( -4674 1050 272 ) ( -4648 1050 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 2512 128 ) ( -4648 2512 128 ) ( -4674 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
-( -4674 1050 128 ) ( -4648 1050 128 ) ( -4674 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4674 1050 56 ) ( -4674 2512 56 ) ( -4674 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4648 1050 56 ) ( -4648 1050 272 ) ( -4648 2512 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4674 1050 56 ) ( -4674 1050 272 ) ( -4648 1050 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4674 2512 56 ) ( -4648 2512 56 ) ( -4674 2512 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4674 1050 56 ) ( -4648 1050 56 ) ( -4674 2512 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 ( -4674 1050 272 ) ( -4674 2512 272 ) ( -4648 1050 272 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+}
+{
+( -4928 888 48 ) ( -4928 1056 48 ) ( -4928 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 888 48 ) ( -4672 888 128 ) ( -4672 1056 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 48 ) ( -4928 888 128 ) ( -4672 888 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 1056 48 ) ( -4672 1056 48 ) ( -4928 1056 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 48 ) ( -4672 888 48 ) ( -4928 1056 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 888 128 ) ( -4928 1056 128 ) ( -4672 888 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+}
+{
+( -4928 1056 48 ) ( -4928 1208 48 ) ( -4928 1056 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 1056 48 ) ( -4672 1056 128 ) ( -4672 1208 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 1056 48 ) ( -4928 1056 128 ) ( -4672 1056 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 1208 48 ) ( -4672 1208 48 ) ( -4928 1208 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 1056 48 ) ( -4672 1056 48 ) ( -4928 1208 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 1056 128 ) ( -4928 1208 56 ) ( -4672 1056 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+}
+{
+( -4928 2192 48 ) ( -4928 2344 48 ) ( -4928 2192 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 2192 48 ) ( -4672 2192 128 ) ( -4672 2344 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2192 48 ) ( -4928 2192 128 ) ( -4672 2192 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2344 48 ) ( -4672 2344 48 ) ( -4928 2344 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2192 48 ) ( -4672 2192 48 ) ( -4928 2344 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2192 56 ) ( -4928 2344 128 ) ( -4672 2192 56 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+}
+{
+( -4928 2344 48 ) ( -4928 2512 48 ) ( -4928 2344 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4672 2344 48 ) ( -4672 2344 128 ) ( -4672 2512 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2344 48 ) ( -4928 2344 128 ) ( -4672 2344 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2512 48 ) ( -4672 2512 48 ) ( -4928 2512 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2344 48 ) ( -4672 2344 48 ) ( -4928 2512 48 ) textures/assault_rock/concrete_m02 0 0 0 1 1
+( -4928 2344 128 ) ( -4928 2512 128 ) ( -4672 2344 128 ) textures/assault_rock/concrete_m02 0 0 0 1 1
 }
 {
 ( -4648 850 94 ) ( -4648 1086 94 ) ( -4648 850 118 ) textures/assault_rock/concrete_m02 0 0 0 1 1
@@ -13787,11 +13819,11 @@
 "classname" "func_interior_probe"
 "targetname" "probe_t1_comms"
 {
-( -6200 900 128 ) ( -6200 2500 128 ) ( -6200 900 288 ) textures/common/trigger 0 0 0 1 1
-( -3400 900 128 ) ( -3400 900 288 ) ( -3400 2500 128 ) textures/common/trigger 0 0 0 1 1
-( -6200 900 128 ) ( -6200 900 288 ) ( -3400 900 128 ) textures/common/trigger 0 0 0 1 1
-( -6200 2500 128 ) ( -3400 2500 128 ) ( -6200 2500 288 ) textures/common/trigger 0 0 0 1 1
-( -6200 900 128 ) ( -3400 900 128 ) ( -6200 2500 128 ) textures/common/trigger 0 0 0 1 1
+( -6200 900 56 ) ( -6200 2500 56 ) ( -6200 900 288 ) textures/common/trigger 0 0 0 1 1
+( -3400 900 56 ) ( -3400 900 288 ) ( -3400 2500 56 ) textures/common/trigger 0 0 0 1 1
+( -6200 900 56 ) ( -6200 900 288 ) ( -3400 900 56 ) textures/common/trigger 0 0 0 1 1
+( -6200 2500 56 ) ( -3400 2500 56 ) ( -6200 2500 288 ) textures/common/trigger 0 0 0 1 1
+( -6200 900 56 ) ( -3400 900 56 ) ( -6200 2500 56 ) textures/common/trigger 0 0 0 1 1
 ( -6200 900 288 ) ( -6200 2500 288 ) ( -3400 900 288 ) textures/common/trigger 0 0 0 1 1
 }
 }
@@ -14484,7 +14516,7 @@
 "model" "models/dublonisland/props/field_generator.glb"
 "lod1_model" "models/dublonisland/props/field_generator_lod1.glb"
 "lod1_dist" "2048"
-"origin" "-4720 1700 128"
+"origin" "-4720 1700 56"
 "angle" "90"
 "gameplay_occluder" "1"
 }
@@ -16358,7 +16390,7 @@
 "model" "models/dublonisland/props/tunnel_switchboard_desk.glb"
 "lod1_model" "models/dublonisland/props/tunnel_switchboard_desk_lod1.glb"
 "lod1_dist" "1536"
-"origin" "-4860 1480 128"
+"origin" "-4860 1480 56"
 "angle" "90"
 }
 {
@@ -16366,7 +16398,7 @@
 "model" "models/dublonisland/props/tunnel_switchboard_desk.glb"
 "lod1_model" "models/dublonisland/props/tunnel_switchboard_desk_lod1.glb"
 "lod1_dist" "1536"
-"origin" "-4860 2120 128"
+"origin" "-4860 2120 56"
 "angle" "90"
 }
 {
@@ -16485,6 +16517,8 @@
 "model_destroyed" "models/dublonisland/props/kuchua_bridge_span_destroyed.glb"
 "solid_boxes" "-512 -168 -24 512 168 0;-512 -168 0 512 -152 36;-512 152 0 512 168 36"
 "solid_boxes_unbuilt" "-512 72 0 -468 128 50;468 72 0 512 128 50;-512 -124 0 -468 -68 28;468 -124 0 512 -68 28"
+"on_built_target" "kuchua_wreck"
+"on_destroyed_target" "kuchua_wreck"
 "announce_built" "Allies have rebuilt the Kuchua Stone Causeway span!"
 "announce_destroyed" "Axis engineers have blown the Kuchua Stone Causeway!"
 }
@@ -16530,7 +16564,7 @@
 "classname" "egw_objective"
 "objective_id" "comms_sluice_valve"
 "objective_name" "100m Comms Tunnel Sea-Sluice Valve"
-"origin" "-4800 1900 128"
+"origin" "-4800 1900 56"
 "angle" "0"
 "kind" "destructible"
 "team" "axis"
@@ -16542,7 +16576,7 @@
 "model_destroyed" "models/dublonisland/props/comms_sluice_valve_destroyed.glb"
 "solid_boxes" "-48 -32 0 48 32 96"
 "on_destroyed_target" "ev4_flood_relay"
-"announce_destroyed" "WARNING: The 100m Comms Tunnel sea-sluice has been blown — tunnel flooding!"
+"announce_destroyed" "Sluice breached! Generator hall floods in 4 seconds. Get to the ramps!"
 }
 {
 "classname" "egw_objective"
@@ -16657,6 +16691,188 @@
 "model_built" "models/dublonisland/props/command_post.glb"
 "model_unbuilt" "models/dublonisland/props/command_post_unbuilt.glb"
 "solid_boxes" "-64 -48 0 64 48 80"
+}
+// Kuchua Causeway: collision for both broken halves
+{
+"classname" "func_static"
+"targetname" "kuchua_wreck"
+"origin" "-1600 5800 80"
+{
+( -1768 5279.60 57.52 ) ( -1768 5669.25 -88.17 ) ( -1768 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1432 5279.60 57.52 ) ( -1432 5677.66 -65.69 ) ( -1432 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1768 5279.60 57.52 ) ( -1432 5279.60 57.52 ) ( -1768 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1768 5669.25 -88.17 ) ( -1432 5669.25 -88.17 ) ( -1768 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1768 5677.66 -65.69 ) ( -1432 5677.66 -65.69 ) ( -1768 5288 80 ) textures/common/caulk 0 0 0 1 1
+( -1768 5288 80 ) ( -1432 5288 80 ) ( -1768 5279.60 57.52 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1752 5288 80 ) ( -1752 5688.86 -35.71 ) ( -1752 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1769.50 5288 80 ) ( -1769.50 5677.66 -65.69 ) ( -1769.50 5688.86 -35.71 ) textures/common/caulk 0 0 0 1 1
+( -1752 5288 80 ) ( -1752 5677.66 -65.69 ) ( -1769.50 5288 80 ) textures/common/caulk 0 0 0 1 1
+( -1752 5677.66 -65.69 ) ( -1752 5688.86 -35.71 ) ( -1769.50 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1752 5688.86 -35.71 ) ( -1752 5299.21 109.97 ) ( -1769.50 5688.86 -35.71 ) textures/common/caulk 0 0 0 1 1
+( -1752 5299.21 109.97 ) ( -1752 5288 80 ) ( -1769.50 5299.21 109.97 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1750 5299.21 109.97 ) ( -1750 5690.26 -31.97 ) ( -1750 5688.86 -35.71 ) textures/common/caulk 0 0 0 1 1
+( -1771.50 5299.21 109.97 ) ( -1771.50 5688.86 -35.71 ) ( -1771.50 5690.26 -31.97 ) textures/common/caulk 0 0 0 1 1
+( -1750 5299.21 109.97 ) ( -1750 5688.86 -35.71 ) ( -1771.50 5299.21 109.97 ) textures/common/caulk 0 0 0 1 1
+( -1750 5688.86 -35.71 ) ( -1750 5690.26 -31.97 ) ( -1771.50 5688.86 -35.71 ) textures/common/caulk 0 0 0 1 1
+( -1750 5690.26 -31.97 ) ( -1750 5300.61 113.72 ) ( -1771.50 5690.26 -31.97 ) textures/common/caulk 0 0 0 1 1
+( -1750 5300.61 113.72 ) ( -1750 5299.21 109.97 ) ( -1771.50 5300.61 113.72 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1742 5288 80 ) ( -1742 5679.76 -60.07 ) ( -1742 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1752 5288 80 ) ( -1752 5677.66 -65.69 ) ( -1752 5679.76 -60.07 ) textures/common/caulk 0 0 0 1 1
+( -1742 5288 80 ) ( -1742 5677.66 -65.69 ) ( -1752 5288 80 ) textures/common/caulk 0 0 0 1 1
+( -1742 5677.66 -65.69 ) ( -1742 5679.76 -60.07 ) ( -1752 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1742 5679.76 -60.07 ) ( -1742 5290.10 85.62 ) ( -1752 5679.76 -60.07 ) textures/common/caulk 0 0 0 1 1
+( -1742 5290.10 85.62 ) ( -1742 5288 80 ) ( -1752 5290.10 85.62 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1448 5288 80 ) ( -1448 5677.66 -65.69 ) ( -1448 5688.86 -35.71 ) textures/common/caulk 0 0 0 1 1
+( -1430.50 5288 80 ) ( -1430.50 5688.86 -35.71 ) ( -1430.50 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1448 5288 80 ) ( -1430.50 5288 80 ) ( -1448 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1448 5677.66 -65.69 ) ( -1430.50 5677.66 -65.69 ) ( -1448 5688.86 -35.71 ) textures/common/caulk 0 0 0 1 1
+( -1448 5688.86 -35.71 ) ( -1430.50 5688.86 -35.71 ) ( -1448 5299.21 109.97 ) textures/common/caulk 0 0 0 1 1
+( -1448 5299.21 109.97 ) ( -1430.50 5299.21 109.97 ) ( -1448 5288 80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1450 5299.21 109.97 ) ( -1450 5688.86 -35.71 ) ( -1450 5690.26 -31.97 ) textures/common/caulk 0 0 0 1 1
+( -1428.50 5299.21 109.97 ) ( -1428.50 5690.26 -31.97 ) ( -1428.50 5688.86 -35.71 ) textures/common/caulk 0 0 0 1 1
+( -1450 5299.21 109.97 ) ( -1428.50 5299.21 109.97 ) ( -1450 5688.86 -35.71 ) textures/common/caulk 0 0 0 1 1
+( -1450 5688.86 -35.71 ) ( -1428.50 5688.86 -35.71 ) ( -1450 5690.26 -31.97 ) textures/common/caulk 0 0 0 1 1
+( -1450 5690.26 -31.97 ) ( -1428.50 5690.26 -31.97 ) ( -1450 5300.61 113.72 ) textures/common/caulk 0 0 0 1 1
+( -1450 5300.61 113.72 ) ( -1428.50 5300.61 113.72 ) ( -1450 5299.21 109.97 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1458 5288 80 ) ( -1458 5677.66 -65.69 ) ( -1458 5679.76 -60.07 ) textures/common/caulk 0 0 0 1 1
+( -1448 5288 80 ) ( -1448 5679.76 -60.07 ) ( -1448 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1458 5288 80 ) ( -1448 5288 80 ) ( -1458 5677.66 -65.69 ) textures/common/caulk 0 0 0 1 1
+( -1458 5677.66 -65.69 ) ( -1448 5677.66 -65.69 ) ( -1458 5679.76 -60.07 ) textures/common/caulk 0 0 0 1 1
+( -1458 5679.76 -60.07 ) ( -1448 5679.76 -60.07 ) ( -1458 5290.10 85.62 ) textures/common/caulk 0 0 0 1 1
+( -1458 5290.10 85.62 ) ( -1448 5290.10 85.62 ) ( -1458 5288 80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1722 5266.99 23.80 ) ( -1722 5656.64 -121.89 ) ( -1722 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1702 5266.99 23.80 ) ( -1702 5669.25 -88.17 ) ( -1702 5656.64 -121.89 ) textures/common/caulk 0 0 0 1 1
+( -1722 5266.99 23.80 ) ( -1702 5266.99 23.80 ) ( -1722 5656.64 -121.89 ) textures/common/caulk 0 0 0 1 1
+( -1722 5656.64 -121.89 ) ( -1702 5656.64 -121.89 ) ( -1722 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1722 5669.25 -88.17 ) ( -1702 5669.25 -88.17 ) ( -1722 5279.60 57.52 ) textures/common/caulk 0 0 0 1 1
+( -1722 5279.60 57.52 ) ( -1702 5279.60 57.52 ) ( -1722 5266.99 23.80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1648 5266.99 23.80 ) ( -1648 5656.64 -121.89 ) ( -1648 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1628 5266.99 23.80 ) ( -1628 5669.25 -88.17 ) ( -1628 5656.64 -121.89 ) textures/common/caulk 0 0 0 1 1
+( -1648 5266.99 23.80 ) ( -1628 5266.99 23.80 ) ( -1648 5656.64 -121.89 ) textures/common/caulk 0 0 0 1 1
+( -1648 5656.64 -121.89 ) ( -1628 5656.64 -121.89 ) ( -1648 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1648 5669.25 -88.17 ) ( -1628 5669.25 -88.17 ) ( -1648 5279.60 57.52 ) textures/common/caulk 0 0 0 1 1
+( -1648 5279.60 57.52 ) ( -1628 5279.60 57.52 ) ( -1648 5266.99 23.80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1572 5266.99 23.80 ) ( -1572 5656.64 -121.89 ) ( -1572 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1552 5266.99 23.80 ) ( -1552 5669.25 -88.17 ) ( -1552 5656.64 -121.89 ) textures/common/caulk 0 0 0 1 1
+( -1572 5266.99 23.80 ) ( -1552 5266.99 23.80 ) ( -1572 5656.64 -121.89 ) textures/common/caulk 0 0 0 1 1
+( -1572 5656.64 -121.89 ) ( -1552 5656.64 -121.89 ) ( -1572 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1572 5669.25 -88.17 ) ( -1552 5669.25 -88.17 ) ( -1572 5279.60 57.52 ) textures/common/caulk 0 0 0 1 1
+( -1572 5279.60 57.52 ) ( -1552 5279.60 57.52 ) ( -1572 5266.99 23.80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1498 5266.99 23.80 ) ( -1498 5656.64 -121.89 ) ( -1498 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1478 5266.99 23.80 ) ( -1478 5669.25 -88.17 ) ( -1478 5656.64 -121.89 ) textures/common/caulk 0 0 0 1 1
+( -1498 5266.99 23.80 ) ( -1478 5266.99 23.80 ) ( -1498 5656.64 -121.89 ) textures/common/caulk 0 0 0 1 1
+( -1498 5656.64 -121.89 ) ( -1478 5656.64 -121.89 ) ( -1498 5669.25 -88.17 ) textures/common/caulk 0 0 0 1 1
+( -1498 5669.25 -88.17 ) ( -1478 5669.25 -88.17 ) ( -1498 5279.60 57.52 ) textures/common/caulk 0 0 0 1 1
+( -1498 5279.60 57.52 ) ( -1478 5279.60 57.52 ) ( -1498 5266.99 23.80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1768 6320.99 57.75 ) ( -1768 5955.96 -63.85 ) ( -1768 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1432 6320.99 57.75 ) ( -1432 5964.95 -86.10 ) ( -1432 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1768 6320.99 57.75 ) ( -1768 5964.95 -86.10 ) ( -1432 6320.99 57.75 ) textures/common/caulk 0 0 0 1 1
+( -1768 5964.95 -86.10 ) ( -1768 5955.96 -63.85 ) ( -1432 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1768 5955.96 -63.85 ) ( -1768 6312 80 ) ( -1432 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1768 6312 80 ) ( -1768 6320.99 57.75 ) ( -1432 6312 80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1752 6312 80 ) ( -1752 5955.96 -63.85 ) ( -1752 5943.97 -34.18 ) textures/common/caulk 0 0 0 1 1
+( -1769.50 6312 80 ) ( -1769.50 5943.97 -34.18 ) ( -1769.50 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1752 6312 80 ) ( -1769.50 6312 80 ) ( -1752 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1752 5955.96 -63.85 ) ( -1769.50 5955.96 -63.85 ) ( -1752 5943.97 -34.18 ) textures/common/caulk 0 0 0 1 1
+( -1752 5943.97 -34.18 ) ( -1769.50 5943.97 -34.18 ) ( -1752 6300.01 109.67 ) textures/common/caulk 0 0 0 1 1
+( -1752 6300.01 109.67 ) ( -1769.50 6300.01 109.67 ) ( -1752 6312 80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1750 6300.01 109.67 ) ( -1750 5943.97 -34.18 ) ( -1750 5942.48 -30.47 ) textures/common/caulk 0 0 0 1 1
+( -1771.50 6300.01 109.67 ) ( -1771.50 5942.48 -30.47 ) ( -1771.50 5943.97 -34.18 ) textures/common/caulk 0 0 0 1 1
+( -1750 6300.01 109.67 ) ( -1771.50 6300.01 109.67 ) ( -1750 5943.97 -34.18 ) textures/common/caulk 0 0 0 1 1
+( -1750 5943.97 -34.18 ) ( -1771.50 5943.97 -34.18 ) ( -1750 5942.48 -30.47 ) textures/common/caulk 0 0 0 1 1
+( -1750 5942.48 -30.47 ) ( -1771.50 5942.48 -30.47 ) ( -1750 6298.51 113.38 ) textures/common/caulk 0 0 0 1 1
+( -1750 6298.51 113.38 ) ( -1771.50 6298.51 113.38 ) ( -1750 6300.01 109.67 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1742 6312 80 ) ( -1742 5955.96 -63.85 ) ( -1742 5953.71 -58.29 ) textures/common/caulk 0 0 0 1 1
+( -1752 6312 80 ) ( -1752 5953.71 -58.29 ) ( -1752 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1742 6312 80 ) ( -1752 6312 80 ) ( -1742 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1742 5955.96 -63.85 ) ( -1752 5955.96 -63.85 ) ( -1742 5953.71 -58.29 ) textures/common/caulk 0 0 0 1 1
+( -1742 5953.71 -58.29 ) ( -1752 5953.71 -58.29 ) ( -1742 6309.75 85.56 ) textures/common/caulk 0 0 0 1 1
+( -1742 6309.75 85.56 ) ( -1752 6309.75 85.56 ) ( -1742 6312 80 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1448 6312 80 ) ( -1448 5943.97 -34.18 ) ( -1448 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1430.50 6312 80 ) ( -1430.50 5955.96 -63.85 ) ( -1430.50 5943.97 -34.18 ) textures/common/caulk 0 0 0 1 1
+( -1448 6312 80 ) ( -1448 5955.96 -63.85 ) ( -1430.50 6312 80 ) textures/common/caulk 0 0 0 1 1
+( -1448 5955.96 -63.85 ) ( -1448 5943.97 -34.18 ) ( -1430.50 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1448 5943.97 -34.18 ) ( -1448 6300.01 109.67 ) ( -1430.50 5943.97 -34.18 ) textures/common/caulk 0 0 0 1 1
+( -1448 6300.01 109.67 ) ( -1448 6312 80 ) ( -1430.50 6300.01 109.67 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1450 6300.01 109.67 ) ( -1450 5942.48 -30.47 ) ( -1450 5943.97 -34.18 ) textures/common/caulk 0 0 0 1 1
+( -1428.50 6300.01 109.67 ) ( -1428.50 5943.97 -34.18 ) ( -1428.50 5942.48 -30.47 ) textures/common/caulk 0 0 0 1 1
+( -1450 6300.01 109.67 ) ( -1450 5943.97 -34.18 ) ( -1428.50 6300.01 109.67 ) textures/common/caulk 0 0 0 1 1
+( -1450 5943.97 -34.18 ) ( -1450 5942.48 -30.47 ) ( -1428.50 5943.97 -34.18 ) textures/common/caulk 0 0 0 1 1
+( -1450 5942.48 -30.47 ) ( -1450 6298.51 113.38 ) ( -1428.50 5942.48 -30.47 ) textures/common/caulk 0 0 0 1 1
+( -1450 6298.51 113.38 ) ( -1450 6300.01 109.67 ) ( -1428.50 6298.51 113.38 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1458 6312 80 ) ( -1458 5953.71 -58.29 ) ( -1458 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1448 6312 80 ) ( -1448 5955.96 -63.85 ) ( -1448 5953.71 -58.29 ) textures/common/caulk 0 0 0 1 1
+( -1458 6312 80 ) ( -1458 5955.96 -63.85 ) ( -1448 6312 80 ) textures/common/caulk 0 0 0 1 1
+( -1458 5955.96 -63.85 ) ( -1458 5953.71 -58.29 ) ( -1448 5955.96 -63.85 ) textures/common/caulk 0 0 0 1 1
+( -1458 5953.71 -58.29 ) ( -1458 6309.75 85.56 ) ( -1448 5953.71 -58.29 ) textures/common/caulk 0 0 0 1 1
+( -1458 6309.75 85.56 ) ( -1458 6312 80 ) ( -1448 6309.75 85.56 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1722 6334.48 24.37 ) ( -1722 5964.95 -86.10 ) ( -1722 5978.44 -119.48 ) textures/common/caulk 0 0 0 1 1
+( -1702 6334.48 24.37 ) ( -1702 5978.44 -119.48 ) ( -1702 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1722 6334.48 24.37 ) ( -1722 5978.44 -119.48 ) ( -1702 6334.48 24.37 ) textures/common/caulk 0 0 0 1 1
+( -1722 5978.44 -119.48 ) ( -1722 5964.95 -86.10 ) ( -1702 5978.44 -119.48 ) textures/common/caulk 0 0 0 1 1
+( -1722 5964.95 -86.10 ) ( -1722 6320.99 57.75 ) ( -1702 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1722 6320.99 57.75 ) ( -1722 6334.48 24.37 ) ( -1702 6320.99 57.75 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1648 6334.48 24.37 ) ( -1648 5964.95 -86.10 ) ( -1648 5978.44 -119.48 ) textures/common/caulk 0 0 0 1 1
+( -1628 6334.48 24.37 ) ( -1628 5978.44 -119.48 ) ( -1628 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1648 6334.48 24.37 ) ( -1648 5978.44 -119.48 ) ( -1628 6334.48 24.37 ) textures/common/caulk 0 0 0 1 1
+( -1648 5978.44 -119.48 ) ( -1648 5964.95 -86.10 ) ( -1628 5978.44 -119.48 ) textures/common/caulk 0 0 0 1 1
+( -1648 5964.95 -86.10 ) ( -1648 6320.99 57.75 ) ( -1628 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1648 6320.99 57.75 ) ( -1648 6334.48 24.37 ) ( -1628 6320.99 57.75 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1572 6334.48 24.37 ) ( -1572 5964.95 -86.10 ) ( -1572 5978.44 -119.48 ) textures/common/caulk 0 0 0 1 1
+( -1552 6334.48 24.37 ) ( -1552 5978.44 -119.48 ) ( -1552 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1572 6334.48 24.37 ) ( -1572 5978.44 -119.48 ) ( -1552 6334.48 24.37 ) textures/common/caulk 0 0 0 1 1
+( -1572 5978.44 -119.48 ) ( -1572 5964.95 -86.10 ) ( -1552 5978.44 -119.48 ) textures/common/caulk 0 0 0 1 1
+( -1572 5964.95 -86.10 ) ( -1572 6320.99 57.75 ) ( -1552 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1572 6320.99 57.75 ) ( -1572 6334.48 24.37 ) ( -1552 6320.99 57.75 ) textures/common/caulk 0 0 0 1 1
+}
+{
+( -1498 6334.48 24.37 ) ( -1498 5964.95 -86.10 ) ( -1498 5978.44 -119.48 ) textures/common/caulk 0 0 0 1 1
+( -1478 6334.48 24.37 ) ( -1478 5978.44 -119.48 ) ( -1478 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1498 6334.48 24.37 ) ( -1498 5978.44 -119.48 ) ( -1478 6334.48 24.37 ) textures/common/caulk 0 0 0 1 1
+( -1498 5978.44 -119.48 ) ( -1498 5964.95 -86.10 ) ( -1478 5978.44 -119.48 ) textures/common/caulk 0 0 0 1 1
+( -1498 5964.95 -86.10 ) ( -1498 6320.99 57.75 ) ( -1478 5964.95 -86.10 ) textures/common/caulk 0 0 0 1 1
+( -1498 6320.99 57.75 ) ( -1498 6334.48 24.37 ) ( -1478 6320.99 57.75 ) textures/common/caulk 0 0 0 1 1
+}
 }
 // Stage 3 Carryable Cipher Book #1 (4th Fleet HQ 2nd Floor Chart Table)
 {
@@ -17421,64 +17637,62 @@
 ( 13680 280 1120 ) ( 13680 520 1120 ) ( 13920 280 1120 ) textures/rubble/debri_m01 0 0 0 1 1
 }
 }
-// Event #4: Flood 100m Comms Tunnel
+// Event #4: Flood the communications tunnel generator hall
 {
 "classname" "target_relay"
 "targetname" "ev4_flood_relay"
 "target" "ev4_flood_delay"
-"origin" "-4800 1900 224"
+"origin" "-4800 1900 152"
 }
 {
 "classname" "target_delay"
 "targetname" "ev4_flood_delay"
 "wait" "4.0"
 "target" "ev4_flood_water"
-"origin" "-4800 1900 240"
+"origin" "-4800 1900 168"
 }
 {
 "classname" "func_door"
 "targetname" "ev4_flood_water"
+"origin" "-4800 1700 56"
 "angle" "-1"
 "speed" "18"
 "wait" "-1"
-"lip" "0"
+"lip" "8"
 {
-( -4928 888 74 ) ( -4928 1048 74 ) ( -4928 888 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -3824 888 74 ) ( -3824 888 138 ) ( -3824 1048 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4928 888 74 ) ( -4928 888 138 ) ( -3824 888 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4928 1048 74 ) ( -3824 1048 74 ) ( -4928 1048 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4928 888 74 ) ( -3824 888 74 ) ( -4928 1048 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4928 888 138 ) ( -4928 1048 138 ) ( -3824 888 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
+( -4928 1056 -20 ) ( -4928 2344 -20 ) ( -4928 1056 52 ) textures/common/caulk 0 0 0 1 1
+( -4672 1056 -20 ) ( -4672 1056 52 ) ( -4672 2344 -20 ) textures/common/caulk 0 0 0 1 1
+( -4928 1056 -20 ) ( -4928 1056 52 ) ( -4672 1056 -20 ) textures/common/caulk 0 0 0 1 1
+( -4928 2344 -20 ) ( -4672 2344 -20 ) ( -4928 2344 52 ) textures/common/caulk 0 0 0 1 1
+( -4928 1056 -20 ) ( -4672 1056 -20 ) ( -4928 2344 -20 ) textures/common/caulk 0 0 0 1 1
+( -4928 1056 52 ) ( -4928 2344 52 ) ( -4672 1056 52 ) textures/liquids_sd/siwa_water 0 0 0 1 1
+}
 }
 {
-( -4928 1048 74 ) ( -4928 2352 74 ) ( -4928 1048 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4672 1048 74 ) ( -4672 1048 138 ) ( -4672 2352 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4928 1048 74 ) ( -4928 1048 138 ) ( -4672 1048 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4928 2352 74 ) ( -4672 2352 74 ) ( -4928 2352 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4928 1048 74 ) ( -4672 1048 74 ) ( -4928 2352 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4928 1048 138 ) ( -4928 2352 138 ) ( -4672 1048 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
+"classname" "target_relay"
+"targetname" "ev4_flood_water"
+"target" "ev4_surge"
+"origin" "-4800 1900 152"
 }
 {
-( -6032 2352 74 ) ( -6032 2512 74 ) ( -6032 2352 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -4672 2352 74 ) ( -4672 2352 138 ) ( -4672 2512 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -6032 2352 74 ) ( -6032 2352 138 ) ( -4672 2352 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -6032 2512 74 ) ( -4672 2512 74 ) ( -6032 2512 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -6032 2352 74 ) ( -4672 2352 74 ) ( -6032 2512 74 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-( -6032 2352 138 ) ( -6032 2512 138 ) ( -4672 2352 138 ) textures/liquids_sd/siwa_water 0 0 0 1 1
-}
+"classname" "target_delay"
+"targetname" "ev4_flood_water"
+"target" "ev4_surge"
+"origin" "-4800 1900 152"
+"wait" "3.56"
 }
 {
 "classname" "trigger_hurt"
-"targetname" "ev4_flood_water"
+"targetname" "ev4_surge"
 "dmg" "200"
-"spawnflags" "3"
+"spawnflags" "37"
 {
-( -4928 1700 128 ) ( -4928 2100 128 ) ( -4928 1700 256 ) textures/common/trigger 0 0 0 1 1
-( -4672 1700 128 ) ( -4672 1700 256 ) ( -4672 2100 128 ) textures/common/trigger 0 0 0 1 1
-( -4928 1700 128 ) ( -4928 1700 256 ) ( -4672 1700 128 ) textures/common/trigger 0 0 0 1 1
-( -4928 2100 128 ) ( -4672 2100 128 ) ( -4928 2100 256 ) textures/common/trigger 0 0 0 1 1
-( -4928 1700 128 ) ( -4672 1700 128 ) ( -4928 2100 128 ) textures/common/trigger 0 0 0 1 1
-( -4928 1700 256 ) ( -4928 2100 256 ) ( -4672 1700 256 ) textures/common/trigger 0 0 0 1 1
+( -4928 1700 56 ) ( -4928 2100 56 ) ( -4928 1700 184 ) textures/common/trigger 0 0 0 1 1
+( -4672 1700 56 ) ( -4672 1700 184 ) ( -4672 2100 56 ) textures/common/trigger 0 0 0 1 1
+( -4928 1700 56 ) ( -4928 1700 184 ) ( -4672 1700 56 ) textures/common/trigger 0 0 0 1 1
+( -4928 2100 56 ) ( -4672 2100 56 ) ( -4928 2100 184 ) textures/common/trigger 0 0 0 1 1
+( -4928 1700 56 ) ( -4672 1700 56 ) ( -4928 2100 56 ) textures/common/trigger 0 0 0 1 1
+( -4928 1700 184 ) ( -4928 2100 184 ) ( -4672 1700 184 ) textures/common/trigger 0 0 0 1 1
 }
 }
 // Event #5: Roro Underground HQ Cave-In
@@ -19289,12 +19503,12 @@
 }
 {
 "classname" "misc_cabinet_health"
-"origin" "-4800 1672 128"
+"origin" "-4800 1672 56"
 "angle" "0"
 }
 {
 "classname" "misc_cabinet_supply"
-"origin" "-4800 1728 128"
+"origin" "-4800 1728 56"
 "angle" "0"
 }
 {
@@ -19434,8 +19648,8 @@
 }
 {
 "classname" "target_location"
-"message" "100m Flooded Comms Tunnel"
-"origin" "-4800 1900 192"
+"message" "Comms Tunnel Generator Hall"
+"origin" "-4800 1900 120"
 }
 {
 "classname" "target_location"
@@ -22767,7 +22981,7 @@
 "model" "models/dublonisland/props/radio_set_table.glb"
 "lod1_model" "models/dublonisland/props/radio_set_table_lod1.glb"
 "lod1_dist" "1536"
-"origin" "-4690 1250 128"
+"origin" "-4690 1250 56"
 "angle" "270"
 }
 {
@@ -22775,7 +22989,7 @@
 "model" "models/dublonisland/props/rifle_rack.glb"
 "lod1_model" "models/dublonisland/props/rifle_rack_lod1.glb"
 "lod1_dist" "1536"
-"origin" "-4918 1850 128"
+"origin" "-4918 1850 56"
 "angle" "90"
 }
 {
@@ -22846,13 +23060,13 @@
 }
 {
 "classname" "light"
-"origin" "-4800 1300 248"
+"origin" "-4800 1300 176"
 "light" "300"
 "_color" "1.0 0.82 0.52"
 }
 {
 "classname" "light"
-"origin" "-4800 2100 248"
+"origin" "-4800 2100 176"
 "light" "300"
 "_color" "1.0 0.82 0.52"
 }
@@ -22946,26 +23160,10 @@
 }
 {
 "classname" "target_speaker"
-"origin" "-4720 1700 528.01"
-"noise" "sound/world/machine_02.wav"
-"volume" "140"
-"radius" "700"
-"spawnflags" "1"
-}
-{
-"classname" "target_speaker"
 "origin" "15900 -1400 1340.03"
 "noise" "sound/world/machine_02.wav"
 "volume" "140"
 "radius" "700"
-"spawnflags" "1"
-}
-{
-"classname" "target_speaker"
-"origin" "-4690 1250 508.01"
-"noise" "sound/world/radio_static_01.wav"
-"volume" "120"
-"radius" "520"
 "spawnflags" "1"
 }
 {
@@ -23006,5 +23204,21 @@
 "noise" "sound/world/hum.wav"
 "volume" "60"
 "radius" "300"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-4720 1700 116"
+"noise" "sound/world/machine_02.wav"
+"volume" "32"
+"radius" "320"
+"spawnflags" "1"
+}
+{
+"classname" "target_speaker"
+"origin" "-4690 1250 96"
+"noise" "sound/world/radio_static_01.wav"
+"volume" "20"
+"radius" "192"
 "spawnflags" "1"
 }

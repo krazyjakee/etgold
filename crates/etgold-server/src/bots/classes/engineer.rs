@@ -24,7 +24,7 @@ pub const RIFLE_GRENADE_MAX_RANGE: f32 = 1_900.0;
 /// Friendly-fire splash exclusion radius (Quake units) around rifle grenade impact points.
 pub const RIFLE_GRENADE_FF_RADIUS: f32 = DEFAULT_SPLASH_SAFETY_RADIUS;
 
-/// Active dynamite plant/arm/guard sub-phase.
+/// Current dynamite task, including an interrupt to defuse a hostile charge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DynamitePhase {
     #[default]
@@ -33,6 +33,7 @@ pub enum DynamitePhase {
     ThrowingCharge,
     ArmingPliers,
     RetreatingAndGuarding,
+    Defusing,
 }
 
 /// Axis-aligned hitbox descriptor for a live `trigger_objective_info`, `func_constructible`,
@@ -285,6 +286,7 @@ impl EngineerBrain {
             let est_travel_ms = ((dist / 260.0) * 1000.0) as u32;
             // Defuse takes ~4-5s of pliers work; interrupt whenever reachable in time.
             if est_travel_ms.saturating_add(4_500) < dyno.fuse_remaining_ms {
+                self.dynamite_phase = DynamitePhase::Defusing;
                 let go_prone = input.under_fire && dist <= 64.0;
                 return ClassAction::MoveAndUse {
                     target_pos: dyno.pos,

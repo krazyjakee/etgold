@@ -376,9 +376,7 @@ SPEAKERS = [
     (8600, 12900, 100, "sound/world/wind_ocean.wav", 110, 1600),
     (1400, 9900, 110, "sound/world/water_02.wav", 110, 1200),
     (-3600, -11000, 100, "sound/world/water_02.wav", 110, 1200),
-    (-4720, 1700, 60, "sound/world/machine_02.wav", 140, 700),
     (15900, -1400, 60, "sound/world/machine_02.wav", 140, 700),
-    (-4690, 1250, 40, "sound/world/radio_static_01.wav", 120, 520),
     (-13440, 5822, 40, "sound/world/radio_static_02.wav", 120, 520),
     (-9200, -13000, 150, "sound/world/dripping_01.wav", 120, 700),
     (-13400, 4700, 120, "sound/world/dripping_02.wav", 120, 600),
@@ -663,6 +661,9 @@ def emit(*, entities, entity_block, fmt, add_prop, add_interior, ground_z, floor
                                       "light": str(intensity), "_color": "1.0 0.82 0.52"}))
     for x, y, up, noise, volume, radius in SPEAKERS:
         d.speaker(x, y, up, noise, volume, radius)
+    # Keep the two loops quiet and local to their equipment inside the generator hall.
+    d.speaker(-4720, 1700, 60, "sound/world/machine_02.wav", 32, 320, z=floors["t1"])
+    d.speaker(-4690, 1250, 40, "sound/world/radio_static_01.wav", 20, 192, z=floors["t1"])
 
     # Report.
     total = sum(v for k, v in d.count.items() if k != "target_speaker")

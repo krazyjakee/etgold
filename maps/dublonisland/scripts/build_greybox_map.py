@@ -333,7 +333,7 @@ def airstrip_brushes(x0, y0, x1, y1, z):
     for i in range(5):
         x, mid, r = edge(i)
         xx, end, rr = edge(i + 1)
-        out.append(prism_brush_y(874, z, -6144 - r * 0.62, -6144 + r * 0.62,
+        out.append(prism_brush(874, z, -6144 - r * 0.62, -6144 + r * 0.62,
                                  [(x, mid - r), (xx, end - rr), (xx, end + rr), (x, mid + r)],
                                  TEX_RUST if i % 2 == 0 else TEX_LIME))
     return out
@@ -489,21 +489,24 @@ def settlement_brushes(town, civil, shrine, ground_z):
     return out
 
 
-def prism_brush_y(
-    x: float,
+def prism_brush(
+    offset: float,
     z: float,
-    y0: float,
-    y1: float,
+    start: float,
+    end: float,
     ring: list[tuple[float, float]],
     tex: str = TEX_METAL,
+    *,
+    along_x: bool = False,
 ) -> str:
-    """Convex prism extruded along Y whose X-Z cross-section is `ring` (offsets from `x`, `z`,
-    any consistent winding). Plane points are ordered so every face points outward."""
-    y0, y1 = min(y0, y1), max(y0, y1)
-    pts = [(x + dx, z + dz) for dx, dz in ring]
-    cx = sum(px for px, _ in pts) / len(pts)
+    """Extrude a convex X-Z (or Y-Z for along_x) ring with either winding."""
+    def point(u, v, h):
+        return (v, u, h) if along_x else (u, v, h)
+
+    pts = [(offset + du, z + dz) for du, dz in ring]
+    cu = sum(u for u, _ in pts) / len(pts)
     cz = sum(pz for _, pz in pts) / len(pts)
-    centre = (cx, 0.5 * (y0 + y1), cz)
+    centre = point(cu, 0.5 * (start + end), cz)
 
     def face(p1, p2, p3) -> str:
         u = [p3[i] - p1[i] for i in range(3)]
@@ -513,14 +516,33 @@ def prism_brush_y(
             p2, p3 = p3, p2
         return " ".join(f"( {fmt(q[0])} {fmt(q[1])} {fmt(q[2])} )" for q in (p1, p2, p3)) + f" {tex} 0 0 0 1 1"
 
-    (ax, az), (bx, bz), (ex, ez) = pts[0], pts[1], pts[2]
-    planes = [
-        face((ax, y0, az), (bx, y0, bz), (ex, y0, ez)),
-        face((ax, y1, az), (bx, y1, bz), (ex, y1, ez)),
-    ]
-    for (px, pz), (qx, qz) in zip(pts, pts[1:] + pts[:1]):
-        planes.append(face((px, y0, pz), (px, y1, pz), (qx, y0, qz)))
+    planes = [face(*(point(u, v, h) for u, h in pts[:3])) for v in (start, end)]
+    for (u, h), (next_u, next_h) in zip(pts, pts[1:] + pts[:1]):
+        planes.append(face(point(u, start, h), point(u, end, h), point(next_u, start, next_h)))
     return "{\n" + "\n".join(planes) + "\n}"
+
+
+def kuchua_wreck_brushes() -> list[str]:
+    """Match build_bridge_destroyed in props/military/build_military.py after the 90° yaw."""
+    # Cross-section of the slab, parapets, coping, curbs and four underside girders.
+    parts = [(-168, 168, -24, 0)]
+    for side in (-1, 1):
+        for inner, outer, bottom, top in ((152, 169.5, 0, 32), (150, 171.5, 32, 36), (142, 152, 0, 6)):
+            parts.append((side * inner, side * outer, bottom, top))
+    for x in (-112, -38, 38, 112):
+        parts.append((x - 10, x + 10, -60, -24))
+
+    brushes = []
+    # Rotate around the abutment lips, leaving clear water between the broken ends.
+    for hinge, direction, length, degrees in ((5288, 1, 416, 20.5), (6312, -1, 384, 22)):
+        angle = math.radians(degrees)
+        c, s = math.cos(angle), math.sin(angle)
+        for x0, x1, bottom, top in parts:
+            ring = [(direction * (u * c + h * s), h * c - u * s)
+                    for u, h in ((0, bottom), (length, bottom), (length, top), (0, top))]
+            brushes.append(prism_brush(hinge, 80, -1600 + x0, -1600 + x1, ring,
+                                       "textures/common/caulk", along_x=True))
+    return brushes
 
 
 def octagon_ring(flat: float, corner: float) -> list[tuple[float, float]]:
@@ -543,9 +565,9 @@ def harbor_boom_brushes(x: float, y0: float, y1: float) -> list[str]:
     hoop = octagon_ring(31.0, 13.0)
     for i in range(n):
         cy = y0 + (i + 0.5) * seg
-        out.append(prism_brush_y(x, 4.0, cy - 72.0, cy + 72.0, drum, TEX_METAL))
+        out.append(prism_brush(x, 4.0, cy - 72.0, cy + 72.0, drum, TEX_METAL))
         for hy in (cy - 52.0, cy + 44.0):
-            out.append(prism_brush_y(x, 4.0, hy, hy + 8.0, hoop, TEX_METAL_DARK))
+            out.append(prism_brush(x, 4.0, hy, hy + 8.0, hoop, TEX_METAL_DARK))
         out.append(box_brush(x - 3.0, cy - 10.0, 30.0, x + 3.0, cy + 10.0, 42.0, TEX_METAL_DARK))
     return out
 
@@ -968,24 +990,34 @@ def build_map() -> str:
     world_brushes.append(box_brush(5136, 5800, -128, 5264, 6100, 32, TEX_WOOD, top_tex=TEX_BOARDS))
     world_brushes.append(box_brush(5136, 6700, -128, 5264, 7000, 32, TEX_WOOD, top_tex=TEX_BOARDS))
 
-    # Tunnel 1: 100 m+ Flooded Communications Tunnel — strictly UNDER the 280..496u ridge (Y=900..2500)
-    # with punched East & West doorways connecting seamlessly into both E-W vaulted galleries,
-    # plus outer concrete bunker casings sealing the shallow portal transition slopes!
-    z_t1 = portals["t1_south"].floor
+    # Tunnel 1: keep both galleries at their portal sockets. Only the recessed
+    # generator hall can flood, so the water always meets a wall or an exit ramp.
+    z_gallery = portals["t1_south"].floor
+    hall_drop = 72
+    z_hall = z_gallery - hall_drop
     world_brushes.extend(
         tunnel_room_with_doors(
-            -4928, 888, -4672, 2512, z_t1, clear_h=144, wall_t=24,
+            -4928, 888, -4672, 2512, z_hall, clear_h=144 + hall_drop, wall_t=24,
             doors=[
-                ("east", 886, 1050, 140),   # Connects to South E-W gallery (clear of GLB vault inner ribs!)
-                ("west", 2350, 2514, 140),  # Connects to North E-W gallery
+                ("east", 886, 1050, 140 + hall_drop),
+                ("west", 2350, 2514, 140 + hall_drop),
             ],
             tex=TEX_CONCRETE_ALT,
         )
     )
+    # Each landing spans the full doorway. Both ramps end before the hall fittings.
+    for start, end, south, north in (
+        (888, 1056, z_gallery, z_gallery),
+        (1056, 1208, z_gallery, z_hall),
+        (2192, 2344, z_hall, z_gallery),
+        (2344, 2512, z_gallery, z_gallery),
+    ):
+        world_brushes.append(box_brush(-4928, start, z_hall - 8, -4672, end, z_gallery,
+                                       TEX_CONCRETE_ALT, top_plane=(south, north, south)))
     # Outer concrete casings strictly OUTSIDE the GLB vault outer shell (±94 vs ±88, clear_h=164 > portal coping 160)
     # and butt-jointed against the outside of the central chamber walls (-4648 & -4952) -> ZERO sky-leaks, ZERO Z-fighting!
-    world_brushes.extend(tunnel_box_segment(-4648, 874, -3840, 1062, z_t1, 164, 24, open_ends="x", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
-    world_brushes.extend(tunnel_box_segment(-6016, 2338, -4952, 2526, z_t1, 164, 24, open_ends="x", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
+    world_brushes.extend(tunnel_box_segment(-4648, 874, -3840, 1062, z_gallery, 164, 24, open_ends="x", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
+    world_brushes.extend(tunnel_box_segment(-6016, 2338, -4952, 2526, z_gallery, 164, 24, open_ends="x", tex=TEX_CONCRETE_ALT, floor_drop=10.0))
 
     # Tunnel 3: Roro IJA 52nd Division Underground HQ — subterranean War Room with 3 real contour-matched exits!
     z_roro = portals["t3_east"].floor
@@ -1127,7 +1159,7 @@ def build_map() -> str:
     entities.extend(cutout_entities)
     # Subterranean lighting probes inside main tunnels
     probes = [
-        ("probe_t1_comms", -6200, 900, z_t1, -3400, 2500, z_t1 + 160),
+        ("probe_t1_comms", -6200, 900, z_hall, -3400, 2500, z_gallery + 160),
         ("probe_t2_cavern", -9960, -14000, z_cav, -7000, -12960, z_cav + 220),
         ("probe_t3_roro", -14520, 4360, z_roro_west, -12200, 5840, z_roro + 144),
         ("probe_t4_citadel", -4400, 14600, z_t4, -3400, 15920, 864),
@@ -1166,12 +1198,12 @@ def build_map() -> str:
     # Tunnel 1 (100m Comms Tunnel): South & North algae-stained portals right at the hillside foot,
     # freestanding exterior blast baffles with full walk-around clearance, and exact socket-to-socket vaults
     add_portal("t1_south")
-    add_prop("models/dublonisland/tunnels/tunnel_blast_baffle.glb", -3600, 968, z_t1, yaw=0)
+    add_prop("models/dublonisland/tunnels/tunnel_blast_baffle.glb", -3600, 968, z_gallery, yaw=0)
     for vx in (-4032, -4288, -4544):
-        add_prop("models/dublonisland/tunnels/tunnel_vault_straight.glb", vx, 968, z_t1, yaw=0)
+        add_prop("models/dublonisland/tunnels/tunnel_vault_straight.glb", vx, 968, z_gallery, yaw=0)
     for vx in (-5056, -5312, -5568, -5824):
-        add_prop("models/dublonisland/tunnels/tunnel_vault_straight.glb", vx, 2432, z_t1, yaw=0)
-    add_prop("models/dublonisland/tunnels/tunnel_blast_baffle.glb", -6256, 2432, z_t1, yaw=180)
+        add_prop("models/dublonisland/tunnels/tunnel_vault_straight.glb", vx, 2432, z_gallery, yaw=0)
+    add_prop("models/dublonisland/tunnels/tunnel_blast_baffle.glb", -6256, 2432, z_gallery, yaw=180)
     add_portal("t1_north")
 
     # Tunnel 2: aircraft cavern and diesel vault.
@@ -1201,8 +1233,8 @@ def build_map() -> str:
     # the cliff toes on both sides of every portal headwall (clear of concrete casings & openings!)
     portal_rocks = [
         # Tunnel 1 South & North
-        (-3824, 968 - 208, z_t1 - 24, 25), (-3824, 968 + 208, z_t1 - 24, 145),
-        (-6032, 2432 - 208, z_t1 - 24, 60), (-6032, 2432 + 208, z_t1 - 24, 210),
+        (-3824, 968 - 208, z_gallery - 24, 25), (-3824, 968 + 208, z_gallery - 24, 145),
+        (-6032, 2432 - 208, z_gallery - 24, 60), (-6032, 2432 + 208, z_gallery - 24, 210),
         # Tunnel 2 Diesel Exit & SW Flank
         (-7320, -13220 - 208, z_t2_exit - 24, 15), (-7320, -13220 + 208, z_t2_exit - 24, 190),
         (-9840 - 208, -14180, z_cav - 24, 80), (-9840 + 208, -14180, z_cav - 24, 270),
@@ -1259,7 +1291,7 @@ def build_map() -> str:
     # Tactical Military Dressing (grounded directly to terrain/decks!)
     add_prop("models/dublonisland/props/radio_mast.glb", -1450, 1050, ground_z(-1450, 1050, 256), yaw=0, lod1_dist=4096)
     add_prop("models/dublonisland/props/radio_mast.glb", -560, 1050, ground_z(-560, 1050, 256), yaw=45, lod1_dist=4096)
-    add_prop("models/dublonisland/props/field_generator.glb", -4720, 1700, z_t1, yaw=90, lod1_dist=2048)
+    add_prop("models/dublonisland/props/field_generator.glb", -4720, 1700, z_hall, yaw=90, lod1_dist=2048)
     add_prop("models/dublonisland/props/field_generator.glb", 15900, -1400, ground_z(15900, -1400, z_aa), yaw=0, lod1_dist=2048)
     for cx, cy, cyaw in (
         (-10600, -15500, 0),
@@ -1494,8 +1526,8 @@ def build_map() -> str:
 
     # Subterranean Tunnel Interiors (Comms Tunnel switchboards, Roro War Room, Cavern workshop, Citadel bunks)
     tunnel_interiors = [
-        ("tunnel_switchboard_desk", -4860, 1480, z_t1, 90),
-        ("tunnel_switchboard_desk", -4860, 2120, z_t1, 90),
+        ("tunnel_switchboard_desk", -4860, 1480, z_hall, 90),
+        ("tunnel_switchboard_desk", -4860, 2120, z_hall, 90),
         ("ijn_map_table", -13360, 5780, z_roro, 0),  # Clear of the destructible HQ pillars.
         ("tunnel_switchboard_desk", -13580, 5780, z_roro, 180),
         ("bunker_bunk_bed", -13610, 5440, z_roro, 0),
@@ -1601,6 +1633,8 @@ def build_map() -> str:
             "solid_boxes": "-512 -168 -24 512 168 0;-512 -168 0 512 -152 36;-512 152 0 512 168 36",
             "solid_boxes_unbuilt": ("-512 72 0 -468 128 50;468 72 0 512 128 50;"
                                      "-512 -124 0 -468 -68 28;468 -124 0 512 -68 28"),
+            "on_built_target": "kuchua_wreck",
+            "on_destroyed_target": "kuchua_wreck",
             "announce_built": "Allies have rebuilt the Kuchua Stone Causeway span!",
             "announce_destroyed": "Axis engineers have blown the Kuchua Stone Causeway!",
         },
@@ -1624,7 +1658,7 @@ def build_map() -> str:
             "classname": "egw_objective",
             "objective_id": "comms_sluice_valve",
             "objective_name": "100m Comms Tunnel Sea-Sluice Valve",
-            "origin": f"-4800 1900 {fmt(z_t1)}",
+            "origin": f"-4800 1900 {fmt(z_hall)}",
             "angle": "0",
             "kind": "destructible",
             "team": "axis",
@@ -1636,7 +1670,7 @@ def build_map() -> str:
             "model_destroyed": "models/dublonisland/props/comms_sluice_valve_destroyed.glb",
             "solid_boxes": "-48 -32 0 48 32 96",
             "on_destroyed_target": "ev4_flood_relay",
-            "announce_destroyed": "WARNING: The 100m Comms Tunnel sea-sluice has been blown — tunnel flooding!",
+            "announce_destroyed": "Sluice breached! Generator hall floods in 4 seconds. Get to the ramps!",
         },
         {
             "classname": "egw_objective",
@@ -1757,6 +1791,14 @@ def build_map() -> str:
     ]
     for obj in objectives:
         entities.append(entity_block(obj))
+
+    # The span starts broken. Each completed build or demolition toggles the sloped
+    # collision with the wreck model. The objective itself owns the level boxes.
+    entities.append(entity_block(
+        {"classname": "func_static", "targetname": "kuchua_wreck", "origin": "-1600 5800 80"},
+        brushes=kuchua_wreck_brushes(),
+        comment="Kuchua Causeway: collision for both broken halves",
+    ))
 
     # Stage 3 Win Objective 3/3: 2x Combined Fleet Cipher Books (on 4th Fleet HQ 2nd-floor chart table) + Signal Pier Dropoff
     for idx, ox in ((1, -2040), (2, -1960)):
@@ -1898,27 +1940,36 @@ def build_map() -> str:
         )
     )
 
-    # Event #4: Flooding the 100 m Communications Tunnel (+64u chest/neck-deep!)
-    entities.append(entity_block({"classname": "target_relay", "targetname": "ev4_flood_relay", "target": "ev4_flood_delay", "origin": f"-4800 1900 {fmt(z_t1 + 96)}"}, comment="Event #4: Flood 100m Comms Tunnel"))
-    entities.append(entity_block({"classname": "target_delay", "targetname": "ev4_flood_delay", "wait": "4.0", "target": "ev4_flood_water", "origin": f"-4800 1900 {fmt(z_t1 + 112)}"}))
-    entities.append(
-        entity_block(
-            {"classname": "func_door", "targetname": "ev4_flood_water", "angle": "-1", "speed": "18", "wait": "-1", "lip": "0"},
-            brushes=[
-                # Full corner-to-corner coverage across both E-W galleries and central N-S chamber
-                # (zero dry corner notches at SW [-4928..-4800] or NE [-4800..-4672]!)
-                box_brush(-4928, 888, z_t1 - 54, -3824, 1048, z_t1 + 10, TEX_WATER),
-                box_brush(-4928, 1048, z_t1 - 54, -4672, 2352, z_t1 + 10, TEX_WATER),
-                box_brush(-6032, 2352, z_t1 - 54, -4672, 2512, z_t1 + 10, TEX_WATER),
-            ],
-        )
-    )
-    entities.append(
-        entity_block(
-            {"classname": "trigger_hurt", "targetname": "ev4_flood_water", "dmg": "200", "spawnflags": "3"},  # Start Off + Once
-            brushes=[box_brush(-4928, 1700, z_t1, -4672, 2100, z_t1 + 128, TEX_TRIGGER)],
-        )
-    )
+    # Event #4: raise the water 64 units, from 4 below the hall floor to 12 below
+    # the dry galleries. The bottom stays buried and only the top face is drawn.
+    rise, speed, lip = 64, 18, 8
+    water_top = z_hall - 4
+    entities.append(entity_block({
+        "classname": "target_relay", "targetname": "ev4_flood_relay",
+        "target": "ev4_flood_delay", "origin": f"-4800 1900 {fmt(z_hall + 96)}",
+    }, comment="Event #4: Flood the communications tunnel generator hall"))
+    entities.append(entity_block({
+        "classname": "target_delay", "targetname": "ev4_flood_delay", "wait": "4.0",
+        "target": "ev4_flood_water", "origin": f"-4800 1900 {fmt(z_hall + 112)}",
+    }))
+    entities.append(entity_block(
+        {"classname": "func_door", "targetname": "ev4_flood_water",
+         "origin": f"-4800 1700 {fmt(z_hall)}", "angle": "-1", "speed": fmt(speed),
+         "wait": "-1", "lip": fmt(lip)},
+        brushes=[box_brush(-4928, 1056, water_top - rise - lip, -4672, 2344, water_top,
+                           "textures/common/caulk", top_tex=TEX_WATER)],
+    ))
+    # The surge lasts only while the water rises. A spent ONCE trigger ignores
+    # the second activation. SILENT suppresses the default barbed-wire sound.
+    for classname, wait in (("target_relay", {}), ("target_delay", {"wait": fmt(rise / speed)})):
+        entities.append(entity_block({
+            "classname": classname, "targetname": "ev4_flood_water", "target": "ev4_surge",
+            "origin": f"-4800 1900 {fmt(z_hall + 96)}", **wait,
+        }))
+    entities.append(entity_block(
+        {"classname": "trigger_hurt", "targetname": "ev4_surge", "dmg": "200", "spawnflags": "37"},
+        brushes=[box_brush(-4928, 1700, z_hall, -4672, 2100, z_hall + 128, TEX_TRIGGER)],
+    ))
 
     # Event #5: Roro IJA Underground HQ Total Cave-In (5s rumble -> instant kill + rubble collapse)
     entities.append(entity_block({"classname": "target_relay", "targetname": "ev5_roro_relay", "target": "ev5_roro_delay", "origin": f"-13400 5600 {fmt(z_roro + 96)}"}, comment="Event #5: Roro Underground HQ Cave-In"))
@@ -2135,7 +2186,7 @@ def build_map() -> str:
         (9200, -2580, None, 90),         # North exterior of Shinto Shrine -> face North (90, away from shrine)
         (15600, -1200, None, 180),       # Nenengua AA courtyard -> face West
         (-1000, 960, None, 270),         # South exterior of Comms Ridge HQ -> face South (270, away from HQ wall)
-        (-4800, 1700, z_t1, 0),          # 100m Tunnel Generator Hall west wall -> face East (0)
+        (-4800, 1700, z_hall, 0),          # 100m Tunnel Generator Hall west wall -> face East (0)
         (-1600, 10620, None, 90),        # North side of 4th Fleet Gatehouse -> face North (90)
         (-11800, 5600, None, 270),       # Roro Village courtyard -> face South
         (-17700, 4200, 64.0, 180),       # West Submarine Cove Pier deck (ON pier at Y=4200, z=64!) -> face West
@@ -2169,7 +2220,7 @@ def build_map() -> str:
         ("Truk Shinto Shrine", 9200, -2800, z_shrine + 64),
         ("Nenengua 12.7cm AA Battery", 15600, -1200, z_aa + 64),
         ("Comms Ridge Courtyard", -1000, 800, 320),
-        ("100m Flooded Comms Tunnel", -4800, 1900, z_t1 + 64),
+        ("Comms Tunnel Generator Hall", -4800, 1900, z_hall + 64),
         ("Kuchua Stone Causeway", -1600, 5800, 144),
         ("West Mangrove Footbridge", -6800, 5200, 96),
         ("East Reef Footbridge", 5200, 6400, 96),
@@ -2192,7 +2243,7 @@ def build_map() -> str:
     set_dressing.emit(
         entities=entities, entity_block=entity_block, fmt=fmt, add_prop=add_prop, add_interior=add_interior,
         ground_z=ground_z,
-        floors={"cav": z_cav, "t1": z_t1, "roro": z_roro, "roro_west": z_roro_west, "t4": z_t4},
+        floors={"cav": z_cav, "t1": z_hall, "roro": z_roro, "roro_west": z_roro_west, "t4": z_t4},
     )
 
     return "\n".join(entities) + "\n"

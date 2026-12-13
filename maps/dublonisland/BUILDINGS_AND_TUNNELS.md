@@ -19,7 +19,7 @@ ETGold natively supports true underground interiors carved through heightfield t
   - Length: **~110 m** → **`3,520 u`** main bore (+ two dogleg side galleries)
   - Clear Width: **4.2 m** → **`136 u`** (wide enough for 3 abreast, blocks tanks/trucks)
   - Crown Height: **3.35 m** → **`108 u`** (raised slightly to **`128 u`** clear inside ETGold for comfortable jumping & grenade arcs!)
-  - Floor Water: Starts at **~0.25–0.35 m** (`8–12 u` ankle-deep `CONTENTS_WATER` layer), **dynamically floodable to `+74 u` (chest/neck-deep!)** via **Dynamic Event #4 (`comms_sluice_valve`)**: blowing the tidal sluice wall in the central Generator Hall triggers a 4-second klaxon warning, sweeps MG campers with a surge `trigger_hurt`, smoothly raises a full-length `func_door` `CONTENTS_WATER` plane by `+64 u`, and shorts lower tunnel lights into emergency red!
+  - **Drainage and flooding** — Both portals and their galleries stay at Z = 128. Two ramps descend 72 u over a 152 u run to the generator hall. When the sluice breaks, water rises in the hall to a depth of 60 u, leaving 12 u of clearance below the gallery floors.
 - **Architectural Detail:** Board-formed concrete barrel vault with ribbed expansion joints every `128 u`, lime/emerald tropical algae streaks near portals, square recessed concrete wall pilasters, corroded steel cable trays, rusted generator plinths + **tidal drainage sluice gate** in the central chamber, and staggered concrete blast baffle walls (`96 u` overlap) inside both portals to stop exterior tank HE splash!
 
 ```text
@@ -27,13 +27,17 @@ ETGold natively supports true underground interiors carved through heightfield t
           │  (Blast Baffle + Steel Door)
           ▼
      ╔═══════╗
-     ║       ╠═══[Side Chamber A: Radio Switchboard Room (256x192u)]
-     ║ 136u  ║
-     ║ Wide  ║   <-- Shallow 10u Flooded Concrete Floor (splash footsteps)
-     ║ Barrel║
-     ║ Vault ╠═══[Central Generator Hall (384x256u) + Exhaust Vent Shaft]
-     ║       ║        (Overhead skylight grate / ladder escape hatch!)
-     ║       ╠═══[Side Chamber B: Battery / Munitions Alcove (192x160u)]
+     ║ Dry   ║
+     ║ Vault ║
+     ╚══╤════╝
+        │  Ramp down to Z = 56
+     ╔══╧══════════════╗
+     ║ Generator hall  ║  Water reaches Z = 116 after the sluice breaks
+     ╚══╤══════════════╝
+        │  Ramp up to Z = 128
+     ╔══╧════╗
+     ║ Dry   ║
+     ║ Vault ║
      ╚═══════╝
           │  (Blast Baffle + Sandbag Pillbox)
           ▼

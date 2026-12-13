@@ -83,7 +83,7 @@ Terrain heightfields MUST grade smooth, flat build pads (within `±2 u` over the
 | **Mwanon Bay Navigable Basin** | `X ∈ [-8500, +12000], Y ∈ [+1600, +9600]` | `-256..-128` | — | Opens east into East Sea; shallow mangroves `Z = -40` on west cove `X < -6500` |
 | **Comms Ridge (`flag_comms_ridge`)** | `(-1000, +800)` | `+256` | `1000` | South Causeway overlook & recapturable forward flag |
 | **Tunnel 1: 100 m Comms Tunnel (South Portal)** | `(-3400, +900)` | `+128` | `288` | Cuts NW under ridge rising to `Z = +512`; bore runs to North Portal |
-| **Tunnel 1: Generator Hall (`comms_sluice_valve`)** | `(-4800, +1900)` | `+128` floor | interior | Overburden `Z >= +448`; floods from `Z = +138` to `Z = +202` (Event #4) |
+| **Tunnel 1: Generator Hall (`comms_sluice_valve`)** | `(-4800, +1900)` | `+56` floor | interior | Ramps connect both dry galleries at `Z = +128`. Floodwater reaches `Z = +116` (Event #4) |
 | **Tunnel 1: 100 m Comms Tunnel (North Portal)** | `(-6200, +2900)` | `+128` | `288` | Exits onto Roro Coastal Road & West Mwanon Bay shore |
 | **Kuchua Stone Causeway** | `X = -1600, Y = +2150..+9600` | `-192` bay floor | `336` wide | Deck at `Z = +80` with a rebuildable center span at `(-1600, +5800)` |
 | **Kuchua slipways** | `X = -1928, -1272` at `Y = +4848, +6752` | `-192..+80` | `320` wide | Swimmers can climb onto each landing from either end or the bay side. The boat channel stays clear between `Y = +5600..+6000`. |
@@ -118,4 +118,4 @@ Terrain heightfields MUST grade smooth, flat build pads (within `±2 u` over the
 ## 3. Target Water Volume & 3D Skybox Horizon Sea
 - **Primary 360° Ocean & Mwanon Bay Water (`[[world.water]]`):** `mins_xy = [-32768.0, -32768.0]`, `maxs_xy = [32768.0, 32768.0]`, `water_z = 0.0`, `bottom_z = -512.0`.
 - **3D Skybox Horizon Sea (`[world.skybox_3d]`):** `models/dublonisland/skybox_horizon.glb` (`scale = 0.0625`, `clip_far = 24000.0`) — an expansive matching turquoise-to-deep-cobalt Truk Lagoon ocean disc extending visually to the horizon on ALL 360° sides (seamless with `Z = 0` water plane, hole/drop inside playable `±32768` footprint so it never z-fights with `[[world.water]]`), plus distant low-poly silhouettes of **Eten Island Airfield** (SE), **Moen & Fefan** volcanic islands (N/W), and **anchored/burning Fourth Fleet warships**!
-- **Tunnel 1 Flood Water (Dynamic Event #4):** Inline `func_door` (`CONTENTS_WATER` brush) inside Tunnel 1, resting at `Z = +138` and rising `+64 u` to `Z = +202` on `comms_sluice_valve` detonation.
+- **Tunnel 1 Flood Water (Dynamic Event #4)** covers X = −4928…−4672 and Y = 1056…2344. The surface starts below the floor at `Z = +52` and rises 64 u after the four-second sluice warning. The final volume spans `Z = +44…+116` and meets both ramps below the landings.

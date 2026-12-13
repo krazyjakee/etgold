@@ -15,7 +15,7 @@ During World War II, **Dublon Island** (Japanese wartime name *Natsushima*, "Sum
 - **Dublon Seaplane Base (Nukan)** with twin 40×50 m concrete ramps, central 60 m pier, 10-ton Kokuso crane dock, coal dock, power plant, assembly hangars, and a **30 × 30 × 7 m reinforced concrete underground aircraft storage cavern**
 - **10,000-Ton Heavy Fuel Oil Tank Farm** & **Main Fuel Dock**—massive 50 m steel oil tanks terraced into the hillside (intact and bomb-buckled after Operation Hailstone)
 - **Dublon Town & Kinchubu Naval Supply Waterfront**—dense timber/corrugated shop rows, Post Office, Municipal School, 1928 Chuuk Civil Hospital, Catholic Church, Office Dock, and supply warehouses
-- **Communications Center & >100 m Underground Flooded Concrete Tunnel**—a barrel-vaulted, moss-stained, ankle-deep flooded bunker piercing straight under the central ridge
+- **Communications Center and 100 m tunnel** with dry vaulted galleries and ramps down to a generator hall that floods when the sluice breaks
 - **Kuchua Stone Causeway (`クツワ橋`)**—a dramatic **400+ m stone bridge/causeway** cutting straight across mangrove-lined Mwanon Bay to join the north and south peninsulas
 - **Nenengua Hilltop 12.7 cm Type 89 AA Battery & Truk Shinto Shrine**—four circular concrete gun revetments with twin-barrel 12.7 cm naval dual-purpose cannons, stereoscopic fire-control lookout, searchlight, generator house, barracks, and seven roadside hillside shelter caves
 - **4th Fleet Naval Hospital (Kuchua Peninsula)**—the largest Japanese naval hospital in Micronesia (29 buildings, 5 veranda-ringed ward pavilions, narrow-gauge railway to a rock-crushing platform, air-raid bunkers, and coastal pillboxes)
