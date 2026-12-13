@@ -1,6 +1,29 @@
 """Convex railway details. All dimensions are in map coordinates, including signs."""
 from math import cos, sin, tau
 
+import numpy as np
+from scipy.spatial import ConvexHull
+
+
+def convex_brush(points, material, *, snow=False):
+    """Emit each hull plane once, winding its three points clockwise from outside."""
+    vertices = np.rint(points).astype(int)
+    hull = ConvexHull(vertices)
+    seen = set()
+    lines = []
+    for (a, b, c), plane in zip(hull.simplices, hull.equations):
+        key = tuple(plane.round(7))
+        if key in seen:
+            continue
+        seen.add(key)
+        p, q, r = vertices[[a, b, c]]
+        if np.cross(r - p, q - p) @ plane[:3] < 0:
+            q, r = r, q
+        face = " ".join(f"( {x} {y} {z} )" for x, y, z in (p, q, r))
+        texture = "drift" if snow and plane[2] > 0.44 else material
+        lines.append(f"{face} textures/norddal/{texture} 0 0 0 0.5 0.5")
+    return "{\n" + "\n".join(lines) + "\n}"
+
 
 def drum(axis, x, y, z, length, radius, material, sides=12, end_radius=None):
     """Capped polygonal cylinder or frustum, from the first cap in +axis."""

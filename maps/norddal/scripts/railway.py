@@ -7,6 +7,7 @@ the 60-degree mountain bends.
 Coach thresholds sit flush with the floor. Both rear windows are open.
 """
 
+from avalanche import avalanche_drift
 from track import RAIL, START_X, START_Y
 from workshop import drum, newspaper, plaque
 
@@ -351,14 +352,7 @@ def scenario(layout, entity, brush):
 
     # Start-invisible solids toggled by the server when avalanche/bell events fire.
     for name, pieces in (
-        (
-            "drift",
-            [
-                brush(4544, 5248, 760, 5632, 6016, 1580, "drift"),
-                brush(5568, 4096, 1020, 6272, 5312, 1740, "drift", roof_pitch=-180),
-                brush(6272, 4800, 1120, 6784, 5312, 1620, "drift", rise=-200),
-            ],
-        ),
+        ("drift", avalanche_drift()),
         ("bell", [brush(-10, -76, 1500, 10, -67, 1520, "lamp")]),
     ):
         layout.entities.append(

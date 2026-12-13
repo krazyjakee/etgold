@@ -1559,7 +1559,27 @@ fn norddal_compiled_crossing_and_reset() {
         Some(EntityTeam::Axis)
     );
     assert!((host.players[&0].wire_ps.origin.x + 6320.).abs() < 1.);
-    assert_eq!(host.players[&3].wire_ps.origin.z, 1620.);
+    // The road occupant should land just above the actual avalanche surface.
+    let lifted = host.players[&3].wire_ps.origin;
+    assert_eq!(lifted, host.players[&3].pm_ps.origin);
+    assert_eq!(lifted.truncate(), Vec3::new(5000., 5600., 0.).truncate());
+    let snow = bridge.world.trace_world_and_entities(
+        lifted,
+        lifted - Vec3::Z * 32.,
+        STAND_MINS,
+        STAND_MAXS,
+        3,
+        MASK_PLAYERSOLID,
+        false,
+    );
+    let drift = host
+        .world_ents
+        .statics
+        .iter()
+        .find(|b| b.def.targetname == "nd_drift")
+        .unwrap();
+    assert_eq!(snow.entity_num, drift.entity_num);
+    assert!(!snow.start_solid && (snow.fraction - 0.5).abs() < 0.01);
     assert!(
         bridge
             .get_configstring(922)

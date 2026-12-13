@@ -281,6 +281,13 @@ def landscape():
         relaxed = gaussian_filter(height, 0.88)
         height = np.where(fixed, original, 0.985 * relaxed + 0.015 * original)
 
+    # Feather the sawtooth edge of the diagonal road cut below the lookout.
+    # Preserve the centre of each trail and the shed and lookout foundations.
+    chute = 1 - smooth(0, 512, rectangle(5600, 5568, 1984, 1408))
+    shoulder = smooth(72, 224, distance) * (1 - smooth(256, 512, distance))
+    weight = chute * shoulder * smooth(0, 128, pad)
+    height += weight * (gaussian_filter(height, 1.6) - height)
+
     heights = np.rint(np.clip((height - MIN_Z) / (MAX_Z - MIN_Z), 0.0, 1.0) * 65535.0).astype("uint16")
     decoded = MIN_Z + heights.astype(float) * ((MAX_Z - MIN_Z) / 65535.0)
     dy, dx = np.gradient(decoded, CELL)
@@ -301,7 +308,7 @@ def landscape():
     exclusion = np.minimum(distance - 208.0, pad - 144.0)
     exclusion = np.minimum(exclusion, rail_all - 340.0)
     exclusion = np.minimum(exclusion, rectangle(3328.0, BEND, 640.0, 1500.0))
-    exclusion = np.minimum(exclusion, rectangle(5500.0, 5200.0, 1100.0, 960.0))
+    exclusion = np.minimum(exclusion, rectangle(5500.0, 5200.0, 1260.0, 1088.0))
     exclusion = np.minimum(exclusion, rectangle(0.0, 0.0, 2944.0, 480.0))
     # Keep station yard & siding clear.
     exclusion = np.minimum(exclusion, rectangle(21632.0, -9664.0, 1700.0, 820.0))

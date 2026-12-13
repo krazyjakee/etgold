@@ -3,10 +3,8 @@
 from math import cos, sin, tau
 from random import Random
 
-import numpy as np
-from scipy.spatial import ConvexHull
-
 from terrain import BEND, CELL, MOUTH, NORTH, SOUTH, rim_height
+from workshop import convex_brush
 
 # Section Y, west and east limits, crown Z, lateral displacement of the crown.
 # The narrow shoulders at either end of the chamber meet the flat parts of
@@ -31,26 +29,6 @@ SECTIONS = [
     (NORTH[1] - CELL, 2890, 3254, 942, 18),
     (NORTH[1], 2884, 3260, 962, 30),
 ]
-
-
-def solid(layout, points, material, *, snow=False):
-    """Emit each hull plane once, winding its three points clockwise from outside."""
-    vertices = np.rint(points).astype(int)
-    hull = ConvexHull(vertices)
-    seen = set()
-    lines = []
-    for (a, b, c), plane in zip(hull.simplices, hull.equations):
-        key = tuple(plane.round(7))
-        if key in seen:
-            continue
-        seen.add(key)
-        p, q, r = vertices[[a, b, c]]
-        if np.cross(r - p, q - p) @ plane[:3] < 0:
-            q, r = r, q
-        face = " ".join(f"( {x} {y} {z} )" for x, y, z in (p, q, r))
-        texture = "drift" if snow and plane[2] > 0.44 else material
-        lines.append(f"{face} textures/norddal/{texture} 0 0 0 0.5 0.5")
-    layout.world.append("{\n" + "\n".join(lines) + "\n}")
 
 
 def floor_height(x, y):
@@ -112,7 +90,7 @@ def spike(layout, rng, foot, length, radius, lean):
         r = 0.38 if length < 0 else 0.74
         points.append((x + t * lean + dx * r, y + dy * r, z + t * length))
     points.append((x + lean, y, z + length))
-    solid(layout, points, "rime")
+    layout.world.append(convex_brush(points, "rime"))
 
 
 def moraine(layout, rng, x, y, z, width, height, material):
@@ -126,7 +104,7 @@ def moraine(layout, rng, x, y, z, width, height, material):
         points.append((x + dx, y + dy, z - width * 0.65 - 12))
         points.append((x + dx * 0.6 + width * lean, y + dy * 0.5,
                        z + height * rng.uniform(0.48, 1.06)))
-    solid(layout, points, material, snow=True)
+    layout.world.append(convex_brush(points, material, snow=True))
 
 
 def formations(layout, rings):
@@ -195,7 +173,7 @@ def passage(layout, entity, brush):
             for u, depth in ((x + (i - 3) * CELL, left), (x + (i - 2) * CELL, right)):
                 v = y - inward * depth
                 points.extend(((u, y, z), (u, y, z - 16), (u, v, z - 3), (u, v, z - 16)))
-            solid(layout, points, "ice")
+            layout.world.append(convex_brush(points, "ice"))
         layout.location("Ice passage", x, y, z)
 
     for a, b in ((2752, 3200), (3200, 3456), (3456, 3904)):
@@ -207,7 +185,7 @@ def passage(layout, entity, brush):
     for i, (front, back) in enumerate(zip(rings, rings[1:])):
         for j in range(len(front) - 1):
             points = front[j] + front[j + 1] + back[j] + back[j + 1]
-            solid(layout, points, "glacier", snow=i in (0, len(rings) - 2))
+            layout.world.append(convex_brush(points, "glacier", snow=i in (0, len(rings) - 2)))
     formations(layout, rings)
 
     for x, y, z in (

@@ -5,7 +5,7 @@ mod track;
 
 use std::collections::HashSet;
 
-use etgold_physics::{EntityFlags, PmFlags, PmType};
+use etgold_physics::{CONTENTS_SOLID, EntityFlags, PmFlags, PmType, STAND_MAXS, STAND_MINS};
 use glam::Vec3;
 
 use self::track::{BRIDGE, FINISH, PIVOTS, SIDING, pose};
@@ -524,27 +524,38 @@ impl NativeVehicleGameHost {
         let old_storm = s.storm;
         let dt = now.saturating_sub(s.last_tick.unwrap_or(now)).clamp(0, 200);
         let cues = s.advance(now, &actors, s.distance);
-        if cues.contains(&"drift") {
-            // Put players on the new snow directly above their previous position.
-            // The sheds and the open trail outside these footprints stay playable.
+        if cues.contains(&"drift")
+            && let Some(drift) = self
+                .world_ents
+                .statics
+                .iter()
+                .find(|b| b.def.targetname == "nd_drift")
+        {
+            // Sweep the standing hull down onto the new snow before linking it.
+            // This also handles sloping edges where only one foot is buried.
+            let world = engine.collision_world();
+            let above = drift.def.origin.z + drift.maxs.z - STAND_MINS.z + 1.;
             for p in self
                 .players
                 .values_mut()
                 .filter(|p| !p.spectator && p.health > 0)
             {
                 let v = p.pm_ps.origin;
-                let mut top = f32::NEG_INFINITY;
-                if (4526.0..=5650.0).contains(&v.x) && (5230.0..=6034.0).contains(&v.y) {
-                    top = 1580.;
+                if !v.is_finite() || v.z >= above {
+                    continue;
                 }
-                if (5550.0..=6290.0).contains(&v.x) && (4078.0..=5330.0).contains(&v.y) {
-                    top = top.max(1740. - (v.y - 4096.).clamp(0., 1216.) * 180. / 1216.);
-                }
-                if (6254.0..=6802.0).contains(&v.x) && (4782.0..=5330.0).contains(&v.y) {
-                    top = top.max(1620. - (v.x - 6272.).clamp(0., 512.) * 200. / 512.);
-                }
-                if v.z < top + 40. {
-                    let dest = Vec3::new(v.x, v.y, top + 40.);
+                let hit = world.transformed_box_trace(
+                    Vec3::new(v.x, v.y, above),
+                    v,
+                    STAND_MINS,
+                    STAND_MAXS,
+                    drift.def.model,
+                    CONTENTS_SOLID,
+                    drift.def.origin,
+                    Vec3::ZERO,
+                );
+                if hit.fraction < 1. && !hit.start_solid {
+                    let dest = hit.end_pos + Vec3::Z * 16.;
                     p.pm_ps.origin = dest;
                     p.wire_ps.origin = dest;
                     p.pm_ps.velocity = Vec3::ZERO;
