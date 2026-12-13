@@ -19,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - Bots request health and ammunition once per shortage. Medics look for a way around walls before trying to revive a teammate.
 - Reset first-person movement and animation on respawn to prevent shaking while running.
 - Norddal’s train badges and compass marker follow the moving coach smoothly.
+- Footsteps and nearby sounds reverberate again in caves and bunkers, including on low-end systems.
 - Engineer bots no longer run back and forth at the edge of the blast radius when trying to defuse dynamite.
 - Players can stand on both broken halves of Dublon Island’s Kuchua Causeway and its side walls.
 - Smoothed Norddal’s distant train and mounted view, and fixed the train stalling when a rider takes a mounted seat.

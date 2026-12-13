@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_seedling::firewheel::dsp::distance_attenuation::DistanceAttenuation;
+use bevy_seedling::firewheel::dsp::volume::{DEFAULT_MIN_AMP, amp_to_linear_volume_clamped};
 use bevy_seedling::prelude::{
     EffectOf, NodeLabel, SampleEffects, SendNode, SpatialBasicNode, SpatialListener3D,
     Volume as SeedlingVolume,
@@ -63,8 +64,8 @@ pub const CELL_SIZE: f32 = 128.0;
 pub const PROBE_RANGE: f32 = 2048.0;
 /// Probes start this far above the sound origin (entity origins often sit on the floor).
 const PROBE_LIFT: f32 = 24.0;
-/// New (non-listener) cells probed per frame; extra misses fall back to the listener's value.
-const MAX_PROBES_PER_FRAME: usize = 6;
+/// New source cells per update interval, shared by ongoing sounds and newly started ones.
+const MAX_PROBES_PER_INTERVAL: usize = 6;
 /// The cache is dropped wholesale past this many cells (a few hundred KB at most).
 const MAX_CACHED_CELLS: usize = 16_384;
 /// Send gain of a fully enclosed, full-volume, point-blank source.
@@ -213,7 +214,7 @@ pub fn reverb_room(enc: Enclosure) -> (f32, f32) {
     )
 }
 
-/// Linear gain of a voice's reverb send. The reverb falls off slower than the direct sound
+/// Raw amplitude gain of a voice's reverb send. The reverb falls off slower than the direct sound
 /// (`sqrt` of the ET distance gain), so distant shots in enclosed spaces read as mostly tail.
 #[must_use]
 pub fn reverb_send_gain(source_enclosed: f32, distance_gain: f32, volume: f32, amount: f32) -> f32 {
@@ -307,7 +308,7 @@ pub struct ReverbState {
     listener: Enclosure,
     room_size: f32,
     damping: f32,
-    /// Listener position (Bevy space) last frame the reverb was active.
+    /// Listener position (Bevy space) at the last room update, or `None` while inactive.
     last_listener_pos: Option<Vec3>,
 }
 
@@ -370,11 +371,10 @@ pub fn reverb_send() -> SendNode {
     SendNode::new(SeedlingVolume::SILENT, ReverbBusNode)
 }
 
-/// Minimum wall-clock interval between environmental reverb raycast/voice updates (~15 Hz).
+/// Minimum interval between room and ongoing voice updates (~15 Hz).
 const REVERB_UPDATE_INTERVAL_SECS: f32 = 1.0 / 15.0;
 
-/// Per frame (throttled to ~15 Hz): probe/cache enclosures, blend the listener room into the
-/// reverb, and set every spatial voice's send level from its own surroundings.
+/// Refresh the room and ongoing voices at 15 Hz, but set new sends before playback starts.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_environmental_reverb(
     time: Res<Time>,
@@ -385,7 +385,7 @@ pub fn update_environmental_reverb(
     mut cache: ResMut<EnclosureCache>,
     mut state: ResMut<ReverbState>,
     mut throttle_accum: Local<f32>,
-    mut was_active: Local<bool>,
+    mut budget: Local<usize>,
     listeners: Query<
         &GlobalTransform,
         (
@@ -411,57 +411,25 @@ pub fn update_environmental_reverb(
                 | crate::hardware_profile::HardwareTier::Software
         )
     });
-    let user_modified_reverb = cvars
+    let amount = cvars
         .as_ref()
-        .and_then(|c| c.0.get(REVERB_CVAR))
-        .is_some_and(|c| c.modification_count() > 0);
-    let amount = if low_end && !user_modified_reverb {
-        0.0
-    } else {
-        cvars
-            .as_ref()
-            .and_then(|c| c.0.get_f32(REVERB_CVAR))
-            .filter(|v| v.is_finite())
-            .unwrap_or(1.0)
-            .clamp(0.0, 2.0)
-    };
-    let clip = collision.as_ref().and_then(|c| c.clip.clone());
+        .and_then(|c| c.0.get_f32(REVERB_CVAR))
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.0, 2.0);
+    let clip = collision.as_ref().and_then(|c| c.clip.as_ref());
     let listener_pos = listeners.iter().next().map(GlobalTransform::translation);
 
-    let intermission = session.as_deref().is_some_and(in_intermission);
-    let active = amount > 0.0 && clip.is_some() && listener_pos.is_some() && !intermission;
-    let teleported =
-        active && listener_pos.is_some_and(|p| listener_teleported(state.last_listener_pos, p));
-    let active_toggled = active != *was_active;
-    let elapsed_dt = if !active_toggled && !teleported {
-        if !active {
+    let enabled = amount > 0.0 && !session.as_deref().is_some_and(in_intermission);
+    let (Some(clip), Some(listener_pos), true) = (clip, listener_pos, enabled) else {
+        if state.last_listener_pos.is_none() {
             return;
         }
-        *throttle_accum += time.delta_secs();
-        if *throttle_accum < REVERB_UPDATE_INTERVAL_SECS {
-            return;
-        }
-        std::mem::take(&mut *throttle_accum)
-    } else {
-        *was_active = active;
-        let dt = *throttle_accum + time.delta_secs();
-        *throttle_accum = 0.0;
-        dt
-    };
-    for mut node in &mut reverb {
-        if node.pause == active {
-            node.pause = !active;
-            // Pausing keeps the comb/allpass buffers: flush them on resume so the old tail
-            // does not burst back in.
-            if active {
-                node.reset.notify();
-            }
-        } else if teleported {
-            node.reset.notify();
-        }
-    }
-    let (Some(clip), Some(listener_pos), true) = (clip, listener_pos, active) else {
         state.last_listener_pos = None;
+        *throttle_accum = 0.0;
+        for mut node in &mut reverb {
+            node.pause = true;
+        }
         for (mut send, _) in &mut sends {
             if send.send_volume != SeedlingVolume::SILENT {
                 send.send_volume = SeedlingVolume::SILENT;
@@ -469,85 +437,94 @@ pub fn update_environmental_reverb(
         }
         return;
     };
-    cache.sync_map(&clip);
-    state.last_listener_pos = Some(listener_pos);
-
-    // Listener: always probed (outside the per-frame budget), then blended toward (snapped on
-    // a teleport, where a slow blend would audibly re-tune the tail).
-    let mut listener_budget = 1;
-    if let Some(Some(enc)) = cache.lookup(&clip, bevy_to_et_pos(listener_pos), &mut listener_budget)
-    {
-        state.listener = enc;
-    }
-    let (room_target, damping_target) = reverb_room(state.listener);
-    let k = if teleported {
-        1.0
-    } else {
-        1.0 - (-elapsed_dt / ROOM_SMOOTH_SECONDS).exp()
-    };
-    state.room_size += (room_target - state.room_size) * k;
-    state.damping += (damping_target - state.damping) * k;
-    for mut node in &mut reverb {
-        if (node.room_size - state.room_size).abs() > 1e-3 {
-            node.room_size = state.room_size;
+    let teleported = listener_teleported(state.last_listener_pos, listener_pos);
+    *throttle_accum += time.delta_secs();
+    let refresh = state.last_listener_pos.is_none()
+        || teleported
+        || *throttle_accum >= REVERB_UPDATE_INTERVAL_SECS;
+    if refresh {
+        let elapsed_dt = std::mem::take(&mut *throttle_accum);
+        cache.sync_map(clip);
+        state.last_listener_pos = Some(listener_pos);
+        // Lower tiers still hear the room. Limit extra source probes and fall back to the
+        // listener's enclosure on cache misses once the interval's budget is spent.
+        *budget = if low_end { 1 } else { MAX_PROBES_PER_INTERVAL };
+        let mut listener_budget = 1;
+        let pos = bevy_to_et_pos(listener_pos);
+        if let Some(Some(enc)) = cache.lookup(clip, pos, &mut listener_budget) {
+            state.listener = enc;
         }
-        if (node.damping - state.damping).abs() > 1e-3 {
-            node.damping = state.damping;
+        let (room_target, damping_target) = reverb_room(state.listener);
+        let k = if teleported {
+            1.0
+        } else {
+            1.0 - (-elapsed_dt / ROOM_SMOOTH_SECONDS).exp()
+        };
+        state.room_size += (room_target - state.room_size) * k;
+        state.damping += (damping_target - state.damping) * k;
+        for mut node in &mut reverb {
+            if node.pause || teleported {
+                // Pausing retains the delay buffers. Flush the old tail on resume or teleport.
+                node.pause = false;
+                node.reset.notify();
+            }
+            if (node.room_size - state.room_size).abs() > 1e-3 {
+                node.room_size = state.room_size;
+            }
+            if (node.damping - state.damping).abs() > 1e-3 {
+                node.damping = state.damping;
+            }
         }
     }
 
-    let mut budget = MAX_PROBES_PER_FRAME;
     for (mut send, effect_of) in &mut sends {
+        // Seedling adds a silent send when it assigns a voice. Waiting until the next room
+        // update would lose the attack of short sounds such as footsteps.
+        if !refresh && !send.is_added() {
+            continue;
+        }
         let Ok((transform, effects, dry, at_listener)) = players.get(effect_of.0) else {
             // Pool templates: not a player.
             continue;
         };
-        if dry {
-            if send.send_volume != SeedlingVolume::SILENT {
-                send.send_volume = SeedlingVolume::SILENT;
-            }
-            continue;
-        }
-        if at_listener {
+        let gain = if dry {
+            0.0
+        } else if at_listener {
             // Player volume is applied by the sampler ahead of the send.
-            let gain = reverb_send_gain(state.listener.enclosed, 1.0, 1.0, amount);
-            if (send.send_volume.amp() - gain).abs() > 1e-4 {
-                send.send_volume = SeedlingVolume::Linear(gain);
+            reverb_send_gain(state.listener.enclosed, 1.0, 1.0, amount)
+        } else if let Some(transform) = transform
+            && let Some(node) = effects.iter().find_map(|e| spatial.get(e).ok())
+        {
+            let pos = transform.translation();
+            let distance_gain =
+                linear_distance_gain(pos.distance(listener_pos), &node.distance_attenuation);
+            if distance_gain > REVERB_AUDIBILITY_THRESHOLD {
+                let enclosed = match cache.lookup(clip, bevy_to_et_pos(pos), &mut budget) {
+                    Some(Some(enc)) => enc.enclosed,
+                    Some(None) | None => state.listener.enclosed,
+                };
+                reverb_send_gain(enclosed, distance_gain, node.volume.amp(), amount)
+            } else {
+                0.0
             }
-            continue;
-        }
-        // Other non-spatial (global, announcer, HQ) sounds keep the pool's silent send.
-        let Some(transform) = transform else {
+        } else {
+            // Global cues and pool templates keep the default silent send.
             continue;
         };
-        let pos = transform.translation();
-        let Some(node) = effects.iter().find_map(|e| spatial.get(e).ok()) else {
-            continue;
-        };
-        let distance_gain =
-            linear_distance_gain(pos.distance(listener_pos), &node.distance_attenuation);
-        if !distance_gain.is_finite() || distance_gain <= REVERB_AUDIBILITY_THRESHOLD {
-            if send.send_volume != SeedlingVolume::SILENT {
-                send.send_volume = SeedlingVolume::SILENT;
-            }
-            continue;
-        }
-        let enclosed = match cache.lookup(&clip, bevy_to_et_pos(pos), &mut budget) {
-            Some(Some(enc)) => enc.enclosed,
-            // Buried origin or probe budget spent: assume the listener's surroundings.
-            Some(None) | None => state.listener.enclosed,
-        };
-        let gain = reverb_send_gain(enclosed, distance_gain, node.volume.amp(), amount);
-        let current = send.send_volume.amp();
-        if (current - gain).abs() > 1e-4 {
-            send.send_volume = SeedlingVolume::Linear(gain);
+        // Firewheel squares Volume::Linear slider values to obtain the actual amplitude.
+        let volume = SeedlingVolume::Linear(amp_to_linear_volume_clamped(gain, DEFAULT_MIN_AMP));
+        if send.send_volume != volume {
+            send.send_volume = volume;
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use bevy_seedling::sample_effects;
+
     use super::*;
+    use crate::audio::channels::et_spatial_node;
 
     #[test]
     fn probe_dirs_are_unit_and_never_point_down() {
@@ -640,12 +617,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reverb_skips_enclosure_raycasts_for_inaudible_emitters() {
-        use bevy_seedling::sample_effects;
-
-        use crate::audio::channels::et_spatial_node;
-
+    fn reverb_app() -> App {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<EnclosureCache>()
@@ -660,6 +632,85 @@ mod tests {
             SpatialListener3D,
             GlobalTransform::from_translation(Vec3::ZERO),
         ));
+        app
+    }
+
+    fn send_amplitude(app: &App, player: Entity) -> f32 {
+        app.world()
+            .get::<SampleEffects>(player)
+            .unwrap()
+            .iter()
+            .find_map(|e| app.world().get::<SendNode>(e))
+            .unwrap()
+            .send_volume
+            .amp()
+    }
+
+    #[test]
+    fn cave_sends_reach_their_intended_amplitude_on_the_first_frame() {
+        use crate::hardware_profile::{HardwareProfileState, HardwareTier};
+
+        let mut app = reverb_app();
+        let mut profile = HardwareProfileState::default();
+        profile.recommendation.tier = HardwareTier::Low;
+        let mut cvars = etgold_cvar::CvarRegistry::new();
+        crate::audio::settings::register_audio_cvars(&mut cvars);
+        app.insert_resource(profile)
+            .insert_resource(CvarStore(cvars));
+
+        // Seed the listener's cell and let the room update before any samples start.
+        let clip = app.world().resource::<MapCollision>().clip.clone().unwrap();
+        let mut cache = app.world_mut().resource_mut::<EnclosureCache>();
+        cache.sync_map(&clip);
+        cache.cells.insert(
+            IVec3::ZERO,
+            Some(Enclosure {
+                enclosed: 1.0,
+                mean_distance: 900.0,
+            }),
+        );
+        app.update();
+
+        let local = app
+            .world_mut()
+            .spawn((ListenerReverb, sample_effects![reverb_send()]))
+            .id();
+        let node = et_spatial_node(1000.0, 0.5);
+        let source_amp = node.volume.amp();
+        let nearby = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                sample_effects![reverb_send(), node],
+            ))
+            .id();
+        let outside = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(Vec3::X * 256.0),
+                sample_effects![reverb_send(), et_spatial_node(1000.0, 1.0)],
+            ))
+            .id();
+
+        // No time elapsed since the last room update. Check what the DSP receives.
+        app.update();
+        assert!((send_amplitude(&app, local) - REVERB_SEND_MAX).abs() < 1e-6);
+        assert!((send_amplitude(&app, nearby) - REVERB_SEND_MAX * source_amp).abs() < 1e-6);
+        assert_eq!(send_amplitude(&app, outside), 0.0);
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_f32(REVERB_CVAR, 0.0)
+            .unwrap();
+        app.update();
+        assert_eq!(send_amplitude(&app, local), 0.0);
+        assert_eq!(send_amplitude(&app, nearby), 0.0);
+    }
+
+    #[test]
+    fn reverb_skips_enclosure_raycasts_for_inaudible_emitters() {
+        let mut app = reverb_app();
 
         // Far emitter well outside its 1000-unit range (`distance_gain == 0.0`) with a non-silent
         // stale send that must be silenced without probing its cell.
@@ -694,14 +745,9 @@ mod tests {
             "audible near emitter must probe its enclosure cell"
         );
 
-        let effects = app.world().get::<SampleEffects>(far_player).unwrap();
-        let far_send = effects
-            .iter()
-            .find_map(|e| app.world().get::<SendNode>(e))
-            .expect("far player should have a SendNode effect");
         assert_eq!(
-            far_send.send_volume,
-            SeedlingVolume::SILENT,
+            send_amplitude(&app, far_player),
+            0.0,
             "inaudible emitter's stale reverb send must be silenced"
         );
     }
