@@ -132,6 +132,68 @@ def textures():
     save("preview_materials", preview, OUT.parents[2] / "terrain")
 
 
+def textiles():
+    """Short diagonal wool twill, faded at the ridges of the weave."""
+    rack = OUT.parents[2] / "props/winter_rack/textures"
+    rack.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(1911)
+    y, x = np.mgrid[:128, :128]
+    nap = rng.normal(size=x.shape)
+    twill = 0.52 + 0.14*nap + 0.09*np.sin((x+y)*tau/4)
+    twill += 0.39*gaussian_filter(nap, (3, 1), mode="wrap")
+    for name, dark, light in (
+        ("navy", "172136", "506886"), ("moss", "3c3a25", "929263"),
+        ("rust", "6c2218", "da5333"), ("linen", "978468", "fff6de"),
+    ):
+        fabric = between(dark, light, twill)
+        save(name, fabric, rack)
+        if name != "moss":
+            save(name, fabric)
+    # Eight-pointed stars and a double row of diamonds on the rag rugs.
+    a, b = abs(x%32-16), abs(y%32-16)
+    star = (np.maximum(a,b) <= 11) & ((np.minimum(a,b) <= 3) | (abs(a-b) <= 2))
+    ribbon = (abs(a+b-13) <= 2) | (b <= 2)
+    band = (y//32)%2 == 1
+    pattern = np.where(band, ribbon, star)
+    field = np.where(band[...,None], between("192136","415778",twill),
+                     between("6e2219","ba5133",twill))
+    save("runner", np.where(pattern[...,None], between("997955","eed6ac",twill), field))
+    # Solid oak posts and varnished ash skis have no plank seams.
+    grain = gaussian_filter(nap, (9, 0.6), mode="wrap")
+    grain = 0.52 + 0.065*nap + 1.35*grain
+    save("oak", between("493424", "c58e5a", grain), rack)
+    save("ash", between("985220", "ffcc67", grain), rack)
+    for name in ("saddle", "brass"):
+        Image.open(OUT / f"{name}.png").resize((128,128)).save(rack / f"{name}.png")
+
+
+def paper():
+    """A fictional local paper for the tables and carriage seats."""
+    sheet = Image.new("RGB", (256,256), "#dfd2af")
+    pen = ImageDraw.Draw(sheet)
+    font = ImageFont.truetype("DejaVuSerif-Bold.ttf", 23)
+    pen.text((128,22), "Norddal Tidende", fill="#332e29", anchor="mm", font=font)
+    for y in (40, 46, 237):
+        pen.line((8,y,248,y),fill="#38322b",width=2)
+    rng = np.random.default_rng(17)
+    for col in range(4):
+        x = 10+60*col
+        top = 60
+        if col in (1,2):
+            top = 132
+        pen.rectangle((x,top-4,x+54,top), fill="#4e463c")
+        for y in range(top+4,230,5):
+            pen.line((x,y,x+rng.integers(39,55),y),fill="#716655",width=2)
+    # Woodcut of the trestle across the valley.
+    pen.rectangle((70,56,184,117), fill="#908471")
+    pen.polygon([(70,60),(125,112),(184,60),(184,117),(70,117)], fill="#d1c6a5")
+    pen.line((70,75,184,75), fill="#38322b", width=4)
+    for x in range(77,184,19):
+        pen.line((x,76,x,117), fill="#38322b", width=3)
+    pen.line((126,0,126,255), fill="#ac997d",width=2)
+    save("newspaper", np.asarray(sheet))
+
+
 def night():
     # Inverse of sky_farbox_uv, including ET's unusual order of side faces.
     v, u = (np.mgrid[:SIZE, :SIZE] + 0.5) / SIZE
@@ -155,4 +217,6 @@ def night():
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     textures()
+    textiles()
+    paper()
     night()

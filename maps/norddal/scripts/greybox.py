@@ -1,5 +1,6 @@
 """Write Norddal's TrenchBroom layout. Coordinates and floors live in terrain.py."""
 
+from interiors import furnish
 from railway import scenario
 from station import station, outposts, desk
 from workshop import drum, plaque
@@ -352,4 +353,5 @@ if __name__ == "__main__":
     layout.settlement()
     outposts(layout, brush)
     scenario(layout, entity, brush)
+    furnish(layout, entity)
     layout.write()

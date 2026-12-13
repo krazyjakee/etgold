@@ -87,8 +87,8 @@ cargo test -p etgold-server --lib norddal -- --include-ignored
 
 The [manifest](pack.toml) references generated [TrenchBroom geometry](maps/norddal.map).
 Edit the Python sources before regenerating. Python 3, NumPy, SciPy, Pillow
-and Blender are needed only for asset generation. The sign generator also
-uses the DejaVu Sans Bold font.
+and Blender are needed only for asset generation. The signs and fictional newspaper use
+DejaVu Sans Bold and DejaVu Serif Bold.
 
 ```sh
 python3 -B maps/norddal/scripts/terrain.py
@@ -96,6 +96,7 @@ python3 -B maps/norddal/scripts/materials.py
 python3 -B maps/norddal/scripts/sounds.py
 python3 -B maps/norddal/scripts/greybox.py
 blender --background --factory-startup --python maps/norddal/props/spruce/build.py
+blender --background --factory-startup --python maps/norddal/props/winter_rack/build.py
 ```
 
 The four 257 × 257 heightfields share edge samples. Raster rows start at
@@ -103,7 +104,12 @@ minimum Y. The terrain generator also writes trail paint, vegetation masks
 and splats. The layout generator imports the train, scene changes and spawn
 groups from `railway.py`. Shared round brush shapes and enamel signs live in
 `workshop.py`. See `station.py` for platform, office and outpost furnishings.
-Wheel centres, steam and light coordinates in the client follow these placements.
+See `interiors.py` for the bunks, drying racks, snow tools, stoves and lamps.
+The rack's two levels of detail share the same footprint. Its open frame has
+a movement clip and individual solid wooden supports. The pendant and stove
+lights follow the `nd_pendant` and `nd_stove` entities. Coach luggage sits
+in the train's moving frame. Wheel centres, steam and other light coordinates
+in the client follow these placements.
 Keep the anchors in sync with the server scenario.
 See [dimensions](COORDINATES.md), [palette](PALETTE.md) and the
 [design and playtest plan](DESIGN_PLAN.md).

@@ -33,3 +33,12 @@ def plaque(brush, x, y, z, side, width, height, name):
                 f"[ 0 0 -1 {v:g} ] 0 {width/512} {height/128}")
     return "\n".join(lines)
 
+
+def newspaper(brush, x, y, z, width=22):
+    """Project one issue on the top face, readable from the south."""
+    lines = brush(x,y,z,x+width,y+width,z+1,"linen").splitlines()
+    plane = lines[6].split("textures/")[0]
+    scale = width/256
+    lines[6] = (f"{plane}textures/norddal/newspaper [ 1 0 0 {-x/scale:g} ] "
+                f"[ 0 -1 0 {y/scale:g} ] 0 {scale} {scale}")
+    return "\n".join(lines)

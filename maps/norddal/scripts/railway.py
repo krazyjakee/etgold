@@ -1,7 +1,7 @@
 """Inline movers, solid scene changes, reinforcements and spatial sounds."""
 
 from terrain import RAIL
-from workshop import drum, plaque
+from workshop import drum, newspaper, plaque
 
 NOSE = 7040
 COACH = 512
@@ -159,6 +159,23 @@ def train(layout, entity, brush):
         for u in ((x+120,) if car == 1 else (x+120, x+280)):
             b(u, 35, 16, u+74, 59, 36, "timber")
             b(u, 53, 36, u+74, 59, 54, "red")
+        # The luggage travels with the coach. Keep the doors, roof wells and
+        # aisle unobstructed, including the space above standing passengers.
+        b(x+119,39,98,x+199,60,101,"freight")
+        for u in (x+122,x+192):
+            b(u,44,101,u+3,47,122,"brass")
+        case = x+133+car*5
+        b(case,41,101,case+42,58,116,("saddle","canvas","navy")[car])
+        for u in (case+6,case+33):
+            b(u,40,102,u+3,59,117,"iron")
+        b(case+14,39,108,case+28,41,111,"brass")
+        if car == 1:
+            parts.append(newspaper(brush,NOSE+x+132,35,RAIL+36,18))
+            b(x+328,31,34,x+361,58,38,"navy")
+            b(x+331,33,38,x+360,57,42,"linen")
+        else:
+            b(x+289,36,36,x+330,53,40,"canvas")
+            b(x+295,36,40,x+327,53,44,"rust")
         for u in (x+12, x+492):
             for y in (-68, 44):
                 b(u, y, 16, u+8, y+24, 104, "coach")

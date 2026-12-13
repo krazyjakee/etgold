@@ -1,5 +1,5 @@
 """Railway furniture and the signs of a night shift, in map units."""
-from workshop import drum, plaque
+from workshop import drum, newspaper, plaque
 from terrain import RAIL
 
 
@@ -88,7 +88,7 @@ def station(layout,brush):
     trunk(layout,7740,-236,z+31)
     trunk(layout,8444,-612,z+29,42,19,31,"coach")
     desk(layout,7728,-312,z+6)
-    desk(layout,8532,-312,z+6)
+    layout.world.append(newspaper(brush,7734,-612,z+29,19))
     # Clerks' counters with ticket grilles, ledger piles and posting slots.
     for x in (7856,8304):
         b(x-3,-475,z+46,x+227,-421,z+51,"freight")
@@ -135,7 +135,7 @@ def station(layout,brush):
     # A waiting parcel and folded newspapers left in the lee of the porch.
     trunk(layout,8560,-243,z+8,68,29,42,"canvas")
     b(8564,-237,z+50,8587,-219,z+52,"drift")
-    b(8569,-239,z+52,8590,-222,z+53,"drift")
+    layout.world.append(newspaper(brush,8569,-239,z+52,18))
     for x in (7296,7552,8832,9088):
         layout.world.append(drum("z",x,-208,z+8,23,11,"steel",12,7))
         layout.world.append(drum("z",x,-208,z+31,125,5,"iron",12,3.5))
@@ -171,7 +171,6 @@ def outposts(layout,brush):
     for x,y,z in ((1792,4608,512),(4096,-768,1664),(4864,5760,2304)):
         desk(layout,x-104,y+58,z+6)
         bench(layout,x-102,y-94,z+6)
-        cask(layout,x+96,y+75,z+6)
     layout.world.append(plaque(brush,1642,4608,663,"W",168,36,"telegraph"))
     layout.world.append(plaque(brush,1942,4608,663,"E",168,36,"telegraph"))
     layout.world.append(plaque(brush,6464,173,1940,"S",144,27,"freight_office"))
@@ -179,7 +178,7 @@ def outposts(layout,brush):
         for dx in (-296,-148,70):
             bench(layout,x+dx,y-210,z+6)
         desk(layout,x+94,y+176,z+6)
-        trunk(layout,x-270,y+172,z+6,72,42,38)
+        trunk(layout,x-322,y+172,z+6,72,42,38)
         for dx in (-304,-244,-184):
             cask(layout,x+dx,y-292,z)
     for y in (-4352,-3840):

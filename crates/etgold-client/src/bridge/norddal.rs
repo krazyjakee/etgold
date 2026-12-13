@@ -332,6 +332,26 @@ pub(super) fn sync_scene(
         active,
         Vec3::ZERO,
         |cmd, root| {
+            // Use the fixture positions authored with the furniture. Cap both
+            // the number and reach of lights from a replacement pack.
+            if let Some(bsp) = map.as_ref().and_then(|map| map.bsp.as_ref()) {
+                for (pos, intensity, range) in bsp
+                    .entities
+                    .iter()
+                    .filter_map(|ent| {
+                        let (intensity, range) = match ent.get("targetname")? {
+                            "nd_pendant" => (48_000_000., 248.),
+                            "nd_stove" => (6_000_000., 96.),
+                            _ => return None,
+                        };
+                        let pos = ent.origin()?;
+                        pos.is_finite().then_some((pos, intensity, range))
+                    })
+                    .take(32)
+                {
+                    lamp(cmd, root, et_to_bevy_pos(pos), intensity, range);
+                }
+            }
             for (x, y, z) in [
                 (8624., -404., 2084.),
                 (1856., 4652., 804.),
