@@ -351,6 +351,33 @@ fn textured_world_brushes_emit_a_surface_companion() {
 }
 
 #[test]
+fn dense_brush_surfaces_fit_without_losing_texture_projections() {
+    let mut map = String::from("{\n\"classname\" \"worldspawn\"\n");
+    for i in 0..4800 {
+        let x = (i % 80) as f32 * 8.;
+        let y = (i / 80) as f32 * 8.;
+        push_axis_box_brush(
+            &mut map,
+            [x, y, 0.],
+            [x + 4., y + 4., 16.],
+            "textures/norddal/timber",
+        );
+    }
+    map.push_str("}\n");
+    let compiled = compile_world(&territory_compile_input(map)).unwrap();
+    let (_, bytes) = compiled
+        .extra_files
+        .iter()
+        .find(|(p, _)| p.ends_with(".egwsurf"))
+        .unwrap();
+    let table = EgwSurfaceTable::parse(std::str::from_utf8(bytes).unwrap()).unwrap();
+    assert!(table.to_toml_string().unwrap().len() > etgold_bsp::MAX_EGW_SURFACE_BYTES);
+    assert_eq!(table.faces_for(&compiled.manifest).count(), 4800 * 6);
+    assert_eq!(table.faces[0].s, [0., 1., 0., 0.]);
+    assert_eq!(table.faces[0].t, [0., 0., -1., 0.]);
+}
+
+#[test]
 fn compiles_territory_entities_into_validated_egw_manifest() {
     let map_text = build_territory_test_map("", true);
     let compiled = compile_world(&territory_compile_input(map_text))

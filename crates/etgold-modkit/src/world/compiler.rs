@@ -594,9 +594,15 @@ pub(crate) fn compile_world_with_territories(
             faces: surface_faces,
             inline_faces: inline_surface_faces,
         };
-        let text = table
+        let mut text = table
             .to_toml_string()
             .map_err(|e| format!("failed to serialize brush surfaces: {e}"))?;
+        // Pretty TOML puts every UV component on its own line. Keep existing
+        // packs byte-identical unless that whitespace exceeds the runtime cap.
+        if text.len() > etgold_bsp::MAX_EGW_SURFACE_BYTES {
+            text = toml::to_string(&table)
+                .map_err(|e| format!("failed to compact brush surfaces: {e}"))?;
+        }
         EgwSurfaceTable::parse(&text)
             .map_err(|e| format!("compiled brush surfaces failed validation: {e}"))?;
         extra_files.push((EgwSurfaceTable::vfs_path(map_name), text.into_bytes()));

@@ -1,0 +1,32 @@
+[prop]
+map = "norddal"
+name = "spruce"
+category = "tree"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [176.0, 176.0, 480.0]
+forward_axis = "+X"
+description = "Snow-laden Norway spruce with solid trunk and open, layered branches."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "bark"
+source = "original"
+albedo = "textures/bark.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "needles"
+source = "original"
+albedo = "textures/needles.png"
+license = "ETGold, procedural in scripts/materials.py"
+
+[[material]]
+slot = "snow"
+source = "original"
+albedo = "textures/snow.png"
+license = "ETGold, procedural in scripts/materials.py"

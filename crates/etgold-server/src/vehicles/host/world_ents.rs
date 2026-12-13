@@ -7,6 +7,7 @@
 //! explosion `EV_SHAKE`).
 
 mod movers;
+mod norddal;
 mod parse;
 #[cfg(test)]
 mod tests;
@@ -101,6 +102,7 @@ struct HurtTrigger {
 /// Runtime state of the authored `.egw` world entities.
 #[derive(Debug, Clone, Default)]
 pub(in crate::vehicles) struct WorldEntState {
+    scenario: Option<norddal::Scenario>,
     speakers: Vec<Speaker>,
     hurts: Vec<HurtTrigger>,
     locations: Vec<LocationDef>,
@@ -435,6 +437,7 @@ impl NativeVehicleGameHost {
             self.world_ents.markers.push(marker);
         }
 
+        self.world_ents.norddal_init(engine);
         self.sync_world_ent_links_and_markers(engine);
 
         tracing::info!(
@@ -468,6 +471,7 @@ impl NativeVehicleGameHost {
             engine.set_configstring(CS_OID_TRIGGERS + marker.oid_slot, "");
             engine.set_configstring(CS_OID_DATA + marker.oid_slot, "");
         }
+        self.world_ents.norddal_clear(engine);
         self.world_ents = WorldEntState::default();
     }
 
@@ -489,7 +493,9 @@ impl NativeVehicleGameHost {
             clients.extend(self.players.keys().copied());
             clients.sort_unstable();
         }
-        if !self.world_ents.doors.is_empty() {
+        if self.world_ents.scenario.is_some() {
+            self.norddal_step(now, &clients, engine);
+        } else if !self.world_ents.doors.is_empty() {
             self.step_doors_and_push(now, &clients, engine);
         }
         if !self.world_ents.pending_delays.is_empty()

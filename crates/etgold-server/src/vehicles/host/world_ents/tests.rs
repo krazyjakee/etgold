@@ -90,6 +90,7 @@ struct MiniBridge {
     script: Option<&'static str>,
     world: EgwCollisionWorld,
     configstrings: HashMap<u16, String>,
+    gamestate: String,
 }
 
 impl MiniBridge {
@@ -98,6 +99,7 @@ impl MiniBridge {
             world,
             script: None,
             configstrings: HashMap::new(),
+            gamestate: String::new(),
         }
     }
 }
@@ -108,15 +110,19 @@ impl GameEngineBridge for MiniBridge {
     fn milliseconds(&self) -> i32 {
         0
     }
-    fn cvar_set(&mut self, _name: &str, _value: &str) {}
+    fn cvar_set(&mut self, name: &str, value: &str) {
+        if name == "gamestate" {
+            self.gamestate = value.into();
+        }
+    }
     fn cvar_integer(&self, _name: &str) -> i32 {
         0
     }
     fn cvar_string(&self, name: &str) -> String {
-        if self.script.is_some() && name == "mapname" {
-            "fixture".into()
-        } else {
-            String::new()
+        match name {
+            "gamestate" => self.gamestate.clone(),
+            "mapname" if self.script.is_some() => "fixture".into(),
+            _ => String::new(),
         }
     }
     fn argc(&self) -> usize {
@@ -1068,4 +1074,197 @@ fn bsp_construction_swaps_markers_and_collision_and_preserves_fixed_supports() {
     host.sync_emplacement_visibility(&mut bridge);
     host.world_ents_frame(30_050, &mut bridge);
     check(&host, &bridge, false);
+}
+
+/// Exercise the same compiled heightfields, cutouts and linked movers used on a live map.
+#[test]
+#[ignore = "requires NORDDAL_ETMAIN pointing to a loose pack build"]
+fn norddal_compiled_crossing_and_reset() {
+    use etgold_physics::{EgwHeightfieldData, MASK_PLAYERSOLID};
+    use std::{fs, path::PathBuf};
+    let root = PathBuf::from(std::env::var_os("NORDDAL_ETMAIN").unwrap());
+    let text = fs::read_to_string(root.join("maps/norddal.egw")).unwrap();
+    let binary = fs::read(root.join("maps/norddal.egwbin")).unwrap();
+    let manifest = EgwManifest::parse_with_sidecar(&text, Some(&binary)).unwrap();
+    let tiles = manifest
+        .tiles
+        .iter()
+        .map(|tile| {
+            let bytes = fs::read(root.join(&tile.height_path)).unwrap();
+            let data = etgold_bsp::EgwHeightfieldTileData::decode_ehf(&bytes).unwrap();
+            let mut hf = EgwHeightfieldData::new(tile.clone(), data);
+            let mask = etgold_bsp::EgwHeightfieldCutoutMask::vfs_path_for_tile(&tile.height_path);
+            if let Ok(bytes) = fs::read(root.join(mask)) {
+                hf = hf.with_ecm1_cutout(&bytes);
+            }
+            hf
+        })
+        .collect();
+    let mut bridge = MiniBridge::new(EgwCollisionWorld::from_manifest(&manifest, tiles));
+    let mut host = host_with_pool();
+    bridge.cvar_set("gamestate", "0");
+    let ents = &manifest.entity_string;
+    host.world_ents_init(ents, 0, &mut bridge);
+    host.player_spawns = crate::vehicles::parse_player_spawns(ents);
+    let trace = |a, b| {
+        bridge.world.trace_world_and_entities(
+            a,
+            b,
+            STAND_MINS,
+            STAND_MAXS,
+            ENTITYNUM_NONE,
+            MASK_PLAYERSOLID,
+            false,
+        )
+    };
+    for slot in 1..=6 {
+        assert_eq!(
+            host.player_spawns
+                .iter()
+                .filter(|s| s.classic_target == Some(slot))
+                .count(),
+            24
+        );
+    }
+    host.classic_spawn_choices.insert(4, 5);
+    assert_eq!(host.pick_spawn_for(4, EntityTeam::Allies).0.z, 1604.);
+    assert!(bridge.get_configstring(757).contains(r"\t\2\"));
+    for spawn in &host.player_spawns {
+        let pos = spawn.origin;
+        let down = trace(pos, pos - Vec3::Z * 14.);
+        assert!(
+            !down.start_solid && down.fraction < 1.,
+            "bad spawn {spawn:?}"
+        );
+    }
+    for (a, b) in [
+        // Furnished huts and billets keep a continuous path between end doors.
+        ([-6496., 1024., 1698.], [-5792., 1024., 1698.]),
+        ([10912., -1024., 1890.], [11616., -1024., 1890.]),
+        ([4288., 2816., 1570.], [4928., 2816., 1570.]),
+        ([1648., 4608., 546.], [1936., 4608., 546.]),
+        ([4096., -3840., 610.], [4608., -3840., 610.]),
+        ([8192., -640., 1826.], [8192., -256., 1826.]),
+        ([3584., -2640., 544.], [3584., -1600., 544.]),
+        ([3584., -1600., 544.], [3456., -1600., 552.]),
+        ([3456., -1600., 552.], [3200., -1600., 680.]),
+        ([3200., -1600., 680.], [3072., -1600., 680.]),
+        ([3072., -1600., 680.], [3072., -560., 680.]),
+        ([8192., -560., 1608.], [8192., -1040., 1608.]),
+        ([7868., -128., 1836.], [7868., 128., 1836.]),
+        ([7900., 0., 1836.], [9290., 0., 1836.]),
+        ([-1600., -168., 1440.], [1600., -168., 1440.]),
+    ] {
+        let tr = trace(Vec3::from_array(a), Vec3::from_array(b));
+        assert!(
+            !tr.start_solid && tr.fraction == 1.,
+            "blocked {a:?} -> {b:?} at {:?}",
+            tr.end_pos
+        );
+    }
+    host.players.insert(
+        0,
+        player(Vec3::new(8192., -448., 1824.), EntityTeam::Axis, 0.),
+    );
+    for i in 0..=150 {
+        host.world_ents_frame(i * 100, &mut bridge);
+    }
+    assert_eq!(
+        host.world_ents.norddal_spawn(EntityTeam::Axis, None),
+        Some(3)
+    );
+    assert_eq!(host.pick_spawn_for(4, EntityTeam::Allies).0.z, 1698.);
+    assert!(bridge.get_configstring(757).contains(r"\t\258\"));
+    host.players.insert(
+        1,
+        player(Vec3::new(4864., 5760., 2334.), EntityTeam::Axis, 0.),
+    );
+    host.players.insert(
+        2,
+        player(Vec3::new(4400., -4192., 606.), EntityTeam::Allies, 0.),
+    );
+    host.players.insert(
+        3,
+        player(Vec3::new(3800., 4180., 1056.), EntityTeam::Allies, 0.),
+    );
+    host.world_ents.norddal_use(1);
+    host.world_ents.norddal_use(2);
+    let mut rider = player(Vec3::new(8400., 0., 1832.125), EntityTeam::Axis, 0.);
+    rider.pm_ps.ground_entity_num = host.world_ents.doors[0].entity_num;
+    host.players.insert(0, rider);
+    for i in 151..=1510 {
+        host.world_ents_frame(i * 100, &mut bridge);
+        if host.world_ents.norddal_ending() {
+            break;
+        }
+    }
+    assert_eq!(
+        host.world_ents.norddal_winner(159000),
+        Some(EntityTeam::Axis)
+    );
+    assert!((host.players[&0].wire_ps.origin.x + 3824.).abs() < 1.);
+    assert_eq!(host.players[&3].wire_ps.origin.z, 1620.);
+    assert!(
+        bridge
+            .get_configstring(922)
+            .starts_with("norddal 620100 1 ")
+    );
+    assert!(bridge.get_configstring(18).contains("2950"));
+    assert!(bridge.get_configstring(756).contains(r"\t\1\"));
+    assert!(bridge.get_configstring(758).contains(r"\t\2\"));
+    host.players.retain(|id, _| *id == 0);
+    assert!(host.norddal_film(155000, &mut bridge));
+    host.round_frame(155000, &mut bridge);
+    assert_ne!(bridge.get_configstring(12), "1");
+    host.round_frame(159000, &mut bridge);
+    assert_eq!(bridge.get_configstring(14), r"\w\0");
+    assert!(host.round_intermission_frame(159100, &mut bridge));
+    assert_eq!(bridge.gamestate, "3");
+    bridge.cvar_set("gamestate", "0");
+    host.round_init(true, ents, &mut bridge);
+    host.world_ents_init(ents, 160000, &mut bridge);
+    assert!(bridge.get_configstring(922).is_empty());
+    assert!(bridge.get_configstring(18).is_empty());
+    assert!(!host.world_ents.norddal_ending());
+    assert_eq!(
+        host.world_ents.norddal_spawn(EntityTeam::Axis, None),
+        Some(1)
+    );
+    host.players.insert(
+        0,
+        player(Vec3::new(1792., 4608., 544.), EntityTeam::Allies, 0.),
+    );
+    for i in 1600..=2500 {
+        host.world_ents_frame(i * 100, &mut bridge);
+    }
+    host.players
+        .insert(0, player(Vec3::new(0., 0., 1440.), EntityTeam::Allies, 0.));
+    host.world_ents.norddal_use(0);
+    host.world_ents_frame(250100, &mut bridge);
+    host.world_ents_frame(285100, &mut bridge);
+    assert_eq!(
+        host.world_ents.norddal_winner(293100),
+        Some(EntityTeam::Allies)
+    );
+    assert!(host.norddal_film(288100, &mut bridge));
+    assert!(
+        host.world_ents
+            .statics
+            .iter()
+            .any(|b| b.def.targetname == "nd_span" && b.visible && b.def.origin.z < -600.)
+    );
+    assert!(host.norddal_film(289100, &mut bridge));
+    assert!(
+        !host
+            .world_ents
+            .statics
+            .iter()
+            .any(|b| b.def.targetname == "nd_span" && b.visible)
+    );
+    host.round_frame(293100, &mut bridge);
+    assert_eq!(bridge.get_configstring(14), r"\w\1");
+    assert!(host.round_intermission_frame(293200, &mut bridge));
+    assert_eq!(bridge.gamestate, "3");
+    host.world_ents_shutdown(&mut bridge);
+    assert!(bridge.get_configstring(757).is_empty());
 }

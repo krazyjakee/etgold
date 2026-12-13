@@ -18,13 +18,12 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::bg_public::PM_INTERMISSION;
 use etgold_cgame::objectives::{CS_ENDGAME_STATS, CS_MODINFO};
 use etgold_cgame::territory::TerritoryMapOverlayRef;
 use etgold_cgame::{
     CGameState, CS_SERVERINFO, CS_WOLFINFO, GT_WOLF_CONQUEST, GT_WOLF_FRONTLINE, GT_WOLF_LMS,
-    GT_WOLF_TERRITORY, GameStateKind, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS, SkillLevelTable,
-    Team as CgTeam, TerritoryPreset, rank_title,
+    GT_WOLF_TERRITORY, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS, SkillLevelTable, Team as CgTeam,
+    TerritoryPreset, rank_title,
 };
 use etgold_cvar::{CmdArgs, InfoString, atof, atoi};
 use etgold_net::systeminfo::AA_STATSDUMP;
@@ -517,13 +516,7 @@ pub fn update_debriefing_system(
         }
     }
 
-    let snap_intermission = session
-        .cgame
-        .interpolator
-        .snap()
-        .is_some_and(|s| s.player_state.pm_type == PM_INTERMISSION);
-    let intermission = session.is_connected()
-        && (state.match_info.game_state == GameStateKind::Intermission || snap_intermission);
+    let intermission = session.is_connected() && session.ready_for_debriefing();
     if !intermission && db.map_start_skills.is_none() {
         db.map_start_skills = state.local_player().map(|p| p.skill_levels);
     }
