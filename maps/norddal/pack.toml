@@ -17,9 +17,9 @@ grass_mask = "maps/norddal/grass_mask.png"
 
 [world.sun]
 direction = [0.5, -0.5, -0.7071]
-color = [0.62, 0.76, 1.0]
-intensity = 1.15
-ambient = [0.10, 0.15, 0.24]
+color = [0.34, 0.48, 0.82]
+intensity = 0.14
+ambient = [0.015, 0.025, 0.055]
 
 [world.bounds]
 mode = "clip_wall"

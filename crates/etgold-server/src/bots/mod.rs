@@ -193,6 +193,14 @@ pub use weapon_restrictions::{
     WeaponRestrictions,
 };
 
+/// A native scenario can route a bot to a moving objective outside the static navmesh.
+#[derive(Debug, Clone, Copy)]
+pub struct BotScenarioGoal {
+    pub target: Vec3,
+    pub direct: bool,
+    pub activate: bool,
+}
+
 /// One host snapshot. Only armed entities count as hazards or guard/defuse tasks.
 #[derive(Debug, Default)]
 pub struct BotDynamite {

@@ -71,12 +71,11 @@ echo and the north hut an audible telegraph key. Keep indoor air clear.
 
 ## The train as a playable space
 
-A black locomotive and tender pull three bottle-green coaches. Give the first
-and last coach one occupied MG turret position each in the roof cupolas. Keep
-the middle coach for movement and recovery, with a through aisle, connected
-vestibules, timber cabins, broad windows and alternating solid partitions.
-The warm windows make riders visible against the dark. Leave the inspection
-walk and lower ice approaches outside the view from both cupolas.
+A black locomotive and tender pull three bottle-green coaches with closed,
+snow-covered roofs. The first and last coaches have a supported MG position
+by a side window. Keep the middle coach for movement and recovery, with a
+through aisle, connected vestibules, timber cabins and broad windows.
+Warm windows make riders visible against the dark.
 
 Let either team board from the platform, water tower or bridge-side walkway.
 Use generous thresholds and continuous railings along the ravine. Riders

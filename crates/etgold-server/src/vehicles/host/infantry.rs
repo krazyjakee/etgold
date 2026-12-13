@@ -31,10 +31,11 @@ impl NativeVehicleGameHost {
         if let Some(&(origin, yaw_deg, _)) = self.preferred_spawns.get(&client_num) {
             return (origin, yaw_deg);
         }
-        if let Some(target) = self
-            .world_ents
-            .norddal_spawn(team, self.classic_spawn_choices.get(&client_num).copied())
-        {
+        if let Some(target) = self.world_ents.norddal_spawn(
+            team,
+            self.norddal_bot_spawn(client_num, team)
+                .or_else(|| self.classic_spawn_choices.get(&client_num).copied()),
+        ) {
             let group: Vec<_> = self
                 .player_spawns
                 .iter()

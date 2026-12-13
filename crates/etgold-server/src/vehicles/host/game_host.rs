@@ -833,6 +833,10 @@ impl GameHost for NativeVehicleGameHost {
             .count()
     }
 
+    fn bot_scenario_goal(&self, client_num: i32) -> Option<crate::bots::BotScenarioGoal> {
+        self.norddal_bot_goal(client_num)
+    }
+
     fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
         self.objectives.bot_targets()
     }

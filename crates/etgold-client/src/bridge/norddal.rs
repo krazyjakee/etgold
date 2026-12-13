@@ -13,13 +13,16 @@ use crate::vfx::{SceneWeatherOverride, WeatherKind};
 
 const CS_SCENE: u16 = 922;
 
-pub(super) fn scenario_active(state: &etgold_cgame::CGameState) -> bool {
+pub(crate) fn scene_string(state: &etgold_cgame::CGameState) -> Option<&str> {
     let slot = i32::from(CS_SCENE - etgold_cgame::objectives::CS_STRINGS);
-    state.match_info.map_name == "norddal"
-        && state
-            .cs_strings
-            .get(&slot)
-            .is_some_and(|scene| scene.starts_with("norddal "))
+    if state.match_info.map_name != "norddal" {
+        return None;
+    }
+    state.cs_strings.get(&slot)?.strip_prefix("norddal ")
+}
+
+pub(super) fn scenario_active(state: &etgold_cgame::CGameState) -> bool {
+    scene_string(state).is_some()
 }
 
 #[derive(Default)]
@@ -36,7 +39,7 @@ pub(super) struct Scene {
     slide: Option<Entity>,
     office: Option<Entity>,
     collapse: Option<Entity>,
-    storm: bool,
+    snow_intensity: Option<f32>,
 }
 
 // Wheel centres are in the same local frame as railway.py. Roll from the
@@ -287,7 +290,7 @@ pub(super) fn sync_scene(
         && scene.slide.is_none()
         && scene.office.is_none()
         && scene.collapse.is_none()
-        && !scene.storm
+        && scene.snow_intensity.is_none()
     {
         return;
     }
@@ -315,11 +318,18 @@ pub(super) fn sync_scene(
     let slide_at = value();
     let countdown = value();
     let storm = live && storm_end > now;
-    if storm != scene.storm
+    let desired_snow = if !active {
+        None
+    } else if storm {
+        Some(2.0_f32)
+    } else {
+        Some(0.45_f32)
+    };
+    if desired_snow != scene.snow_intensity
         && let Some(mut weather) = weather
     {
-        weather.override_weather = storm.then_some((WeatherKind::Snow, 2.));
-        scene.storm = storm;
+        weather.override_weather = desired_snow.map(|intensity| (WeatherKind::Snow, intensity));
+        scene.snow_intensity = desired_snow;
     }
     // Draw the dispatch independently of the collision world.
     let mut coord = || fields.next()?.parse::<i32>().ok().map(|v| v as f32);
@@ -416,8 +426,8 @@ pub(super) fn sync_scene(
             coach.is_some(),
             Vec3::ZERO,
             |cmd, root| {
-                for x in [-160., 156.] {
-                    lamp(cmd, root, Vec3::new(x, 111., 0.), 31_000_000., 202.);
+                for x in [-160., 0., 156.] {
+                    lamp(cmd, root, Vec3::new(x, 111., 0.), 31_000_000., 210.);
                 }
                 if i == 2 {
                     lamp(cmd, root, Vec3::new(272., 88., 0.), 65_000., 124.);

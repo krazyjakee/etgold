@@ -22,6 +22,11 @@ the east, the fort in the west and the telegraph hut across the northern ice.
   applies if neither side finishes. The arena suggests 25 minutes with
   20-second waves.
 
+The compass tracks the current objective and shows how long you still need
+to hold it. Once the train leaves, its marker follows the middle coach.
+Dropped orders and the bridge countdown take priority. Expand the command
+map for the other landmarks.
+
 Choose a spawn on the command map. Axis automatically move to the baggage
 yard on capture, the mountain siding on the cliff ledge, and the east
 bridgehead when the locomotive reaches the trestle.
@@ -48,7 +53,8 @@ collision and boarding routes. The April service and consist are fictional.
 The timber buildings and bridge office have recessed, solid panes.
 The cab, coach sides and twin rear windows are open. Each coach has
 112 units of side door clearance and a flush threshold. The glass shader has no glow.
-Light comes from the fixtures inside the hall, outposts and train.
+Light snow falls between storms. Lamps light the hall, outposts and enclosed
+coaches. Each coach has a softer wheel loop beneath the floor.
 
 ## Routes
 
@@ -90,7 +96,7 @@ cargo test -p etgold-server --lib norddal -- --include-ignored
 
 The [manifest](pack.toml) references generated [TrenchBroom geometry](maps/norddal.map).
 Edit the Python sources before regenerating. Python 3, NumPy, SciPy, Pillow
-and Blender are needed only for asset generation. Regenerating the six
+and Blender are needed only for asset generation. Regenerating the seven
 recorded cues also needs FFmpeg and the Sonniss
 GDC 2019 and 2020 libraries under `/mnt/assets/SFX`. The generator keeps
 the packaged recordings when those source files are unavailable. See

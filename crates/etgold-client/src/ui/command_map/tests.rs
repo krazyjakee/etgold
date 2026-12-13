@@ -906,3 +906,50 @@ fn territory_objective_priority_resolves_axis_allies_spectator_and_multipoint() 
     assert_eq!(fl_target.directive, TerritoryDirective::Capture);
     assert_eq!(fl_target.label, "River Bridge");
 }
+
+#[test]
+fn norddal_compass_replaces_landmarks_with_live_tasks_and_alerts() {
+    let mut state = CGameState::new();
+    state.match_info.map_name = "norddal".into();
+    let live = LiveMapView {
+        team: CgTeam::Axis,
+        origin: Vec3::new(0., 32., 1434.),
+        ..default()
+    };
+    state
+        .map_entities
+        .push(ent(map_entity_type::COMMANDMAP_MARKER, live.team, 0));
+    state.apply_configstring(922, "norddal 0 0 0 0 hud 15 0 20000 -9472 waiting 1");
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    assert_eq!(icons.len(), 2); // Train and local player.
+    assert_eq!(icons[0].world, Vec2::new(20000., -9472.));
+    assert_eq!(icons[0].label, "Escort train");
+    let expanded = collect_map_icons(&state, &live, &[], false, true);
+    assert!(expanded.iter().any(|i| i.kind == MapIconKind::Marker));
+
+    state.apply_configstring(
+        922,
+        "norddal 0 0 0 0 48 64 540 hud 15 90 1000 0 dropped 1 20000",
+    );
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    let task = primary_objective_summary(&icons, Vec2::ZERO).unwrap();
+    assert_eq!(task.world, Vec2::new(48., 64.));
+    assert_eq!(task.name, "Guard orders 20s");
+    assert_eq!(task.priority, MapIconPriority::Urgent);
+
+    state.server_time_ms = 1000;
+    state.apply_configstring(922, "norddal 0 0 0 35000 hud 15 90 1000 0 delivered 1");
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    assert_eq!(icons.len(), 2);
+    assert_eq!(icons[0].label, "Use to cancel 34s");
+
+    // Old servers and malformed scenes retain the stock map.
+    for scene in [
+        "norddal 0 0 0 0",
+        "norddal 0 0 0 0 hud 15 0 NaN 0 waiting 1",
+    ] {
+        state.apply_configstring(922, scene);
+        let icons = collect_map_icons(&state, &live, &[], false, false);
+        assert!(icons.iter().any(|i| i.kind == MapIconKind::Marker));
+    }
+}

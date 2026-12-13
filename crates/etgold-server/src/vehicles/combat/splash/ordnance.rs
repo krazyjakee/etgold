@@ -88,6 +88,13 @@ impl NativeVehicleGameHost {
             return;
         };
         let mut o = LiveOrdnance::new(entity_num, spec, client, team, launch, level_time);
+        if spec.kind.throwable()
+            && let Some(player) = self.players.get(&client)
+        {
+            o.path.delta += self
+                .world_ents
+                .train_velocity(player.pm_ps.ground_entity_num, o.origin);
+        }
         o.thrower_origin = origin;
         let (fuse, expire) = match spec.kind {
             OrdnanceKind::Grenade => {
@@ -363,7 +370,9 @@ impl NativeVehicleGameHost {
                         0.5 * CUSTOM_PROJECTILE_GRAVITY * g_scale * step_dt,
                     );
             }
-            let motion = ordnance::step_missile(&mut o, level_time, world, &bodies);
+            let motion = ordnance::step_missile(&mut o, level_time, world, &bodies, |id, pos| {
+                self.world_ents.train_velocity(id, pos)
+            });
             if let Some((v0, g_scale)) = custom_vel_start
                 && matches!(motion, Motion::Moving)
             {
@@ -720,13 +729,15 @@ impl NativeVehicleGameHost {
                 + self.ordnance.temp_events.len(),
         );
         for o in &self.ordnance.live {
-            out.push((
-                o.entity_state(i32::from(o.team.wire_id()), now),
-                o.team,
-                None,
-                false,
-                o.landmine_hidden_from_enemies(),
-            ));
+            let mut state = o.entity_state(i32::from(o.team.wire_id()), now);
+            if !o.path.is_moving() && self.world_ents.on_train(o.ground_entity) {
+                // Interpolate the committed item positions. The default mover adjustment
+                // rotates around the viewer, which is wrong for remote points on a curve.
+                state.ground_entity_num = o.ground_entity;
+                state.pos.tr_type = TrajectoryType::Interpolate;
+                state.pos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
+            }
+            out.push((state, o.team, None, false, o.landmine_hidden_from_enemies()));
         }
         for pack in &self.ordnance.packs {
             let team = self

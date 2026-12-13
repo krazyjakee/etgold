@@ -1,0 +1,157 @@
+//! Native Norddal objectives. The original scene prefix also drives weather and pickups.
+use super::{CgTeam, LiveMapView, MapIcon, MapIconKind, MapIconPriority, Vec2, Vec3, next_icon};
+use std::fmt::Write;
+
+pub(super) struct Mission<'a> {
+    station: i32,
+    order: i32,
+    train: Vec2,
+    moving: bool,
+    phase: &'a str,
+    dropped: Option<Vec2>,
+    return_at: i32,
+    countdown: i32,
+    slide: i32,
+    fire: bool,
+}
+
+fn position(fields: &mut std::str::SplitAsciiWhitespace<'_>) -> Option<Vec2> {
+    let mut coord = || {
+        let value = fields.next()?.parse::<i32>().ok()?;
+        (-40000..=40000).contains(&value).then_some(value as f32)
+    };
+    Some(Vec2::new(coord()?, coord()?))
+}
+
+impl<'a> Mission<'a> {
+    pub(super) fn read(scene: &'a str) -> Option<Self> {
+        let (prefix, hud) = scene.split_once(" hud ")?;
+        let mut fields = prefix.split_ascii_whitespace();
+        let _storm = fields.next()?;
+        let fire = fields.next()? == "1";
+        let slide = fields.next()?.parse().ok()?;
+        let countdown = fields.next()?.parse().ok()?;
+        let mut hud = hud.split_ascii_whitespace();
+        let station = hud.next()?.parse::<i32>().ok()?.clamp(0, 15);
+        let order = hud.next()?.parse::<i32>().ok()?.clamp(0, 90);
+        let train = position(&mut hud)?;
+        let phase = hud.next()?;
+        let moving = hud.next()? == "1";
+        let return_at = hud.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let dropped = match phase {
+            "dropped" => Some(position(&mut fields)?),
+            "waiting" | "signalling" | "ready" | "carried" | "delivered" => None,
+            _ => return None,
+        };
+        Some(Self {
+            station,
+            order,
+            train,
+            moving,
+            phase,
+            dropped,
+            return_at,
+            countdown,
+            slide,
+            fire,
+        })
+    }
+
+    pub(super) fn append(
+        &self,
+        out: &mut Vec<MapIcon>,
+        n: &mut usize,
+        live: &LiveMapView,
+        now: i32,
+    ) {
+        use MapIconPriority::{Primary, Urgent};
+        let axis = live.team == CgTeam::Axis;
+        let allied = live.team == CgTeam::Allies;
+        let inside = |centre: Vec3, half: Vec3| (live.origin - centre).abs().cmple(half).all();
+        let office = Vec3::new(0., 32., 1466.);
+        let at_office = inside(office, Vec3::new(212., 108., 58.));
+        let mut mark = |pos, priority, text: &str, seconds: Option<i32>| {
+            let icon = next_icon(out, n, pos, MapIconKind::Objective, live.team);
+            icon.priority = priority;
+            icon.label.push_str(text);
+            if let Some(left) = seconds {
+                let _ = write!(icon.label, " {left}s");
+            }
+        };
+        let seconds_left = |end: i32| end.saturating_sub(now).saturating_add(999) / 1000;
+        if self.countdown > now {
+            let action = match (axis, at_office) {
+                (true, true) => "Use to cancel",
+                (true, false) => "Save bridge",
+                _ => "Guard office",
+            };
+            let left = seconds_left(self.countdown);
+            mark(office.truncate(), Urgent, action, Some(left));
+            return;
+        }
+
+        if self.station < 15 {
+            if !allied || self.station > 0 {
+                let action = if allied { "Guard hall" } else { "Take hall" };
+                mark(
+                    Vec2::new(21632., -9920.),
+                    Primary,
+                    action,
+                    Some(15 - self.station),
+                );
+            }
+        } else {
+            let action = match (axis, self.moving) {
+                (true, true) => "Escort train",
+                (true, false) => "Board train",
+                (false, true) => "Stop train",
+                (false, false) => "Guard train",
+            };
+            mark(self.train, Primary, action, None);
+        }
+
+        let hut = Vec2::new(2048., 6656.);
+        match self.phase {
+            "waiting" | "signalling" if allied => {
+                mark(hut, Primary, "Hold hut", Some(90 - self.order))
+            }
+            "signalling" if axis => mark(hut, Primary, "Delay orders", None),
+            "ready" => {
+                let action = if axis { "Guard orders" } else { "Get orders" };
+                mark(hut, Urgent, action, None);
+            }
+            "carried" | "delivered" => {
+                let action = if axis {
+                    "Guard office"
+                } else if self.phase == "carried" {
+                    "To lower office"
+                } else if at_office {
+                    "Use to start"
+                } else {
+                    "Lower office"
+                };
+                mark(office.truncate(), Urgent, action, None);
+            }
+            _ => {
+                if let Some(pos) = self.dropped {
+                    let action = if axis { "Guard orders" } else { "Get orders" };
+                    let remaining = (self.return_at > now).then(|| seconds_left(self.return_at));
+                    mark(pos, Urgent, action, remaining);
+                }
+            }
+        }
+        let camp = Vec3::new(8448., -10496., 672.);
+        let lookout = Vec3::new(6656., 7424., 2504.);
+        if self.slide > now {
+            mark(Vec2::new(5632., 5376.), Urgent, "Avalanche!", None);
+        } else if allied && !self.fire && inside(camp, Vec3::new(360., 192., 64.)) {
+            mark(camp.truncate(), Urgent, "Use to light fire", None);
+        } else if axis
+            && self.station == 15
+            && self.slide == 0
+            && inside(lookout, Vec3::new(132., 100., 72.))
+        {
+            mark(lookout.truncate(), Urgent, "Use for avalanche", None);
+        }
+    }
+}

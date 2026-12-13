@@ -227,6 +227,14 @@ fn offline_scripted_preview_extracts_server_props_without_duplicating_static() {
     let mg42 = ent(&[("classname", "misc_mg42"), ("origin", "5 6 7")]);
     let mg42_spawn = offline_scripted_preview_from_entity(&mg42).expect("mg42");
     assert_eq!(mg42_spawn.model, DEFAULT_MG42_MODEL);
+    assert_eq!(mg42_spawn.origin.z, 7.);
+    let coach = ent(&[
+        ("classname", "misc_mg42"),
+        ("model", "models/multiplayer/mg42/mg42.md3"),
+        ("origin", "0 0 1836"),
+    ]);
+    let preview = offline_scripted_preview_from_entity(&coach).unwrap();
+    assert_eq!(preview.origin.z, 1860.);
 }
 
 #[test]

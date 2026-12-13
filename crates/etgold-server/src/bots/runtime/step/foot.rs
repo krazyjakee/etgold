@@ -214,16 +214,20 @@ impl BotRuntime {
         let classic_decision = self.brains.get(&slot).and_then(|b| b.classic_decision);
         // Keep the assigned worker on the route. Opportunistic supplies and
         // formation slots can otherwise pull it back to the previous floor.
-        let committed = classic_decision.is_some_and(|d| {
-            matches!(
-                d.action,
-                ClassicActionKind::BuildConstructible
-                    | ClassicActionKind::CaptureCheckpoint
-                    | ClassicActionKind::PlantExplosive
-                    | ClassicActionKind::DeliverCarryable
-                    | ClassicActionKind::DefuseHostileDynamite
-            )
-        });
+        let scenario = obs
+            .scenario_goal
+            .filter(|_| obs.alive && self.manager.match_phase() == BotMatchPhase::Active);
+        let committed = scenario.is_some()
+            || classic_decision.is_some_and(|d| {
+                matches!(
+                    d.action,
+                    ClassicActionKind::BuildConstructible
+                        | ClassicActionKind::CaptureCheckpoint
+                        | ClassicActionKind::PlantExplosive
+                        | ClassicActionKind::DeliverCarryable
+                        | ClassicActionKind::DefuseHostileDynamite
+                )
+            });
         let assist_goal = self
             .brains
             .get(&slot)
@@ -310,11 +314,19 @@ impl BotRuntime {
         let activate_pulse = ((ctx.level_time_ms / 100) & 1) == 0;
         let mut target_vehicle_ent: Option<i32> = None;
 
+        let mut boarding = false;
         if goal_override.is_none() {
             if let Some(pos) = assist_goal {
                 goal_override = Some(pos);
                 foot_owned_goal = true;
                 urgent = true;
+            } else if let Some(task) = scenario {
+                goal_override = Some(task.target);
+                foot_owned_goal = true;
+                direct_goal = task.direct;
+                boarding = task.direct;
+                urgent = !boarding;
+                overrides.activate |= task.activate && activate_pulse;
             } else if let Some(board) = board_decision {
                 target_vehicle_ent = Some(board.vehicle_entity);
                 urgent = true;
@@ -420,6 +432,15 @@ impl BotRuntime {
             }
         }
 
+        // Within the vestibule, a normal waypoint's refresh distance is wider than
+        // the margin between a standing player and the moving door frame.
+        let refresh = if boarding {
+            8.0
+        } else if ctx.navmesh.is_some() {
+            32.0
+        } else {
+            24.0
+        };
         // Without a navmesh, maintain a direct-waypoint fallback path so locomotion moves.
         if ctx.navmesh.is_none()
             && let Some(goal) = goal_override
@@ -428,7 +449,7 @@ impl BotRuntime {
             let needs_direct = agent.locomotion.path().is_none()
                 || agent
                     .goal
-                    .is_none_or(|g| g.distance_squared(goal) > 24.0 * 24.0);
+                    .is_none_or(|g| g.distance_squared(goal) > refresh * refresh);
             if needs_direct {
                 agent.goal = Some(goal);
                 agent
@@ -452,7 +473,7 @@ impl BotRuntime {
             if let Some(agent) = self.manager.agent_mut(slot) {
                 let goal_moved = agent
                     .goal
-                    .is_none_or(|g| g.distance_squared(goal) > 32.0 * 32.0);
+                    .is_none_or(|g| g.distance_squared(goal) > refresh * refresh);
                 let path_stale = agent
                     .locomotion
                     .path()
@@ -513,6 +534,7 @@ impl BotRuntime {
         // coarse static navmesh: steer round them proactively before walking into them and piling
         // up (skip the hull we intend to board/repair).
         if !stationary_work
+            && !boarding
             && !climbing
             && obs.alive
             && obs.water_level < 2

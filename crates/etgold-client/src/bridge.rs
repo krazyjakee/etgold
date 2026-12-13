@@ -8,7 +8,7 @@ pub(crate) mod hosting;
 pub mod lifecycle;
 pub mod master;
 pub mod net_loop;
-mod norddal;
+pub(crate) mod norddal;
 pub mod offline;
 pub mod render_sync;
 pub mod viewmodels;

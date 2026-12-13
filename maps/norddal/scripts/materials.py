@@ -205,10 +205,10 @@ def night():
     wisps = rng.standard_normal((64, 64, 64))
     for face, rays in faces.items():
         x, y, z = rays / np.sqrt(1 + s*s + t*t)
-        sky = between("08152f", "526c92", np.exp(-4 * z.clip(0)))
+        sky = between("040a18", "182842", np.exp(-4 * z.clip(0)))
         haze = map_coordinates(wisps, [8*x, 8*y, 24*z], mode="grid-wrap", order=1)
         glow = np.maximum(0, 0.5 * (y - x) + np.sqrt(0.5) * z)
-        sky += (glow**16 * 18 + glow**240 * 62 + (glow > 0.9996) * 172)[..., None]
+        sky += (glow**16 * 12 + glow**240 * 48 + (glow > 0.9996) * 140)[..., None]
         stars = (rng.random(s.shape) > 0.9993) * rng.uniform(30, 145, s.shape)
         sky += (haze * 5 + stars * (z > 0.15) * (haze < 0.3))[..., None]
         save("night_" + face, sky)

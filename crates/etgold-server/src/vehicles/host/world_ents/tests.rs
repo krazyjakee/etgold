@@ -1440,10 +1440,41 @@ fn norddal_compiled_crossing_and_reset() {
     wounded.pm_ps.maxs.z = 0.;
     wounded.pm_ps.ground_entity_num = host.world_ents.doors[3].entity_num;
     host.players.insert(4, wounded);
+    // Off-centre so a translation-only carry fails on the mountain bends.
+    use crate::vehicles::ordnance::{Launch, LiveOrdnance, Path, ordnance_spec};
+    let rear = &host.world_ents.doors[3];
+    let offset = Vec3::new(100., 0., 16.125);
+    let start = rear.cur_origin + offset;
+    let mut item = LiveOrdnance::new(
+        host.ordnance.pool.alloc(15000).unwrap(),
+        ordnance_spec(etgold_physics::bg_classes::WP_DYNAMITE).unwrap(),
+        0,
+        EntityTeam::Axis,
+        Launch {
+            start,
+            path: Path::stationary(start, 15000),
+        },
+        15000,
+    );
+    item.ground_entity = rear.entity_num;
+    host.ordnance.live.push(item);
     for i in 151..=3800 {
         host.world_ents_frame(i * 100, &mut bridge);
         let rear = &host.world_ents.doors[3];
         let body = host.players[&4].wire_ps.origin;
+        let item = &host.ordnance.live[0];
+        let expected =
+            rear.cur_origin + glam::Quat::from_rotation_z(rear.cur_angles.y.to_radians()) * offset;
+        assert!(item.origin.distance(expected) < 1.);
+        assert_eq!(item.origin, item.path.base);
+        let loop_sound = host
+            .world_ents
+            .speakers
+            .iter()
+            .find(|s| s.def.targetname == "nd_bogies_3")
+            .unwrap();
+        assert_eq!(loop_sound.looping, !host.world_ents.norddal_ending());
+        assert_eq!(loop_sound.def.origin.truncate(), rear.cur_origin.truncate());
         assert!(body.distance(rear.cur_origin + Vec3::Z * 40.125) < 1.);
         if i == 2000 {
             assert_eq!(

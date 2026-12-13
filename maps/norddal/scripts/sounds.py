@@ -104,6 +104,19 @@ def install_real_train_sounds():
         write("wheels", make_seamless_loop(wheels, 0.45), rate=REAL_RATE, fade_samples=0, peak=0.90)
         installed.add("wheels")
 
+    # 1b. Light coach bogie wheel clatter / rail crunching loop (no engine chug).
+    bogies = load_real(
+        "Sonniss.com - GDC 2019 - Game Audio Bundle/The Sound Pack Tree - Trains/"
+        "232300 - Fast Freightliner Wagon Clanks.wav",
+        30.0,
+        10.4,
+    )
+    if bogies is not None:
+        lp = butter(2, 2600.0, fs=REAL_RATE, output="sos")
+        soft = make_seamless_loop(sosfilt(lp, bogies), 0.45)
+        write("bogies", soft, rate=REAL_RATE, fade_samples=0, peak=0.58)
+        installed.add("bogies")
+
     # 2. Stationary locomotive idle & periodic steam pressure release loop.
     idle = load_real(
         "Sonniss.com - GDC 2019 - Game Audio Bundle/Tone Glow Libraries - Steam Trains/"
@@ -223,6 +236,10 @@ def generate():
         + 0.15 * air(t, 1450) * gust**2
         + tone(t + 0.02 * tone(t, 1 / 6), 256) * gust**4 * 0.24,
     )
+    if "bogies" not in installed and not (OUT / "bogies.wav").exists():
+        tb = clock(6)
+        pulse = 0.55 + 0.45 * np.abs(np.sin(tb * np.pi * 2.4)) ** 6
+        write("bogies", air(tb, 1600) * 0.35 * pulse, peak=0.45)
     print("Installed real SFX:", sorted(installed))
 
 

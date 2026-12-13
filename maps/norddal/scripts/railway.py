@@ -220,15 +220,10 @@ def _coach(layout, entity, brush, car):
             for h in (38, 91):
                 round_part("y", u, -74 if sign < 0 else 66, h, 8, 2, "brass", 8)
 
-    # Snow-laden pitched coach roof (above z = 146).
-    for u in (x_start + 6, x_start + 356):
-        for v, h, d in ((-70, 146, 6), (-30, 152, 0), (30, 152, -6)):
-            b(u, v, 146, u + 150, v + (60 if v == -30 else 40), h + 3, "drift", roof_pitch=d)
-    if car == 1:
-        b(x_start + 156, -70, 146, x_start + 356, 70, 154, "drift")
-    else:
-        for v in (-70, 42):
-            b(x_start + 156, v, 146, x_start + 356, v + 28, 150, "drift")
+    # Snow-laden pitched coach roof (continuous across the full closed coach above z = 146).
+    for v, h, d in ((-70, 146, 6), (-30, 152, 0), (30, 152, -6)):
+        end_y = v + (60 if v == -30 else 40)
+        b(x_start + 6, v, 146, x_start + COACH - 6, end_y, h + 3, "drift", roof_pitch=d)
 
     # Interior seats & overhead luggage rack (high at z = 112..136, well clear of aisle & doors).
     for u in ((x_start + 120,) if car == 1 else (x_start + 120, x_start + 280)):
@@ -259,34 +254,38 @@ def _coach(layout, entity, brush, car):
         for y in (-68, 44):
             b(u, y, 16, u + 8, y + 24, 128, "coach")
 
-    # Roof slab & interior layout.
+    # Full closed steel roof slab & interior layout.
+    b(x_start, -71, 136, x_start + COACH, 71, 146, "steel")
     if car == 1:
-        b(x_start, -71, 136, x_start + COACH, 71, 146, "steel")
         for u, y in ((x_start + 156, -60), (x_start + 316, 28)):
             b(u, y, 16, u + 8, y + 32, 136, "timber")
             b(u + 8, y, 16, u + 56, y + 32, 34, "timber")
     else:
-        for u in (x_start, x_start + 352):
-            b(u, -71, 136, u + 160, 71, 146, "steel")
-        b(x_start + 160, -71, 136, x_start + 352, -42, 146, "steel")
-        b(x_start + 160, 42, 136, x_start + 352, 71, 146, "steel")
-        for i in range(3):
-            b(x_start + 160 + 24 * i, -60, 16, x_start + 184 + 24 * i, -22, 28 + i * 12, "timber")
-        b(x_start + 232, -60, 16, x_start + 336, -22, 64, "timber")
+        # Bolted steel pintle pedestal centered in south window bay 3 (x = 260..324, sill z = 58).
+        # Gunner stands on the coach floor (z = 16, ps.origin.z = 40); gun receiver sits at z = 68
+        # (def.origin.z = 44 + 24) flush atop the z = 67 pintle stem, firing cleanly out the window.
+        mx = x_start + 292
+        my = -48
+        round_part("z", mx, my, 16, 3, 10, "iron", 12)
+        round_part("z", mx, my, 19, 10, 7, "iron", 12, 4)
+        round_part("z", mx, my, 29, 29, 3, "steel", 12)
+        b(mx - 3, -60, 50, mx + 3, my, 56, "iron")
+        round_part("z", mx, my, 58, 3, 5, "brass", 12)
+        round_part("z", mx, my, 61, 6, 3, "iron", 12)
         layout.entities.append(
             entity(
                 "misc_mg42",
-                (START_X + x_start + 284, oy - 36, oz + 88),
+                (START_X + mx, oy + my, oz + 44),
                 model="models/multiplayer/mg42/mg42.md3",
                 angle=270,
                 spawnflags=2,
-                harc=75,
+                harc=60,
                 varc=12,
             )
         )
 
     # Interior brass ceiling lamps set high at z = 128..136 (112 u above floor).
-    for u in (x_start + 64, x_start + 128, x_start + 384, x_start + 438):
+    for u in (x_start + 64, x_start + 128, x_start + 256, x_start + 384, x_start + 438):
         round_part("z", u, 0, 128, 8, 10, "lamp")
         round_part("z", u, 0, 126, 2, 12, "brass")
 
@@ -409,7 +408,7 @@ def scenario(layout, entity, brush):
     ):
         layout.entities.append(entity("misc_commandmap_marker", pos, message=name, shortname=name))
 
-    # Spatial speakers (train wheels & steam follow the moving locomotive dynamically).
+    # Spatial speakers (locomotive wheels/steam & per-coach bogie crunch follow the moving train).
     for cue, pos, flags, volume in (
         ("steam", (START_X + 104, START_Y, 1824), 1, 138),
         ("clock", (21632, -9920, 1960), 1, 72),
@@ -436,5 +435,17 @@ def scenario(layout, entity, brush):
                 spawnflags=flags,
                 volume=volume,
                 radius=2400,
+            )
+        )
+    for idx, pivot_off in enumerate(CAR_PIVOT_OFFS, 1):
+        layout.entities.append(
+            entity(
+                "target_speaker",
+                (START_X + pivot_off, START_Y, 1808),
+                targetname=f"nd_bogies_{idx}",
+                noise="sound/norddal/bogies.wav",
+                spawnflags=2,
+                volume=165,
+                radius=1400,
             )
         )

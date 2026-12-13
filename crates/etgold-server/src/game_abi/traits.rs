@@ -490,6 +490,10 @@ pub trait GameHost {
     fn bot_dynamite(&self) -> crate::bots::BotDynamite {
         crate::bots::BotDynamite::default()
     }
+    /// Current scenario-specific route or interaction for a bot on foot.
+    fn bot_scenario_goal(&self, _client_num: i32) -> Option<crate::bots::BotScenarioGoal> {
+        None
+    }
     /// Export `.egw` map objectives engineers can build or destroy now (S2).
     fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
         Vec::new()

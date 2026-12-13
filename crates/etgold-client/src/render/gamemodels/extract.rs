@@ -195,10 +195,17 @@ fn offline_scripted_preview_from_entity_inner(
         return None;
     };
     let skin = ent.get("skin").filter(|s| !s.is_empty()).map(str::to_owned);
+    let mut origin = ent.origin().unwrap_or(glam::Vec3::ZERO);
+    // `mg42_spawn` mounts the gun barrel model 24 u above the map `misc_mg42` origin.
+    if class.eq_ignore_ascii_case("misc_mg42")
+        && model.eq_ignore_ascii_case("models/multiplayer/mg42/mg42.md3")
+    {
+        origin.z += 24.0;
+    }
     Some(MiscGameModelSpawn {
         model,
         skin,
-        origin: ent.origin().unwrap_or(glam::Vec3::ZERO),
+        origin,
         angles: ent.angles().unwrap_or(glam::Vec3::ZERO),
         scale: entity_scale(ent),
     })
@@ -229,7 +236,9 @@ pub(super) fn extract_offline_scripted_preview_models_with_state(
                 if !resolved.visible {
                     return None;
                 }
-                spawn.origin = resolved.origin;
+                // Preserve the model offset when applying the scripted entity pose.
+                let offset = spawn.origin - ent.origin().unwrap_or(glam::Vec3::ZERO);
+                spawn.origin = resolved.origin + offset;
                 spawn.angles = resolved.angles;
             }
             Some(spawn)

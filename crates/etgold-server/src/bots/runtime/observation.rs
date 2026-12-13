@@ -141,6 +141,7 @@ pub struct BotPlayerObservation {
     pub ammo_fraction: f32,
     pub adrenaline_active: bool,
     pub seat: Option<PlayerVehicleSeat>,
+    pub scenario_goal: Option<crate::bots::BotScenarioGoal>,
     pub ps: PlayerState,
 }
 
@@ -277,6 +278,7 @@ impl BotPlayerObservation {
             ammo_fraction,
             adrenaline_active,
             seat,
+            scenario_goal: None,
             ps,
         }
     }

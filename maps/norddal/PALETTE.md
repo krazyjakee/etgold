@@ -6,7 +6,7 @@ night lighting. Preserve value differences in the shadows.
 
 | Surface | Dark → light | Placement |
 |---|---|---|
-| Clear sky | `#08152F` → `#526C92` | Zenith to horizon behind the black trestle |
+| Clear sky | `#040A18` → `#182842` | Zenith to horizon behind the black trestle |
 | Blizzard sky | `#263751` → `#889FB7` | Lower cloud hides the moon, no star field |
 | Frozen river | `#304560` → `#819CB5` | Blue-grey plates with snow-filled edges, no ocean |
 | R · drift | `#C0CEDC` → `#E2E9ED` | Unbroken banks and roofs |

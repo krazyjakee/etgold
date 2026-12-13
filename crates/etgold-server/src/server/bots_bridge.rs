@@ -164,14 +164,18 @@ impl super::DedicatedServer {
             }
             let seat = self.hosts.active().bot_player_seat(cid);
             let water_level = self.hosts.active().bot_player_water_level(cid);
-            out.push(BotPlayerObservation::from_player_state_with_water_level(
+            let mut obs = BotPlayerObservation::from_player_state_with_water_level(
                 slot_idx,
                 is_bot,
                 ps,
                 seat,
                 water_level,
                 self.state.world.collision(),
-            ));
+            );
+            if is_bot && obs.alive {
+                obs.scenario_goal = self.hosts.active().bot_scenario_goal(cid);
+            }
+            out.push(obs);
         }
         if score_changed {
             self.state.invalidate_oob_cache();

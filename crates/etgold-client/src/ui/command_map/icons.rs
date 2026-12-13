@@ -1,5 +1,7 @@
 //! Command map / compass icon kinds and the per-frame icon list (`CG_DrawMap` entity pass).
 
+mod norddal;
+
 use std::collections::HashMap;
 
 use bevy::prelude::*;
@@ -366,9 +368,27 @@ pub fn collect_map_icons_into(
     include_objectives: bool,
 ) {
     let spectator = matches!(live.team, CgTeam::Spectator | CgTeam::Free);
-    let primary_oids = primary_objective_oids(state, live.team);
+    let mission = crate::bridge::norddal::scene_string(state).and_then(norddal::Mission::read);
+    let primary_oids = if mission.is_some() {
+        0
+    } else {
+        primary_objective_oids(state, live.team)
+    };
     let mut covered_oids: u32 = 0;
     let mut n = 0;
+
+    if let Some(mission) = &mission {
+        mission.append(out, &mut n, live, state.server_time_ms);
+    }
+    // Preserve secondary landmarks on the expanded map, avoiding duplicates at active tasks.
+    let mission_count = n;
+    let hide_landmark = |icons: &[MapIcon], pos: Vec2| {
+        mission.is_some()
+            && (!include_objectives
+                || icons[..mission_count]
+                    .iter()
+                    .any(|m| m.world.distance_squared(pos) <= 192. * 192.))
+    };
 
     if include_spawns {
         let selected = state.limbo.selected_spawn_point;
@@ -394,6 +414,9 @@ pub fn collect_map_icons_into(
         let Some(kind) = classify_map_entity(e, live.team, live.local_client) else {
             continue;
         };
+        if kind == MapIconKind::Marker && hide_landmark(out, e.origin.truncate()) {
+            continue;
+        }
         let icon = next_icon(out, &mut n, e.origin.truncate(), kind, e.team);
         icon.yaw = e.yaw.map(|y| y as f32);
         match kind {
@@ -480,7 +503,7 @@ pub fn collect_map_icons_into(
 
     // Add uncovered active objectives (all on Limbo, or unresolved primary objectives on compass).
     for o in state.objectives.values().filter(|o| o.origin != Vec3::ZERO) {
-        if o.state == ObjectiveState::Destroyed {
+        if o.state == ObjectiveState::Destroyed || hide_landmark(out, o.origin.truncate()) {
             continue;
         }
         let bit = if o.index < 32 { 1_u32 << o.index } else { 0 };

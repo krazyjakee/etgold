@@ -220,7 +220,13 @@ fn mortar_falling_whistle(o: &mut LiveOrdnance, target: Vec3, world: &dyn Collis
 }
 
 /// G_BounceMissile on `hit` for an `EF_BOUNCE | EF_BOUNCE_HALF` missile.
-fn bounce(o: &mut LiveOrdnance, hit: &MissileHit, prev_ms: i32, now: i32) -> Motion {
+fn bounce(
+    o: &mut LiveOrdnance,
+    hit: &MissileHit,
+    prev_ms: i32,
+    now: i32,
+    surface_velocity: Vec3,
+) -> Motion {
     let rifle_grenade = o.spec.kind == OrdnanceKind::RifleGrenade;
     // "boom after 750 msecs" (`effect1Time`: has bounced).
     if rifle_grenade && now.saturating_sub(o.spawned_ms) > RIFLE_GRENADE_ARM_MS {
@@ -235,12 +241,12 @@ fn bounce(o: &mut LiveOrdnance, hit: &MissileHit, prev_ms: i32, now: i32) -> Mot
     } else {
         Vec3::Z
     };
-    // Reflect the velocity at the moment of impact.
+    // Reflect and test for rest in the contact surface's frame.
     let hit_ms = prev_ms + (now.saturating_sub(prev_ms) as f32 * hit.fraction) as i32;
-    let velocity = o.path.velocity(hit_ms);
+    let velocity = o.path.velocity(hit_ms) - surface_velocity;
     let impact_speed = (-velocity.dot(normal)).max(0.0);
     o.origin = hit.end_pos;
-    if velocity == Vec3::ZERO {
+    if velocity == Vec3::ZERO && surface_velocity == Vec3::ZERO {
         // "bounces without any velocity do not constitute proper bounces".
         o.path = Path::gravity(hit.end_pos + normal, Vec3::ZERO, now);
         return Motion::Moving;
@@ -264,6 +270,7 @@ fn bounce(o: &mut LiveOrdnance, hit: &MissileHit, prev_ms: i32, now: i32) -> Mot
     if !delta.is_finite() {
         return Motion::Lost;
     }
+    delta += surface_velocity;
     snap_vector(&mut delta);
     let mut base = hit.end_pos + normal;
     snap_vector(&mut base);
@@ -284,6 +291,7 @@ pub(in crate::vehicles) fn step_missile(
     now: i32,
     world: &dyn CollisionWorld,
     bodies: &[ProjectileHitBody],
+    surface_velocity: impl Fn(i32, Vec3) -> Vec3,
 ) -> Motion {
     let prev_ms = o.last_step_ms;
     o.last_step_ms = now;
@@ -404,7 +412,8 @@ pub(in crate::vehicles) fn step_missile(
     if kind.bounces() {
         // G_MissileImpact: `(!other->takedamage || !ent->damage) && EF_BOUNCE` -> bounce (every
         // bouncing weapon has no impact damage, so players are bounced off too).
-        return bounce(o, &hit, prev_ms, now);
+        let velocity = surface_velocity(hit.entity, hit.end_pos);
+        return bounce(o, &hit, prev_ms, now, velocity);
     }
     o.origin = hit.end_pos;
     Motion::Impact {
@@ -455,6 +464,43 @@ mod tests {
             !bounce_stops(Vec3::new(400.0, 0.0, 0.0), Vec3::X, 0.0, true),
             "rifle grenades keep bouncing when blocked at the start"
         );
+    }
+
+    #[test]
+    fn moving_surface_keeps_its_velocity_through_a_bounce_and_stop() {
+        use crate::interest::EntityTeam;
+        use crate::vehicles::ordnance::{Launch, ordnance_spec};
+
+        let surface = Vec3::new(-90., 0., 0.);
+        let hit = MissileHit {
+            fraction: 0.5,
+            end_pos: Vec3::ZERO,
+            normal: Vec3::Z,
+            entity: 128,
+            surface_flags: 0,
+        };
+        let mut item = LiveOrdnance::new(
+            200,
+            ordnance_spec(etgold_physics::bg_classes::WP_GRENADE_LAUNCHER).unwrap(),
+            0,
+            EntityTeam::Axis,
+            Launch {
+                start: Vec3::Z * 20.,
+                path: Path::gravity(Vec3::Z * 20., surface - Vec3::Z * 400., 0),
+            },
+            0,
+        );
+        assert!(matches!(
+            bounce(&mut item, &hit, 0, 100, surface),
+            Motion::Bounced { .. }
+        ));
+        assert_eq!(item.path.delta.x, surface.x);
+        assert!(matches!(
+            bounce(&mut item, &hit, 100, 400, surface),
+            Motion::Stopped { .. }
+        ));
+        assert_eq!(item.ground_entity, hit.entity);
+        assert!(!item.path.is_moving());
     }
 
     #[test]
