@@ -326,7 +326,7 @@ impl BotRuntime {
         let activate_pulse = ((ctx.level_time_ms / 100) & 1) == 0;
         let mut target_vehicle_ent: Option<i32> = None;
 
-        let mut boarding = false;
+        let mut precise_approach = false;
         if goal_override.is_none() {
             if let Some(pos) = assist_goal {
                 goal_override = Some(pos);
@@ -336,8 +336,8 @@ impl BotRuntime {
                 goal_override = Some(task.target);
                 foot_owned_goal = true;
                 direct_goal = task.direct;
-                boarding = task.direct;
-                urgent = !boarding;
+                precise_approach = task.direct;
+                urgent = !precise_approach;
                 overrides.activate |= task.activate && activate_pulse;
             } else if let Some(board) = board_decision {
                 target_vehicle_ent = Some(board.vehicle_entity);
@@ -446,7 +446,7 @@ impl BotRuntime {
 
         // Within the vestibule, a normal waypoint's refresh distance is wider than
         // the margin between a standing player and the moving door frame.
-        let refresh = if boarding {
+        let refresh = if precise_approach {
             8.0
         } else if ctx.navmesh.is_some() {
             32.0
@@ -486,19 +486,19 @@ impl BotRuntime {
                 let goal_moved = agent
                     .goal
                     .is_none_or(|g| g.distance_squared(goal) > refresh * refresh);
-                let path_stale = agent
+                let path_stale = agent.locomotion.path().is_none_or(|p| {
+                    p.nav_generation != dyn_gen || (precise_approach && !p.corridor.is_empty())
+                }) || agent
                     .locomotion
-                    .path()
-                    .is_none_or(|p| p.nav_generation != dyn_gen)
-                    || agent
-                        .locomotion
-                        .take_partial_continuation(ctx.level_time_ms);
+                    .take_partial_continuation(ctx.level_time_ms);
                 if goal_moved || path_stale {
                     agent.goal = Some(goal);
                     if direct_goal
                         || (obs.origin.distance(goal) <= FOOT_DIRECT_PATH_DIST
                             && direct_walk_clear(ctx.world, obs.origin, goal))
                     {
+                        // A pending route to the building must not replace the doorway leg.
+                        self.scheduler.remove_bot(slot);
                         agent
                             .locomotion
                             .set_path(direct_fallback_path(obs.origin, goal, dyn_gen));
@@ -546,7 +546,7 @@ impl BotRuntime {
         // coarse static navmesh: steer round them proactively before walking into them and piling
         // up (skip the hull we intend to board/repair).
         if !stationary_work
-            && !boarding
+            && !precise_approach
             && !climbing
             && obs.alive
             && obs.water_level < 2

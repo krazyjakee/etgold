@@ -7,6 +7,7 @@ use super::ClientGameSession;
 use crate::audio::PlaySoundEvent;
 use crate::render::bsp_loader::{InlineBrushModel, LoadedMapAssets};
 use crate::render::coords::et_to_bevy_pos;
+use crate::render::egw_world::EgwInstanceEntity;
 use crate::vfx::particles::VfxEffectPresets;
 use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 use crate::vfx::sprites::VfxSpriteTextures;
@@ -77,6 +78,7 @@ pub(super) struct Scene {
     coach_models: [Option<usize>; 3],
     coaches: [Option<Entity>; 3],
     span_model: Option<usize>,
+    receiver_shift: f32,
     drift_model: Option<usize>,
     package: Option<Entity>,
     train: Option<Entity>,
@@ -320,6 +322,7 @@ pub(super) fn sync_scene(
     map: Option<Res<LoadedMapAssets>>,
     frame: Res<super::LiveFrame>,
     mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility)>,
+    mut props: Query<(&EgwInstanceEntity, &mut Transform), Without<InlineBrushModel>>,
     mut scene: Local<Scene>,
     mut assets: SceneAssets,
     weather: Option<ResMut<SceneWeatherOverride>>,
@@ -329,6 +332,7 @@ pub(super) fn sync_scene(
         scene.train_model = None;
         scene.coach_models = [None; 3];
         scene.span_model = None;
+        scene.receiver_shift = 0.;
         scene.drift_model = None;
     } else if let Some(map) = &map
         && (map.is_changed() || scene.train_model.is_none())
@@ -554,6 +558,26 @@ pub(super) fn sync_scene(
         commands.entity(id).insert(pose);
     }
     let scene_span = scene.span_model.and_then(placement);
+    // The desk belongs to nd_span, but its glTF receiver is a separate map instance.
+    // Follow the falling desk and restore the original height on a round restart.
+    let shift = scene_span.map_or(0., |p| p.translation.y);
+    if shift != scene.receiver_shift
+        && let Some(egw) = map.as_ref().and_then(|m| m.egw.as_ref())
+    {
+        let receiver = glam::Vec3::new(3., 117., 1444.);
+        if let Some((_, mut pose)) = props.iter_mut().find(|(prop, _)| {
+            egw.manifest
+                .instances
+                .get(prop.instance_index)
+                .is_some_and(|inst| {
+                    inst.origin == receiver.to_array()
+                        && inst.model_path == "models/norddal/telegraph_set.glb"
+                })
+        }) {
+            pose.translation = et_to_bevy_pos(receiver) + Vec3::Y * shift;
+        }
+        scene.receiver_shift = shift;
+    }
     toggle(
         &mut commands,
         &mut scene.office,

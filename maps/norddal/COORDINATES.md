@@ -16,6 +16,7 @@ and Y −15,360…13,312. The outer slopes form the skyline.
 |---|---:|---:|---:|---|
 | Allied barracks | −9728 | 1536 | 1664 | West fort and snow road |
 | West fort | −5120 | 1024 | 1792 | Tunnel mouth and quarry descent |
+| West fort spawn | −5120 | 736 | 1792 | South apron, opens when Allies send orders |
 | West landing | −2880 | 0 | 1792 | South stairs |
 | Bridge office | 0 | 0 | 1408 | Inspection walk from either landing |
 | Frozen river | 0 | 0 | 0 | Ice under the middle span |

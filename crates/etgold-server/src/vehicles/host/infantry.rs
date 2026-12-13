@@ -36,6 +36,17 @@ impl NativeVehicleGameHost {
             self.norddal_bot_spawn(client_num, team)
                 .or_else(|| self.classic_spawn_choices.get(&client_num).copied()),
         ) {
+            // Older Norddal packs have no west fort. Keep those players at the barracks.
+            let target = if target == 8
+                && !self
+                    .player_spawns
+                    .iter()
+                    .any(|s| s.team == team && s.classic_target == Some(target))
+            {
+                2
+            } else {
+                target
+            };
             let group: Vec<_> = self
                 .player_spawns
                 .iter()

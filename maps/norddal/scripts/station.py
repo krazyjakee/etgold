@@ -52,7 +52,7 @@ def bench(layout, x, y, z):
 
 
 def desk(layout, x, y, z, hero_telegraph=False):
-    """Shift ledger, loose slips, filing trays (or the hut telegraph) and lamp on the work surface."""
+    """Only the two usable line terminals get a Morse set in place of the filing trays."""
     b = layout.box
     b(x, y, z, x + 94, y + 32, z + 32, "timber")
     b(x - 2, y - 1, z + 32, x + 96, y + 33, z + 36, "freight")

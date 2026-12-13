@@ -321,8 +321,9 @@ class Layout:
             box(x, centre - 48, WALK + 100, x + 12, centre + 48, WALK + 128, WOOD)
         box(-232, -96, WALK + 128, 232, 160, WALK + 140, STEEL)
         office = Layout()
-        desk(office, -48, 100, WALK)
+        desk(office, -48, 100, WALK, hero_telegraph=True)
         span.extend(office.world)
+        self.entities.extend(office.entities)
         span.append(plaque(brush, 0, 154, 1499, "N", 124, 26, "dispatch"))
         self.entities.append(entity("func_static", (0, 0, 0), span, targetname="nd_span"))
         self.location("Bridge office", 0, 0, WALK)
@@ -465,11 +466,10 @@ class Layout:
         path = ROOT / "maps/norddal.map"
         path.parent.mkdir(exist_ok=True)
         briefing = (
-            "AXIS: Capture the Norddal Ticket Hall (15s), then escort the relief train "
-            "around Mount Norddal and across the steel trestle into the Narvik tunnel. "
-            "ALLIES: Hold the Telegraph Hut across the northern ice (90s), carry the "
-            "demolition orders to the Bridge Office under the trestle, and trigger the "
-            "35s bridge countdown."
+            "AXIS: Take the ticket hall together and escort the train to Narvik. "
+            "Use the lower office to cut the link or cancel the countdown. "
+            "ALLIES: Use the north hut telegraph and the receiver below the bridge in either order. "
+            "Run the dispatch to beat the signal, then defend the office for 35 seconds."
         )
         world = entity(
             "worldspawn",

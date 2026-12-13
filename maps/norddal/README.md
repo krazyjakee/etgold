@@ -6,17 +6,25 @@ the east, the fort in the west and the telegraph hut across the northern ice.
 
 ## Playing a round
 
-* **Axis** start at the woodshed. Hold the ticket hall uncontested for 15
-  cumulative seconds. Board a coach or walk beside the train on the deck.
+* **Axis** start at the woodshed. Take the ticket hall together. One player
+  needs 15 seconds, two need 7.5 and three or more need 5. Allied presence
+  pauses capture. Board a coach or walk beside the train on the deck.
   An Allied rider contests only their own coach. One free escort gives full
   speed of 90 units per second. The train coasts to a stop without one.
   Get the last coach to the Narvik tunnel to win. The 1.02 km route takes
   about 6 minutes 3 seconds without stops.
-* **Allies** start at the barracks. Hold the telegraph hut uncontested for
-  90 cumulative seconds. Carry the dispatch to the office below the track.
-  A teammate can recover dropped orders. They return to the hut after 20
-  seconds. Use the office to start a 35-second countdown. Axis can use the
-  office to cancel it. Delivery stays valid for the rest of the round.
+* **Allies** start at the barracks. Press Use once in the northern hut to send
+  orders and once in the lower bridge office to connect the receiver. Split
+  up or do both in either order. Take the south stairs at either end of the
+  bridge to reach the office.
+* **Run the dispatch** to get there faster. The sender gets a paper copy.
+  Enter the office with it to deliver immediately. Teammates can recover
+  dropped orders for 20 seconds before the copy returns to the hut. The
+  signal arrives automatically after 90 seconds even if the courier dies.
+* **Fight for the office.** Once the orders arrive and the receiver is
+  connected, defend it for 35 seconds to win. Axis can press Use there to
+  disconnect it before delivery or cancel the countdown. Allies can reconnect
+  it without repeating the hut trip. Nobody has to stay beside either desk.
 * **Reverse the train as Allies** by boarding any coach once all Axis riders
   and trackside escorts are gone. Stay aboard. After braking, the train backs
   up automatically at 45 units per second. An Axis escort or the last Allied
@@ -28,22 +36,27 @@ the east, the fort in the west and the telegraph hut across the northern ice.
   applies if neither side finishes. The arena suggests 25 minutes with
   20-second waves.
 
-A panel above the crosshair shows capture progress and contested zones even
-with the compass hidden. It also shows when to use the lookout, bonfire and
-bridge office, and warns both teams before the avalanche.
+The shared capture bar shows progress, seconds left and contested zones even
+with the compass hidden. Nearby objectives have labels and distances. Local
+prompts show when to use the lookout, bonfire and bridge office. An avalanche
+warning takes priority over the capture bar.
 
-The compass tracks the current objective and shows how long you still need
-to hold it. The train marker follows the middle coach and tells Allies when
+The compass tracks the current objective and shows time remaining on the
+signal and countdown. The train marker follows the middle coach and tells Allies when
 to board and which checkpoint they're reversing toward.
-Dropped orders and the bridge countdown take priority. Expand the command
+The bridge countdown takes priority. Expand the command
 map for the other landmarks.
 
 Choose a spawn on the command map. Axis automatically move to the baggage
 yard on capture, the mountain siding on the cliff ledge, and the east
 bridgehead when the locomotive reaches the trestle.
-The woodshed stays available. Allies can choose the station cellar until
-capture. Hold the southern camp and press Use to light its bonfire. The
-tents remain available while Allies hold the clearing.
+The woodshed stays available. Axis can also select the east bridgehead
+while the receiver is connected or once orders are sent. It becomes their
+default during the countdown. Allies can choose the station cellar until
+capture and deploy at the west fort by default after sending orders.
+Secure the southern camp and press Use to light its bonfire. The tents stay
+available if everyone leaves. Axis can suspend the spawn by entering camp.
+Clear them out and return to regain it.
 
 After capture, Axis can use the lookout once. A five-second warning precedes
 the avalanche. Snow covers the direct road and forms a ramp onto the shed.
@@ -67,7 +80,8 @@ The cab, coach sides and twin rear windows are open. Each coach has
 Light snow falls between storms. Lamps light the hall, outposts and enclosed
 coaches. Each coach has a softer wheel loop beneath the floor. In the
 telegraph hut, listen for “CQ NORDDAL BRU” in Morse from the desk by the
-north wall.
+north wall. The receiver on the lower office desk clicks while the line is
+connected, until the countdown bell takes over.
 
 The [ambient speaker script](src/sound/maps/norddal.sps) plays in Explore Map
 and on live servers. A light wind blows throughout the valley. Wind rises over the trestle and through the trees around
@@ -126,7 +140,7 @@ recorded cues also needs FFmpeg and the Sonniss GDC 2017, 2018, 2019,
 2020, 2023 and 2024 libraries under `/mnt/assets/SFX`. The generator keeps
 the packaged recordings when those source files are unavailable. See
 [`sounds.py`](scripts/sounds.py) for the recording names, edits and credits.
-The eleven HQ calls use Piper's [Northern English male voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/northern_english_male/medium)
+The fourteen HQ calls use Piper's [Northern English male voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB/northern_english_male/medium)
 trained on [OpenSLR 83](https://www.openslr.org/83/) ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)).
 [The radio script](scripts/briefings.py) synthesizes original lines and adds
 band limiting, saturation and squelch. To regenerate these clips, install

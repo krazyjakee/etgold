@@ -38,19 +38,22 @@ The last coach reaching the tunnel wins, even during an Allied countdown.
 **Allies · Take the train back.** Once all Axis escorts leave, an Allied
 rider in any coach can reverse the train after it brakes. One rider gives
 the full reverse speed of 45 u/s. Stepping off the last occupied coach or
-letting an Axis escort return ends the reverse. Each Axis spawn unlock
+letting an Axis escort return ends the reverse. Each rail checkpoint
 sets a permanent limit for that round. The locomotive can back up to the
 station, then the mountain siding, then the east bridgehead. The compass
 names the current destination while the train backs up.
 
-**Allies · North to centre.** Secure the telegraph hut to receive the bridge
-order. Time accumulates while an Allied player holds the hut uncontested.
-Once received, any teammate can carry the dispatch to the bridge office on
-the inspection walk. A dropped dispatch returns to the hut after 20 seconds.
-Delivery permanently unlocks the final demolition objective. Starting its
-countdown sounds the station bell and lights the office windows. Axis can
-cancel the countdown at the office. Allies can restart it without fetching
-the dispatch again. Completing the countdown wins.
+**Allies · Two routes to the bridge.** Any Allied player can use the northern
+telegraph to send orders. Another can connect the lower office receiver
+before the sender even reaches the hut. Both actions take one press. The
+sender can race the signal to the office with a paper copy. Teammates can
+recover the dispatch for 20 seconds before it returns to the hut. The signal
+continues even if the courier disconnects.
+
+With orders received and the office connected, the bell sounds and the
+windows light up. Axis can cut the link at the office before the orders
+arrive or cancel the countdown there. The orders survive either way.
+Reconnecting after delivery starts a fresh countdown. Allies win if it expires.
 
 Neither team has to wait for the other to advance. If everyone rides the
 train, the dispatch goes through. If everyone waits at the bridge office,
@@ -61,7 +64,7 @@ the train can cross overhead. The escort zone never reaches the office below.
 | Place | Reason to go | What the other team can do |
 |---|---|---|
 | North lookout | Axis can trigger one avalanche after capturing the station. It buries the direct road between the telegraph hut and water tower. | Allies keep the raised snow shed, river approach and east stairs. The new drift gives both teams a ramp onto the shed roof. |
-| South camp | Allies can light the enormous bonfire to signal reinforcements. The tents become a selectable Allied spawn while they hold camp. | Axis can contest the flag to suspend reinforcements. The fire stays lit, exposing movement across the clearing. Log stacks shield two exits behind the tents. |
+| South camp | Allies can light the bonfire to signal reinforcements. The tents remain a selectable spawn when the squad moves on. | Axis can suspend reinforcements until Allies retake camp. The fire stays lit, exposing movement across the clearing. Log stacks shield two exits behind the tents. |
 | Natural ice tunnel | Leave the petroleum-lit tents through a dark cut in the trees. Follow the blue ice to the rear of the east watch hut. | The watch hut overlooks the upper bend. The river path splits off before the bend and reaches the west quarry steps. |
 | West fort and snow road | Descend behind the fort to reach the telegraph hut, or return via the quieter riverbank below the track. | Axis can reach the north road from the water tower. Separate the fort, lookout and watch hut with granite shoulders so no position sees both objectives. |
 | Inspection walk | Enter from either landing and pass under the train. Its wheels briefly mask footsteps on the grating. | Two offset office doors and a short outside bypass keep one doorway from deciding the round. |
@@ -95,17 +98,19 @@ on a moving parent need an early prototype before detailed modelling.
 
 Try 12v12 first. These figures are starting points for a human playtest.
 
-* Axis start at the woodshed. Allow 15 uncontested seconds for station capture.
+* Axis start at the woodshed. Station capture takes 15 uncontested player-seconds,
+  with up to three players contributing at a time.
   Move their forward spawn to the baggage yard, then the mountain siding
   and finally the east bridgehead. Keep the woodshed available.
 * Allies start at the barracks. Give a first wave the option to deploy at the
   station cellar to contest the opening. Close that option on station capture.
-  The barracks have independent routes toward the river and west fort.
+  Sending orders opens west fort. Either active telegraph lets Axis deploy
+  at the east bridgehead without advancing the train checkpoint.
 * At 90 u/s, 32,638 u of rail travel takes about 363 seconds. With capture,
   the Axis need about 378 seconds plus the opening run and boarding.
-  Start the Allied order at 90 seconds of hut control, allow roughly 30–40
-  seconds for delivery and use a 35-second countdown. Measure actual travel
-  from both spawns before adjusting either time.
+  Allow 90 seconds for automatic transmission. Time the courier route against
+  that window. Compare travel from both forward spawns with the 35-second
+  defence and 20-second reinforcement waves.
 * Compare team-swapped rounds at 6v6, 12v12 and 24v24. Record who reaches
   the station and hut first, train stoppages, camp ownership, office entries
   from each end and outcomes with and without the storm. Watch for one-sided

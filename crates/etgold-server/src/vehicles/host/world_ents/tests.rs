@@ -1522,7 +1522,7 @@ fn norddal_compiled_reverse_carries_rider_and_stops_at_station() {
     for i in 171..=190 {
         host.world_ents_frame(i * 100, &mut bridge);
     }
-    assert!(bridge.get_configstring(922).ends_with("1 0 station"));
+    assert!(bridge.get_configstring(922).ends_with("1 0 station relay"));
     let turning = host.players[&0].wire_ps.origin;
     for i in 191..=250 {
         host.world_ents_frame(i * 100, &mut bridge);
@@ -1533,7 +1533,7 @@ fn norddal_compiled_reverse_carries_rider_and_stops_at_station() {
     assert!(stopped.cur_origin.distance(start) < 0.01);
     assert_eq!(stopped.state, MoverState::Pos1);
     assert!(host.players[&0].wire_ps.origin.distance(seat) < 0.01);
-    assert!(bridge.get_configstring(922).ends_with("0 0"));
+    assert!(bridge.get_configstring(922).ends_with("0 0 relay"));
 }
 
 /// Exercise the same compiled heightfields, cutouts and linked movers used on a live map.
@@ -1559,7 +1559,7 @@ fn norddal_compiled_crossing_and_reset() {
             false,
         )
     };
-    for slot in 1..=7 {
+    for slot in 1..=8 {
         assert_eq!(
             host.player_spawns
                 .iter()
@@ -1593,6 +1593,8 @@ fn norddal_compiled_crossing_and_reset() {
         ([3200., -2368., 680.], [3072., -2368., 680.]),
         ([3072., -2368., 680.], [3072., -1072., 680.]),
         ([21632., -10032., 1608.], [21632., -10512., 1608.]),
+        ([-304., -12., 1436.], [-128., -12., 1436.]),
+        ([304., 76., 1436.], [128., 76., 1436.]),
         ([21308., -9600., 1836.], [21308., -9344., 1836.]),
         ([21340., -9472., 1836.], [22730., -9472., 1836.]),
         ([-1600., -168., 1440.], [1600., -168., 1440.]),
@@ -1612,7 +1614,10 @@ fn norddal_compiled_crossing_and_reset() {
             let bank = Vec3::new(side * 3008., y, 1816.25);
             for (a, b) in [(deck, bank), (bank, deck)] {
                 let tr = trace(a, b);
-                assert!(!tr.start_solid && tr.fraction == 1., "bridge {a:?} -> {b:?}");
+                assert!(
+                    !tr.start_solid && tr.fraction == 1.,
+                    "bridge {a:?} -> {b:?}"
+                );
             }
             for x in [2864., 2880., 2896.] {
                 let pos = Vec3::new(side * x, y, 1820.);
@@ -1791,9 +1796,11 @@ fn norddal_compiled_crossing_and_reset() {
         0,
         player(Vec3::new(2048., 6656., 544.), EntityTeam::Allies, 0.),
     );
-    for i in 4000..=4900 {
-        host.world_ents_frame(i * 100, &mut bridge);
-    }
+    host.world_ents.norddal_use(0);
+    host.world_ents_frame(400000, &mut bridge);
+    assert!(bridge.get_configstring(922).contains("signal=490000"));
+    assert!(bridge.get_configstring(760).contains(r"\t\2\"));
+    assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.z, 1820.);
     host.players
         .insert(0, player(Vec3::new(0., 0., 1440.), EntityTeam::Allies, 0.));
     host.world_ents.norddal_use(0);
@@ -1824,4 +1831,5 @@ fn norddal_compiled_crossing_and_reset() {
     assert_eq!(bridge.gamestate, "3");
     host.world_ents_shutdown(&mut bridge);
     assert!(bridge.get_configstring(758).is_empty());
+    assert!(bridge.get_configstring(760).is_empty());
 }

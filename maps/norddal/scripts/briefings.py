@@ -12,17 +12,20 @@ from scipy.signal import butter, sosfilt
 from sounds import SAMPLE_RATE, write
 
 LINES = {
-    "hall": "Take the ticket hall. Hold it for fifteen seconds.",
+    "hall": "Take the ticket hall. Get more men inside to capture it faster.",
     "escort": "Board the train. Escort it to the Narvik tunnel.",
-    "hut": "Cross the ice. Hold the telegraph hut for ninety seconds.",
-    "orders": "Collect the orders at the telegraph hut.",
-    "recover": "Orders down! Recover the dispatch.",
-    "carry": "Get the orders to the office below the bridge.",
-    "cover": "Cover the courier. Secure the lower bridge office.",
-    "start": "Use the bridge office to start the countdown.",
+    "hut": "Split up! Use the northern telegraph and connect the receiver below the bridge.",
+    "orders": "Dispatch back at the hut. Connect the lower office receiver.",
+    "recover": "Orders down! Recover them or connect the lower office.",
+    "carry": "Signal sent! Beat the wire. Run the orders to the lower bridge office.",
+    "cover": "Signal sent! Connect the receiver below the bridge.",
+    "start": "Orders received! Use the lower office receiver to start the countdown.",
     "guard": "Countdown started. Hold the bridge office!",
     "cancel": "Save the bridge! Cancel the countdown in the lower office.",
     "slide": "Avalanche! Clear the north road!",
+    "cut": "The Allies have linked the office! Disconnect the receiver below the bridge.",
+    "transmit": "Receiver connected. Use the telegraph in the northern hut.",
+    "linked": "The signal is on its way. Defend the lower office or run the dispatch.",
 }
 
 

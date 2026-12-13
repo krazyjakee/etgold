@@ -362,7 +362,7 @@ def scenario(layout, entity, brush):
     # 1-based setspawnpt groups (kept in sync with norddal.rs):
     # 1 Woodshed (Axis main), 2 Barracks (Allies main), 3 Baggage yard (Axis station fwd),
     # 4 Mountain siding (Axis bend fwd), 5 East bridgehead (Axis bridge fwd),
-    # 6 Station cellar (Allies opening), 7 South camp (Allies bonfire fwd).
+    # 6 Station cellar, 7 South camp, 8 West fort (Allied telegraph reinforcement).
     starts = [
         ("Woodshed", 24832, -10496, 1890, "red"),
         ("Barracks", -9728, 1536, 1698, "blue"),
@@ -371,6 +371,7 @@ def scenario(layout, entity, brush):
         ("East bridgehead", 3648, -896, 1692, "red"),
         ("Station cellar", 21632, -10048, 1604, "blue"),
         ("South camp", 8448, -10496, 674, "blue"),
+        ("West fort", -5120, 736, 1820, "blue"),
     ]
     for i, (name, x, y, z, team) in enumerate(starts, 1):
         layout.entities.append(
@@ -379,7 +380,8 @@ def scenario(layout, entity, brush):
         if i <= 2:
             continue
         for dx in range(-175, 176, 70):
-            for dy in (-90, -30, 30, 90):
+            # Fit four rows on the clear south apron between the fort and the pad edge.
+            for dy in ((-72, -24, 24, 72) if i == 8 else (-90, -30, 30, 90)):
                 if i == 7:
                     dy = (256 if dy > 0 else -256) + (abs(dy) - 60)
                 layout.entities.append(
@@ -403,6 +405,17 @@ def scenario(layout, entity, brush):
         layout.entities.append(entity("misc_commandmap_marker", pos, message=name, shortname=name))
 
     # Scenario speakers. Wind, ice and other environmental sounds live in norddal.sps.
+    layout.entities.append(
+        entity(
+            "target_speaker",
+            (3, 117, 1456),
+            targetname="nd_receiver",
+            noise="sound/norddal/key.wav",
+            spawnflags=2,
+            volume=152,
+            radius=640,
+        )
+    )
     for cue, pos, flags, volume in (
         ("steam", (START_X + 104, START_Y, 1824), 1, 138),
         ("clock", (21632, -9920, 1960), 1, 72),

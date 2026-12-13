@@ -24,14 +24,20 @@ const HUT: Zone = Zone::new(Vec3::new(2048., 6656., 584.), Vec3::new(132., 100.,
 const OFFICE: Zone = Zone::new(Vec3::new(0., 32., 1466.), Vec3::new(212., 108., 58.));
 const CAMP: Zone = Zone::new(Vec3::new(8448., -10496., 672.), Vec3::new(360., 192., 64.));
 const LOOKOUT: Zone = Zone::new(Vec3::new(6656., 7424., 2504.), Vec3::new(132., 100., 72.));
+const TRANSMITTER: Vec3 = Vec3::new(1995., 6731., 566.);
+const RECEIVER: Vec3 = Vec3::new(3., 117., 1456.);
 
 pub(in crate::ui::command_map) struct Mission<'a> {
     station: i32,
+    hall_speed: i32,
     order: i32,
     train: Vec2,
     moving: bool,
     train_hint: Option<&'a str>,
     phase: &'a str,
+    relay: bool,
+    connected: bool,
+    signal_due: Option<i32>,
     local_courier: Option<bool>,
     dropped: Option<Vec3>,
     return_at: i32,
@@ -68,17 +74,27 @@ impl<'a> Mission<'a> {
         let return_at = hud.next().and_then(|v| v.parse().ok()).unwrap_or(0);
         let mut train_hint = None;
         let mut local_courier = None;
+        let mut relay = false;
+        let mut connected = false;
+        let mut signal_due = None;
         let mut hall_contested = false;
+        let mut hall_speed = 1;
         let mut hut_contested = false;
         let mut camp_contested = false;
         for hint in hud {
             match hint {
+                "relay" => relay = true,
+                "connected" => connected = true,
                 "hall-contested" => hall_contested = true,
                 "hut-contested" => hut_contested = true,
                 "camp-contested" => camp_contested = true,
                 "board" | "station" | "siding" | "bridgehead" => train_hint = Some(hint),
                 _ => {
-                    if let Some(id) = hint.strip_prefix("courier=")
+                    if let Some(speed) = hint.strip_prefix("hall-speed=") {
+                        hall_speed = speed.parse::<i32>().unwrap_or(1).clamp(1, 3);
+                    } else if let Some(at) = hint.strip_prefix("signal=") {
+                        signal_due = at.parse::<i32>().ok().filter(|&at| at > 0);
+                    } else if let Some(id) = hint.strip_prefix("courier=")
                         && let Ok(id) = id.parse::<i32>()
                         && id >= 0
                     {
@@ -101,11 +117,15 @@ impl<'a> Mission<'a> {
         };
         Some(Self {
             station,
+            hall_speed,
             order,
             train,
             moving,
             train_hint,
             phase,
+            relay,
+            connected,
+            signal_due,
             local_courier,
             dropped,
             return_at,
@@ -135,6 +155,8 @@ impl<'a> Mission<'a> {
             } else {
                 "sound/norddal/hq_guard.wav"
             }
+        } else if axis && self.connected {
+            "sound/norddal/hq_cut.wav"
         } else if axis {
             if self.station < 15 {
                 "sound/norddal/hq_hall.wav"
@@ -143,6 +165,9 @@ impl<'a> Mission<'a> {
             }
         } else {
             match self.phase {
+                "waiting" if self.connected => "sound/norddal/hq_transmit.wav",
+                "carried" if self.local_courier == Some(true) => "sound/norddal/hq_carry.wav",
+                _ if self.connected => "sound/norddal/hq_linked.wav",
                 "ready" => "sound/norddal/hq_orders.wav",
                 "dropped" => "sound/norddal/hq_recover.wav",
                 "carried" if self.local_courier == Some(false) => "sound/norddal/hq_cover.wav",
@@ -182,6 +207,48 @@ impl<'a> Mission<'a> {
                 "Guard the office"
             };
             return Some(timer(action, self.countdown));
+        }
+        if self.relay && self.countdown <= now {
+            if OFFICE.contains(origin) {
+                let action = match (axis, self.connected, self.phase) {
+                    (true, true, _) => "Use to disconnect receiver",
+                    (true, false, _) => "Keep Allies off the receiver",
+                    (false, false, "delivered") => "Use to start bridge countdown",
+                    (false, false, _) => "Use to connect receiver",
+                    (false, true, "waiting") => "Linked! Use the hut telegraph",
+                    (false, true, _) => "Defend receiver until signal",
+                };
+                if !axis
+                    && self.connected
+                    && let Some(at) = self.signal_due
+                {
+                    return Some(timer(action, at));
+                }
+                return Some(message(action, axis && self.connected));
+            }
+            if HUT.contains(origin) && self.phase == "waiting" {
+                let action = if axis {
+                    "Defend the telegraph"
+                } else {
+                    "Use to send orders"
+                };
+                return Some(message(action, false));
+            }
+            if !axis && HUT.contains(origin) && self.local_courier == Some(true) {
+                return Some(message("Signal sent! Run orders to office", false));
+            }
+        }
+        if origin.x.abs() < 2688.
+            && origin.y.abs() < 224.
+            && origin.z > 1776.
+            && (self.countdown > now || (self.relay && (self.connected || !axis)))
+        {
+            let text = "Office below • Stairs at both ends";
+            return Some(if self.countdown > now {
+                timer(text, self.countdown)
+            } else {
+                message(text, false)
+            });
         }
         if axis && LOOKOUT.contains(origin) && self.slide == 0 {
             let text = if self.station < 15 {
@@ -247,20 +314,30 @@ impl<'a> Mission<'a> {
             };
             let left = seconds_left(self.countdown);
             let tag = if axis { "CANCEL" } else { "DEFEND" };
-            emit(mark(OFFICE.centre, Urgent, tag, action, Some(left)));
+            emit(mark(
+                if self.relay { RECEIVER } else { OFFICE.centre },
+                Urgent,
+                tag,
+                action,
+                Some(left),
+            ));
             return;
         }
 
         if self.station < 15 {
             if !allied || self.station > 0 || HALL.contains(origin) || self.hall_contested {
-                emit(Target::new(HALL.centre, "Ticket hall", CgTeam::Free).hold(
+                let mut hall = Target::new(HALL.centre, "Ticket hall", CgTeam::Free).hold(
                     Area::Box(HALL.half),
                     team,
                     CgTeam::Axis,
                     self.station,
                     15,
                     self.hall_contested,
-                ));
+                );
+                hall.seconds = hall
+                    .seconds
+                    .map(|s| (s + self.hall_speed - 1) / self.hall_speed);
+                emit(hall);
             }
         } else {
             let action = match (axis, self.moving, self.train_hint) {
@@ -280,56 +357,114 @@ impl<'a> Mission<'a> {
             emit(target);
         }
 
-        match self.phase {
-            "waiting" | "signalling"
-                if allied || self.phase == "signalling" || HUT.contains(origin) =>
+        if self.relay {
+            let signal = self.signal_due.map(seconds_left);
+            if self.phase == "waiting" {
+                let (tag, action) = if axis {
+                    ("DEFEND", "Telegraph hut")
+                } else {
+                    ("ACTIVATE", "Send orders at hut")
+                };
+                let priority = if axis {
+                    MapIconPriority::Normal
+                } else if allied && self.connected {
+                    Urgent
+                } else {
+                    Primary
+                };
+                emit(mark(TRANSMITTER, priority, tag, action, None));
+            }
+            let carrying = allied && self.local_courier == Some(true);
+            let (tag, action) = match (axis, self.connected, self.phase) {
+                (true, true, _) => ("DISCONNECT", "Cut office link"),
+                (true, false, _) => ("DEFEND", "Lower office"),
+                (false, _, _) if carrying => ("DELIVER", "Run orders to office"),
+                (false, true, _) => ("DEFEND", "Guard receiver"),
+                (false, false, "delivered") => ("ACTIVATE", "Start countdown"),
+                (false, false, _) => ("ACTIVATE", "Link lower office"),
+            };
+            let priority = if carrying
+                || (axis && self.connected)
+                || (allied && !self.connected && self.phase != "waiting")
             {
-                emit(Target::new(HUT.centre, "Telegraph hut", CgTeam::Free).hold(
-                    Area::Box(HUT.half),
-                    team,
-                    CgTeam::Allies,
-                    self.order,
-                    90,
-                    self.hut_contested,
-                ));
-            }
-            "ready" => {
-                let action = if axis { "Guard orders" } else { "Get orders" };
-                let tag = if axis { "DEFEND" } else { "COLLECT" };
-                emit(mark(HUT.centre, Urgent, tag, action, None));
-            }
-            "carried" | "delivered" => {
-                let action = if axis {
-                    "Guard office"
-                } else if self.phase == "carried" {
-                    match (at_office, self.local_courier) {
-                        (true, _) => "Hold for courier",
-                        (_, Some(true)) => "Deliver to lower office",
-                        (_, Some(false)) => "Secure lower office",
-                        (_, None) => "Lower office",
-                    }
-                } else if at_office {
-                    "Use to start"
+                Urgent
+            } else if axis || (self.connected && self.phase == "waiting") {
+                MapIconPriority::Normal
+            } else {
+                Primary
+            };
+            let timer = if carrying || self.connected {
+                signal
+            } else {
+                None
+            };
+            emit(mark(RECEIVER, priority, tag, action, timer));
+            if let Some(pos) = self.dropped {
+                let (tag, action) = if axis {
+                    ("DEFEND", "Guard dispatch")
                 } else {
-                    "Lower office"
+                    ("RECOVER", "Run dispatch")
                 };
-                let tag = if axis {
-                    "DEFEND"
-                } else if self.phase == "delivered" {
-                    "ACTIVATE"
-                } else if self.local_courier == Some(false) {
-                    "SECURE"
-                } else {
-                    "DELIVER"
-                };
-                emit(mark(OFFICE.centre, Urgent, tag, action, None));
+                let until = self
+                    .return_at
+                    .min(self.signal_due.unwrap_or(self.return_at));
+                emit(mark(pos, Primary, tag, action, Some(seconds_left(until))));
+            } else if self.phase == "ready" && allied {
+                emit(mark(HUT.centre, Primary, "COLLECT", "Run dispatch", None));
             }
-            _ => {
-                if let Some(pos) = self.dropped {
+        } else {
+            match self.phase {
+                "waiting" | "signalling"
+                    if allied || self.phase == "signalling" || HUT.contains(origin) =>
+                {
+                    emit(Target::new(HUT.centre, "Telegraph hut", CgTeam::Free).hold(
+                        Area::Box(HUT.half),
+                        team,
+                        CgTeam::Allies,
+                        self.order,
+                        90,
+                        self.hut_contested,
+                    ));
+                }
+                "ready" => {
                     let action = if axis { "Guard orders" } else { "Get orders" };
-                    let remaining = (self.return_at > now).then(|| seconds_left(self.return_at));
-                    let tag = if axis { "DEFEND" } else { "RECOVER" };
-                    emit(mark(pos, Urgent, tag, action, remaining));
+                    let tag = if axis { "DEFEND" } else { "COLLECT" };
+                    emit(mark(HUT.centre, Urgent, tag, action, None));
+                }
+                "carried" | "delivered" => {
+                    let action = if axis {
+                        "Guard office"
+                    } else if self.phase == "carried" {
+                        match (at_office, self.local_courier) {
+                            (true, _) => "Hold for courier",
+                            (_, Some(true)) => "Deliver to lower office",
+                            (_, Some(false)) => "Secure lower office",
+                            (_, None) => "Lower office",
+                        }
+                    } else if at_office {
+                        "Use to start"
+                    } else {
+                        "Lower office"
+                    };
+                    let tag = if axis {
+                        "DEFEND"
+                    } else if self.phase == "delivered" {
+                        "ACTIVATE"
+                    } else if self.local_courier == Some(false) {
+                        "SECURE"
+                    } else {
+                        "DELIVER"
+                    };
+                    emit(mark(OFFICE.centre, Urgent, tag, action, None));
+                }
+                _ => {
+                    if let Some(pos) = self.dropped {
+                        let action = if axis { "Guard orders" } else { "Get orders" };
+                        let remaining =
+                            (self.return_at > now).then(|| seconds_left(self.return_at));
+                        let tag = if axis { "DEFEND" } else { "RECOVER" };
+                        emit(mark(pos, Urgent, tag, action, remaining));
+                    }
                 }
             }
         }

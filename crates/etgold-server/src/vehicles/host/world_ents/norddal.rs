@@ -18,7 +18,8 @@ use crate::interest::EntityTeam::{self, Allies, Axis};
 use crate::vehicles::host::round::GS_PLAYING;
 
 const STATION_MS: i32 = 15_000;
-const ORDER_MS: i32 = 90_000;
+// The line carries a backup copy while the squad races the paper dispatch to the office.
+const TRANSMISSION_MS: i32 = 90_000;
 const RETURN_MS: i32 = 20_000;
 const COUNTDOWN_MS: i32 = 35_000;
 const WARNING_MS: i32 = 5_000;
@@ -79,6 +80,14 @@ fn control(actors: &[Actor], area: impl Fn(Actor) -> bool, team: EntityTeam) -> 
         }
     }
     occupied
+}
+
+fn hall_strength(actors: &[Actor]) -> i32 {
+    if control(actors, Actor::hall, Axis) {
+        actors.iter().filter(|a| a.hall()).take(3).count() as i32
+    } else {
+        0
+    }
 }
 
 // The locomotive can never back across a spawn unlock. Derive the limit from
@@ -150,8 +159,9 @@ enum Dispatch {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UseAction {
-    Start,
-    Cancel,
+    Transmit,
+    Connect,
+    Disconnect,
     Light,
     Avalanche,
 }
@@ -161,7 +171,8 @@ pub(in crate::vehicles) struct Scenario {
     train: [usize; 4],
     distance: f32,
     station: i32,
-    order: i32,
+    signal_due: Option<i32>,
+    connected: bool,
     dispatch: Dispatch,
     deadline: Option<i32>,
     slide_at: Option<i32>,
@@ -177,7 +188,7 @@ pub(in crate::vehicles) struct Scenario {
     activations: HashSet<i32>,
     usable: HashSet<i32>,
     last_scene: String,
-    spawn_state: Option<(bool, bool, bool, bool)>,
+    spawn_state: Option<[bool; 6]>,
 }
 
 impl Scenario {
@@ -185,11 +196,17 @@ impl Scenario {
         self.train.contains(&idx)
     }
 
+    fn relay_active(&self) -> bool {
+        self.connected || self.dispatch != Dispatch::Waiting
+    }
+
     fn publish_spawns(&mut self, engine: &mut dyn GameEngineBridge) {
         let captured = self.station == STATION_MS;
         let siding = self.distance >= SIDING;
         let crossing = self.distance >= BRIDGE;
-        let state = (captured, siding, crossing, self.camp);
+        let sent = self.dispatch != Dispatch::Waiting;
+        let defend = crossing || self.relay_active();
+        let state = [captured, siding, crossing, self.camp, sent, defend];
         if self.spawn_state == Some(state) {
             return;
         }
@@ -206,9 +223,10 @@ impl Scenario {
                 1820,
                 siding && !crossing,
             ),
-            ("East bridgehead", 1, 3648, -896, 1692, crossing),
+            ("East bridgehead", 1, 3648, -896, 1692, defend),
             ("Station cellar", 2, 21632, -10048, 1604, !captured),
             ("South camp", 2, 8448, -10496, 674, self.camp),
+            ("West fort", 2, -5120, 736, 1820, sent),
         ]
         .into_iter()
         .enumerate()
@@ -235,12 +253,17 @@ impl Scenario {
 
     // The hand hint and the Use button must agree about ownership and prerequisites.
     fn use_action(&self, a: Actor, now: i32, held: bool) -> Option<UseAction> {
-        if a.office() && self.dispatch == Dispatch::Delivered {
-            return match (a.team, self.deadline) {
-                (Allies, None) => Some(UseAction::Start),
-                (Axis, Some(at)) if now < at => Some(UseAction::Cancel),
+        if a.office() {
+            return match (a.team, self.connected) {
+                (Allies, false) => Some(UseAction::Connect),
+                (Axis, true) if self.deadline.is_none_or(|at| now < at) => {
+                    Some(UseAction::Disconnect)
+                }
                 _ => None,
             };
+        }
+        if a.team == Allies && a.hut() && self.dispatch == Dispatch::Waiting {
+            return Some(UseAction::Transmit);
         }
         if a.team == Allies && a.camp() && held && !self.fire {
             return Some(UseAction::Light);
@@ -260,18 +283,34 @@ impl Scenario {
             .saturating_sub(self.last_tick.replace(now).unwrap_or(now))
             .clamp(0, 200);
         let mut cues = Vec::new();
-        if self.station < STATION_MS && control(actors, Actor::hall, Axis) {
-            self.station = (self.station + dt).min(STATION_MS);
+        if self.station < STATION_MS {
+            self.station = (self.station + dt * hall_strength(actors)).min(STATION_MS);
             if self.station == STATION_MS {
                 cues.push("station");
             }
         }
-        if self.order < ORDER_MS && control(actors, Actor::hut, Allies) {
-            self.order = (self.order + dt).min(ORDER_MS);
-            if self.order == ORDER_MS {
-                self.dispatch = Dispatch::Ready;
-                cues.push("order");
-            }
+        let held = control(actors, Actor::camp, Allies);
+        // Latch both ends independently. One press can never reverse another press
+        // in the same tick, even when the last signal arrives on that tick.
+        let pressed = |action| {
+            actors
+                .iter()
+                .find(|a| a.activate && self.use_action(**a, now, held) == Some(action))
+                .copied()
+        };
+        let transmit = pressed(UseAction::Transmit);
+        let connect = pressed(UseAction::Connect).is_some();
+        let disconnect = pressed(UseAction::Disconnect).is_some();
+        let light = pressed(UseAction::Light).is_some();
+        let avalanche = pressed(UseAction::Avalanche).is_some();
+        if let Some(a) = transmit {
+            self.signal_due = Some(now.saturating_add(TRANSMISSION_MS));
+            self.dispatch = Dispatch::Carried(a.id, a.pos);
+            cues.push("order");
+        }
+        let previous = self.dispatch;
+        if self.signal_due.is_some_and(|at| now >= at) {
+            self.dispatch = Dispatch::Delivered;
         }
         let allied = || actors.iter().filter(|a| a.team == Allies);
         match self.dispatch {
@@ -285,7 +324,6 @@ impl Scenario {
                 if let Some(a) = allied().find(|a| a.id == id) {
                     if a.office() {
                         self.dispatch = Dispatch::Delivered;
-                        cues.push("delivery");
                     } else {
                         self.dispatch = Dispatch::Carried(id, a.pos);
                     }
@@ -303,27 +341,32 @@ impl Scenario {
                 }
             }
         }
-        let held = control(actors, Actor::camp, Allies);
-        // Evaluate simultaneous presses against the same state. In particular, Axis
-        // cannot cancel a timer that Allies only started on this tick.
-        let pressed = |action| {
-            actors
-                .iter()
-                .any(|a| a.activate && self.use_action(*a, now, held) == Some(action))
-        };
-        let start = pressed(UseAction::Start);
-        let cancel = pressed(UseAction::Cancel);
-        let light = pressed(UseAction::Light);
-        let avalanche = pressed(UseAction::Avalanche);
-        if start || cancel {
-            self.deadline = start.then(|| now.saturating_add(COUNTDOWN_MS));
+        if previous != Dispatch::Delivered && self.dispatch == Dispatch::Delivered {
+            self.signal_due = None;
+            cues.push("delivery");
+        }
+        if disconnect {
+            self.connected = false;
+            if self.deadline.take().is_some() {
+                cues.push("bell");
+            }
+        } else if connect {
+            self.connected = true;
+        }
+        if self.connected && self.dispatch == Dispatch::Delivered && self.deadline.is_none() {
+            self.deadline = Some(now.saturating_add(COUNTDOWN_MS));
             cues.push("bell");
         }
         if light {
             self.fire = true;
             cues.push("fire");
         }
-        self.camp = self.fire && held;
+        // Once lit, an empty camp stays available until Axis enter it.
+        if held {
+            self.camp = self.fire;
+        } else if actors.iter().any(|a| a.team == Axis && a.camp()) {
+            self.camp = false;
+        }
         if avalanche {
             self.slide_at = Some(now.saturating_add(WARNING_MS));
             cues.push("rumble");
@@ -382,7 +425,6 @@ impl Scenario {
     fn hud(&self, actors: &[Actor]) -> String {
         let centre = pose(self.distance - PIVOTS[2]).0;
         let phase = match self.dispatch {
-            Dispatch::Waiting if actors.iter().any(|a| a.team == Allies && a.hut()) => "signalling",
             Dispatch::Waiting => "waiting",
             Dispatch::Ready => "ready",
             Dispatch::Carried(..) => "carried",
@@ -398,7 +440,11 @@ impl Scenario {
         let mut hud = format!(
             "hud {} {} {x} {y} {phase} {} {return_at}",
             self.station / 1000,
-            self.order / 1000,
+            if self.dispatch == Dispatch::Waiting {
+                0
+            } else {
+                90
+            },
             i32::from(self.rolling()),
         );
         // Older clients still read the moving flag and ignore the optional hint.
@@ -418,16 +464,25 @@ impl Scenario {
             actors.iter().any(|a| a.team == Axis && area(*a))
                 && actors.iter().any(|a| a.team == Allies && area(*a))
         };
-        if self.station < STATION_MS && contested(Actor::hall) {
-            hud.push_str(" hall-contested");
-        }
-        if self.order < ORDER_MS && contested(Actor::hut) {
-            hud.push_str(" hut-contested");
+        if self.station < STATION_MS {
+            let strength = hall_strength(actors);
+            if strength > 1 {
+                hud.push_str(&format!(" hall-speed={strength}"));
+            } else if contested(Actor::hall) {
+                hud.push_str(" hall-contested");
+            }
         }
         if contested(Actor::camp) {
             hud.push_str(" camp-contested");
         }
-        // Distinguish delivery from securing the office without broadcasting a moving position.
+        // Preserve the legacy HUD prefix. Deadlines use server time, including on late joins.
+        hud.push_str(" relay");
+        if self.connected {
+            hud.push_str(" connected");
+        }
+        if let Some(at) = self.signal_due {
+            hud.push_str(&format!(" signal={at}"));
+        }
         if let Dispatch::Carried(id, _) = self.dispatch {
             hud.push_str(&format!(" courier={id}"));
         }
@@ -522,7 +577,7 @@ impl WorldEntState {
 
     pub(super) fn norddal_clear(&self, engine: &mut dyn GameEngineBridge) {
         if self.scenario.is_some() {
-            for slot in 0..7 {
+            for slot in 0..8 {
                 engine.set_configstring(CS_MULTI_SPAWNTARGETS + slot, "");
             }
             engine.set_configstring(CS_SCENE, "");
@@ -560,20 +615,24 @@ impl WorldEntState {
             .and_then(|(team, at)| (now.saturating_sub(at) >= FILM_MS).then_some(team))
     }
 
-    // 1 woodshed, 2 barracks, 3 baggage, 4 siding, 5 bridgehead, 6 cellar, 7 camp.
+    // 1 woodshed, 2 barracks, 3 baggage, 4 siding, 5 bridgehead, 6 cellar, 7 camp, 8 fort.
     pub(in crate::vehicles) fn norddal_spawn(
         &self,
         team: EntityTeam,
         choice: Option<usize>,
     ) -> Option<usize> {
         let s = self.scenario.as_ref()?;
+        let sent = s.dispatch != Dispatch::Waiting;
         match team {
+            Axis if choice == Some(5) && s.relay_active() => Some(5),
+            Axis if choice.is_none() && s.deadline.is_some() => Some(5),
             Axis if choice == Some(1) || s.station < STATION_MS => Some(1),
             Axis if s.distance >= BRIDGE => Some(5),
             Axis if s.distance >= SIDING => Some(4),
             Axis => Some(3),
             Allies if choice == Some(6) && s.station < STATION_MS => Some(6),
             Allies if choice == Some(7) && s.camp => Some(7),
+            Allies if sent && choice != Some(2) => Some(8),
             Allies => Some(2),
             _ => None,
         }
@@ -734,6 +793,10 @@ impl NativeVehicleGameHost {
         ];
         for speaker in &mut self.world_ents.speakers {
             let point = match speaker.def.targetname.as_str() {
+                "nd_receiver" => {
+                    speaker.looping = s.connected && s.deadline.is_none() && winner.is_none();
+                    continue;
+                }
                 "nd_wheels" => loco_origin + axis * (640. - PIVOTS[0]),
                 "nd_steam" => loco_origin + axis * (104. - PIVOTS[0]),
                 "nd_bogies_1" => coach_origins[0],
@@ -945,10 +1008,10 @@ mod tests {
             };
             let centre = pose(s.distance - PIVOTS[2]).0;
             let ally = actor(2, Allies, centre.x, centre.y, 1832.);
-            assert!(s.hud(&[]).ends_with("0 0 board"));
+            assert!(s.hud(&[]).contains("0 0 board"));
             s.advance(0, &[ally], s.distance);
             assert_eq!(s.velocity, -REVERSE_SPEED);
-            assert!(s.hud(&[]).ends_with(&format!("1 0 {name}")));
+            assert!(s.hud(&[]).contains(&format!("1 0 {name}")));
             assert_eq!(s.projected_distance(0.2), stop);
             s.distance = stop;
             s.advance(200, &[ally], s.distance);
@@ -989,19 +1052,22 @@ mod tests {
     #[test]
     fn hud_reports_committed_progress_without_exposing_courier_coordinates() {
         let mut s = Scenario::default();
-        assert_eq!(s.hud(&[]), "hud 0 0 22016 -9472 waiting 0 0");
+        assert_eq!(s.hud(&[]), "hud 0 0 22016 -9472 waiting 0 0 relay");
         s.station = STATION_MS;
-        s.order = ORDER_MS;
+        s.signal_due = Some(91_000);
         s.dispatch = Dispatch::Carried(2, HUT);
         s.velocity = TRAIN_SPEED;
         s.distance = 90.;
-        assert_eq!(s.hud(&[]), "hud 15 90 21920 -9472 carried 1 0 courier=2");
+        assert_eq!(
+            s.hud(&[]),
+            "hud 15 90 21920 -9472 carried 1 0 relay signal=91000 courier=2"
+        );
         s.blocked = true;
-        assert!(s.hud(&[]).ends_with("carried 0 0 courier=2"));
+        assert!(s.hud(&[]).contains("carried 0 0 relay"));
     }
 
     #[test]
-    fn capture_pauses_and_speed_is_independent_of_count() {
+    fn capture_pauses_and_train_speed_is_independent_of_count() {
         let mut s = Scenario::default();
         let hall = actor(1, Axis, 21632., -9920., 1822.);
         let guard = actor(2, Allies, 21632., -9920., 1822.);
@@ -1010,7 +1076,7 @@ mod tests {
             s.advance(i * 100, &[hall, guard, deck], START);
         }
         assert_eq!(s.station, 0);
-        assert!(s.hud(&[hall, guard]).ends_with("hall-contested"));
+        assert!(s.hud(&[hall, guard]).contains("hall-contested"));
         assert_eq!(s.velocity, 0.);
         for i in 151..=300 {
             s.advance(i * 100, &[hall, deck], START);
@@ -1026,12 +1092,47 @@ mod tests {
     }
 
     #[test]
+    fn hall_capture_scales_up_to_three_players() {
+        let mut s = Scenario::default();
+        let squad = [1, 2, 3, 4].map(|id| actor(id, Axis, 21632., -9920., 1822.));
+        assert!(s.hud(&squad).contains("hall-speed=3"));
+        for tick in 0..25 {
+            s.advance(tick * 200, &squad, START);
+        }
+        assert_eq!(s.station, 14400);
+        assert_eq!(s.advance(5000, &squad, START), ["station"]);
+        assert!(!s.hud(&squad).contains("hall-speed"));
+    }
+
+    #[test]
+    fn relay_spawns_leave_base_and_rail_choices_available() {
+        let mut world = WorldEntState::default();
+        world.scenario = Some(Scenario::default());
+        assert_eq!(world.norddal_spawn(Allies, Some(8)), Some(2));
+        assert_eq!(world.norddal_spawn(Axis, Some(5)), Some(1));
+        world.scenario.as_mut().unwrap().connected = true;
+        assert_eq!(world.norddal_spawn(Axis, Some(5)), Some(5));
+        assert_eq!(world.norddal_spawn(Axis, None), Some(1));
+        let s = world.scenario.as_mut().unwrap();
+        s.dispatch = Dispatch::Delivered;
+        s.deadline = Some(COUNTDOWN_MS);
+        s.station = STATION_MS;
+        assert_eq!(world.norddal_spawn(Allies, None), Some(8));
+        assert_eq!(world.norddal_spawn(Allies, Some(2)), Some(2));
+        assert_eq!(world.norddal_spawn(Axis, None), Some(5));
+        assert_eq!(world.norddal_spawn(Axis, Some(3)), Some(3));
+        world.scenario.as_mut().unwrap().deadline = None;
+        assert_eq!(world.norddal_spawn(Axis, None), Some(3));
+    }
+
+    #[test]
     fn order_recovers_after_disconnect_and_delivery_survives_cancellation() {
         let mut s = Scenario::default();
-        let hut = actor(2, Allies, 2048., 6656., 540.);
-        for i in 0..=900 {
-            s.advance(i * 100, &[hut], START);
-        }
+        let mut hut = actor(2, Allies, 2048., 6656., 540.);
+        s.advance(0, &[hut], START);
+        assert!(s.usable.contains(&hut.id));
+        hut.activate = true;
+        s.advance(90000, &[hut], START);
         assert!(matches!(s.dispatch, Dispatch::Carried(2, _)));
         s.advance(90100, &[], START);
         s.advance(110099, &[], START);
@@ -1055,6 +1156,52 @@ mod tests {
         s.advance(180500, &[cancel], START);
         assert_eq!(s.clone().finish(180500, FINISH), Some(Axis));
         assert_eq!(s.finish(180500, START), Some(Allies));
+    }
+
+    #[test]
+    fn office_and_hut_can_be_taken_in_either_order_without_a_stationary_player() {
+        let mut hut = actor(1, Allies, 2048., 6656., 542.);
+        let mut office = actor(2, Allies, 0., 32., 1432.);
+        hut.activate = true;
+        office.activate = true;
+        for (first, second) in [(hut, office), (office, hut)] {
+            let mut s = Scenario::default();
+            s.advance(0, &[first], START);
+            s.advance(500, &[second], START);
+            assert!(s.connected);
+            assert_eq!(s.deadline, None);
+            let due = s.signal_due.unwrap();
+            s.advance(due - 1, &[], START);
+            assert_eq!(s.deadline, None);
+            let cues = s.advance(due, &[], START);
+            assert_eq!(cues, ["delivery", "bell"]);
+            assert_eq!(s.deadline, Some(due + COUNTDOWN_MS));
+            assert_eq!(s.dispatch, Dispatch::Delivered);
+            assert!(s.advance(due + 100, &[], START).is_empty());
+        }
+    }
+
+    #[test]
+    fn axis_can_cut_the_receiver_but_cannot_erase_the_teams_orders() {
+        let mut s = Scenario::default();
+        let mut hut = actor(1, Allies, 2048., 6656., 542.);
+        let mut office = actor(2, Allies, 0., 32., 1432.);
+        hut.activate = true;
+        office.activate = true;
+        let axis = Actor {
+            id: 3,
+            team: Axis,
+            ..office
+        };
+        s.advance(0, &[hut, office, axis], START);
+        assert!(s.connected && s.usable.contains(&axis.id));
+        s.advance(100, &[axis], START);
+        assert!(!s.connected);
+        s.advance(TRANSMISSION_MS, &[], START);
+        assert_eq!(s.dispatch, Dispatch::Delivered);
+        assert_eq!(s.deadline, None);
+        s.advance(TRANSMISSION_MS + 100, &[office], START);
+        assert_eq!(s.deadline, Some(TRANSMISSION_MS + 100 + COUNTDOWN_MS));
     }
 
     #[test]
@@ -1095,5 +1242,10 @@ mod tests {
         assert!(!s.camp && s.fire);
         s.advance(3, &[ally], START);
         assert!(s.camp);
+        s.advance(4, &[], START);
+        assert!(s.camp);
+        s.advance(5, &[axis], START);
+        s.advance(6, &[], START);
+        assert!(!s.camp);
     }
 }

@@ -9,13 +9,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 - Norddal announces the current team objective on spawn and when it changes. A light wind crosses the valley, and the frozen river is slippery.
 - Norddal’s avalanche rolls down the slope with a radio warning, nearby cracking ice and a quieter rumble in the distance. Snow and fog build and clear gradually.
-- Usable objects share a hand prompt. Only the telegraph hut has a telegraph set on Norddal.
+- Usable objects share a hand prompt. Norddal’s two working telegraphs are in the northern hut and the lower bridge office.
+- On Norddal, Allies can send orders and connect the office in either order. The signal travels on its own, or a courier can beat it there. Axis can cut the link at the office.
+- Norddal squads capture the ticket hall faster together. West fort and the east bridgehead let reinforcements join the office fight, and Allies can leave a lit south camp until Axis contest it.
 - Dublon Island’s comms tunnel starts dry. The sluice now floods only the generator hall, keeping the entrances clear and cutting down on splashing.
 - Iron Valley, Dublon Island and Norddal now use framed black-and-white map previews in the style of the original maps.
 - Norddal’s blizzard lasts five minutes. The night sky fades into the snow at the horizon.
 
 ### Fixed
 
+- Norddal bots follow the doorways around ticket counters and take the stairs to the lower bridge office.
 - Bots request health and ammunition once per shortage. Medics look for a way around walls before trying to revive a teammate.
 - Reset first-person movement and animation on respawn to prevent shaking while running.
 - Norddal’s train badges and compass marker follow the moving coach smoothly.

@@ -1082,6 +1082,78 @@ fn norddal_compass_shows_reverse_opportunities_and_destination() {
 }
 
 #[test]
+fn norddal_relay_prompts_work_in_either_order_and_identify_the_courier() {
+    let mut state = CGameState::new();
+    state.match_info.map_name = "norddal".into();
+    state.local_client_num = 2;
+    state.server_time_ms = 1000;
+    let hut = Vec3::new(2048., 6656., 542.);
+    let office = Vec3::new(0., 32., 1432.);
+    let hall = Vec3::new(21632., -9920., 1824.);
+    state.apply_configstring(
+        922,
+        "norddal 0 0 0 0 hud 6 0 22016 -9472 waiting 0 0 hall-speed=3 relay",
+    );
+    assert_eq!(
+        local_capture(&state, CgTeam::Axis, hall)
+            .unwrap()
+            .point_name,
+        "3s"
+    );
+    assert!(local_capture(&state, CgTeam::Allies, hut).is_none());
+    assert_eq!(
+        local_prompt(&state, CgTeam::Allies, hut).unwrap().text,
+        "Use to send orders"
+    );
+    assert_eq!(
+        local_prompt(&state, CgTeam::Allies, office).unwrap().text,
+        "Use to connect receiver"
+    );
+    state.apply_configstring(
+        922,
+        "norddal 0 0 0 0 hud 15 0 22016 -9472 waiting 0 0 relay connected",
+    );
+    assert_eq!(
+        norddal_briefing(&state, CgTeam::Allies),
+        Some("sound/norddal/hq_transmit.wav")
+    );
+    assert_eq!(
+        local_prompt(&state, CgTeam::Axis, office).unwrap().text,
+        "Use to disconnect receiver"
+    );
+    state.apply_configstring(
+        922,
+        "norddal 0 0 0 0 hud 15 90 22016 -9472 carried 0 0 relay connected signal=91000 courier=2",
+    );
+    assert_eq!(
+        norddal_briefing(&state, CgTeam::Allies),
+        Some("sound/norddal/hq_carry.wav")
+    );
+    state.local_client_num = 3;
+    assert_eq!(
+        norddal_briefing(&state, CgTeam::Allies),
+        Some("sound/norddal/hq_linked.wav")
+    );
+    assert_eq!(
+        local_prompt(&state, CgTeam::Allies, office)
+            .unwrap()
+            .seconds,
+        Some(90)
+    );
+    state.apply_configstring(
+        922,
+        "norddal 0 0 0 36000 hud 15 90 22016 -9472 delivered 0 0 relay connected",
+    );
+    assert_eq!(
+        local_prompt(&state, CgTeam::Axis, office).unwrap().text,
+        "Use to cancel"
+    );
+    let deck = local_prompt(&state, CgTeam::Axis, office + Vec3::Z * 384.).unwrap();
+    assert!(deck.text.contains("Stairs"));
+    assert_eq!(deck.seconds, Some(35));
+}
+
+#[test]
 fn norddal_local_objectives_show_progress_actions_and_warnings() {
     let mut state = CGameState::new();
     state.match_info.map_name = "maps/Norddal.egw".into();
