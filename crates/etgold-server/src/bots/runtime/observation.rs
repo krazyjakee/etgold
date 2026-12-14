@@ -123,6 +123,8 @@ pub struct BotPlayerObservation {
     pub alive: bool,
     pub wounded: bool,
     pub limbo: bool,
+    /// Authoritative deployment countdown for wounded bots, when available.
+    pub reinforce_remaining_ms: Option<u32>,
     pub posture: BotPosture,
     pub zoomed: bool,
     pub on_ladder: bool,
@@ -260,6 +262,7 @@ impl BotPlayerObservation {
             alive,
             wounded,
             limbo,
+            reinforce_remaining_ms: None,
             posture,
             zoomed,
             on_ladder: pm_flags.contains(PmFlags::LADDER),

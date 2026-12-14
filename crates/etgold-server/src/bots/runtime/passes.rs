@@ -114,13 +114,16 @@ impl BotRuntime {
                 continue;
             };
             let obs = &ctx.players[p_idx];
+            if !obs.alive {
+                continue;
+            }
             let cid = agent.client_num as i32;
             let ft = engine.fireteams.fireteam_of(cid);
             let has_mortar = obs.has_weapon(WP_MORTAR) || obs.has_weapon(WP_MORTAR2);
             profiles.push(BotStrategicProfile {
                 client_num: cid,
                 team: agent.team,
-                class: agent.class,
+                class: obs.class,
                 origin: obs.origin,
                 fireteam_id: ft.map(|f| f.id),
                 is_fireteam_leader: ft.is_some_and(|f| f.leader_client_num == cid),
@@ -213,11 +216,14 @@ impl BotRuntime {
                 continue;
             };
             let obs = &ctx.players[p_idx];
+            if !obs.alive {
+                continue;
+            }
             let has_mortar = obs.has_weapon(WP_MORTAR) || obs.has_weapon(WP_MORTAR2);
             profiles.push(BotStrategicProfile {
                 client_num: agent.client_num as i32,
                 team: agent.team,
-                class: agent.class,
+                class: obs.class,
                 origin: obs.origin,
                 fireteam_id: None,
                 is_fireteam_leader: false,
@@ -351,9 +357,13 @@ impl BotRuntime {
                 if !obs.alive {
                     continue;
                 }
-                let allow_switch = !agent.manually_added;
+                let allow_switch = !agent.manually_added
+                    && self
+                        .brains
+                        .get(&agent.client_num)
+                        .is_none_or(|b| b.pending_class.is_none());
                 if let Some(action) =
-                    evaluate_human_request_response(agent.class, obs.origin, &req, allow_switch)
+                    evaluate_human_request_response(obs.class, obs.origin, &req, allow_switch)
                 {
                     let dist = match action {
                         HumanRequestAction::AssistTeammate { target_pos, .. } => {
@@ -394,13 +404,11 @@ impl BotRuntime {
                         target_class,
                         ack_macro,
                     } => {
-                        if let Some(agent) = self.manager.agent_mut(slot) {
-                            agent.class = target_class;
-                            extra_commands
-                                .entry(slot)
-                                .or_default()
-                                .push(format!("class {}", target_class.et_class_cmd_arg()));
-                        }
+                        self.brains.entry(slot).or_default().pending_class = Some(target_class);
+                        extra_commands
+                            .entry(slot)
+                            .or_default()
+                            .push(format!("class {}", target_class.et_class_cmd_arg()));
                         self.try_queue_voice_macro(
                             slot,
                             team,
@@ -560,11 +568,14 @@ impl BotRuntime {
                 .get(&slot)
                 .map_or(0, |b| b.perception.targets().len());
             let brain = self.brains.entry(slot).or_default();
+            let unread = self.sensory_sequence.wrapping_sub(brain.sensory_cursor);
+            let start = self.sensory_events.len().saturating_sub(unread as usize);
+            brain.sensory_cursor = self.sensory_sequence;
             let best = brain.perception.update(
                 &perc_obs,
                 &cands,
                 ctx.smoke_clouds,
-                &self.sensory_events,
+                &self.sensory_events.make_contiguous()[start..],
                 &los,
                 disguise_roll,
             );

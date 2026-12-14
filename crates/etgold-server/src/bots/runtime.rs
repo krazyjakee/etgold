@@ -11,9 +11,11 @@ mod observation;
 mod passes;
 mod script_probe;
 mod step;
+#[cfg(test)]
+mod tests;
 mod vfs_load;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use etgold_bsp::{EgwNavMesh, NavPolyRef};
 use etgold_cvar::{CvarFlags, CvarRegistry};
@@ -194,6 +196,9 @@ impl TickAllyScratch {
 struct BotBrainState {
     motion: motion::FootMotion,
     perception: BotPerception,
+    sensory_cursor: u64,
+    pending_class: Option<BotClass>,
+    deployment_target: Option<Vec3>,
     aim: BotAimController,
     medic: MedicBrain,
     field_ops: FieldOpsBrain,
@@ -256,6 +261,9 @@ impl Default for BotBrainState {
         Self {
             motion: motion::FootMotion::default(),
             perception: BotPerception::new(),
+            sensory_cursor: 0,
+            pending_class: None,
+            deployment_target: None,
             aim: BotAimController::new(),
             medic: MedicBrain::new(),
             field_ops: FieldOpsBrain::new(),
@@ -379,7 +387,8 @@ pub struct BotRuntime {
     /// Level time (ms) until which passengers of a vehicle entity should dismount after the
     /// driver reached its frontline drop-off point.
     vehicle_dismount_until_ms: HashMap<i32, i32>,
-    sensory_events: Vec<SensoryEvent>,
+    sensory_events: VecDeque<SensoryEvent>,
+    sensory_sequence: u64,
     pending_human_requests: Vec<(BotTeam, HumanSquadRequest)>,
     spatial_scratch: Vec<SpatialEntry>,
     tick_scratch: TickAllyScratch,
@@ -427,7 +436,8 @@ impl BotRuntime {
             mg42: BotMg42Director::default(),
             brains: HashMap::new(),
             vehicle_dismount_until_ms: HashMap::new(),
-            sensory_events: Vec::new(),
+            sensory_events: VecDeque::with_capacity(MAX_SENSORY_EVENTS),
+            sensory_sequence: 0,
             pending_human_requests: Vec::new(),
             spatial_scratch: Vec::with_capacity(64),
             tick_scratch: TickAllyScratch::default(),
@@ -489,6 +499,9 @@ impl BotRuntime {
         }
         if let Some(paused) = cvars.get_bool("bot_pause") {
             self.bots_paused = paused;
+            if paused {
+                self.sensory_events.clear();
+            }
         }
 
         if self.manager.config.enable != prev_enable
@@ -620,9 +633,14 @@ impl BotRuntime {
 
     /// Record a sensory event (gunfire, explosion, footstep, incoming damage) for perception.
     pub fn record_sensory_event(&mut self, event: SensoryEvent) {
-        if self.sensory_events.len() < MAX_SENSORY_EVENTS {
-            self.sensory_events.push(event);
+        if self.bots_paused {
+            return;
         }
+        if self.sensory_events.len() == MAX_SENSORY_EVENTS {
+            self.sensory_events.pop_front();
+        }
+        self.sensory_events.push_back(event);
+        self.sensory_sequence = self.sensory_sequence.wrapping_add(1);
     }
 
     /// Synchronize [`BotManager::dynamic_nav`] bridge gates with live `effect "bridge"` objectives
@@ -807,6 +825,59 @@ impl BotRuntime {
         (class, loadout.primary_weapon, loadout.secondary_weapon)
     }
 
+    fn reconcile_observations(
+        &mut self,
+        ctx: &BotWorldContext<'_>,
+        active_bots: &[usize],
+        player_by_slot: &HashMap<usize, usize>,
+    ) {
+        // Reconcile host state before planning or scanning. A class command can be
+        // latched until reinforcement, or replaced by the host under class limits.
+        for &slot in active_bots {
+            let brain = self.brains.entry(slot).or_default();
+            let Some(&idx) = player_by_slot.get(&slot) else {
+                brain.sensory_cursor = self.sensory_sequence;
+                continue;
+            };
+            let obs = &ctx.players[idx];
+            if !obs.alive {
+                brain.sensory_cursor = self.sensory_sequence;
+                if brain.was_alive {
+                    self.scheduler.remove_bot(slot);
+                    if let Some(agent) = self.manager.agent_mut(slot) {
+                        agent.goal = None;
+                        agent.locomotion.clear_path();
+                    }
+                }
+                brain.objective_assignment = None;
+                if let Some(job) = brain.territory_assignment.take() {
+                    brain.deployment_target = Some(vfs_load::directive_target_pos(&job.directive));
+                }
+                continue;
+            }
+            brain.deployment_target = None;
+            if !brain.was_alive {
+                brain.perception.reset();
+            }
+            if brain.pending_class == Some(obs.class) || (!brain.was_alive && !brain.was_wounded) {
+                brain.pending_class = None;
+            }
+            if let Some(agent) = self.manager.agent_mut(slot)
+                && agent.team_class_synced
+                && agent.team == obs.team
+                && agent.class != obs.class
+            {
+                agent.class = obs.class;
+                agent.goal = None;
+                agent.locomotion.clear_path();
+                self.scheduler.remove_bot(slot);
+                brain.territory_assignment = None;
+                brain.objective_assignment = None;
+                self.release_classic_job(slot);
+            }
+        }
+    }
+
     /// Run one full scheduled Bot AI tick across all active bots.
     pub fn step_tick(
         &mut self,
@@ -850,6 +921,7 @@ impl BotRuntime {
             player_by_slot.insert(p.slot_idx, idx);
         }
 
+        self.reconcile_observations(ctx, &active_bots, &player_by_slot);
         self.rebuild_spatial_grid(ctx);
 
         let mut fireteams_changed = false;
@@ -912,7 +984,16 @@ impl BotRuntime {
             }
         }
 
-        self.sensory_events.clear();
+        // A staggered scan consumes only its own events. Keep the unread suffix
+        // for other bots, even when several events share a server timestamp.
+        let unread = active_bots
+            .iter()
+            .filter_map(|slot| self.brains.get(slot))
+            .map(|brain| self.sensory_sequence.wrapping_sub(brain.sensory_cursor))
+            .max()
+            .unwrap_or(0);
+        let consumed = self.sensory_events.len().saturating_sub(unread as usize);
+        self.sensory_events.drain(..consumed);
         BotTickBatch {
             hibernating: false,
             actions,

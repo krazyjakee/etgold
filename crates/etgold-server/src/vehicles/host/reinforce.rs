@@ -83,9 +83,18 @@ impl ReinforceState {
         i32::try_from(elapsed.rem_euclid(i64::from(cycle.max(1)))).ok()
     }
 
+    pub(super) fn bot_remaining_ms(&self, team: EntityTeam, now: i32) -> Option<u32> {
+        if self.gamestate == GS_INTERMISSION {
+            return Some(u32::MAX);
+        }
+        if self.force_respawn_s == -1 || self.gamestate != GS_PLAYING {
+            return Some(0);
+        }
+        Some(self.next_wave_ms(team, now)?.saturating_sub(now) as u32)
+    }
+
     /// Level time of `team`'s next wave strictly after `now` (the frame on which
     /// [`Self::wave_phase`] wraps back below its previous value).
-    #[cfg(test)]
     pub(in crate::vehicles) fn next_wave_ms(&self, team: EntityTeam, now: i32) -> Option<i32> {
         let (_, cycle) = self.team_cycle(team)?;
         let phase = self.wave_phase(team, now)?;
@@ -332,6 +341,9 @@ mod tests {
         // Axis: (12000 + 1000 - 1000) % 30000 = 12000 at level start -> wave at 19 s.
         assert_eq!(w.wave_phase(EntityTeam::Axis, 1_000), Some(12_000));
         assert_eq!(w.next_wave_ms(EntityTeam::Axis, 1_000), Some(19_000));
+        assert_eq!(w.bot_remaining_ms(EntityTeam::Axis, 18_500), Some(500));
+        assert_eq!(w.bot_remaining_ms(EntityTeam::Allies, 18_500), Some(15_500));
+        assert_eq!(w.bot_remaining_ms(EntityTeam::Axis, 19_000), Some(30_000));
         assert_eq!(w.wave_phase(EntityTeam::Axis, 19_000), Some(0));
         assert_eq!(w.next_wave_ms(EntityTeam::Axis, 19_000), Some(49_000));
         // Allies: (7000 + 0) % 20000 -> wave at 14 s, then every 20 s.

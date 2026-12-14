@@ -142,7 +142,16 @@ impl BotRuntime {
         if let Some((_, ref hints)) = loaded_hints {
             obj_map.apply_hints(hints);
         }
-        self.egw_objective_map = obj_map.has_objectives().then_some(obj_map);
+        // Native flags and carryables have their own live task lists. Keep BSP
+        // team_WOLF_checkpoint maps on the Classic goal and script path.
+        let has_native_tasks = parsed_entities.iter().any(|entity| {
+            entity.classname().map(str::trim).is_some_and(|name| {
+                name.eq_ignore_ascii_case("egw_capture_flag")
+                    || name.eq_ignore_ascii_case("egw_carryable")
+                    || name.eq_ignore_ascii_case("egw_dropoff_zone")
+            })
+        });
+        self.egw_objective_map = (obj_map.has_objectives() || has_native_tasks).then_some(obj_map);
 
         let prev_navlinks = self
             .active_script_summary
@@ -415,7 +424,7 @@ impl BotRuntime {
 
     /// Ensure per-bot brain state exists for newly registered `slot_idx`.
     pub fn on_bot_added(&mut self, slot_idx: usize) {
-        self.brains.entry(slot_idx).or_default();
+        self.brains.entry(slot_idx).or_default().sensory_cursor = self.sensory_sequence;
     }
 
     /// Clean up all per-bot state across manager, scheduler, blackboard, voice limiter, and brains.

@@ -50,7 +50,7 @@ impl BotRuntime {
         let now_u64 = ctx.level_time_ms.max(0) as u64;
 
         let agent_team = self.manager.agent(slot)?.team;
-        let agent_class = self.manager.agent(slot)?.class;
+        let agent_class = obs.class;
         if !obs.alive {
             self.release_vehicle_seat_reservation(slot);
         } else if let Some(tank_action) = self.try_step_mounted_classic_tank(slot, obs, ctx) {
@@ -598,8 +598,6 @@ impl BotRuntime {
         } else {
             None
         };
-        let reinforce_remaining_ms =
-            15_000_u32.saturating_sub((ctx.level_time_ms.max(0) as u32) % 15_000);
         let default_weapon = resolve_default_weapon(obs, overrides.weapon);
 
         let loco_obs = BotLocomotionObservation {
@@ -627,7 +625,8 @@ impl BotRuntime {
             is_in_limbo: obs.limbo,
             nearest_friendly_medic_dist,
             friendly_medic_approaching: nearest_friendly_medic_dist.is_some_and(|d| d <= 512.0),
-            reinforce_remaining_ms,
+            // Hosts without a wave clock can still accept a tap-out without a nearby medic.
+            reinforce_remaining_ms: obs.reinforce_remaining_ms.unwrap_or(0),
             dt_ms: ctx.dt_ms,
         };
         let tick_input = BotTickInput {

@@ -94,7 +94,6 @@ impl BotRuntime {
                 let was_revived = brain.was_wounded;
                 brain.medic.on_spawn();
                 brain.field_ops.on_spawn(was_revived);
-                brain.perception.reset();
                 brain.aim.reset();
                 brain.motion = Default::default();
                 brain.vehicle_driver.reset();

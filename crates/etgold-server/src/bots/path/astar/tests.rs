@@ -183,3 +183,70 @@ fn routed_astar_follows_flank_waypoints_and_falls_back_when_gate_closes() {
     assert!(fallback.corridor.contains(&NavPolyRef::new(0, 1)));
     assert!(!fallback.corridor.contains(&NavPolyRef::new(0, 2)));
 }
+
+#[test]
+fn failed_route_legs_and_direct_fallback_share_the_scheduler_budget() {
+    use crate::bots::scheduler::{BotScheduler, PathQueryRequest};
+
+    let mut nav = build_two_lane_navmesh();
+    // The via polygon still snaps, but the start polygon has no exit. Each
+    // failed search must charge its single expansion to the same query.
+    nav.tiles[0].polys[0].link_count = 0;
+    let dynamic = DynamicNavState::new();
+    let mut scheduler = BotScheduler::default();
+    scheduler.config.max_astar_expansions_per_tick = 3;
+    scheduler.config.max_expansions_per_query = 3;
+    let req = PathQueryRequest {
+        client_num: 0,
+        start: Vec3::new(32.0, 32.0, 0.0),
+        goal: Vec3::new(80.0, 80.0, 0.0),
+        filter: PathFilter::infantry(BotTeam::Allies, false),
+        goal_id: None,
+    };
+    let via = Vec3::new(224.0, 32.0, 0.0);
+    scheduler.enqueue_routed_path_query(req, vec![via; 2]);
+    scheduler.enqueue_routed_path_query(
+        PathQueryRequest {
+            client_num: 1,
+            ..req
+        },
+        vec![via; 4],
+    );
+    let _ = scheduler.begin_tick(0, 1, &[0, 1]);
+    let first = scheduler.process_path_queue(&nav, &dynamic, None);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].path.as_ref().unwrap().expansions, 3);
+    assert_eq!(scheduler.telemetry().astar_expansions_used, 3);
+    assert_eq!(scheduler.pending_path_queries(), 1);
+
+    let _ = scheduler.begin_tick(1, 1, &[0, 1]);
+    let second = scheduler.process_path_queue(&nav, &dynamic, None);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].client_num, 1);
+    assert!(second[0].path.is_none());
+    assert_eq!(scheduler.telemetry().astar_expansions_used, 3);
+    assert_eq!(scheduler.telemetry().path_queries_executed, 1);
+}
+
+#[test]
+fn exhausted_route_returns_the_completed_prefix_only_when_partial_is_allowed() {
+    let nav = build_two_lane_navmesh();
+    let mut filter = PathFilter::infantry(BotTeam::Allies, false);
+    filter.max_expansions = 1;
+    let route = |partial| {
+        find_routed_path(
+            &nav,
+            Vec3::new(32.0, 32.0, 0.0),
+            &[Vec3::new(224.0, 32.0, 0.0)],
+            Vec3::new(224.0, 224.0, 0.0),
+            &filter,
+            &DynamicNavState::new(),
+            partial,
+        )
+    };
+    assert!(route(false).is_none());
+    let prefix = route(true).unwrap();
+    assert!(prefix.partial);
+    assert_eq!(prefix.expansions, 1);
+    assert_eq!(prefix.corridor.last(), Some(&NavPolyRef::new(0, 1)));
+}

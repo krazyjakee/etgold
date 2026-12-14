@@ -11,7 +11,7 @@ use crate::bots::classic_modes::{
     CarryableState, ClassicActionDecision, ClassicActionKind, ClassicBotContext, ClassicGoalKind,
     weapons_mask_from_ps,
 };
-use crate::bots::path::{BotTeam, PathFilter, find_routed_path_with_index};
+use crate::bots::path::{BotTeam, PathFilter};
 use crate::bots::runtime::observation::BotWorldContext;
 use crate::bots::runtime::vfs_load::{
     direct_fallback_path, directive_target_pos, ensure_cached_offmesh_index, find_squad_anchor,
@@ -39,8 +39,6 @@ impl BotRuntime {
     ) {
         let now_u64 = ctx.level_time_ms.max(0) as u64;
         let dyn_gen = self.manager.dynamic_nav.generation();
-        type RoutedPathRequest = (usize, Vec3, Vec<Vec3>, Vec3, PathFilter, Option<u64>);
-        let mut routed_requests: Vec<RoutedPathRequest> = Vec::new();
 
         for &slot in tactical_bots {
             let Some(&p_idx) = player_by_slot.get(&slot) else {
@@ -51,7 +49,7 @@ impl BotRuntime {
                 continue;
             };
             let agent_team = agent.team;
-            let agent_class = agent.class;
+            let agent_class = obs.class;
             let disguised = agent.disguised_covert;
             let current_path_stale = agent
                 .locomotion
@@ -60,9 +58,22 @@ impl BotRuntime {
             let prev_goal = agent.goal;
 
             if let Some(brain) = self.brains.get_mut(&slot) {
-                if let Some(ref assign) = brain.territory_assignment
-                    && let Some(ref spawn_sel) = assign.recommended_spawn
-                    && brain.last_spawn_cmd.as_deref() != Some(spawn_sel.command.as_str())
+                let deployment = territory_engine.filter(|_| !obs.alive).and_then(|engine| {
+                    crate::bots::objectives::select_optimal_spawn(
+                        engine,
+                        slot as i32,
+                        agent_team.to_entity_team(),
+                        ctx.level_time_ms,
+                        brain.deployment_target.unwrap_or(obs.origin),
+                    )
+                });
+                if let Some(spawn_sel) = deployment.as_ref().or_else(|| {
+                    brain
+                        .territory_assignment
+                        .as_ref()?
+                        .recommended_spawn
+                        .as_ref()
+                }) && brain.last_spawn_cmd.as_deref() != Some(spawn_sel.command.as_str())
                 {
                     brain.last_spawn_cmd = Some(spawn_sel.command.clone());
                     extra_commands
@@ -352,27 +363,19 @@ impl BotRuntime {
                         continue;
                     }
                     if ctx.navmesh.is_some() {
-                        if driven_vehicle.is_none()
-                            && !classic_route_waypoints.is_empty()
-                            && routed_requests.len() < 4
-                        {
-                            routed_requests.push((
-                                slot,
-                                start_pos,
-                                classic_route_waypoints,
-                                goal_pos,
-                                filter,
-                                goal_id,
-                            ));
-                        } else {
-                            self.scheduler.enqueue_path_query(PathQueryRequest {
+                        if driven_vehicle.is_some() {
+                            classic_route_waypoints.clear();
+                        }
+                        self.scheduler.enqueue_routed_path_query(
+                            PathQueryRequest {
                                 client_num: slot,
                                 start: start_pos,
                                 goal: goal_pos,
                                 filter,
                                 goal_id,
-                            });
-                        }
+                            },
+                            classic_route_waypoints,
+                        );
                     } else if let Some(agent) = self.manager.agent_mut(slot) {
                         agent
                             .locomotion
@@ -384,43 +387,21 @@ impl BotRuntime {
 
         if let Some(nav) = ctx.navmesh {
             let offmesh_idx = ensure_cached_offmesh_index(&mut self.offmesh_index, nav);
-            for (client_num, start, wps, goal, filter, goal_id) in routed_requests {
-                let path = find_routed_path_with_index(
-                    nav,
-                    Some(offmesh_idx),
-                    start,
-                    &wps,
-                    goal,
-                    &filter,
-                    &self.manager.dynamic_nav,
-                    true,
-                );
-                let path = self.map_ai.infantry_path(
-                    &mut self.scheduler,
-                    start,
-                    goal,
-                    &filter,
-                    dyn_gen,
-                    path,
-                );
-                self.scheduler.remove_bot(client_num);
-                if let Some(path) = path {
-                    if let Some(agent) = self.manager.agent_mut(client_num) {
-                        if agent.locomotion.is_stalled() {
-                            agent.locomotion.set_path_keeping_stuck(path);
-                        } else {
-                            agent.locomotion.set_path(path);
-                        }
-                    }
-                } else if let Some(gid) = goal_id {
-                    self.blackboard.set_delay(client_num, gid, 5_000, now_u64);
-                }
-            }
-            let results = self.scheduler.process_path_queue_with_index(
+            let results = self.scheduler.process_path_queue_with_fallback(
                 nav,
                 Some(offmesh_idx),
                 &self.manager.dynamic_nav,
                 Some(&mut self.sector_cache),
+                |scheduler, req, path| {
+                    self.map_ai.infantry_path(
+                        scheduler,
+                        req.start,
+                        req.goal,
+                        &req.filter,
+                        dyn_gen,
+                        path,
+                    )
+                },
             );
             for res in results {
                 if let Some(path) = res.path {

@@ -473,7 +473,7 @@ impl MapAi {
             generation,
             limit,
         );
-        scheduler.record_waypoint_query(path.as_ref().map_or(limit, |p| p.expansions));
+        scheduler.record_path_query(path.as_ref().map_or(limit, |p| p.expansions));
         path.or(mesh_path)
     }
 

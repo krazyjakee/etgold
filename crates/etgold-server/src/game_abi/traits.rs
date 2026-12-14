@@ -454,6 +454,10 @@ pub trait GameHost {
     ) -> bool {
         false
     }
+    /// Time until the player's next deployment. External hosts may use configstrings instead.
+    fn bot_reinforce_remaining_ms(&self, _client_num: i32, _now: i32) -> Option<u32> {
+        None
+    }
     /// Export live drivable vehicle snapshots for multi-crew bot AI.
     fn bot_vehicle_snapshots(
         &self,

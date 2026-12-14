@@ -142,6 +142,27 @@ impl super::DedicatedServer {
         self.execute_client_command(slot_idx, &cmd, false, now);
     }
 
+    fn classic_reinforce_remaining_ms(&self, team: EntityTeam) -> Option<u32> {
+        let cs = &self.bot_runtime.classic_observer.as_ref()?.configstrings;
+        let (name, offset) = match team {
+            EntityTeam::Axis => ("g_redlimbotime", cs.axis_reinforce_offset_ms),
+            EntityTeam::Allies => ("g_bluelimbotime", cs.allies_reinforce_offset_ms),
+            EntityTeam::Neutral => return None,
+        };
+        let cycle = i64::from(self.state.cvars.get_i32(name).filter(|&ms| ms > 0)?);
+        let start = self
+            .state
+            .world
+            .configstrings()
+            .get(&super::CS_LEVEL_START_TIME)?
+            .trim()
+            .parse::<i32>()
+            .ok()?;
+        let elapsed =
+            i64::from(self.state.level_time_ms) - i64::from(start) + i64::from(offset.unwrap_or(0));
+        Some((cycle - elapsed.rem_euclid(cycle)) as u32)
+    }
+
     fn collect_bot_player_observations(&mut self) -> Vec<BotPlayerObservation> {
         let mut out = Vec::with_capacity(self.state.active_client_count());
         let mut score_changed = false;
@@ -378,7 +399,14 @@ impl super::DedicatedServer {
             return;
         }
 
-        let players = self.collect_bot_player_observations();
+        let mut players = self.collect_bot_player_observations();
+        for obs in players.iter_mut().filter(|p| p.is_bot && p.wounded) {
+            obs.reinforce_remaining_ms = self
+                .hosts
+                .active()
+                .bot_reinforce_remaining_ms(obs.slot_idx as i32, self.state.level_time_ms)
+                .or_else(|| self.classic_reinforce_remaining_ms(obs.team.to_entity_team()));
+        }
         let vehicles = {
             let clients = &self.state.clients;
             self.hosts.active().bot_vehicle_snapshots(&|cid| {

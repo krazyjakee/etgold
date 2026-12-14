@@ -186,8 +186,34 @@ pub fn find_routed_path_with_index(
     dynamic: &DynamicNavState,
     allow_partial: bool,
 ) -> Option<NavPath> {
+    find_routed_path_with_scratch(
+        nav,
+        offmesh_index,
+        start,
+        route_waypoints,
+        goal,
+        filter,
+        dynamic,
+        allow_partial,
+        &mut AStarScratch::default(),
+    )
+}
+
+/// Run all route legs, including unsuccessful probes, against one expansion allowance.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn find_routed_path_with_scratch(
+    nav: &EgwNavMesh,
+    offmesh_index: Option<&OffMeshAdjacencyIndex>,
+    start: Vec3,
+    route_waypoints: &[Vec3],
+    goal: Vec3,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+    allow_partial: bool,
+    scratch: &mut AStarScratch,
+) -> Option<NavPath> {
     if route_waypoints.is_empty() {
-        return find_path_with_options(
+        return find_path_with_options_scratch(
             nav,
             offmesh_index,
             start,
@@ -195,6 +221,7 @@ pub fn find_routed_path_with_index(
             filter,
             dynamic,
             allow_partial,
+            scratch,
         );
     }
 
@@ -205,96 +232,71 @@ pub fn find_routed_path_with_index(
     };
     let resolved_offmesh = offmesh_index.or(owned_offmesh.as_ref());
 
-    let mut remaining_expansions = filter.max_expansions;
+    let mut remaining = *filter;
+    let mut search = |from, to, partial| {
+        if remaining.max_expansions == 0 {
+            return None;
+        }
+        let path = find_path_with_options_scratch(
+            nav,
+            resolved_offmesh,
+            from,
+            to,
+            &remaining,
+            dynamic,
+            partial,
+            scratch,
+        );
+        remaining.max_expansions = remaining.max_expansions.saturating_sub(scratch.expansions);
+        path
+    };
+
     let mut cur_start = start;
-    let mut waypoints: Vec<NavWaypoint> = Vec::new();
-    let mut corridor: Vec<NavPolyRef> = Vec::new();
-    let mut total_cost = 0.0f32;
-    let mut total_expansions = 0usize;
-    let mut any_intermediate = false;
-
-    let mut scratch = AStarScratch::default();
-
+    let mut waypoints = Vec::new();
+    let mut corridor = Vec::new();
+    let mut total_cost = 0.0;
     for &wp in route_waypoints.iter().take(MAX_ROUTED_WAYPOINTS) {
         if !wp.is_finite() || cur_start.distance_squared(wp) <= 16.0 * 16.0 {
             continue;
         }
-        if remaining_expansions == 0 {
-            break;
-        }
-        let mut leg_filter = *filter;
-        leg_filter.max_expansions = remaining_expansions;
-        if let Some(leg) = find_path_with_options_scratch(
-            nav,
-            resolved_offmesh,
-            cur_start,
-            wp,
-            &leg_filter,
-            dynamic,
-            false,
-            &mut scratch,
-        ) {
-            remaining_expansions = remaining_expansions.saturating_sub(leg.expansions);
-            total_expansions += leg.expansions;
+        if let Some(leg) = search(cur_start, wp, false) {
             total_cost += leg.total_cost;
             cur_start = leg.waypoints.last().map_or(wp, |w| w.pos);
             stitch_nav_leg(&mut waypoints, &mut corridor, leg);
-            any_intermediate = true;
         }
     }
 
-    if !any_intermediate {
-        return find_path_with_options_scratch(
-            nav,
-            resolved_offmesh,
-            start,
-            goal,
-            filter,
-            dynamic,
-            allow_partial,
-            &mut scratch,
-        );
+    let mut result = if corridor.is_empty() {
+        search(start, goal, allow_partial)
+    } else if let Some(leg) = search(cur_start, goal, allow_partial) {
+        let partial = leg.partial;
+        total_cost += leg.total_cost;
+        stitch_nav_leg(&mut waypoints, &mut corridor, leg);
+        Some(NavPath {
+            waypoints,
+            corridor,
+            total_cost,
+            partial,
+            expansions: 0,
+            nav_generation: dynamic.generation(),
+        })
+    } else {
+        // Try the direct route only with the remaining allowance. If exhausted,
+        // a caller accepting partial paths can continue from the last checkpoint.
+        search(start, goal, allow_partial).or(allow_partial.then_some(NavPath {
+            waypoints,
+            corridor,
+            total_cost,
+            partial: true,
+            expansions: 0,
+            nav_generation: dynamic.generation(),
+        }))
+    };
+    scratch.expansions = filter.max_expansions - remaining.max_expansions;
+    if let Some(path) = &mut result {
+        path.expansions = scratch.expansions;
     }
-
-    if remaining_expansions > 0 {
-        let mut final_filter = *filter;
-        final_filter.max_expansions = remaining_expansions;
-        if let Some(final_leg) = find_path_with_options_scratch(
-            nav,
-            resolved_offmesh,
-            cur_start,
-            goal,
-            &final_filter,
-            dynamic,
-            allow_partial,
-            &mut scratch,
-        ) {
-            let partial = final_leg.partial;
-            total_expansions += final_leg.expansions;
-            total_cost += final_leg.total_cost;
-            stitch_nav_leg(&mut waypoints, &mut corridor, final_leg);
-            return Some(NavPath {
-                waypoints,
-                corridor,
-                total_cost,
-                partial,
-                expansions: total_expansions,
-                nav_generation: dynamic.generation(),
-            });
-        }
-    }
-
-    // Fallback to direct start -> goal if the final leg from the flank waypoint failed.
-    find_path_with_options_scratch(
-        nav,
-        resolved_offmesh,
-        start,
-        goal,
-        filter,
-        dynamic,
-        allow_partial,
-        &mut scratch,
-    )
+    result
 }
 
 fn stitch_nav_leg(
@@ -362,6 +364,8 @@ pub struct AStarScratch {
     open: BinaryHeap<Reverse<OpenNode>>,
     g_scores: HashMap<NavPolyRef, f32>,
     came_from: HashMap<NavPolyRef, ParentEntry>,
+    // Preserve the cost of an unsuccessful search even when it yields no NavPath.
+    expansions: usize,
 }
 
 impl AStarScratch {
@@ -376,6 +380,11 @@ impl AStarScratch {
         self.open.clear();
         self.g_scores.clear();
         self.came_from.clear();
+        self.expansions = 0;
+    }
+
+    pub(crate) const fn expansions(&self) -> usize {
+        self.expansions
     }
 }
 
@@ -414,6 +423,7 @@ pub fn find_path_with_options_scratch(
     allow_partial: bool,
     scratch: &mut AStarScratch,
 ) -> Option<NavPath> {
+    scratch.expansions = 0;
     if !start.is_finite()
         || !goal.is_finite()
         || !filter.min_clearance.is_finite()
@@ -443,6 +453,7 @@ pub fn find_path_with_options_scratch(
 
     let (_, start_poly) = nav.get_poly(start_ref)?;
     if goal_ref == Some(start_ref) {
+        scratch.expansions = 1;
         let mut waypoints = Vec::with_capacity(2);
         waypoints.push(NavWaypoint {
             pos: start_pos,
@@ -642,6 +653,7 @@ pub fn find_path_with_options_scratch(
         }
     }
 
+    scratch.expansions = expansions;
     if !reached_goal && !allow_partial {
         return None;
     }

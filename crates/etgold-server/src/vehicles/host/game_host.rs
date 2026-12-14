@@ -504,6 +504,11 @@ impl GameHost for NativeVehicleGameHost {
         self.players.get(&client_num).map(|p| &p.wire_ps)
     }
 
+    fn bot_reinforce_remaining_ms(&self, client_num: i32, now: i32) -> Option<u32> {
+        self.reinforce
+            .bot_remaining_ms(self.players.get(&client_num)?.team, now)
+    }
+
     fn bot_player_water_level(&self, client_num: i32) -> Option<i32> {
         self.players.get(&client_num).map(|p| p.pm_ps.water_level)
     }

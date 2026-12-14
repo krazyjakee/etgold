@@ -10,6 +10,7 @@ mod astar;
 mod filter;
 mod funnel;
 
+pub(crate) use astar::find_routed_path_with_scratch;
 pub use astar::{
     AStarScratch, OffMeshAdjacencyIndex, find_nearest_passable_poly, find_path,
     find_path_allowing_partial, find_path_allowing_partial_with_index,

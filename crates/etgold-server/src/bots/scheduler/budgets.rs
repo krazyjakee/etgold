@@ -8,7 +8,7 @@ use super::path_cache::SectorPathCache;
 use crate::bots::lifecycle::MAX_BOT_SLOTS;
 use crate::bots::path::{
     AStarScratch, DEFAULT_INFANTRY_CLEARANCE, DynamicNavState, NavPath, OffMeshAdjacencyIndex,
-    PathFilter, find_path_with_options_scratch,
+    PathFilter, find_routed_path_with_scratch,
 };
 
 /// Default server tick rate assumed by [`BotBudgetConfig`] (`sv_fps 20`).
@@ -375,7 +375,7 @@ pub struct BotScheduler {
     los_service_seq: u64,
     last_los_service: [u64; MAX_BOT_SLOTS],
     path_queue: VecDeque<usize>,
-    pending_paths: HashMap<usize, PathQueryRequest>,
+    pending_paths: HashMap<usize, (PathQueryRequest, Vec<Vec3>)>,
     los_traces_this_tick: usize,
     astar_expansions_this_tick: usize,
     path_queries_this_tick: usize,
@@ -571,11 +571,15 @@ impl BotScheduler {
             .then_some(remaining.min(self.config.max_expansions_per_query.max(1)))
     }
 
-    pub(crate) fn record_waypoint_query(&mut self, expansions: usize) {
+    pub(crate) fn record_path_query(&mut self, expansions: usize) {
         self.path_queries_this_tick += 1;
         self.astar_expansions_this_tick += expansions.max(1);
         self.telemetry.path_queries_executed = self.path_queries_this_tick;
         self.telemetry.astar_expansions_used = self.astar_expansions_this_tick;
+        self.telemetry.peak_astar_expansions = self
+            .telemetry
+            .peak_astar_expansions
+            .max(self.astar_expansions_this_tick);
     }
 
     pub(crate) fn clear_paths(&mut self) {
@@ -590,8 +594,12 @@ impl BotScheduler {
     /// in place while preserving its round-robin position so bots neither starve nor duplicate
     /// queue slots.
     pub fn enqueue_path_query(&mut self, req: PathQueryRequest) {
+        self.enqueue_routed_path_query(req, Vec::new());
+    }
+
+    pub(crate) fn enqueue_routed_path_query(&mut self, req: PathQueryRequest, via: Vec<Vec3>) {
         let client_num = req.client_num;
-        let is_new = self.pending_paths.insert(client_num, req).is_none();
+        let is_new = self.pending_paths.insert(client_num, (req, via)).is_none();
         if is_new {
             self.path_queue.push_back(client_num);
         }
@@ -619,7 +627,26 @@ impl BotScheduler {
         nav: &EgwNavMesh,
         offmesh_index: Option<&OffMeshAdjacencyIndex>,
         dynamic: &DynamicNavState,
+        sector_cache: Option<&mut SectorPathCache>,
+    ) -> Vec<ScheduledPathResult> {
+        self.process_path_queue_with_fallback(
+            nav,
+            offmesh_index,
+            dynamic,
+            sector_cache,
+            |_, _, path| path,
+        )
+    }
+
+    /// Give an incomplete authored route a chance to use the waypoint graph
+    /// before spending the rest of this tick's budget on the next queued bot.
+    pub(crate) fn process_path_queue_with_fallback(
+        &mut self,
+        nav: &EgwNavMesh,
+        offmesh_index: Option<&OffMeshAdjacencyIndex>,
+        dynamic: &DynamicNavState,
         mut sector_cache: Option<&mut SectorPathCache>,
+        mut fallback: impl FnMut(&mut Self, &PathQueryRequest, Option<NavPath>) -> Option<NavPath>,
     ) -> Vec<ScheduledPathResult> {
         let mut results = Vec::new();
         if self.hibernating_this_tick {
@@ -636,14 +663,16 @@ impl BotScheduler {
             let Some(client_num) = self.path_queue.pop_front() else {
                 break;
             };
-            let Some(req) = self.pending_paths.remove(&client_num) else {
+            let Some((req, via)) = self.pending_paths.remove(&client_num) else {
                 continue;
             };
 
             // Wide-clearance vehicle routes bypass the coarse 1024u sector cache: vehicles are few
             // and substituting another hull's first waypoint across a 1024u cell sends them into
             // walls or backward. Infantry paths still share cached sector routes keyed by filter.
-            let use_sector_cache = req.filter.min_clearance <= DEFAULT_INFANTRY_CLEARANCE + 1.0;
+            // The sector key has no intermediate waypoints.
+            let use_sector_cache =
+                via.is_empty() && req.filter.min_clearance <= DEFAULT_INFANTRY_CLEARANCE + 1.0;
 
             if use_sector_cache
                 && let Some(cache) = sector_cache.as_deref_mut()
@@ -661,13 +690,6 @@ impl BotScheduler {
 
             let remaining_expansions =
                 max_expansions.saturating_sub(self.astar_expansions_this_tick);
-            if remaining_expansions == 0 {
-                // Re-insert at the front to preserve FIFO fairness on the next tick.
-                self.pending_paths.insert(client_num, req);
-                self.path_queue.push_front(client_num);
-                break;
-            }
-
             let mut capped_filter = req.filter;
             capped_filter.max_expansions = capped_filter
                 .max_expansions
@@ -675,23 +697,18 @@ impl BotScheduler {
                 .min(remaining_expansions)
                 .max(1);
 
-            let planned = find_path_with_options_scratch(
+            let planned = find_routed_path_with_scratch(
                 nav,
                 offmesh_index,
                 req.start,
+                &via,
                 req.goal,
                 &capped_filter,
                 dynamic,
                 true,
                 &mut self.astar_scratch,
             );
-            let expansions_used = planned
-                .as_ref()
-                .map_or(1, |p| p.expansions.max(1))
-                .min(remaining_expansions);
-
-            self.path_queries_this_tick += 1;
-            self.astar_expansions_this_tick += expansions_used;
+            self.record_path_query(self.astar_scratch.expansions());
 
             if use_sector_cache
                 && let (Some(cache), Some(path)) = (sector_cache.as_deref_mut(), planned.as_ref())
@@ -700,19 +717,18 @@ impl BotScheduler {
                 cache.insert_for_filter(&req.filter, req.start, req.goal, path.clone());
             }
 
+            let path = if !via.is_empty() && planned.as_ref().is_none_or(|p| p.partial) {
+                fallback(self, &req, planned)
+            } else {
+                planned
+            };
             results.push(ScheduledPathResult {
                 client_num,
                 goal_id: req.goal_id,
-                path: planned,
+                path,
             });
         }
 
-        self.telemetry.path_queries_executed = self.path_queries_this_tick;
-        self.telemetry.astar_expansions_used = self.astar_expansions_this_tick;
-        self.telemetry.peak_astar_expansions = self
-            .telemetry
-            .peak_astar_expansions
-            .max(self.astar_expansions_this_tick);
         self.telemetry.path_queue_depth = self.pending_paths.len();
         results
     }
