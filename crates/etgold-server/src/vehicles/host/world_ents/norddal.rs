@@ -1113,8 +1113,10 @@ mod tests {
 
     #[test]
     fn relay_spawns_leave_base_and_rail_choices_available() {
-        let mut world = WorldEntState::default();
-        world.scenario = Some(Scenario::default());
+        let mut world = WorldEntState {
+            scenario: Some(Scenario::default()),
+            ..Default::default()
+        };
         assert_eq!(world.norddal_spawn(Allies, Some(8)), Some(2));
         assert_eq!(world.norddal_spawn(Axis, Some(5)), Some(1));
         world.scenario.as_mut().unwrap().connected = true;
