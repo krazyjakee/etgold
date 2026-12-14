@@ -113,7 +113,7 @@ fn open_with_bots(
         config.set_initial_cvar(name, value, 0);
     }
     if let Some(minutes) = timelimit {
-        config.set_initial_cvar("timelimit", &minutes.to_string(), 0);
+        config.set_initial_cvar("timelimit", minutes.to_string(), 0);
     }
     (DedicatedServer::bind_hosted(config).unwrap(), home)
 }
