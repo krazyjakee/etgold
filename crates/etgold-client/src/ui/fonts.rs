@@ -380,13 +380,14 @@ pub fn is_scalable_font(bytes: &[u8]) -> bool {
     })
 }
 
-/// `true` when `bytes` pass [`is_scalable_font`] *and* parse as face 0 with `skrifa`, the parser
-/// `epaint` uses. A custom font comes from untrusted `.pk3` / home files, and `epaint` panics
-/// when [`egui::Context::set_fonts`] receives data it cannot parse, so malformed files must be
-/// rejected before install (callers then fall back to the bundled default font).
+/// Check face 0 with both skrifa and the older parser used by epaint. They can disagree
+/// on font collections with extended directories. Reject incompatible custom fonts here
+/// so callers fall back to the bundled font before epaint can panic during installation.
 #[must_use]
 pub fn is_valid_scalable_font(bytes: &[u8]) -> bool {
-    is_scalable_font(bytes) && skrifa::FontRef::from_index(bytes, 0).is_ok()
+    is_scalable_font(bytes)
+        && skrifa::FontRef::from_index(bytes, 0).is_ok()
+        && epaint_read_fonts::FontRef::from_index(bytes, 0).is_ok()
 }
 
 /// VFS lookups tried for a `cg_customFont*` value (`fonts/` prefix and `.ttf` / `.otf`
@@ -695,6 +696,20 @@ mod tests {
         // Correct magic but truncated / garbage tables must be rejected, not handed to epaint.
         assert!(!is_valid_scalable_font(b"\x00\x01\x00\x00garbage"));
         assert!(!is_valid_scalable_font(b"OTTO...."));
+    }
+
+    #[test]
+    fn reject_collection_without_a_legacy_face() {
+        // TTC 1.1 with an empty legacy list and one extended entry pointing to byte 20.
+        let mut bytes = b"ttcf\x00\x01\x00\x01".to_vec();
+        bytes.extend_from_slice(&0_u32.to_be_bytes());
+        bytes.extend_from_slice(&1_u32.to_be_bytes());
+        bytes.extend_from_slice(&20_u32.to_be_bytes());
+        bytes.extend_from_slice(b"OTTO");
+        bytes.extend_from_slice(&[0; 8]);
+
+        assert!(skrifa::FontRef::from_index(&bytes, 0).is_ok());
+        assert!(!is_valid_scalable_font(&bytes));
     }
 
     fn synthetic_font() -> Vec<u8> {

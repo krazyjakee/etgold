@@ -168,8 +168,8 @@ symphonia = { version = "0.6.1", default-features = false, features = [
     "pcm",
     "vorbis",
 ] }
-# Already in the lock graph via epaint; validates untrusted custom UI fonts with the same parser
-# epaint uses (it panics on fonts it cannot parse).
+# Keep the compatibility check on epaint's read-fonts version until its skrifa catches up.
+epaint-read-fonts = { package = "read-fonts", version = "0.41.0", default-features = false }
 skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 # Same Firewheel as bevy_seedling; only adds the Freeverb node (environmental reverb).
 firewheel = { version = "0.15.0", default-features = false, features = ["freeverb_node"] }
