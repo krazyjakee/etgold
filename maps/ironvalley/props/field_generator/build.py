@@ -1,302 +1,229 @@
 #!/usr/bin/env python3
-"""Deterministic Forma build script for Iron Valley prop: field_generator.
+"""Build Iron Valley's field generator in id Tech 3 Z-up, with the flywheel facing +X.
 
-Builds LOD0 (`field_generator.glb`, with convex `col_metal_*` collision hulls),
-LOD1 (`field_generator_lod1.glb`, zero `col_*` nodes), and the 4-view studio
-preview (`preview.png`) using Forma (https://github.com/wrong-nebula/forma)
-via `forma` or `npx -y forma-3d` — zero headless Blender dependency.
-
-Post-processing guarantees full ETGold prop-pipeline compliance:
-- World-space box/triplanar UVs (`TEXCOORD_0`) in id Tech 3 Z-up space at
-  64.0 units/tile (with normalized [0..1] planar UVs on `control_panel_face`).
-- VFS material metadata (`extras.etgold_vfs_texture`, `etgold_material_source`)
-  and verified linear `baseColorFactor` / `roughnessFactor` / `metallicFactor`
-  from `prop.toml` (zero copyrighted images embedded).
-
-Usage:
-    python3 maps/ironvalley/props/field_generator/build.py
+    blender --background --python maps/ironvalley/props/field_generator/build.py
 """
 
-from __future__ import annotations
-
-import json
 import math
-import shutil
-import struct
-import subprocess
 import sys
+import tomllib
 from pathlib import Path
-from typing import Any
+
+from mathutils import Vector
 
 PROP_DIR = Path(__file__).resolve().parent
-PROP_NAME = "field_generator"
-UNITS_PER_TILE = 64.0
-
-# Verified stock W:ET VFS material metadata matching prop.toml
-VFS_MATERIALS: dict[str, dict[str, Any]] = {
-    "textures/props/lockers_c01": {
-        "fallback_srgb": (0.1596, 0.1565, 0.1344),
-        "roughness": 0.65,
-        "metallic": 0.35,
-    },
-    "textures/props/barrel_m01": {
-        "fallback_srgb": (0.2296, 0.2061, 0.1340),
-        "roughness": 0.62,
-        "metallic": 0.45,
-    },
-    "textures/factory_sd/metal_wall1": {
-        "fallback_srgb": (0.1570, 0.1573, 0.1757),
-        "roughness": 0.64,
-        "metallic": 0.45,
-    },
-    "textures/metals_sd/detail_b": {
-        "fallback_srgb": (0.1316, 0.1345, 0.1054),
-        "roughness": 0.48,
-        "metallic": 0.80,
-    },
-    "textures/metal_misc/diamond_c_01b": {
-        "fallback_srgb": (0.1147, 0.1179, 0.1293),
-        "roughness": 0.55,
-        "metallic": 0.70,
-    },
-    "textures/props/controlpanel_c06": {
-        "fallback_srgb": (0.1790, 0.1728, 0.1366),
-        "roughness": 0.58,
-        "metallic": 0.35,
-    },
-}
+sys.path.insert(0, str(PROP_DIR.parents[3] / ".agents/skills/etgold-prop-pipeline/scripts"))
+import blender_mesh_kit as kit  # noqa: E402
+import blender_prop_lib as prop_lib  # noqa: E402
 
 
-def srgb_to_linear(c: float) -> float:
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+def circle(segments):
+    for i in range(segments):
+        angle = math.tau * i / segments
+        yield math.cos(angle), math.sin(angle)
 
 
-def forma_cmd() -> list[str]:
-    if shutil.which("forma"):
-        return ["forma"]
-    if shutil.which("forma-3d"):
-        return ["forma-3d"]
-    if shutil.which("npx"):
-        return ["npx", "-y", "forma-3d"]
-    raise RuntimeError("Neither `forma`, `forma-3d`, nor `npx` was found on PATH.")
+def ring(acc, center, axis, outer, inner, width, segments=16):
+    """Revolve a rectangular section to leave the bore open on both ends."""
+    frame = kit.frame_from_axis(Vector(axis))
+    half = width / 2
+    profile = [(outer, -half), (outer, half), (inner, half), (inner, -half)]
+    rows = []
+    for c, s in circle(segments):
+        rows.append([
+            acc.bm.verts.new(Vector(center) + frame @ Vector((r * c, r * s, z)))
+            for r, z in profile
+        ])
+    for i, row in enumerate(rows):
+        prev = rows[i - 1]
+        for j in range(4):
+            acc.bm.faces.new((prev[j - 1], row[j - 1], row[j], prev[j]))
 
 
-def run_forma(args: list[str], stdin_text: str | None = None) -> None:
-    cmd = forma_cmd() + args
-    proc = subprocess.run(cmd, input=stdin_text, text=True, capture_output=True)
-    if proc.returncode != 0:
-        sys.stderr.write(f"Command failed ({proc.returncode}): {' '.join(cmd)}\n")
-        if proc.stdout:
-            sys.stderr.write(proc.stdout + "\n")
-        if proc.stderr:
-            sys.stderr.write(proc.stderr + "\n")
-        raise SystemExit(proc.returncode)
-    if proc.stdout.strip():
-        first_line = proc.stdout.strip().splitlines()[0]
-        print(f"  forma: {first_line}")
+def skids(steel, deck, lod1):
+    # The rails taper at both ends. Leave the outward-facing channel open on LOD0.
+    section = [(9.5, 0), (13.5, 0)]
+    if not lod1:
+        section += [(13.5, 0.95), (11.25, 0.95), (11.25, 4.65), (13.5, 4.65)]
+    section += [(13.5, 5.6), (9.5, 5.6)]
+    for side in (-1, 1):
+        ends = []
+        for end in (-1, 1):
+            verts = [
+                steel.bm.verts.new((end * (24.5 + 1.25 * z), side * y, z))
+                for y, z in section
+            ]
+            steel.bm.faces.new(verts)
+            ends.append(verts)
+        left, right = ends
+        for i in range(len(section)):
+            steel.bm.faces.new((left[i - 1], left[i], right[i], right[i - 1]))
+
+    deck.box((0, 0, 4.9), (39, 20.6, 1.8))
+    if lod1:
+        return
+    for x in (-18.5, 18.5):
+        steel.box((x, 0, 3.4), (3.6, 23, 3.8))
+    for x in (-13.5, 11.5):
+        for side in (-1, 1):
+            steel.box((x, side * 11.5, 6.2), (4.4, 3.8, 1.4))
+            steel.box((x, side * 10.4, 8.4), (4.4, 1.5, 3))
+            steel.cyl((x, side * 12.2, 6.65), (x, side * 12.2, 7.75), 0.65, seg=6)
 
 
-def parse_glb(path: Path) -> tuple[dict[str, Any], bytes]:
-    raw = path.read_bytes()
-    magic, version, length = struct.unpack_from("<4sII", raw, 0)
-    if magic != b"glTF" or version != 2:
-        raise ValueError(f"Invalid GLB header in {path}")
-    offset = 12
-    gltf_json: dict[str, Any] | None = None
-    bin_chunk: bytes | None = None
-    while offset + 8 <= length:
-        clen, ctype = struct.unpack_from("<I4s", raw, offset)
-        offset += 8
-        payload = raw[offset : offset + clen]
-        offset += clen
-        if ctype == b"JSON" and gltf_json is None:
-            gltf_json = json.loads(payload.decode("utf-8"))
-        elif ctype == b"BIN\x00" and bin_chunk is None:
-            bin_chunk = payload
-    if gltf_json is None or bin_chunk is None:
-        raise ValueError(f"Missing JSON or BIN chunk in {path}")
-    return gltf_json, bin_chunk
-
-
-def write_glb(path: Path, gltf_json: dict[str, Any], bin_chunk: bytes) -> None:
-    json_bytes = json.dumps(gltf_json, separators=(",", ":")).encode("utf-8")
-    while len(json_bytes) % 4 != 0:
-        json_bytes += b" "
-    bin_padded = bytearray(bin_chunk)
-    while len(bin_padded) % 4 != 0:
-        bin_padded.append(0)
-    total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_padded)
-    header = struct.pack("<4sII", b"glTF", 2, total_len)
-    j_hdr = struct.pack("<I4s", len(json_bytes), b"JSON")
-    b_hdr = struct.pack("<I4s", len(bin_padded), b"BIN\x00")
-    path.write_bytes(header + j_hdr + json_bytes + b_hdr + bytes(bin_padded))
-
-
-def read_vec3_accessor(gltf: dict[str, Any], bin_data: bytes, acc_idx: int) -> list[tuple[float, float, float]]:
-    acc = gltf["accessors"][acc_idx]
-    bv = gltf["bufferViews"][acc["bufferView"]]
-    base = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-    stride = bv.get("byteStride") or 12
-    return [
-        struct.unpack_from("<fff", bin_data, base + i * stride)
-        for i in range(acc["count"])
-    ]
-
-
-def gltf_to_et(p: tuple[float, float, float]) -> tuple[float, float, float]:
-    # glTF Y-up -> id Tech 3 Z-up
-    return (p[0], -p[2], p[1])
-
-
-def box_uv_et(
-    pos_et: tuple[float, float, float],
-    nrm_et: tuple[float, float, float],
-    units_per_tile: float = UNITS_PER_TILE,
-) -> tuple[float, float]:
-    ax, ay, az = abs(nrm_et[0]), abs(nrm_et[1]), abs(nrm_et[2])
-    x, y, z = pos_et
-    if az >= ax and az >= ay:
-        u, v = x, y
-    elif ax >= ay:
-        u, v = y, z
-    else:
-        u, v = x, z
-    return (u / units_per_tile, v / units_per_tile)
-
-
-def postprocess_glb(path: Path) -> None:
-    gltf, bin_orig = parse_glb(path)
-    bin_buf = bytearray(bin_orig)
-
-    # 1. Inject ETGold VFS material extras & verified prop.toml PBR fallback factors
-    for mat in gltf.get("materials", []):
-        name = (mat.get("name") or "").strip()
-        if name.startswith(("textures/", "models/")):
-            extras = dict(mat.get("extras") or {})
-            extras["etgold_vfs_texture"] = name
-            extras["etgold_material_source"] = "vfs"
-            mat["extras"] = extras
-            cfg = VFS_MATERIALS.get(name)
-            if cfg is not None:
-                sr, sg, sb = cfg["fallback_srgb"]
-                pbr = mat.setdefault("pbrMetallicRoughness", {})
-                pbr["baseColorFactor"] = [
-                    round(srgb_to_linear(sr), 6),
-                    round(srgb_to_linear(sg), 6),
-                    round(srgb_to_linear(sb), 6),
-                    1.0,
-                ]
-                pbr["roughnessFactor"] = float(cfg["roughness"])
-                pbr["metallicFactor"] = float(cfg["metallic"])
-
-    # 2. Generate world-space box UVs (64u/tile) for all render nodes, and
-    #    normalized [0..1] planar UVs on `control_panel_face` so the gauge
-    #    texture maps cleanly onto the instrument plate.
-    nodes = gltf.get("nodes", [])
-    meshes = gltf.get("meshes", [])
-    mesh_node_names: dict[int, str] = {}
-    for node in nodes:
-        if "mesh" in node:
-            mesh_node_names[node["mesh"]] = node.get("name", "")
-
-    for mesh_idx, mesh in enumerate(meshes):
-        nname = mesh_node_names.get(mesh_idx, mesh.get("name", ""))
-        if nname.lower().startswith("col_"):
-            continue
-        is_panel = nname == "control_panel_face"
-
-        for prim in mesh.get("primitives", []):
-            attrs = prim.get("attributes", {})
-            pos_idx = attrs.get("POSITION")
-            nrm_idx = attrs.get("NORMAL")
-            if pos_idx is None:
-                continue
-            positions = read_vec3_accessor(gltf, bin_orig, pos_idx)
-            normals = (
-                read_vec3_accessor(gltf, bin_orig, nrm_idx)
-                if nrm_idx is not None
-                else [(0.0, 1.0, 0.0)] * len(positions)
-            )
-            et_positions = [gltf_to_et(p) for p in positions]
-            et_normals = [gltf_to_et(n) for n in normals]
-
-            uvs: list[tuple[float, float]] = []
-            if is_panel and et_positions:
-                xs = [p[0] for p in et_positions]
-                zs = [p[2] for p in et_positions]
-                x0, x1 = min(xs), max(xs)
-                z0, z1 = min(zs), max(zs)
-                dx = max(x1 - x0, 1e-4)
-                dz = max(z1 - z0, 1e-4)
-                for x, _y, z in et_positions:
-                    uvs.append(((x - x0) / dx, 1.0 - (z - z0) / dz))
-            else:
-                for p_et, n_et in zip(et_positions, et_normals):
-                    uvs.append(box_uv_et(p_et, n_et, UNITS_PER_TILE))
-
-            # Append float32 VEC2 TEXCOORD_0 to BIN chunk (4-byte aligned)
-            while len(bin_buf) % 4 != 0:
-                bin_buf.append(0)
-            uv_offset = len(bin_buf)
-            for u, v in uvs:
-                if not (math.isfinite(u) and math.isfinite(v)):
-                    u, v = 0.0, 0.0
-                bin_buf.extend(struct.pack("<ff", u, v))
-            uv_len = len(bin_buf) - uv_offset
-
-            bv_idx = len(gltf["bufferViews"])
-            gltf["bufferViews"].append(
-                {
-                    "buffer": 0,
-                    "byteOffset": uv_offset,
-                    "byteLength": uv_len,
-                    "target": 34962,
-                }
-            )
-            acc_idx = len(gltf["accessors"])
-            gltf["accessors"].append(
-                {
-                    "bufferView": bv_idx,
-                    "componentType": 5126,
-                    "count": len(uvs),
-                    "type": "VEC2",
-                }
-            )
-            attrs["TEXCOORD_0"] = acc_idx
-
-    gltf["buffers"][0]["byteLength"] = len(bin_buf)
-    write_glb(path, gltf, bytes(bin_buf))
-
-
-def main() -> int:
-    lod0_src = PROP_DIR / "model.forma"
-    lod1_src = PROP_DIR / "model_lod1.forma"
-    lod0_glb = PROP_DIR / f"{PROP_NAME}.glb"
-    lod1_glb = PROP_DIR / f"{PROP_NAME}_lod1.glb"
-    preview_png = PROP_DIR / "preview.png"
-
-    print(f"Building {PROP_NAME} LOD0 via Forma...")
-    run_forma(["eval", "--strict", "--critique", "--scene", "--out", str(lod0_glb), str(lod0_src)])
-    postprocess_glb(lod0_glb)
-
-    print(f"Rendering 4-view studio preview ({preview_png.name})...")
-    vis_only = "\n".join(
-        line
-        for line in lod0_src.read_text(encoding="utf-8").splitlines()
-        if not line.strip().startswith("col_")
+def housing(body, steel, lod1):
+    shoulders = [(11.5, 28.4), (9, 31.3)] if lod1 else [(11.5, 28), (10.6, 30), (8.6, 31.3)]
+    body.hull(
+        (x, side * y, z)
+        for x in (-18, 16)
+        for side in (-1, 1)
+        for y, z in [(11.5, 5.5), *shoulders]
     )
-    run_forma(
-        ["eval", "--strict", "--scene", "--view", "quad", "--size", "1024", "--render", str(preview_png), "-"],
-        stdin_text=vis_only,
+    if lod1:
+        return
+
+    body.box((-1, 0, 27.5), (34.5, 23.5, 1))
+    for side in (-1, 1):
+        body.box((-1, side * 11.55, 17.2), (30.4, 0.9, 21.4))
+        for x in (-17.8, 15.8):
+            body.box((x, side * 11.3, 16.6), (1.2, 1.2, 22.2))
+        for i in range(4):
+            body.box((16.05, side * 4.8, 22.8 + i * 1.85), (1.1, 7.2, 0.95), rot=(0, -18, 0))
+    for i in range(7):
+        z = 10.6 + i * 2.25
+        body.box((6.2, -12.05, z), (12.2, 1.2, 1.05), rot=(18, 0, 0))
+        body.box((3, 12.05, z), (16.5, 1.2, 1.05), rot=(-18, 0, 0))
+    body.box((-18.15, 0, 16), (1.1, 16, 16.5))
+    for i in range(5):
+        body.box((-18.75, 0, 10.5 + i * 2), (1, 11.5, 0.95), rot=(0, 18, 0))
+
+    steel.cyl((1, 0, 31), (1, 0, 32), 2.4, seg=10)
+    ring(steel, (1, 0, 33.4), (0, 1, 0), 2.58, 1.42, 1.16, 12)
+
+
+def alternator(iron, steel, lod1):
+    if lod1:
+        iron.cyl((15.6, 0, 14), (20.8, 0, 14), 8.5, seg=10)
+        steel.cyl((20.6, 0, 14), (22.9, 0, 14), 8.3, seg=10)
+        return
+    # Step the drum in slightly so its outer faces don't coincide with the flywheel rim.
+    iron.cyl((15.6, 0, 14), (20.8, 0, 14), 8.2, seg=16)
+    iron.cyl((15.65, 0, 14), (16.95, 0, 14), 8.9, seg=16)
+    ring(steel, (21.75, 0, 14), (1, 0, 0), 8.4, 6.4, 2.3)
+    steel.cyl((20.4, 0, 14), (23.2, 0, 14), 2.9, seg=12)
+    steel.cyl((22.9, 0, 14), (24, 0, 14), 1.35, seg=6)
+    for i, (c, s) in enumerate(circle(5)):
+        steel.box((21.45, -4.5 * s, 14 + 4.5 * c), (1.5, 1.55, 5.2), rot=(72 * i, 0, 0))
+
+
+def fuel_tank(tank, steel, lod1):
+    tank.cyl((-21.2, -10.8, 34.4), (-21.2, 10.8, 34.4), 5.6, seg=10 if lod1 else 16)
+    if lod1:
+        tank.cyl((-21.2, 0, 39.8), (-21.2, 0, 41.6), 2)
+        return
+    tank.cyl((-21.2, 0, 39.8), (-21.2, 0, 41.2), 1.9, seg=12)
+    tank.cyl((-21.2, 0, 41.05), (-21.2, 0, 41.75), 2.25, seg=12)
+    for side in (-1, 1):
+        ring(tank, (-21.2, side * 10.6, 34.4), (0, 1, 0), 5.85, 4.9, 0.9)
+        ring(steel, (-21.2, side * 6.2, 34.4), (0, 1, 0), 5.95, 5.35, 1.35)
+        steel.hull(
+            (x, side * y, z)
+            for y in (5.2, 7.2)
+            for x, z in [(-26.4, 29.8), (-17.2, 29.8), (-17.2, 24.5), (-25.2, 28.2)]
+        )
+    steel.cyl((-19.3, 0, 24.5), (-19.3, 0, 30.7), 0.55)
+    steel.cyl((-19.4, 0, 25), (-16.2, 0, 25), 0.55)
+
+
+def exhaust(iron, lod1):
+    seg = 6 if lod1 else 10
+    iron.cyl((-10.5, 10.7, 15.2), (-10.5, 15.3, 15.2), 1.35, seg=seg)
+    iron.cyl((-10.5, 14.8, 15.2), (-10.5, 14.8, 22.4), 1.35, seg=seg)
+    iron.cyl((-10.5, 14.8, 21.8), (-10.5, 14.8, 37.8), 2.6, seg=8 if lod1 else 12)
+    iron.cyl((-10.5, 14.8, 37.7), (-10.5, 14.8, 46.3 if lod1 else 45.9), 1.45, seg=seg)
+    if lod1:
+        return
+    iron.sphere((-10.5, 14.8, 15.2), 1.45, seg=10)
+    for z in (22, 37.6):
+        iron.cyl((-10.5, 14.8, z - 0.5), (-10.5, 14.8, z + 0.5), 2.95, seg=12)
+    iron.box((-10.5, 12.8, 31), (1.8, 4.4, 1.4))
+    iron.box((-10.5, 16.05, 45.45), (1.2, 1.4, 1.2))
+    iron.cyl((-10.5, 14.73, 46.23), (-10.5, 14.97, 46.67), 1.85, seg=10)
+
+
+def controls(body, panel, steel, lod1):
+    # Map the whole gauge texture onto the -Y face, independent of the housing's tile scale.
+    panel.box((-7.2, -16.65, 20.8), (8.4, 0.5, 10.2))
+    for face in panel.bm.faces:
+        for loop in face.loops:
+            x, _, z = loop.vert.co
+            loop[panel.uv].uv = ((x + 11.4) / 8.4, (z - 15.7) / 10.2)
+    if lod1:
+        body.box((-7.2, -14.1, 20.8), (11.4, 5.4, 13))
+        return
+    body.box((-7.2, -13.9, 20.8), (11, 5, 12.8))
+    body.box((-7.2, -16.25, 20.8), (11.4, 0.85, 13.2))
+    for z in (17.2, 24.4):
+        body.box((-1.6, -15.4, z), (1.4, 1.6, 2))
+    for x in (-9.4, -5):
+        body.cyl((x, -13.9, 12.8), (x, -13.9, 14.8), 0.75)
+    ring(steel, (-7.2, -17, 23.4), (0, 1, 0), 2.3, 1.65, 0.9, 12)
+    steel.box((-7.4, -16.95, 23.7), (0.35, 0.35, 1.6), rot=(0, -35, 0))
+    steel.cyl((-7.2, -17.25, 18), (-7.2, -16.55, 18), 1.15, seg=10)
+    steel.box((-7.2, -17.3, 17.3), (0.75, 0.85, 2.5))
+
+
+def collision():
+    for label, center, size in [
+        ("skid_l", (0, 11.5, 2.8), (58, 4, 5.6)),
+        ("skid_r", (0, -11.5, 2.8), (58, 4, 5.6)),
+        ("housing", (-1, 0, 17.65), (34, 23, 27.3)),
+        ("ctrlbox", (-7.2, -14.1, 20.8), (11.4, 5.3, 13)),
+        ("muffler", (-10.5, 14.8, 29.8), (5.2, 5.2, 16)),
+    ]:
+        prop_lib.add_col_box(label, center, size, surface="metal")
+    prop_lib.add_col_hull(
+        "alternator",
+        [(x, 8.4 * c, 14 + 8.4 * s) for x in (15.8, 23) for c, s in circle(8)],
+        surface="metal",
+    )
+    prop_lib.add_col_hull(
+        "fueltank",
+        [(-21.2 + 5.6 * c, y, 34.4 + 5.6 * s) for y in (-10.8, 10.8) for c, s in circle(8)],
+        surface="metal",
     )
 
-    print(f"Building {PROP_NAME} LOD1 via Forma...")
-    run_forma(["eval", "--strict", "--scene", "--out", str(lod1_glb), str(lod1_src)])
-    postprocess_glb(lod1_glb)
 
-    print(f"Done: {lod0_glb.name}, {lod1_glb.name}, {preview_png.name}")
-    return 0
+def build_geometry(manifest, *, lod1):
+    prop_lib.reset_scene()
+    with (PROP_DIR / "prop.toml").open("rb") as source:
+        materials = tomllib.load(source)["material"]
+    parts = {}
+    for entry in materials:
+        slot = entry["slot"]
+        material = prop_lib.make_vfs_material(
+            entry["vfs_path"],
+            fallback_srgb=entry["fallback_srgb"],
+            metallic=entry["metallic"],
+            roughness=entry["roughness"],
+            preview_manifest=manifest,
+        )
+        parts[slot] = kit.Acc(slot, material, box_uv=slot != "control_panel")
+
+    steel = parts["steel_hardware"]
+    body = parts["engine_housing"]
+    iron = parts["alternator_cast_iron"]
+    skids(steel, parts["skid_deck"], lod1)
+    housing(body, steel, lod1)
+    alternator(iron, steel, lod1)
+    fuel_tank(parts["fuel_tank"], steel, lod1)
+    exhaust(iron, lod1)
+    controls(body, parts["control_panel"], steel, lod1)
+    for part in parts.values():
+        part.link()
+    if not lod1:
+        collision()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    prop_lib.build_static_prop(PROP_DIR, PROP_DIR.name, build_geometry)

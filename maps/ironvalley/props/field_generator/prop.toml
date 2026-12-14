@@ -1,5 +1,5 @@
 # ETGold prop manifest for Iron Valley: field_generator
-# Authored with Forma (https://github.com/wrong-nebula/forma)
+# Rebuild with Blender using the adjacent build.py.
 
 [prop]
 map = "ironvalley"
