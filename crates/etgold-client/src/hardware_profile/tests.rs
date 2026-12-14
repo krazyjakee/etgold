@@ -1068,3 +1068,79 @@ fn evaluate_gpu_compatibility_enforces_primary_backend_and_compute_shaders() {
         GpuCompatibilityDecision::Compatible(Box::new(gtx650))
     );
 }
+
+#[test]
+fn vram_headroom_classifies_ok_low_and_critical_thresholds() {
+    // 24 GiB card with plenty of free VRAM.
+    assert_eq!(
+        evaluate_vram_headroom(VramBudgetSnapshot {
+            total_mb: 24576,
+            free_mb: 16384,
+        }),
+        VramHeadroomDecision::Ok
+    );
+    // 24 GiB card mostly occupied by another GPU app (~2 GiB free) warns preemptively.
+    assert_eq!(
+        evaluate_vram_headroom(VramBudgetSnapshot {
+            total_mb: 24576,
+            free_mb: 2017,
+        }),
+        VramHeadroomDecision::Low
+    );
+    // 1 GiB 2012 reference card with ~900 MiB free stays Ok, only warning when tight.
+    assert_eq!(
+        evaluate_vram_headroom(VramBudgetSnapshot {
+            total_mb: 1024,
+            free_mb: 900,
+        }),
+        VramHeadroomDecision::Ok
+    );
+    assert_eq!(
+        evaluate_vram_headroom(VramBudgetSnapshot {
+            total_mb: 1024,
+            free_mb: 640,
+        }),
+        VramHeadroomDecision::Low
+    );
+    // Below 512 MiB free triggers the critical startup error gate.
+    assert_eq!(
+        evaluate_vram_headroom(VramBudgetSnapshot {
+            total_mb: 24576,
+            free_mb: 256,
+        }),
+        VramHeadroomDecision::Critical
+    );
+}
+
+#[test]
+fn parse_nvidia_smi_vram_csv_matches_adapter_or_single_gpu() {
+    let single = "NVIDIA GeForce RTX 3090, 24576, 2034\n";
+    assert_eq!(
+        parse_nvidia_smi_vram_csv(single, "NVIDIA GeForce RTX 3090"),
+        Some(VramBudgetSnapshot {
+            total_mb: 24576,
+            free_mb: 2034,
+        })
+    );
+    assert_eq!(
+        parse_nvidia_smi_vram_csv(single, "Unknown Adapter"),
+        Some(VramBudgetSnapshot {
+            total_mb: 24576,
+            free_mb: 2034,
+        })
+    );
+
+    let multi = "\
+NVIDIA GeForce RTX 3090, 24576, 2034
+NVIDIA GeForce RTX 4060, 8192, 7600
+";
+    assert_eq!(
+        parse_nvidia_smi_vram_csv(multi, "NVIDIA GeForce RTX 4060"),
+        Some(VramBudgetSnapshot {
+            total_mb: 8192,
+            free_mb: 7600,
+        })
+    );
+    assert_eq!(parse_nvidia_smi_vram_csv(multi, "Unrelated GPU"), None);
+    assert_eq!(parse_nvidia_smi_vram_csv("", "RTX 3090"), None);
+}

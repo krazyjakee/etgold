@@ -826,3 +826,28 @@ fn read_only_config_never_writes_etconfig_during_capture() {
     );
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn error_exit_preserves_profile_pid_for_safe_mode() {
+    let home = temp_home("error_exit_pid");
+    let startup = StartupCommands::default();
+    let client = Client::launch(&home, &startup, "");
+    let dir = client.state.profile().unwrap().dir.clone();
+    assert!(dir.join(profile::PID_FILE).exists());
+
+    let mut app = App::new();
+    app.add_message::<AppExit>()
+        .insert_resource(client.state)
+        .insert_resource(CvarStore(client.cvars))
+        .insert_resource(client.binds)
+        .add_systems(Last, write_config_on_exit_system);
+
+    app.world_mut().write_message(AppExit::error());
+    app.update();
+
+    assert!(
+        dir.join(profile::PID_FILE).exists(),
+        "AppExit::Error must keep profile.pid so the next launch offers safe mode"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}

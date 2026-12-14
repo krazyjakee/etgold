@@ -25,7 +25,7 @@ use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::window::{Monitor, PrimaryMonitor, PrimaryWindow};
 use etgold_cvar::{CvarFlags, CvarRegistry};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::config::{ConfigState, StartupCommands};
 use crate::render::RenderSettings;
@@ -35,12 +35,17 @@ use crate::vfx::{VfxQuality, vfx_quality_from_particle_cvar};
 use classify::classify_hardware;
 pub use classify::{HardwareRecommendation, HardwareTier};
 pub use compat::{
-    ALLOW_SOFTWARE_GPU_ENV, GpuAdapterCandidate, GpuCompatibilityDecision,
-    GpuIncompatibilityReason, PRIMARY_GPU_BACKENDS, UNSUPPORTED_GPU_DIALOG_TEXT,
-    UNSUPPORTED_GPU_DIALOG_TITLE, allow_software_gpu_from_env,
+    ALLOW_LOW_VRAM_ENV, ALLOW_SOFTWARE_GPU_ENV, CRITICAL_FREE_VRAM_MB, GpuAdapterCandidate,
+    GpuCompatibilityDecision, GpuIncompatibilityReason, INSUFFICIENT_VRAM_DIALOG_TITLE,
+    LOW_FREE_VRAM_WARN_MB, PRIMARY_GPU_BACKENDS, SMALL_GPU_LOW_FREE_VRAM_WARN_MB,
+    UNSUPPORTED_GPU_DIALOG_TEXT, UNSUPPORTED_GPU_DIALOG_TITLE, VramBudgetSnapshot,
+    VramHeadroomDecision, allow_low_vram_from_env, allow_software_gpu_from_env,
     enforce_and_take_startup_render_resources, evaluate_gpu_compatibility,
-    evaluate_gpu_compatibility_with_policy, is_primary_backend_label, primary_wgpu_settings,
+    evaluate_gpu_compatibility_with_policy, evaluate_vram_headroom,
+    format_insufficient_vram_message, format_low_vram_warning, is_primary_backend_label,
+    parse_nvidia_smi_vram_csv, primary_wgpu_settings, probe_discrete_gpu_vram,
     probe_startup_gpu_compatibility_with_resources, resolve_primary_backends,
+    show_native_error_dialog, take_startup_vram_warning,
 };
 use snapshot::{
     DisplaySnapshot, GpuAdapterSnapshot, GpuDeviceLimits, GpuDeviceType, HardwareSnapshot,
@@ -311,7 +316,13 @@ impl Plugin for HardwareProfilePlugin {
         app.insert_resource(slot.clone())
             .init_resource::<HardwareProfileState>()
             .init_resource::<HardwareAutoConfigPolicy>()
-            .add_systems(Startup, register_hardware_profile_cvars_system)
+            .add_systems(
+                Startup,
+                (
+                    register_hardware_profile_cvars_system,
+                    emit_startup_vram_warning_system,
+                ),
+            )
             .add_systems(
                 Update,
                 (
@@ -332,6 +343,14 @@ impl Plugin for HardwareProfilePlugin {
 fn register_hardware_profile_cvars_system(cvars: Option<ResMut<CvarStore>>) {
     if let Some(mut cvars) = cvars {
         register_hardware_profile_cvars(&mut cvars.0);
+    }
+}
+
+/// Replays any preemptive startup low-VRAM warning through Bevy's `LogPlugin` so it also reaches
+/// the in-game console and crash log ring.
+fn emit_startup_vram_warning_system() {
+    if let Some(warning) = take_startup_vram_warning() {
+        warn!("{warning}");
     }
 }
 

@@ -745,14 +745,16 @@ fn write_config_on_exit_system(
     if exits.is_empty() {
         return;
     }
-    exits.clear();
+    let clean_exit = exits.read().all(|exit| matches!(exit, AppExit::Success));
     if let Some(sysinfo) = sysinfo.as_deref_mut()
         && !sysinfo.sv_cvars.backups().is_empty()
     {
         sysinfo.sv_cvars.restore(&mut cvars.0);
     }
     state.save_now(&cvars.0, &binds);
-    state.remove_pid();
+    if clean_exit {
+        state.remove_pid();
+    }
 }
 
 #[cfg(test)]

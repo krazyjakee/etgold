@@ -158,12 +158,12 @@ fn main() {
         enabled: launch.preview_scripted_entities.unwrap_or(true),
     };
 
-    let suppress_intro = launch.screenshot_path.is_some()
+    let automated_run = launch.screenshot_path.is_some()
         || launch.screenshot_screen.is_some()
         || launch.benchmark_frames.is_some()
         || launch.benchmark_startup
-        || launch.scene.is_some()
-        || launch.launches_map_or_demo();
+        || launch.scene.is_some();
+    let suppress_intro = automated_run || launch.launches_map_or_demo();
     let clock_cfg =
         resolve_presentation_clock_config(&launch, launch.scene.as_ref().map(|s| s.plan.time));
     let mut presentation_clock = render::PresentationClock::from_scene_time(clock_cfg);
@@ -286,6 +286,12 @@ fn main() {
     configure_low_contention_executors(&mut app);
 
     if let AppExit::Error(code) = app.run() {
+        if let Some(fatal) = crash::take_fatal_render_error() {
+            eprintln!("\n{}\n{}\n", fatal.title, fatal.message);
+            if !automated_run {
+                hardware_profile::show_native_error_dialog(&fatal.title, &fatal.message);
+            }
+        }
         std::process::exit(i32::from(code.get()));
     }
 }

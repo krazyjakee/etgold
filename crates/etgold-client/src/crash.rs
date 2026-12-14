@@ -18,14 +18,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bevy::app::AppExit;
+use bevy::ecs::schedule::Schedules;
 use bevy::log::BoxedLayer;
 use bevy::prelude::*;
+use bevy::render::error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::renderer::RenderAdapterInfo;
+use bevy::render::{ExtractSchedule, RenderApp};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
 use crate::cmd::home_game_dir;
 use crate::config::ConfigState;
+use crate::hardware_profile::{VramBudgetSnapshot, probe_discrete_gpu_vram};
 use crate::logging::LineVisitor;
 use crate::ui::CvarStore;
 
@@ -52,6 +57,34 @@ static CONTEXT: Mutex<CrashContext> = Mutex::new(CrashContext {
 });
 static RECENT: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static IN_HOOK: AtomicBool = AtomicBool::new(false);
+static RENDER_ERROR_HANDLED: AtomicBool = AtomicBool::new(false);
+static FATAL_RENDER_ERROR: Mutex<Option<FatalRenderError>> = Mutex::new(None);
+
+/// User-facing title and body for a fatal GPU rendering error (such as `OutOfMemory` or
+/// `DeviceLost`), displayed after the fullscreen window and local server have shut down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FatalRenderError {
+    /// Dialog / heading title.
+    pub title: String,
+    /// Actionable explanation, GPU/VRAM details, and crash report path if written.
+    pub message: String,
+}
+
+/// Takes any fatal rendering error captured during the Bevy session so `main` can display it
+/// after `app.run()` finishes tearing down the window and embedded dedicated server.
+#[must_use]
+pub fn take_fatal_render_error() -> Option<FatalRenderError> {
+    FATAL_RENDER_ERROR
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+}
+
+fn set_fatal_render_error(error: FatalRenderError) {
+    if let Ok(mut slot) = FATAL_RENDER_ERROR.lock() {
+        *slot = Some(error);
+    }
+}
 
 /// Replaces the crash context.
 pub fn set_context(context: CrashContext) {
@@ -273,12 +306,212 @@ pub fn log_layers(app: &mut App) -> Option<BoxedLayer> {
     Some(layer)
 }
 
-/// Keeps the [`CrashContext`] (log folder, profile, GPU) current.
+/// Formats the user-facing title and message for a fatal GPU [`RenderError`].
+#[must_use]
+pub fn format_render_error_dialog(
+    error_type: ErrorType,
+    description: &str,
+    gpu: Option<&str>,
+    vram: Option<VramBudgetSnapshot>,
+    report_path: Option<&Path>,
+) -> FatalRenderError {
+    let (title, mut message) = match error_type {
+        ErrorType::OutOfMemory => {
+            let mut body = String::from("ETGold ran out of graphics memory (VRAM) and must close.");
+            if let Some(vram) = vram {
+                let _ = write!(
+                    body,
+                    "\n\nAvailable VRAM: {} MiB free of {} MiB total.",
+                    vram.free_mb, vram.total_mb
+                );
+            }
+            body.push_str(
+                "\n\nClose other GPU-heavy applications (such as local AI models, browsers, or \
+                 video tools) or lower graphics settings / texture quality / resolution, then \
+                 restart ETGold.",
+            );
+            ("ETGold — Out of Graphics Memory".to_owned(), body)
+        }
+        ErrorType::DeviceLost => (
+            "ETGold — Graphics Device Lost".to_owned(),
+            "The graphics device was lost or reset by the driver, so ETGold must close.\n\n\
+             Restart ETGold, or update your graphics driver if this keeps happening."
+                .to_owned(),
+        ),
+        ErrorType::Validation | ErrorType::Internal => {
+            let summary = summarize_render_error_detail(description);
+            let mut body = format!(
+                "ETGold encountered a fatal graphics error ({error_type:?}) and must close."
+            );
+            if !summary.is_empty() {
+                let _ = write!(body, "\n\nDetail: {summary}");
+            }
+            ("ETGold — Graphics Error".to_owned(), body)
+        }
+    };
+
+    if let Some(gpu) = gpu
+        && !gpu.is_empty()
+    {
+        let _ = write!(message, "\n\nGPU: {gpu}");
+    }
+    if let Some(path) = report_path {
+        let _ = write!(message, "\nCrash report: {}", path.display());
+    }
+
+    FatalRenderError { title, message }
+}
+
+fn summarize_render_error_detail(description: &str) -> String {
+    let trimmed = description.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let first_line = trimmed
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(trimmed);
+    const MAX_CHARS: usize = 240;
+    if first_line.chars().count() <= MAX_CHARS {
+        first_line.to_owned()
+    } else {
+        let mut out: String = first_line.chars().take(MAX_CHARS - 1).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn write_render_error_report(
+    error_type: ErrorType,
+    description: &str,
+    gpu: Option<&str>,
+    vram: Option<VramBudgetSnapshot>,
+) -> Option<PathBuf> {
+    let ctx = CONTEXT.try_lock().map(|c| c.clone()).unwrap_or_default();
+    let unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut message = format!("Fatal GPU RenderError ({error_type:?})");
+    if let Some(vram) = vram {
+        let _ = write!(
+            message,
+            " [VRAM: {} MiB free / {} MiB total]",
+            vram.free_mb, vram.total_mb
+        );
+    }
+    let trimmed_desc = description.trim();
+    if !trimmed_desc.is_empty() {
+        let _ = write!(message, ": {trimmed_desc}");
+    }
+    let report = CrashReport {
+        unix_secs,
+        version: version_string(),
+        gpu: gpu.map(str::to_owned).or(ctx.gpu.clone()),
+        thread: std::thread::current()
+            .name()
+            .unwrap_or("render")
+            .to_owned(),
+        message,
+        location: None,
+        backtrace: std::backtrace::Backtrace::force_capture().to_string(),
+        log_lines: recent_log_lines(),
+    };
+    let dir = ctx.log_dir.clone().unwrap_or_else(std::env::temp_dir);
+    let written = write_crash_log(
+        &dir,
+        &crash_log_name(unix_secs),
+        &format_crash_report(&report),
+    )
+    .ok();
+    // Preserve `profile.pid` so the next launch offers safe mode (`com_crashed 1`).
+    if let Some(profile_dir) = &ctx.profile_dir {
+        let _ = crate::profile::write_pid(profile_dir, std::process::id());
+    }
+    written
+}
+
+/// Marker inserted into `RenderApp` when a fatal [`RenderError`] stops rendering so
+/// [`drain_extract_commands_on_render_error_system`] flushes `ExtractSchedule` before drop.
+#[derive(Resource)]
+struct RenderErrorShuttingDown;
+
+fn handle_render_error(
+    error: &RenderError,
+    main_world: &mut World,
+    render_world: &mut World,
+) -> RenderErrorPolicy {
+    render_world.insert_resource(RenderErrorShuttingDown);
+    if !RENDER_ERROR_HANDLED.swap(true, Ordering::SeqCst) {
+        let adapter = main_world
+            .get_resource::<RenderAdapterInfo>()
+            .or_else(|| render_world.get_resource::<RenderAdapterInfo>());
+        let gpu_label = adapter
+            .map(|a| {
+                describe_adapter(
+                    &a.name,
+                    &format!("{:?}", a.backend),
+                    &a.driver,
+                    &a.driver_info,
+                )
+            })
+            .or_else(|| context().gpu);
+        let vram = if matches!(error.ty, ErrorType::OutOfMemory) {
+            adapter.and_then(|a| probe_discrete_gpu_vram(a.vendor, Some(a.device), &a.name))
+        } else {
+            None
+        };
+        let report_path =
+            write_render_error_report(error.ty, &error.description, gpu_label.as_deref(), vram);
+        let dialog = format_render_error_dialog(
+            error.ty,
+            &error.description,
+            gpu_label.as_deref(),
+            vram,
+            report_path.as_deref(),
+        );
+        tracing::error!(
+            error_type = ?error.ty,
+            gpu = gpu_label.as_deref().unwrap_or("unknown"),
+            free_vram_mb = vram.map(|v| v.free_mb),
+            total_vram_mb = vram.map(|v| v.total_mb),
+            report = ?report_path,
+            "Fatal rendering error; exiting cleanly: {}",
+            dialog.message.replace('\n', " ")
+        );
+        set_fatal_render_error(dialog);
+        main_world.write_message(AppExit::error());
+    }
+    RenderErrorPolicy::StopRendering
+}
+
+/// Drains `ExtractSchedule` deferred command queues after a fatal [`RenderError`] switches the
+/// renderer to `StopRendering`, avoiding Bevy 0.20's teardown flood of
+/// `CommandQueue has un-applied commands being dropped` warnings.
+fn drain_extract_commands_on_render_error_system(world: &mut World) {
+    if !world.contains_resource::<RenderErrorShuttingDown>() {
+        return;
+    }
+    world.resource_scope(|world, mut schedules: Mut<Schedules>| {
+        if let Some(schedule) = schedules.get_mut(ExtractSchedule) {
+            schedule.apply_deferred(world);
+        }
+    });
+}
+
+/// Keeps the [`CrashContext`] (log folder, profile, GPU) current and installs ETGold's graceful
+/// [`RenderErrorHandler`].
 pub struct EtCrashPlugin;
 
 impl Plugin for EtCrashPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Last, update_crash_context_system);
+        app.insert_resource(RenderErrorHandler(handle_render_error))
+            .add_systems(Last, update_crash_context_system);
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp)
+            && let Some(update_schedule) = render_app.update_schedule
+        {
+            render_app.add_systems(update_schedule, drain_extract_commands_on_render_error_system);
+        }
     }
 }
 
@@ -395,5 +628,41 @@ mod tests {
             lines.last().map(String::as_str),
             Some("crash-ring-test 224")
         );
+    }
+
+    #[test]
+    fn out_of_memory_dialog_includes_vram_gpu_and_report() {
+        let dialog = format_render_error_dialog(
+            ErrorType::OutOfMemory,
+            "",
+            Some("NVIDIA GeForce RTX 3090 (Vulkan)"),
+            Some(VramBudgetSnapshot {
+                total_mb: 24576,
+                free_mb: 2017,
+            }),
+            Some(Path::new("/tmp/crash-2026-12-14-094246.log")),
+        );
+        assert_eq!(dialog.title, "ETGold — Out of Graphics Memory");
+        assert!(dialog.message.contains("2017 MiB free of 24576 MiB total"));
+        assert!(dialog.message.contains("GPU: NVIDIA GeForce RTX 3090 (Vulkan)"));
+        assert!(dialog.message.contains("Crash report: /tmp/crash-2026-12-14-094246.log"));
+    }
+
+    #[test]
+    fn device_lost_and_validation_dialogs_have_clear_titles() {
+        let lost = format_render_error_dialog(ErrorType::DeviceLost, "", None, None, None);
+        assert_eq!(lost.title, "ETGold — Graphics Device Lost");
+        assert!(lost.message.contains("lost or reset"));
+
+        let validation = format_render_error_dialog(
+            ErrorType::Validation,
+            "In Texture::create_view\nsecond line",
+            None,
+            None,
+            None,
+        );
+        assert_eq!(validation.title, "ETGold — Graphics Error");
+        assert!(validation.message.contains("Detail: In Texture::create_view"));
+        assert!(!validation.message.contains("second line"));
     }
 }
