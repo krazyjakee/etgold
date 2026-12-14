@@ -413,13 +413,14 @@ impl NativeVehicleGameHost {
                 }
                 Motion::Moving => {}
             }
-            if !remove
-                && !o.path.is_moving()
-                && kind.bounces()
-                && ordnance::unsupported(world, o.origin, kind.bounds())
-            {
-                // Underlying vehicle or support moved away: fall again.
-                o.path = Path::gravity(o.origin, Vec3::ZERO, level_time);
+            if !remove && !o.path.is_moving() && kind.bounces() {
+                if let Some(id) = ordnance::support_entity(world, o.origin, kind.bounds()) {
+                    // The last bounce can report a wall, body or stale ground contact.
+                    o.ground_entity = id;
+                } else {
+                    o.ground_entity = etgold_physics::ENTITYNUM_NONE;
+                    o.path = Path::gravity(o.origin, Vec3::ZERO, level_time);
+                }
             }
             if !remove && o.in_sky && o.fuse_at_ms.is_some_and(|t| level_time >= t) {
                 // A fuse running out above the skybox hurts nobody: drop it quietly.
@@ -728,14 +729,19 @@ impl NativeVehicleGameHost {
                 + self.ordnance.planes.len()
                 + self.ordnance.temp_events.len(),
         );
-        for o in &self.ordnance.live {
-            let mut state = o.entity_state(i32::from(o.team.wire_id()), now);
-            if !o.path.is_moving() && self.world_ents.on_train(o.ground_entity) {
+        let attach = |state: &mut EntityState, ground| {
+            if self.world_ents.on_train(ground) {
                 // Interpolate the committed item positions. The default mover adjustment
                 // rotates around the viewer, which is wrong for remote points on a curve.
-                state.ground_entity_num = o.ground_entity;
+                state.ground_entity_num = ground;
                 state.pos.tr_type = TrajectoryType::Interpolate;
                 state.pos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
+            }
+        };
+        for o in &self.ordnance.live {
+            let mut state = o.entity_state(i32::from(o.team.wire_id()), now);
+            if !o.path.is_moving() {
+                attach(&mut state, o.ground_entity);
             }
             out.push((state, o.team, None, false, o.landmine_hidden_from_enemies()));
         }
@@ -744,7 +750,11 @@ impl NativeVehicleGameHost {
                 .players
                 .get(&pack.owner)
                 .map_or(EntityTeam::Neutral, |p| p.team);
-            out.push((pack.entity_state(), team, None, false, false));
+            let mut state = pack.entity_state();
+            if !pack.path.is_moving() {
+                attach(&mut state, pack.ground_entity);
+            }
+            out.push((state, team, None, false, false));
         }
         // Weapons dropped by players entering limbo (`TossWeapons`).
         for drop in &self.ordnance.weapon_drops {

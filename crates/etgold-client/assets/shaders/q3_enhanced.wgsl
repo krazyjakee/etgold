@@ -3167,7 +3167,27 @@ fn fragment(
     // Perceptual roughness the rain film took off this surface (0 when dry).
 @if(!Q3_CLASSIC)
     var rain_roughness_drop = 0.0;
+@if(!Q3_CLASSIC)
+    var surface_pos = in.world_position.xyz;
 @if(!Q3_CLASSIC) {
+    // Project grain and surface wear in the rigid model's frame. Keep world-unit
+    // texel density on scaled meshes and leave light, shelter and fog in world space.
+    var surface_axes = mat3x3<f32>(
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+    );
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    if ((*q3).exp_info.z & Q3_META_IS_DYNAMIC_MODEL) != 0u {
+        let model = mesh_functions::get_world_from_local(in.instance_index);
+        surface_axes = mat3x3<f32>(
+            q3_safe_normalize(model[0].xyz, surface_axes[0]),
+            q3_safe_normalize(model[1].xyz, surface_axes[1]),
+            q3_safe_normalize(model[2].xyz, surface_axes[2]),
+        );
+        surface_pos = transpose(surface_axes) * (surface_pos - model[3].xyz);
+    }
+}
     if exp_flags != 0u {
         // #192 / #18 Smooth triplanar world-space micro-detail: screen-space derivative AA +
         // multi-octave distance rolloff keep point-blank bark/rock/wall/snow surfaces crisp
@@ -3189,14 +3209,15 @@ fn fragment(
             let dist_fade = base_fade * ndotv_fade * (*q3).exp_params.x * arch_scale;
             if dist_fade > 0.005 {
                 let md = q3_micro_detail(
-                    in.world_position.xyz,
-                    world_dx,
-                    world_dy,
-                    pbr_input.N,
+                    surface_pos,
+                    transpose(surface_axes) * world_dx,
+                    transpose(surface_axes) * world_dy,
+                    transpose(surface_axes) * pbr_input.N,
                     (*q3).exp_info.y,
                     med_fade,
                     fine_fade,
                 );
+                let detail_normal = surface_axes * md.normal_delta;
                 var micro_gain = 1.0 + md.albedo_delta * dist_fade;
                 if is_pbr_lit {
                     // Never inject detail normal perturbation into glossy or bare-metal specular
@@ -3206,7 +3227,7 @@ fn fragment(
                     let matte_n = smoothstep(0.35, 0.72, pbr_input.material.perceptual_roughness)
                         * (1.0 - clamp(pbr_input.material.metallic, 0.0, 1.0));
                     pbr_input.N = q3_safe_normalize(
-                        pbr_input.N + md.normal_delta * (dist_fade * matte_n * 0.72),
+                        pbr_input.N + detail_normal * (dist_fade * matte_n * 0.72),
                         pbr_input.N,
                     );
                     pbr_input.material.perceptual_roughness = clamp(
@@ -3220,7 +3241,7 @@ fn fragment(
                     // map sun / sky hemisphere so bark ridges and stone crevices catch 3D relief
                     // without shifting overall exposure.
                     let n_micro = q3_safe_normalize(
-                        pbr_input.N + md.normal_delta * dist_fade,
+                        pbr_input.N + detail_normal * dist_fade,
                         pbr_input.N,
                     );
                     let micro_l = select(
@@ -3276,7 +3297,7 @@ fn fragment(
                         pbr_input.material.base_color.a,
                     );
                     if is_pbr_lit {
-                        let puddle = smoothstep(0.42, 0.68, q3_noise2(in.world_position.xz * 0.012));
+                        let puddle = smoothstep(0.42, 0.68, q3_noise2(surface_pos.xz * 0.012));
                         let target_rough = mix(0.24, 0.09, puddle);
                         let dry_rough = pbr_input.material.perceptual_roughness;
                         pbr_input.material.perceptual_roughness = mix(
@@ -3326,7 +3347,7 @@ fn fragment(
             && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
         {
             let surf_cat = (*q3).exp_info.y;
-            let wp = in.world_position.xyz;
+            let wp = surface_pos;
             if surf_cat == Q3_SURF_SNOW {
                 // Wind-packed crust vs fresh powder roughness breakup + subtle grazing ice sheen.
                 let crust_n0 = q3_noise2(wp.xz * 0.011);
@@ -3743,7 +3764,7 @@ fn fragment(
             || surf == Q3_SURF_METAL;
         let up = smoothstep(0.62, 0.90, pbr_input.N.y);
         if damp_cat && up > 0.01 {
-            let breakup = smoothstep(0.30, 0.75, q3_noise2(in.world_position.xz * 0.009));
+            let breakup = smoothstep(0.30, 0.75, q3_noise2(surface_pos.xz * 0.009));
             let damp = up * scene_night * mix(0.45, 0.85, breakup);
             let rough = pbr_input.material.perceptual_roughness;
             pbr_input.material.perceptual_roughness = mix(rough, min(rough, 0.40), damp);

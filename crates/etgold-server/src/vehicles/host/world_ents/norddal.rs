@@ -755,11 +755,18 @@ impl NativeVehicleGameHost {
                 let d = &self.world_ents.doors[idx];
                 let yaw = (d.cur_angles.y - d.move_from_angles.y).to_radians();
                 let rotation = glam::Quat::from_rotation_z(yaw);
+                let carry =
+                    |ground, origin: &mut Vec3, path: &mut crate::vehicles::ordnance::Path| {
+                        if ground == d.entity_num && !path.is_moving() {
+                            *origin = d.cur_origin + rotation * (*origin - d.move_from_pos);
+                            path.base = *origin;
+                        }
+                    };
                 for item in &mut self.ordnance.live {
-                    if item.ground_entity == d.entity_num && !item.path.is_moving() {
-                        item.origin = d.cur_origin + rotation * (item.origin - d.move_from_pos);
-                        item.path.base = item.origin;
-                    }
+                    carry(item.ground_entity, &mut item.origin, &mut item.path);
+                }
+                for pack in &mut self.ordnance.packs {
+                    carry(pack.ground_entity, &mut pack.origin, &mut pack.path);
                 }
             }
             for (seat, unit) in SEAT_UNITS.into_iter().enumerate() {

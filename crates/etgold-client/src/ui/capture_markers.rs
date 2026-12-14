@@ -140,7 +140,7 @@ pub fn register_capture_marker_cvars_system(mut cvars: ResMut<CvarStore>) {
 
 /// Projects nearby territory and mission objectives with the same badge and aim fade.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn render_capture_markers_system(
+pub(crate) fn render_capture_markers_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,

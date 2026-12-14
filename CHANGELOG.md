@@ -14,6 +14,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - Norddal squads capture the ticket hall faster together. West fort and the east bridgehead let reinforcements join the office fight, and Allies can leave a lit south camp until Axis contest it.
 - Dublon Island’s comms tunnel starts dry. The sluice now floods only the generator hall, keeping the entrances clear and cutting down on splashing.
 - Iron Valley, Dublon Island and Norddal now use framed black-and-white map previews in the style of the original maps.
+- Large maps share Iron Valley’s capture bar, objective badges and compass guidance. Map authors can override labels, priority and badge visibility in TrenchBroom.
 - Norddal’s blizzard lasts five minutes. The night sky fades into the snow at the horizon.
 
 ### Fixed
@@ -25,6 +26,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - Footsteps and nearby sounds reverberate again in caves and bunkers, including on low-end systems.
 - Engineer bots no longer run back and forth at the edge of the blast radius when trying to defuse dynamite.
 - Players can stand on both broken halves of Dublon Island’s Kuchua Causeway and its side walls.
+- Norddal’s train carries resting packs, grenades, dynamite and wounded riders with their coach. Surface detail follows moving models through turns.
+- Dublon’s later forward flags now get a command-map slot as their stages unlock.
 - Smoothed Norddal’s distant train and mounted view, and fixed the train stalling when a rider takes a mounted seat.
 - Norddal shows capture progress, contested zones, avalanche warnings and local objective prompts even with the compass hidden.
 

@@ -432,7 +432,7 @@ impl NativeVehicleGameHost {
                 continue;
             }
             if !drop.path.is_moving()
-                && ordnance::unsupported(world, drop.origin, (ITEM_MINS, ITEM_MAXS))
+                && ordnance::support_entity(world, drop.origin, (ITEM_MINS, ITEM_MAXS)).is_none()
             {
                 drop.path = Path::gravity(drop.origin, Vec3::ZERO, now);
             }

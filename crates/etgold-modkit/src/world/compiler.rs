@@ -603,8 +603,21 @@ pub(crate) fn compile_world_with_territories(
             text = toml::to_string(&table)
                 .map_err(|e| format!("failed to compact brush surfaces: {e}"))?;
         }
-        EgwSurfaceTable::parse(&text)
+        if text.len() > etgold_bsp::MAX_EGW_SURFACE_BYTES {
+            text = compact_surface_toml(&text);
+        }
+        if text.len() > etgold_bsp::MAX_EGW_SURFACE_BYTES {
+            return Err(format!(
+                "compiled .egwsurf is {} bytes after compaction, limit is {} bytes",
+                text.len(),
+                etgold_bsp::MAX_EGW_SURFACE_BYTES
+            ));
+        }
+        let decoded = EgwSurfaceTable::parse(&text)
             .map_err(|e| format!("compiled brush surfaces failed validation: {e}"))?;
+        if decoded != table {
+            return Err("compiled brush surfaces changed during serialization".into());
+        }
         extra_files.push((EgwSurfaceTable::vfs_path(map_name), text.into_bytes()));
     }
 
@@ -615,6 +628,29 @@ pub(crate) fn compile_world_with_territories(
         extra_files,
         preview_glb,
     })
+}
+
+/// Compact the serializer's single-line assignments for dense maps. Only UV arrays
+/// contain numeric lists. Keep string values (including spaces in shader paths) verbatim.
+fn compact_surface_toml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        if let Some((key, value)) = line.split_once(" = ") {
+            out.push_str(key);
+            out.push('=');
+            if matches!(key, "s" | "t") {
+                // The TOML reader accepts whole numbers for f32 components.
+                let list = value.replace(", ", ",");
+                out.push_str(&list.replace(".0,", ",").replace(".0]", "]"));
+            } else {
+                out.push_str(value);
+            }
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn resolve_compiled_layer_surface_flags(

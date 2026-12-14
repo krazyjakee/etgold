@@ -539,6 +539,51 @@ impl NativeVehicleGameHost {
             }
         }
 
+        // Recover the support of a wounded rider before linking any unit at its
+        // next pose. At a join, one trace selects the actual supporting coach.
+        // This contact is valid even if a blocked unit rolls the whole group back.
+        if coupled.iter().any(|&idx| {
+            matches!(
+                self.world_ents.doors[idx].state,
+                MoverState::MovingToPos1 | MoverState::MovingToPos2
+            )
+        }) {
+            for cid in clients {
+                let Some(p) = self.players.get_mut(cid) else {
+                    continue;
+                };
+                if p.spectator
+                    || p.seat.is_some()
+                    || p.health > 0
+                    || p.health <= GIB_HEALTH
+                    || !p.pm_ps.origin.is_finite()
+                    || p.pm_ps.velocity.z > 0.
+                {
+                    continue;
+                }
+                let (mins, maxs) = player_box(p.pm_ps.mins, p.pm_ps.maxs);
+                let floor = engine.collision_world().trace_world_and_entities(
+                    p.pm_ps.origin,
+                    p.pm_ps.origin - Vec3::Z * 0.5,
+                    mins,
+                    maxs,
+                    *cid,
+                    MASK_PLAYERSOLID & !CONTENTS_BODY,
+                    false,
+                );
+                if floor.fraction < 1.
+                    && !floor.start_solid
+                    && floor.plane_normal.z > 0.7
+                    && coupled
+                        .iter()
+                        .any(|&idx| self.world_ents.doors[idx].entity_num == floor.entity_num)
+                {
+                    p.pm_ps.ground_entity_num = floor.entity_num;
+                    p.wire_ps.ground_entity_num = floor.entity_num;
+                }
+            }
+        }
+
         // 2. Auto-close timers, trajectory evaluation, and G_MoverPush.
         let mut targets_to_fire: Vec<(String, Option<i32>)> = Vec::new();
         for idx in 0..self.world_ents.doors.len() {

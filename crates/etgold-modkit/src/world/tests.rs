@@ -371,8 +371,10 @@ fn textured_world_brushes_emit_a_surface_companion() {
 
 #[test]
 fn dense_brush_surfaces_fit_without_losing_texture_projections() {
+    // Exceed the companion cap even with single-line arrays, as on Norddal.
+    const BRUSHES: usize = 80 * 80;
     let mut map = String::from("{\n\"classname\" \"worldspawn\"\n");
-    for i in 0..4800 {
+    for i in 0..BRUSHES {
         let x = (i % 80) as f32 * 8.;
         let y = (i / 80) as f32 * 8.;
         push_axis_box_brush(
@@ -390,8 +392,8 @@ fn dense_brush_surfaces_fit_without_losing_texture_projections() {
         .find(|(p, _)| p.ends_with(".egwsurf"))
         .unwrap();
     let table = EgwSurfaceTable::parse(std::str::from_utf8(bytes).unwrap()).unwrap();
-    assert!(table.to_toml_string().unwrap().len() > etgold_bsp::MAX_EGW_SURFACE_BYTES);
-    assert_eq!(table.faces_for(&compiled.manifest).count(), 4800 * 6);
+    assert!(toml::to_string(&table).unwrap().len() > etgold_bsp::MAX_EGW_SURFACE_BYTES);
+    assert_eq!(table.faces_for(&compiled.manifest).count(), BRUSHES * 6);
     assert_eq!(table.faces[0].s, [0., 1., 0., 0.]);
     assert_eq!(table.faces[0].t, [0., 0., -1., 0.]);
 }

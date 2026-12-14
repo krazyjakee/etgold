@@ -1438,6 +1438,96 @@ fn dublon_spawns_clear_of_solids_and_active_hazards() {
 }
 
 #[test]
+fn norddal_deck_recovers_support_for_packs_resting_items_and_wounded_players() {
+    use crate::vehicles::ordnance::{Launch, LiveOrdnance, PackKind, Path, ordnance_spec};
+    use etgold_physics::bg_classes::{WP_DYNAMITE, WP_GRENADE_LAUNCHER};
+
+    let ents = r#"
+        { "classname" "func_door" "model" "*1" "targetname" "norddal_loco" "origin" "20864 -9472 1792" }
+        { "classname" "func_door" "model" "*2" "targetname" "norddal_car1" "origin" "21504 -9472 1792" }
+        { "classname" "func_door" "model" "*3" "targetname" "norddal_car2" "origin" "22016 -9472 1792" }
+        { "classname" "func_door" "model" "*4" "targetname" "norddal_car3" "origin" "22528 -9472 1792" }
+    "#;
+    let floor = inline_box_model([-256., -68., 8.], [256., 68., 16.]);
+    let mut bridge = MiniBridge::new(world_with_models(vec![], vec![floor; 4], ents));
+    bridge.cvar_set("gamestate", "0");
+    let mut host = host_with_pool();
+    host.world_ents_init(ents, 0, &mut bridge);
+    host.players.insert(
+        0,
+        player(Vec3::new(21632., -9920., 1824.), EntityTeam::Axis, 0.),
+    );
+    for tick in 0..=150 {
+        host.world_ents_frame(tick * 100, &mut bridge);
+    }
+    let pivot = host.world_ents.doors[2].cur_origin;
+    let ground = host.world_ents.doors[2].entity_num;
+    let mut rider = player(pivot + Vec3::new(-160., 0., 40.125), EntityTeam::Axis, 0.);
+    rider.pm_ps.ground_entity_num = ground;
+    host.players.insert(0, rider);
+    let mut body = player(pivot + Vec3::new(160., 0., 40.125), EntityTeam::Allies, 0.);
+    body.health = 0;
+    body.pm_ps.pm_type = etgold_physics::PmType::Dead;
+    body.pm_ps.maxs.z = 0.;
+    body.pm_ps.ground_entity_num = ENTITYNUM_NONE;
+    host.players.insert(1, body);
+    for (weapon, x) in [(WP_DYNAMITE, 48.), (WP_GRENADE_LAUNCHER, 96.)] {
+        let start = pivot + Vec3::new(x, 0., 16.125);
+        let item = LiveOrdnance::new(
+            host.ordnance.pool.alloc(15000).unwrap(),
+            ordnance_spec(weapon).unwrap(),
+            0,
+            EntityTeam::Axis,
+            Launch {
+                start,
+                path: Path::stationary(start, 15000),
+            },
+            15000,
+        );
+        host.ordnance.live.push(item);
+    }
+    host.throw_pack(0, PackKind::Health, 15000, bridge.collision_world());
+    let mut offset = None;
+    for tick in 1..=40 {
+        let now = 15000 + tick * 50;
+        host.run_ordnance(now, bridge.collision_world());
+        host.world_ents_frame(now, &mut bridge);
+        let coach = host.world_ents.doors[2].cur_origin;
+        assert_eq!(host.players[&1].wire_ps.ground_entity_num, ground);
+        assert_eq!(
+            host.players[&1].wire_ps.origin,
+            coach + Vec3::new(160., 0., 40.125)
+        );
+        for (item, x) in host.ordnance.live.iter().zip([48., 96.]) {
+            assert_eq!(item.origin, coach + Vec3::new(x, 0., 16.125));
+            assert_eq!(item.ground_entity, ground);
+        }
+        let pack = &host.ordnance.packs[0];
+        if !pack.path.is_moving() {
+            assert_eq!(pack.ground_entity, ground);
+            assert_eq!(pack.origin, pack.path.base);
+            assert_eq!(
+                pack.origin - coach,
+                *offset.get_or_insert(pack.origin - coach)
+            );
+        }
+    }
+    assert!(offset.is_some());
+    assert!(host.world_ents.doors[2].cur_origin.x < pivot.x - 170.);
+    let snapshots = host.ordnance_entities();
+    assert_eq!(
+        snapshots
+            .iter()
+            .filter(|(state, ..)| {
+                state.ground_entity_num == ground
+                    && state.pos.tr_type == TrajectoryType::Interpolate
+            })
+            .count(),
+        3
+    );
+}
+
+#[test]
 fn norddal_mounted_rider_escorts_and_seat_predicts_with_coach() {
     let ents = r#"
         { "classname" "func_door" "model" "*1" "targetname" "norddal_loco" "origin" "20864 -9472 1792" }

@@ -848,12 +848,12 @@ pub(in crate::vehicles) fn step_body(
     }
 }
 
-/// `true` when nothing solid supports a resting body at `origin`.
-pub(in crate::vehicles) fn unsupported(
+/// Resolve the current support, including a mover landed on after an earlier bounce.
+pub(in crate::vehicles) fn support_entity(
     world: &dyn CollisionWorld,
     origin: Vec3,
     (mins, maxs): (Vec3, Vec3),
-) -> bool {
+) -> Option<i32> {
     let tr = world.trace_world_and_entities(
         origin,
         origin - Vec3::new(0.0, 0.0, 2.0),
@@ -863,5 +863,5 @@ pub(in crate::vehicles) fn unsupported(
         MASK_MISSILESHOT,
         false,
     );
-    !tr.start_solid && tr.fraction >= 1.0
+    (tr.start_solid || tr.fraction < 1.0).then_some(tr.entity_num)
 }

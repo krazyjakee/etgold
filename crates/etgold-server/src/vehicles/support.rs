@@ -243,11 +243,19 @@ impl NativeVehicleGameHost {
         now: i32,
         world: &dyn CollisionWorld,
     ) {
-        let Some((origin, view_height, angles)) = self
+        let Some((origin, view_height, angles, ground)) = self
             .players
             .get(&client)
             .filter(|p| !p.spectator && p.health > 0)
-            .map(|p| (p.pm_ps.origin, p.pm_ps.view_height, p.pm_ps.view_angles))
+            .map(|p| {
+                let ps = &p.pm_ps;
+                (
+                    ps.origin,
+                    ps.view_height,
+                    ps.view_angles,
+                    ps.ground_entity_num,
+                )
+            })
         else {
             return;
         };
@@ -275,6 +283,7 @@ impl NativeVehicleGameHost {
             tr.end_pos
         };
 
+        velocity += self.world_ents.train_velocity(ground, start);
         let owned = self
             .ordnance
             .packs
@@ -301,6 +310,7 @@ impl NativeVehicleGameHost {
         self.ordnance.packs.push(DroppedPack {
             entity_num,
             owner: client,
+            ground_entity: ENTITYNUM_NONE,
             kind,
             path: Path::gravity(start, velocity, now),
             origin: start,
@@ -358,11 +368,15 @@ impl NativeVehicleGameHost {
                 ENTITYNUM_NONE,
             );
             let mut used = matches!(motion, Motion::Lost) || now >= pack.expire_at_ms;
-            if !used
-                && !pack.path.is_moving()
-                && ordnance::unsupported(world, pack.origin, (ITEM_MINS, ITEM_MAXS))
-            {
-                pack.path = Path::gravity(pack.origin, Vec3::ZERO, now);
+            if !used && !pack.path.is_moving() {
+                if let Some(id) =
+                    ordnance::support_entity(world, pack.origin, (ITEM_MINS, ITEM_MAXS))
+                {
+                    pack.ground_entity = id;
+                } else {
+                    pack.ground_entity = ENTITYNUM_NONE;
+                    pack.path = Path::gravity(pack.origin, Vec3::ZERO, now);
+                }
             }
             if !used {
                 let (item_mins, item_maxs) = (pack.origin + ITEM_MINS, pack.origin + ITEM_MAXS);

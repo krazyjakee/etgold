@@ -50,6 +50,7 @@ pub(in crate::vehicles) struct DroppedPack {
     pub entity_num: i32,
     pub owner: i32,
     pub kind: PackKind,
+    pub ground_entity: i32,
     pub path: Path,
     pub origin: Vec3,
     pub last_step_ms: i32,
