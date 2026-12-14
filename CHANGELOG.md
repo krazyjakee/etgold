@@ -3,33 +3,32 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
-## [Unreleased]
+## [0.3.2]
+
+### Added
+
+- **Norddal:** Added the winter Ofoten Line railway `.egw` map and train escort / telegraph scenario, including articulated steam locomotive and coaches, ice cave, avalanche/blizzard event, ambient valley audio, and HQ radio briefings (#264).
+- **Large-Map HUD & Levelshots:** Unified large maps on Iron Valley’s capture bar, objective badges, compass guidance, and classic framed black-and-white levelshots, with TrenchBroom overrides for labels, priority, and badge visibility (#165, #228, #264).
+- **Preemptive VRAM Check & Graceful GPU Error Shutdown:** Added discrete-GPU free-VRAM probing at startup (warning when VRAM is tight and exiting cleanly with a dialog when critically low) and a custom `RenderErrorHandler` that writes a crash report, preserves `profile.pid` for Safe Mode, drains `ExtractSchedule` cleanly, and displays a native error dialog on `OutOfMemory` / `DeviceLost` errors.
+- **HUD & Server Gameplay:** Added live vote tally panel with input hints, friendly vehicle crew names at the crosshair and seat roster, centered zoomable/pannable held command map with medic markers (#186), and per-team class/weapon caps on 128-slot worlds (#51).
 
 ### Changed
 
 - Norddal announces the current team objective on spawn and when it changes. A light wind crosses the valley, and the frozen river is slippery.
-- Norddal’s avalanche rolls down the slope with a radio warning, nearby cracking ice and a quieter rumble in the distance. Snow and fog build and clear gradually.
-- Usable objects share a hand prompt. Norddal’s two working telegraphs are in the northern hut and the lower bridge office.
-- On Norddal, Allies can send orders and connect the office in either order. The signal travels on its own, or a courier can beat it there. Axis can cut the link at the office.
+- Norddal’s avalanche rolls down the slope with a radio warning, nearby cracking ice and a quieter rumble in the distance. Snow and fog build and clear gradually, and the blizzard lasts five minutes with the night sky fading into snow at the horizon.
+- Usable objects share a hand prompt. On Norddal, Allies can send orders from the northern hut and connect the lower bridge office in either order, run the dispatch to beat the signal, or reverse an unguarded train; Axis can cut the link at the office.
 - Norddal squads capture the ticket hall faster together. West fort and the east bridgehead let reinforcements join the office fight, and Allies can leave a lit south camp until Axis contest it.
-- Dublon Island’s comms tunnel starts dry. The sluice now floods only the generator hall, keeping the entrances clear and cutting down on splashing.
-- Iron Valley, Dublon Island and Norddal now use framed black-and-white map previews in the style of the original maps.
-- Large maps share Iron Valley’s capture bar, objective badges and compass guidance. Map authors can override labels, priority and badge visibility in TrenchBroom.
-- Norddal’s blizzard lasts five minutes. The night sky fades into the snow at the horizon.
+- Dublon Island’s comms tunnel starts dry (the sluice now floods only the generator hall), demolition targets are marked with distinct wrecks, and Iron Valley and Dublon Town feature distinct homes, storefronts, and interior/roadside set dressing (#228).
+- Included Dublon Island (`dublonisland_v1.pk3`) alongside Iron Valley and Norddal in release mod-pack builds.
 
 ### Fixed
 
-- Norddal bots follow the doorways around ticket counters and take the stairs to the lower bridge office.
-- Bots request health and ammunition once per shortage. Medics look for a way around walls before trying to revive a teammate.
-- Reset first-person movement and animation on respawn to prevent shaking while running.
-- Norddal’s train badges and compass marker follow the moving coach smoothly.
-- Footsteps and nearby sounds reverberate again in caves and bunkers, including on low-end systems.
-- Engineer bots no longer run back and forth at the edge of the blast radius when trying to defuse dynamite.
-- Players can stand on both broken halves of Dublon Island’s Kuchua Causeway and its side walls.
-- Norddal’s train carries resting packs, grenades, dynamite and wounded riders with their coach. Surface detail follows moving models through turns.
-- Dublon’s later forward flags now get a command-map slot as their stages unlock.
-- Smoothed Norddal’s distant train and mounted view, and fixed the train stalling when a rider takes a mounted seat.
-- Norddal shows capture progress, contested zones, avalanche warnings and local objective prompts even with the compass hidden.
+- Norddal bots follow doorways around ticket counters and take the stairs to the lower bridge office; bots recover from stalled EGW approaches, stop pitch bobbing/stale aim snaps, request health/ammo once per shortage, and route medics around walls before reviving (#227, #264).
+- Engineer bots complete dynamite actions reliably and no longer oscillate at the edge of the blast radius when defusing (#202, #222, #228).
+- Norddal’s train carries resting packs, grenades, dynamite, and wounded riders with their coach, smooths distant/mounted views without stalling on mounted seats, and moves badges/compass markers smoothly with the middle coach (#264).
+- Surface micro-detail follows moving models through turns, first-person movement/animation resets cleanly on respawn, leaning rifles stay clear of walls (#260), airstrike marker smoke stays contained at solid walls (#259), and shoreline rock foam is softened (#196).
+- Footsteps and nearby sounds reverberate again in caves and bunkers, including on low-end systems (#125).
+- Players can stand on both broken halves of Dublon Island’s Kuchua Causeway and its side walls, Dublon spawn exits and later forward-flag command-map slots work reliably, and Norddal shows capture progress, contested zones, avalanche warnings, and local prompts even with the compass hidden (#228, #264).
 
 ## [0.3.1]
 

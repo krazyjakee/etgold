@@ -408,10 +408,7 @@ fn write_render_error_report(
         unix_secs,
         version: version_string(),
         gpu: gpu.map(str::to_owned).or(ctx.gpu.clone()),
-        thread: std::thread::current()
-            .name()
-            .unwrap_or("render")
-            .to_owned(),
+        thread: std::thread::current().name().unwrap_or("render").to_owned(),
         message,
         location: None,
         backtrace: std::backtrace::Backtrace::force_capture().to_string(),
@@ -510,7 +507,10 @@ impl Plugin for EtCrashPlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp)
             && let Some(update_schedule) = render_app.update_schedule
         {
-            render_app.add_systems(update_schedule, drain_extract_commands_on_render_error_system);
+            render_app.add_systems(
+                update_schedule,
+                drain_extract_commands_on_render_error_system,
+            );
         }
     }
 }
@@ -644,8 +644,16 @@ mod tests {
         );
         assert_eq!(dialog.title, "ETGold — Out of Graphics Memory");
         assert!(dialog.message.contains("2017 MiB free of 24576 MiB total"));
-        assert!(dialog.message.contains("GPU: NVIDIA GeForce RTX 3090 (Vulkan)"));
-        assert!(dialog.message.contains("Crash report: /tmp/crash-2026-12-14-094246.log"));
+        assert!(
+            dialog
+                .message
+                .contains("GPU: NVIDIA GeForce RTX 3090 (Vulkan)")
+        );
+        assert!(
+            dialog
+                .message
+                .contains("Crash report: /tmp/crash-2026-12-14-094246.log")
+        );
     }
 
     #[test]
@@ -662,7 +670,11 @@ mod tests {
             None,
         );
         assert_eq!(validation.title, "ETGold — Graphics Error");
-        assert!(validation.message.contains("Detail: In Texture::create_view"));
+        assert!(
+            validation
+                .message
+                .contains("Detail: In Texture::create_view")
+        );
         assert!(!validation.message.contains("second line"));
     }
 }

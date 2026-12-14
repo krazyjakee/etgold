@@ -50,12 +50,6 @@ for world_dir in maps/*/; do
     ironvalley)
       packs+=("$world_dir")
       ;;
-    dublonisland)
-      # Keep building in CI to catch regressions, but omit from releases until ready.
-      if [ "$release_only" -eq 0 ] && [ -f "$world_dir/pack.toml" ]; then
-        packs+=("$world_dir")
-      fi
-      ;;
     *)
       if [ -f "$world_dir/pack.toml" ]; then
         packs+=("$world_dir")

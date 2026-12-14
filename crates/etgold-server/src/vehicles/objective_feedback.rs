@@ -953,7 +953,7 @@ mod tests {
         for i in 0..MAX_OID_TRIGGERS - 1 {
             ents.push_str(&format!(
                 r#"{{ "classname" "egw_objective" "objective_id" "gate{i}"
-                    "team" "axis" "kind" "destructible" "origin" "100 0 0" }}
+                    "team" "axis" "kind" "destructible" "rebuildable" "0" "origin" "100 0 0" }}
 "#
             ));
         }

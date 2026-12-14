@@ -776,7 +776,9 @@ impl BotLocomotionState {
                 desired_yaw = y;
                 desired_pitch = water_out.desired_pitch;
             } else {
-                let look_pt = self.foot_lookahead_point(obs.origin, 160.0).unwrap_or(wp.pos);
+                let look_pt = self
+                    .foot_lookahead_point(obs.origin, 160.0)
+                    .unwrap_or(wp.pos);
                 let (_, y) = look_angles_to(obs.origin, look_pt);
                 desired_yaw = y;
                 // Keep ground walking view level at eye height. Navmesh waypoints sit on the

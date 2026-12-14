@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.2",
+        &[
+            "Added Norddal winter railway map with articulated train escort, telegraph and avalanche",
+            "Unified large-map capture bar, objective badges, compass guidance and classic levelshots",
+            "Added preemptive low-VRAM checks and graceful GPU out-of-memory error dialogs",
+            "Added live vote panel, vehicle crew HUD, zoomable held map and 128-slot class caps",
+            "Upgraded Dublon Island, cave reverb, bot pathing/defusing and moving-train physics",
+        ],
+    ),
+    (
         "0.3.1",
         &[
             "Host a game from the client and install Linux builds from Debian or RPM packages",
