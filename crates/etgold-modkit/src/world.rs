@@ -12,6 +12,7 @@
 //! Brush surfaces: worldspawn brush faces with a real shader (not `common/*`, caulk, clip,
 //! `col_*`, …) and Quake 3 / Valve 220 texture parameters are written to `maps/<name>.egwsurf`.
 
+mod brushes;
 mod compiler;
 mod entities;
 #[cfg(test)]

@@ -26,7 +26,7 @@ pub use etgold_nav::{
     bake_egw_navmesh_with_cutouts_and_road_surface, bake_egw_navmesh_with_road_surface,
 };
 
-use crate::{EntrySource, MANIFEST_FILE, ModkitError, io_err};
+use crate::{MANIFEST_FILE, ModkitError, io_err};
 
 /// Hard upper bound on a single `.bsp` file read by `etgold-modkit bake-bsp-nav` (256 MiB).
 const MAX_BSP_INPUT_BYTES: u64 = 256 * 1024 * 1024;
@@ -160,24 +160,9 @@ pub fn bake_nav_for_compiled_world_with_cutouts_and_road_mask(
     config: &NavBakeConfig,
     road_mask: Option<&image::GrayImage>,
 ) -> Result<(String, Vec<u8>), ModkitError> {
-    let mut heightfields = Vec::with_capacity(manifest.tiles.len());
-    for tile in &manifest.tiles {
-        let target_lower = tile.height_path.to_ascii_lowercase();
-        let (_, ehf_bytes) = heightfield_files
-            .iter()
-            .find(|(p, _)| p.to_ascii_lowercase() == target_lower)
-            .ok_or_else(|| {
-                ModkitError::Content(format!(
-                    "missing compiled EHF1 heightfield '{}' while baking navmesh",
-                    tile.height_path
-                ))
-            })?;
-        let decoded = EgwHeightfieldTileData::decode_ehf(ehf_bytes).map_err(|e| {
-            ModkitError::Content(format!("invalid EHF1 '{}': {e}", tile.height_path))
-        })?;
-        heightfields.push(decoded);
-    }
-
+    let heightfields = decode_compiled_heightfields(manifest, heightfield_files, |path| {
+        format!("missing compiled EHF1 heightfield '{path}' while baking navmesh")
+    })?;
     let mesh = bake_navmesh_with_cutouts_and_road_mask(
         manifest,
         &heightfields,
@@ -364,24 +349,25 @@ fn load_world_inputs(
             ))
         })?;
         let egw_key = format!("maps/{}.egw", world.map);
-        let egw_bytes = read_contents_ci(&contents.files, &egw_key)?;
+        let read_required = |path: &str| {
+            let (_, source) = contents
+                .entry_ci(path)
+                .ok_or_else(|| ModkitError::Content(format!("missing packaged file '{path}'")))?;
+            source.read_bytes(None)
+        };
+        let egw_bytes = read_required(&egw_key)?;
         let egw_text = std::str::from_utf8(&egw_bytes)
             .map_err(|e| ModkitError::Content(format!("'{egw_key}' is not UTF-8: {e}")))?;
         let sidecar_key = EgwManifest::sidecar_vfs_path(&world.map);
-        let sidecar = if contents
-            .files
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case(&sidecar_key))
-        {
-            Some(read_contents_ci(&contents.files, &sidecar_key)?)
-        } else {
-            None
-        };
+        let sidecar = contents
+            .entry_ci(&sidecar_key)
+            .map(|(_, source)| source.read_bytes(None))
+            .transpose()?;
         let manifest = EgwManifest::parse_with_sidecar(egw_text, sidecar.as_deref())
             .map_err(|e| ModkitError::Content(format!("invalid compiled '{egw_key}': {e}")))?;
         let mut heightfields = Vec::with_capacity(manifest.tiles.len());
         for tile in &manifest.tiles {
-            let bytes = read_contents_ci(&contents.files, &tile.height_path)?;
+            let bytes = read_required(&tile.height_path)?;
             let decoded = EgwHeightfieldTileData::decode_ehf(&bytes).map_err(|e| {
                 ModkitError::Content(format!("invalid EHF1 '{}': {e}", tile.height_path))
             })?;
@@ -392,24 +378,11 @@ fn load_world_inputs(
 
     if let Some(compiled) = crate::world::compile_builtin_world(pack_or_egw) {
         let compiled = compiled.map_err(ModkitError::Content)?;
-        let mut heightfields = Vec::with_capacity(compiled.manifest.tiles.len());
-        for tile in &compiled.manifest.tiles {
-            let target_lower = tile.height_path.to_ascii_lowercase();
-            let (_, bytes) = compiled
-                .heightfield_files
-                .iter()
-                .find(|(p, _)| p.to_ascii_lowercase() == target_lower)
-                .ok_or_else(|| {
-                    ModkitError::Content(format!(
-                        "missing compiled heightfield '{}'",
-                        tile.height_path
-                    ))
-                })?;
-            let decoded = EgwHeightfieldTileData::decode_ehf(bytes).map_err(|e| {
-                ModkitError::Content(format!("invalid EHF1 '{}': {e}", tile.height_path))
-            })?;
-            heightfields.push(decoded);
-        }
+        let heightfields = decode_compiled_heightfields(
+            &compiled.manifest,
+            &compiled.heightfield_files,
+            |path| format!("missing compiled heightfield '{path}'"),
+        )?;
         return Ok((compiled.manifest, heightfields));
     }
 
@@ -420,17 +393,26 @@ fn load_world_inputs(
     )))
 }
 
-fn read_contents_ci(
-    files: &BTreeMap<String, EntrySource>,
-    target: &str,
-) -> Result<Vec<u8>, ModkitError> {
-    let lower = target.to_ascii_lowercase();
-    let (_, src) = files
-        .iter()
-        .find(|(k, _)| k.to_ascii_lowercase() == lower)
-        .ok_or_else(|| ModkitError::Content(format!("missing packaged file '{target}'")))?;
-    match src {
-        EntrySource::Bytes(bytes) => Ok(bytes.clone()),
-        EntrySource::File(path) => fs::read(path).map_err(io_err(path)),
+fn decode_compiled_heightfields(
+    manifest: &EgwManifest,
+    files: &[(String, Vec<u8>)],
+    missing: impl Fn(&str) -> String,
+) -> Result<Vec<EgwHeightfieldTileData>, ModkitError> {
+    // Preserve first-match precedence for paths that differ only by case.
+    let mut by_path = BTreeMap::new();
+    for (path, bytes) in files {
+        by_path.entry(path.to_ascii_lowercase()).or_insert(bytes);
     }
+    manifest
+        .tiles
+        .iter()
+        .map(|tile| {
+            let path = &tile.height_path;
+            let bytes = by_path
+                .get(&path.to_ascii_lowercase())
+                .ok_or_else(|| ModkitError::Content(missing(path)))?;
+            EgwHeightfieldTileData::decode_ehf(bytes)
+                .map_err(|e| ModkitError::Content(format!("invalid EHF1 '{path}': {e}")))
+        })
+        .collect()
 }

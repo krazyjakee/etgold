@@ -2,19 +2,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use etgold_bsp::egw::EgwInlineBrushFace;
 use etgold_bsp::{
-    EGW_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION, EgwBrushFace, EgwBrushPlane, EgwCollisionBrush,
-    EgwCommandMap, EgwGrassLayer, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInlineModel,
-    EgwInstance, EgwManifest, EgwMaterialRef, EgwProbeVolume, EgwSunLight, EgwSurfaceTable,
-    EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES, MAX_EGW_MATERIAL_LAYERS_PER_TILE,
-    MAX_EGW_PLANES_PER_BRUSH, parse_vec3,
-};
-use etgold_physics::{
-    CONTENTS_PLAYERCLIP, CONTENTS_SOLID, CONTENTS_WATER, SURF_LADDER, SURF_NODRAW, SURF_SLICK,
+    EGW_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION, EgwCommandMap, EgwGrassLayer,
+    EgwHeightfieldTile, EgwHeightfieldTileData, EgwInlineModel, EgwInstance, EgwManifest,
+    EgwMaterialRef, EgwProbeVolume, EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion,
+    MAX_EGW_BRUSHES, MAX_EGW_INSTANCES, MAX_EGW_MATERIAL_LAYERS_PER_TILE, parse_vec3,
 };
 use glam::Vec3;
 
+use super::brushes::{compile_brush, is_origin_brush};
 use super::entities::{
     WorldspawnMetadata, compute_entity_brush_bounds, finalize_territory_graph,
     format_capture_point_entity_block, format_entity_block, format_inline_entity_block,
@@ -23,7 +19,7 @@ use super::entities::{
     parse_territory_region_entity, parse_worldspawn_metadata,
 };
 use crate::trenchbroom::{
-    DEFAULT_PREVIEW_RESOLUTION, MapBrush, TerrainPreviewTile, build_multi_tile_terrain_preview_glb,
+    DEFAULT_PREVIEW_RESOLUTION, TerrainPreviewTile, build_multi_tile_terrain_preview_glb,
     parse_trenchbroom_map,
 };
 use crate::{BuildReport, EntrySource, ModkitError, write_pk3};
@@ -253,8 +249,11 @@ pub(crate) fn compile_world_with_territories(
     }
 
     let mut collision_brushes = Vec::new();
-    let mut surface_faces: Vec<EgwBrushFace> = Vec::new();
-    let mut inline_surface_faces: Vec<EgwInlineBrushFace> = Vec::new();
+    let mut table = EgwSurfaceTable {
+        version: EGW_SURFACE_FORMAT_VERSION,
+        faces: Vec::new(),
+        inline_faces: Vec::new(),
+    };
     let mut inline_models = Vec::new();
     let mut entity_blocks = Vec::new();
     let mut territories = Vec::new();
@@ -281,12 +280,10 @@ pub(crate) fn compile_world_with_territories(
             if is_worldspawn {
                 ws_meta = parse_worldspawn_metadata(ent)?;
                 for brush in &ent.brushes {
-                    let compiled = map_brush_to_egw(brush);
+                    let compiled =
+                        compile_brush(brush, Vec3::ZERO, None, collision_brushes.len(), &mut table);
                     world_mins = world_mins.min(Vec3::from_array(compiled.mins));
                     world_maxs = world_maxs.max(Vec3::from_array(compiled.maxs));
-                    if let Ok(index) = u32::try_from(collision_brushes.len()) {
-                        surface_faces.extend(textured_brush_faces(index, brush));
-                    }
                     collision_brushes.push(compiled);
                 }
                 entity_blocks.push(format_entity_block(ent, None));
@@ -356,23 +353,19 @@ pub(crate) fn compile_world_with_territories(
                     if is_origin_brush(brush) {
                         continue;
                     }
-                    let compiled = map_brush_to_egw_shifted(brush, origin_offset);
+                    let compiled = compile_brush(
+                        brush,
+                        origin_offset,
+                        Some(model_idx),
+                        brushes.len(),
+                        &mut table,
+                    );
                     let b_mins = Vec3::from_array(compiled.mins);
                     let b_maxs = Vec3::from_array(compiled.maxs);
                     m_mins = m_mins.min(b_mins);
                     m_maxs = m_maxs.max(b_maxs);
                     world_mins = world_mins.min(b_mins + origin_offset);
                     world_maxs = world_maxs.max(b_maxs + origin_offset);
-                    if let (Ok(model_u32), Ok(brush_u32)) =
-                        (u32::try_from(model_idx), u32::try_from(brushes.len()))
-                    {
-                        inline_surface_faces.extend(textured_inline_brush_faces(
-                            model_u32,
-                            brush_u32,
-                            brush,
-                            origin_offset,
-                        ));
-                    }
                     brushes.push(compiled);
                 }
                 if !m_mins.is_finite() || !m_maxs.is_finite() {
@@ -432,8 +425,11 @@ pub(crate) fn compile_world_with_territories(
         budget,
     );
     let proxy_budget = budget.saturating_sub(prop.brushes.len());
-    let proxy_prop =
-        compile_proxy_instance_collision(&instances, &input.model_sources, proxy_budget);
+    let proxy_prop = crate::prop_collision::compile_proxy_instance_collision(
+        &instances,
+        &input.model_sources,
+        proxy_budget,
+    );
     let prop_brushes = prop.brushes.len() + proxy_prop.brushes.len();
     let prop_skipped = prop.skipped_pieces + proxy_prop.skipped_pieces;
     if prop_brushes > 0 || prop_skipped > 0 {
@@ -592,12 +588,7 @@ pub(crate) fn compile_world_with_territories(
         .map_err(|e| format!("compiled .egw manifest failed validation: {e}"))?;
 
     let mut extra_files = Vec::new();
-    if !surface_faces.is_empty() || !inline_surface_faces.is_empty() {
-        let table = EgwSurfaceTable {
-            version: EGW_SURFACE_FORMAT_VERSION,
-            faces: surface_faces,
-            inline_faces: inline_surface_faces,
-        };
+    if !table.faces.is_empty() || !table.inline_faces.is_empty() {
         let mut text = table
             .to_toml_string()
             .map_err(|e| format!("failed to serialize brush surfaces: {e}"))?;
@@ -688,273 +679,6 @@ fn resolve_compiled_layer_surface_flags(
         flags
     } else {
         Vec::new()
-    }
-}
-
-fn is_textured_face_shader(shader: &str) -> bool {
-    let lower = shader.trim().to_ascii_lowercase();
-    if lower.is_empty() || lower.len() > etgold_bsp::MAX_EGW_SHADER_NAME_LEN {
-        return false;
-    }
-    let tool = lower.starts_with("common/")
-        || lower.starts_with("textures/common/")
-        || lower.starts_with("col_")
-        || lower == "noshader"
-        || [
-            "caulk", "nodraw", "clip", "trigger", "hint", "skip", "origin",
-        ]
-        .iter()
-        .any(|k| {
-            lower
-                .rsplit('/')
-                .next()
-                .is_some_and(|leaf| leaf.contains(k))
-        });
-    let path_ok = !lower.starts_with('/')
-        && !lower.contains('\\')
-        && !lower.contains("..")
-        && !lower.ends_with('/')
-        && !lower.contains(char::is_whitespace);
-    !tool && path_ok
-}
-
-fn textured_brush_faces(index: u32, brush: &MapBrush) -> Vec<EgwBrushFace> {
-    brush
-        .planes
-        .iter()
-        .enumerate()
-        .filter_map(|(plane, p)| {
-            let tex = p.tex?;
-            if !is_textured_face_shader(&p.shader) {
-                return None;
-            }
-            Some(EgwBrushFace {
-                brush: index,
-                plane: u32::try_from(plane).ok()?,
-                shader: p.shader.trim().to_owned(),
-                s: tex.s,
-                t: tex.t,
-            })
-        })
-        .collect()
-}
-
-fn textured_inline_brush_faces(
-    model: u32,
-    brush_index: u32,
-    brush: &MapBrush,
-    origin_offset: Vec3,
-) -> Vec<EgwInlineBrushFace> {
-    brush
-        .planes
-        .iter()
-        .enumerate()
-        .filter_map(|(plane, p)| {
-            let tex = p.tex?;
-            if !is_textured_face_shader(&p.shader) {
-                return None;
-            }
-            let mut s = tex.s;
-            let mut t = tex.t;
-            if origin_offset != Vec3::ZERO {
-                s[3] += Vec3::new(s[0], s[1], s[2]).dot(origin_offset);
-                t[3] += Vec3::new(t[0], t[1], t[2]).dot(origin_offset);
-            }
-            Some(EgwInlineBrushFace {
-                model,
-                brush: brush_index,
-                plane: u32::try_from(plane).ok()?,
-                shader: p.shader.trim().to_owned(),
-                s,
-                t,
-            })
-        })
-        .collect()
-}
-
-fn is_origin_brush(brush: &MapBrush) -> bool {
-    !brush.planes.is_empty()
-        && brush.planes.iter().all(|p| {
-            let lower = p.shader.trim().to_ascii_lowercase();
-            matches!(lower.rsplit('/').next(), Some("origin"))
-        })
-}
-
-fn compile_proxy_instance_collision(
-    instances: &[EgwInstance],
-    sources: &BTreeMap<String, Vec<u8>>,
-    max_brushes: usize,
-) -> crate::prop_collision::InstanceCollision {
-    let mut cache: BTreeMap<&str, Vec<crate::prop_collision::CollisionHull>> = BTreeMap::new();
-    let mut result = crate::prop_collision::InstanceCollision::default();
-    for inst in instances {
-        let path = inst.model_path.as_str();
-        if path.to_ascii_lowercase().ends_with(".glb") {
-            continue;
-        }
-        let hulls = cache.entry(path).or_insert_with(|| {
-            let bytes = sources.get(path).or_else(|| {
-                sources
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(path))
-                    .map(|(_, v)| v)
-            });
-            let hulls = match bytes {
-                Some(bytes) => crate::prop_collision::collision_hulls_from_glb(bytes)
-                    .unwrap_or_else(|err| {
-                        tracing::warn!(model = path, %err, "cannot read proxy prop collision");
-                        Vec::new()
-                    }),
-                None => Vec::new(),
-            };
-            if !hulls.is_empty() {
-                result.models_with_collision += 1;
-            }
-            hulls
-        });
-        if hulls.is_empty() {
-            continue;
-        }
-        let (brushes, skipped) = crate::prop_collision::instance_brushes(hulls, inst);
-        result.skipped_pieces += skipped;
-        let room = max_brushes.saturating_sub(result.brushes.len());
-        if brushes.len() > room {
-            result.skipped_pieces += brushes.len() - room;
-            tracing::warn!(
-                model = path,
-                max_brushes,
-                "proxy prop collision brush budget exhausted; remaining pieces skipped"
-            );
-        }
-        if room > 0 && !brushes.is_empty() {
-            result.instances_with_collision += 1;
-        }
-        result.brushes.extend(brushes.into_iter().take(room));
-    }
-    result
-}
-
-fn is_water_shader(shader: &str) -> bool {
-    let lower = shader.trim().to_ascii_lowercase();
-    lower.starts_with("textures/liquids/")
-        || lower.starts_with("textures/liquids_sd/")
-        || lower.starts_with("liquids/")
-        || lower.starts_with("liquids_sd/")
-        || lower == "common/water"
-        || lower == "textures/common/water"
-}
-
-fn is_nodraw_brush_shader(shader: &str) -> bool {
-    let lower = shader.trim().to_ascii_lowercase();
-    if lower.is_empty() || lower == "noshader" || lower.starts_with("col_") {
-        return true;
-    }
-    if lower.starts_with("common/") || lower.starts_with("textures/common/") {
-        return !is_water_shader(&lower);
-    }
-    [
-        "caulk", "nodraw", "clip", "trigger", "hint", "skip", "origin",
-    ]
-    .iter()
-    .any(|k| {
-        lower
-            .rsplit('/')
-            .next()
-            .is_some_and(|leaf| leaf.contains(k))
-    })
-}
-
-/// `common/clip` / `common/playerclip`: invisible movement-only clip (W:ET `surfaceparm
-/// playerclip` + `nonsolid`), so shots, impact marks and line of sight pass through it.
-fn is_player_clip_shader(shader: &str) -> bool {
-    let lower = shader.trim().to_ascii_lowercase();
-    matches!(lower.rsplit('/').next(), Some("clip" | "playerclip"))
-}
-
-fn is_ladder_shader(shader: &str) -> bool {
-    let lower = shader.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "common/ladder"
-            | "textures/common/ladder"
-            | "common/clip_ladder"
-            | "textures/common/clip_ladder"
-    )
-}
-
-fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
-    map_brush_to_egw_shifted(brush, Vec3::ZERO)
-}
-
-fn map_brush_to_egw_shifted(brush: &MapBrush, origin_offset: Vec3) -> EgwCollisionBrush {
-    let shifted_mins = brush.mins - origin_offset;
-    let shifted_maxs = brush.maxs - origin_offset;
-    let mut planes: Vec<EgwBrushPlane> = brush
-        .planes
-        .iter()
-        .map(|p| {
-            let mut flags = if is_nodraw_brush_shader(&p.shader) {
-                SURF_NODRAW
-            } else {
-                0
-            };
-            // Honour explicit slick faces without inferring movement from a texture name.
-            flags |= p.surface_flags & SURF_SLICK;
-            if is_ladder_shader(&p.shader) {
-                flags |= SURF_LADDER | SURF_NODRAW;
-            }
-            EgwBrushPlane {
-                normal: p.normal.to_array(),
-                dist: p.dist - p.normal.dot(origin_offset),
-                surface_flags: flags,
-            }
-        })
-        .collect();
-    let all_nodraw = !brush.planes.is_empty()
-        && brush
-            .planes
-            .iter()
-            .all(|p| is_nodraw_brush_shader(&p.shader));
-    let any_ladder = brush.planes.iter().any(|p| is_ladder_shader(&p.shader));
-    let contents = if brush.planes.iter().any(|p| is_water_shader(&p.shader)) {
-        CONTENTS_WATER
-    } else if any_ladder
-        || (!brush.planes.is_empty()
-            && brush
-                .planes
-                .iter()
-                .all(|p| is_player_clip_shader(&p.shader)))
-    {
-        CONTENTS_PLAYERCLIP
-    } else {
-        CONTENTS_SOLID
-    };
-    // Axial bevels (q3map `AddBrushBevels`): tangent planes at the exact vertex bounds so box
-    // traces do not snag beyond the corners of rotated / sloped brushes.
-    if shifted_mins.is_finite() && shifted_maxs.is_finite() {
-        for (axis, dist) in [
-            (Vec3::X, shifted_maxs.x),
-            (Vec3::NEG_X, -shifted_mins.x),
-            (Vec3::Y, shifted_maxs.y),
-            (Vec3::NEG_Y, -shifted_mins.y),
-            (Vec3::Z, shifted_maxs.z),
-            (Vec3::NEG_Z, -shifted_mins.z),
-        ] {
-            let present = brush.planes.iter().any(|p| p.normal.dot(axis) >= 0.99999);
-            if !present && planes.len() < MAX_EGW_PLANES_PER_BRUSH {
-                planes.push(EgwBrushPlane {
-                    normal: axis.to_array(),
-                    dist,
-                    surface_flags: if all_nodraw { SURF_NODRAW } else { 0 },
-                });
-            }
-        }
-    }
-    EgwCollisionBrush {
-        mins: shifted_mins.to_array(),
-        maxs: shifted_maxs.to_array(),
-        contents,
-        planes,
     }
 }
 

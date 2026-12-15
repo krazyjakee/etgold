@@ -512,26 +512,47 @@ pub fn compile_instance_collision(
     search_dirs: &[PathBuf],
     max_brushes: usize,
 ) -> InstanceCollision {
+    compile_model_collision(instances, sources, search_dirs, max_brushes, false)
+}
+
+/// Stock model proxies use only explicit source bytes and the remaining brush budget.
+pub(crate) fn compile_proxy_instance_collision(
+    instances: &[EgwInstance],
+    sources: &BTreeMap<String, Vec<u8>>,
+    max_brushes: usize,
+) -> InstanceCollision {
+    compile_model_collision(instances, sources, &[], max_brushes, true)
+}
+
+fn compile_model_collision(
+    instances: &[EgwInstance],
+    sources: &BTreeMap<String, Vec<u8>>,
+    search_dirs: &[PathBuf],
+    max_brushes: usize,
+    proxy: bool,
+) -> InstanceCollision {
+    let kind = if proxy { "proxy prop" } else { "prop" };
     let mut cache: BTreeMap<&str, Vec<CollisionHull>> = BTreeMap::new();
     let mut result = InstanceCollision::default();
     for inst in instances {
         let path = inst.model_path.as_str();
+        let is_proxy = path
+            .rsplit_once('.')
+            .is_none_or(|(_, ext)| !ext.eq_ignore_ascii_case("glb"));
+        if is_proxy != proxy {
+            continue;
+        }
         let hulls = cache.entry(path).or_insert_with(|| {
-            let lower = path.to_ascii_lowercase();
-            let hulls = if lower.ends_with(".glb") {
-                match find_model_bytes(path, sources, search_dirs) {
-                    Some(bytes) => collision_hulls_from_glb(&bytes).unwrap_or_else(|err| {
-                        tracing::warn!(model = path, %err, "cannot read prop collision");
-                        Vec::new()
-                    }),
-                    None => {
-                        tracing::debug!(model = path, "prop model unavailable at compile time");
-                        Vec::new()
-                    }
+            let Some(bytes) = find_model_bytes(path, sources, search_dirs) else {
+                if !proxy {
+                    tracing::debug!(model = path, "prop model unavailable at compile time");
                 }
-            } else {
-                Vec::new()
+                return Vec::new();
             };
+            let hulls = collision_hulls_from_glb(&bytes).unwrap_or_else(|err| {
+                tracing::warn!(model = path, %err, "cannot read {kind} collision");
+                Vec::new()
+            });
             if !hulls.is_empty() {
                 result.models_with_collision += 1;
             }
@@ -548,7 +569,7 @@ pub fn compile_instance_collision(
             tracing::warn!(
                 model = path,
                 max_brushes,
-                "prop collision brush budget exhausted; remaining pieces skipped"
+                "{kind} collision brush budget exhausted; remaining pieces skipped"
             );
         }
         if room > 0 && !brushes.is_empty() {
