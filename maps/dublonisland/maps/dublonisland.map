@@ -17680,12 +17680,180 @@
 "targetname" "ev3_landslide"
 "spawnflags" "1"
 {
-( 13680 280 960 ) ( 13680 520 960 ) ( 13680 280 1120 ) textures/rubble/debri_m01 0 0 0 1 1
-( 13920 280 960 ) ( 13920 280 1120 ) ( 13920 520 960 ) textures/rubble/debri_m01 0 0 0 1 1
-( 13680 280 960 ) ( 13680 280 1120 ) ( 13920 280 960 ) textures/rubble/debri_m01 0 0 0 1 1
-( 13680 520 960 ) ( 13920 520 960 ) ( 13680 520 1120 ) textures/rubble/debri_m01 0 0 0 1 1
-( 13680 280 960 ) ( 13920 280 960 ) ( 13680 520 960 ) textures/rubble/debri_m01 0 0 0 1 1
-( 13680 280 1120 ) ( 13680 520 1120 ) ( 13920 280 1120 ) textures/rubble/debri_m01 0 0 0 1 1
+( 13788 408 948.02 ) ( 13857.43 377.09 948.02 ) ( 13813.62 465.55 948.02 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13788 408 1114.02 ) ( 13813.62 465.55 1084.76 ) ( 13857.43 377.09 1134.04 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13711.91 423.95 1003.14 ) ( 13727.66 365.90 1017.00 ) ( 13725.60 421.08 948.02 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13711.91 423.95 1003.14 ) ( 13766.49 404.53 1114.02 ) ( 13727.66 365.90 1017.00 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13727.66 365.90 1017.00 ) ( 13806.56 343.19 1046.66 ) ( 13738.52 373.48 948.02 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13727.66 365.90 1017.00 ) ( 13773.10 380.15 1114.02 ) ( 13806.56 343.19 1046.66 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13806.56 343.19 1046.66 ) ( 13863.58 390.90 1058.58 ) ( 13803.22 354.85 948.02 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13806.56 343.19 1046.66 ) ( 13806.24 370.61 1114.02 ) ( 13863.58 390.90 1058.58 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13863.58 390.90 1058.58 ) ( 13836.83 450.40 1040.84 ) ( 13849.98 393.98 948.02 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13863.58 390.90 1058.58 ) ( 13830.19 390.65 1114.02 ) ( 13836.83 450.40 1040.84 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13836.83 450.40 1040.84 ) ( 13759.93 470.15 1012.29 ) ( 13828.04 442.76 948.02 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13836.83 450.40 1040.84 ) ( 13818.95 415.64 1114.02 ) ( 13759.93 470.15 1012.29 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13759.93 470.15 1012.29 ) ( 13711.91 423.95 1003.14 ) ( 13764.98 458.96 948.02 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+( 13759.93 470.15 1012.29 ) ( 13786.66 423.93 1114.02 ) ( 13711.91 423.95 1003.14 ) textures/dublonisland/volcanic_basalt_albedo -12 8 -24 0.375 0.375
+}
+{
+( 13812 331 948.02 ) ( 13873.39 345.17 948.02 ) ( 13800.75 379.72 948.02 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13812 331 1068.02 ) ( 13800.75 379.72 1047.50 ) ( 13873.39 345.17 1082.06 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13753.54 304.16 1005.38 ) ( 13792.55 275.20 997.82 ) ( 13764.06 308.99 948.02 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13753.54 304.16 1005.38 ) ( 13770.40 309.55 1068.02 ) ( 13792.55 275.20 997.82 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13792.55 275.20 997.82 ) ( 13856.21 299.13 981.64 ) ( 13796.06 285.24 948.02 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13792.55 275.20 997.82 ) ( 13793.03 292.75 1068.02 ) ( 13856.21 299.13 981.64 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13856.21 299.13 981.64 ) ( 13870.69 356.86 975.14 ) ( 13848.25 304.87 948.02 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13856.21 299.13 981.64 ) ( 13829.95 306.63 1068.02 ) ( 13870.69 356.86 975.14 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13870.69 356.86 975.14 ) ( 13823.64 381.41 984.82 ) ( 13860.12 352.21 948.02 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13870.69 356.86 975.14 ) ( 13838.34 340.12 1068.02 ) ( 13823.64 381.41 984.82 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13823.64 381.41 984.82 ) ( 13762.77 356.58 1000.39 ) ( 13821.54 372.34 948.02 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13823.64 381.41 984.82 ) ( 13811.06 354.36 1068.02 ) ( 13762.77 356.58 1000.39 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13762.77 356.58 1000.39 ) ( 13753.54 304.16 1005.38 ) ( 13771.63 351.98 948.02 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+( 13762.77 356.58 1000.39 ) ( 13775.75 339.96 1068.02 ) ( 13753.54 304.16 1005.38 ) textures/dublonisland/volcanic_basalt_albedo 12 -69 13 0.375 0.375
+}
+{
+( 13826 469 948.02 ) ( 13891.19 458.68 948.02 ) ( 13833.35 515.42 948.02 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13826 469 1082.02 ) ( 13833.35 515.42 1058.84 ) ( 13891.19 458.68 1097.88 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13758.90 467.26 1056.40 ) ( 13786.05 427.74 1043.59 ) ( 13770.98 467.57 948.02 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13758.90 467.26 1056.40 ) ( 13790.25 466.90 1082.02 ) ( 13786.05 427.74 1043.59 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13786.05 427.74 1043.59 ) ( 13857.13 425.05 1016.18 ) ( 13793.24 435.17 948.02 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13786.05 427.74 1043.59 ) ( 13798.94 454.25 1082.02 ) ( 13857.13 425.05 1016.18 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13857.13 425.05 1016.18 ) ( 13892.95 469.82 1005.16 ) ( 13851.52 432.96 948.02 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13857.13 425.05 1016.18 ) ( 13821.68 453.39 1082.02 ) ( 13892.95 469.82 1005.16 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13892.95 469.82 1005.16 ) ( 13856.31 508.45 1021.56 ) ( 13880.90 469.67 948.02 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13892.95 469.82 1005.16 ) ( 13833.15 467.72 1082.02 ) ( 13856.31 508.45 1021.56 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13856.31 508.45 1021.56 ) ( 13787.62 509.34 1047.95 ) ( 13850.85 501.35 948.02 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13856.31 508.45 1021.56 ) ( 13821.42 480.08 1082.02 ) ( 13787.62 509.34 1047.95 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13787.62 509.34 1047.95 ) ( 13758.90 467.26 1056.40 ) ( 13794.53 502.08 948.02 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+( 13787.62 509.34 1047.95 ) ( 13799.44 480.36 1082.02 ) ( 13758.90 467.26 1056.40 ) textures/dublonisland/volcanic_basalt_albedo 26 69 -9 0.375 0.375
+}
+{
+( 13739 459 948.02 ) ( 13771.01 499.98 948.02 ) ( 13702.75 487.32 948.02 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13739 459 1042.02 ) ( 13702.75 487.32 1026.44 ) ( 13771.01 499.98 1052.68 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13716.41 410.66 978.88 ) ( 13759.24 410.19 983.80 ) ( 13720.48 419.36 948.02 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13716.41 410.66 978.88 ) ( 13734.45 437.48 1042.02 ) ( 13759.24 410.19 983.80 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13759.24 410.19 983.80 ) ( 13786.97 459.13 994.33 ) ( 13755.60 418.98 948.02 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13759.24 410.19 983.80 ) ( 13755.86 437.25 1042.02 ) ( 13786.97 459.13 994.33 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13786.97 459.13 994.33 ) ( 13762.31 506.77 998.56 ) ( 13778.34 459.11 948.02 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13786.97 459.13 994.33 ) ( 13769.73 461.72 1042.02 ) ( 13762.31 506.77 998.56 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13762.31 506.77 998.56 ) ( 13716.81 500.09 992.26 ) ( 13758.12 498.17 948.02 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13762.31 506.77 998.56 ) ( 13757.40 485.54 1042.02 ) ( 13716.81 500.09 992.26 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13716.81 500.09 992.26 ) ( 13691.45 451.94 982.13 ) ( 13720.81 492.69 948.02 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13716.81 500.09 992.26 ) ( 13734.65 482.20 1042.02 ) ( 13691.45 451.94 982.13 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13691.45 451.94 982.13 ) ( 13716.41 410.66 978.88 ) ( 13700.01 453.21 948.02 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+( 13691.45 451.94 982.13 ) ( 13721.97 458.12 1042.02 ) ( 13716.41 410.66 978.88 ) textures/dublonisland/volcanic_basalt_albedo -61 59 52 0.375 0.375
+}
+{
+( 13866 387 948.02 ) ( 13833.37 428.76 948.02 ) ( 13829.75 358.68 948.02 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13866 387 1033.02 ) ( 13829.75 358.68 1019.15 ) ( 13833.37 428.76 1042.51 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13908.05 352.60 980.46 ) ( 13918.56 394.44 987.03 ) ( 13900.48 358.79 948.02 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13908.05 352.60 980.46 ) ( 13880.69 382.33 1033.02 ) ( 13918.56 394.44 987.03 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13918.56 394.44 987.03 ) ( 13877.12 434.03 1001.09 ) ( 13909.10 393.10 948.02 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13918.56 394.44 987.03 ) ( 13885.10 399.91 1033.02 ) ( 13877.12 434.03 1001.09 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13877.12 434.03 1001.09 ) ( 13824.67 421.97 1006.74 ) ( 13875.12 425.56 948.02 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13877.12 434.03 1001.09 ) ( 13867.70 416.54 1033.02 ) ( 13824.67 421.97 1006.74 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13824.67 421.97 1006.74 ) ( 13820.54 375.70 998.33 ) ( 13832.11 415.67 948.02 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13824.67 421.97 1006.74 ) ( 13845.67 411.47 1033.02 ) ( 13820.54 375.70 998.33 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13820.54 375.70 998.33 ) ( 13861.76 338.63 984.80 ) ( 13828.72 377.73 948.02 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13820.54 375.70 998.33 ) ( 13843.93 392.04 1033.02 ) ( 13861.76 338.63 984.80 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13861.76 338.63 984.80 ) ( 13908.05 352.60 980.46 ) ( 13862.53 347.33 948.02 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+( 13861.76 338.63 984.80 ) ( 13861.25 376.47 1033.02 ) ( 13908.05 352.60 980.46 ) textures/dublonisland/volcanic_basalt_albedo 66 -13 128 0.375 0.375
+}
+{
+( 13729 357 948.02 ) ( 13747.76 312.82 948.02 ) ( 13767.66 373.41 948.02 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13729 357 1023.02 ) ( 13767.66 373.41 1011.05 ) ( 13747.76 312.82 1031.21 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13700.19 396.92 986.48 ) ( 13680.96 362.68 982.07 ) ( 13705.38 389.73 948.02 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13700.19 396.92 986.48 ) ( 13706.57 385.03 1023.02 ) ( 13680.96 362.68 982.07 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13680.96 362.68 982.07 ) ( 13707.99 318.36 972.64 ) ( 13689.61 361.66 948.02 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13680.96 362.68 982.07 ) ( 13695.42 365.17 1023.02 ) ( 13707.99 318.36 972.64 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13707.99 318.36 972.64 ) ( 13757.03 316.75 968.84 ) ( 13711.77 325.31 948.02 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13707.99 318.36 972.64 ) ( 13711.09 339.46 1023.02 ) ( 13757.03 316.75 968.84 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13757.03 316.75 968.84 ) ( 13771.71 356.36 974.49 ) ( 13751.99 324.00 948.02 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13757.03 316.75 968.84 ) ( 13739.54 338.53 1023.02 ) ( 13771.71 356.36 974.49 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13771.71 356.36 974.49 ) ( 13744.27 398.42 983.57 ) ( 13764.02 356.47 948.02 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13771.71 356.36 974.49 ) ( 13748.05 361.50 1023.02 ) ( 13744.27 398.42 983.57 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13744.27 398.42 983.57 ) ( 13700.19 396.92 986.48 ) ( 13741.52 390.96 948.02 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+( 13744.27 398.42 983.57 ) ( 13732.14 385.90 1023.02 ) ( 13700.19 396.92 986.48 ) textures/dublonisland/volcanic_basalt_albedo -71 -43 -67 0.375 0.375
+}
+{
+( 13709 412 948.02 ) ( 13732.46 429.05 948.02 ) ( 13693.13 433.84 948.02 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13709 412 997.02 ) ( 13693.13 433.84 989.99 ) ( 13732.46 429.05 1001.83 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13689.66 389.27 989.25 ) ( 13713.14 381.63 985.37 ) ( 13693.15 393.37 948.02 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13689.66 389.27 989.25 ) ( 13699.16 399.40 997.02 ) ( 13713.14 381.63 985.37 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13713.14 381.63 985.37 ) ( 13735.39 403.80 977.05 ) ( 13712.39 387.10 948.02 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13713.14 381.63 985.37 ) ( 13706.67 396.96 997.02 ) ( 13735.39 403.80 977.05 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13735.39 403.80 977.05 ) ( 13728.65 434.29 973.71 ) ( 13730.64 405.28 948.02 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13735.39 403.80 977.05 ) ( 13713.79 404.05 997.02 ) ( 13728.65 434.29 973.71 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13728.65 434.29 973.71 ) ( 13702.69 438.45 978.69 ) ( 13725.12 430.28 948.02 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13728.65 434.29 973.71 ) ( 13711.63 413.81 997.02 ) ( 13702.69 438.45 978.69 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13702.69 438.45 978.69 ) ( 13681.85 416.31 986.69 ) ( 13703.82 433.69 948.02 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13702.69 438.45 978.69 ) ( 13703.32 415.14 997.02 ) ( 13681.85 416.31 986.69 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13681.85 416.31 986.69 ) ( 13689.66 389.27 989.25 ) ( 13686.74 415.53 948.02 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+( 13681.85 416.31 986.69 ) ( 13696.66 408.05 997.02 ) ( 13689.66 389.27 989.25 ) textures/dublonisland/volcanic_basalt_albedo -91 12 36 0.375 0.375
+}
+{
+( 13885 445 948.02 ) ( 13892.74 476.05 948.02 ) ( 13861.71 450.81 948.02 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13885 445 1001.02 ) ( 13861.71 450.81 993.23 ) ( 13892.74 476.05 1006.35 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13883.31 412.44 969.45 ) ( 13904.42 423.67 971.91 ) ( 13883.62 418.30 948.02 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13883.31 412.44 969.45 ) ( 13886.95 431.98 1001.02 ) ( 13904.42 423.67 971.91 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13904.42 423.67 971.91 ) ( 13908.51 457.94 977.18 ) ( 13900.92 427.51 948.02 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13904.42 423.67 971.91 ) ( 13897.50 437.60 1001.02 ) ( 13908.51 457.94 977.18 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13908.51 457.94 977.18 ) ( 13887.15 477.44 979.29 ) ( 13904.28 455.61 948.02 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13908.51 457.94 977.18 ) ( 13899.55 454.73 1001.02 ) ( 13887.15 477.44 979.29 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13887.15 477.44 979.29 ) ( 13866.13 461.58 976.14 ) ( 13886.77 471.60 948.02 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13887.15 477.44 979.29 ) ( 13888.87 464.48 1001.02 ) ( 13866.13 461.58 976.14 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13866.13 461.58 976.14 ) ( 13863.05 428.38 971.08 ) ( 13869.53 458.59 948.02 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13866.13 461.58 976.14 ) ( 13878.36 456.55 1001.02 ) ( 13863.05 428.38 971.08 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13863.05 428.38 971.08 ) ( 13883.31 412.44 969.45 ) ( 13867.00 431.37 948.02 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+( 13863.05 428.38 971.08 ) ( 13876.82 439.95 1001.02 ) ( 13883.31 412.44 969.45 ) textures/dublonisland/volcanic_basalt_albedo 85 45 76 0.375 0.375
+}
+{
+( 13756 307 948.02 ) ( 13782.50 312.15 948.02 ) ( 13752.37 325.65 948.02 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13756 307 989.02 ) ( 13752.37 325.65 983.51 ) ( 13782.50 312.15 992.79 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13730.44 297.00 968.14 ) ( 13746.37 285.77 970.75 ) ( 13735.04 298.80 948.02 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13730.44 297.00 968.14 ) ( 13750.32 302.23 989.02 ) ( 13746.37 285.77 970.75 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13746.37 285.77 970.75 ) ( 13774.08 294.64 976.34 ) ( 13748.11 289.59 948.02 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13746.37 285.77 970.75 ) ( 13757.02 297.52 989.02 ) ( 13774.08 294.64 976.34 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13774.08 294.64 976.34 ) ( 13781.63 316.63 978.58 ) ( 13770.83 296.87 948.02 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13774.08 294.64 976.34 ) ( 13768.65 301.25 989.02 ) ( 13781.63 316.63 978.58 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13781.63 316.63 978.58 ) ( 13762.17 326.20 975.24 ) ( 13777.02 314.90 948.02 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13781.63 316.63 978.58 ) ( 13771.83 310.48 989.02 ) ( 13762.17 326.20 975.24 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13762.17 326.20 975.24 ) ( 13735.63 316.98 969.87 ) ( 13761.06 322.74 948.02 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13762.17 326.20 975.24 ) ( 13763.65 314.50 989.02 ) ( 13735.63 316.98 969.87 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13735.63 316.98 969.87 ) ( 13730.44 297.00 968.14 ) ( 13739.30 315.18 948.02 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+( 13735.63 316.98 969.87 ) ( 13752.51 310.63 989.02 ) ( 13730.44 297.00 968.14 ) textures/dublonisland/volcanic_basalt_albedo -44 -93 11 0.375 0.375
+}
+{
+( 13873 316 948.02 ) ( 13893.48 301.66 948.02 ) ( 13888.49 338.12 948.02 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13873 316 992.02 ) ( 13888.49 338.12 985.94 ) ( 13893.48 301.66 996.18 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13848.49 324.59 973.46 ) ( 13847.27 301.05 971.22 ) ( 13852.91 323.04 948.02 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13848.49 324.59 973.46 ) ( 13854.68 321.22 992.02 ) ( 13847.27 301.05 971.22 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13847.27 301.05 971.22 ) ( 13871.97 289.69 966.43 ) ( 13851.90 303.74 948.02 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13847.27 301.05 971.22 ) ( 13853.97 307.57 992.02 ) ( 13871.97 289.69 966.43 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13871.97 289.69 966.43 ) ( 13897.20 306.97 964.50 ) ( 13872.16 294.43 948.02 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13871.97 289.69 966.43 ) ( 13868.30 300.98 992.02 ) ( 13897.20 306.97 964.50 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13897.20 306.97 964.50 ) ( 13894.77 331.41 967.37 ) ( 13892.84 308.59 948.02 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13897.20 306.97 964.50 ) ( 13882.93 311 992.02 ) ( 13894.77 331.41 967.37 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13894.77 331.41 967.37 ) ( 13870.43 341.53 971.98 ) ( 13890.86 328.63 948.02 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13894.77 331.41 967.37 ) ( 13881.52 325.17 992.02 ) ( 13870.43 341.53 971.98 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13870.43 341.53 971.98 ) ( 13848.49 324.59 973.46 ) ( 13870.89 336.94 948.02 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+( 13870.43 341.53 971.98 ) ( 13867.40 331.05 992.02 ) ( 13848.49 324.59 973.46 ) textures/dublonisland/volcanic_basalt_albedo 73 -84 -35 0.375 0.375
+}
+{
+( 13774 496 948.02 ) ( 13745.74 502.52 948.02 ) ( 13769.05 474.56 948.02 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13774 496 999.02 ) ( 13769.05 474.56 991.61 ) ( 13745.74 502.52 1004.09 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13803.54 495.05 990.83 ) ( 13793.08 514.17 986.74 ) ( 13798.23 495.22 948.02 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13803.54 495.05 990.83 ) ( 13789.78 496.04 999.02 ) ( 13793.08 514.17 986.74 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13793.08 514.17 986.74 ) ( 13761.95 517.30 977.97 ) ( 13789.64 510.90 948.02 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13793.08 514.17 986.74 ) ( 13786.43 502.16 999.02 ) ( 13761.95 517.30 977.97 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13761.95 517.30 977.97 ) ( 13744.56 497.38 974.45 ) ( 13764.12 513.46 948.02 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13761.95 517.30 977.97 ) ( 13776.47 503.16 999.02 ) ( 13744.56 497.38 974.45 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13744.56 497.38 974.45 ) ( 13759.23 478.41 979.69 ) ( 13749.86 497.13 948.02 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13744.56 497.38 974.45 ) ( 13770.91 496.79 999.02 ) ( 13759.23 478.41 979.69 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13759.23 478.41 979.69 ) ( 13789.37 476.20 988.13 ) ( 13761.88 481.58 948.02 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13759.23 478.41 979.69 ) ( 13775.60 490.72 999.02 ) ( 13789.37 476.20 988.13 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13789.37 476.20 988.13 ) ( 13803.54 495.05 990.83 ) ( 13786.60 479.76 948.02 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
+( 13789.37 476.20 988.13 ) ( 13785.25 490.01 999.02 ) ( 13803.54 495.05 990.83 ) textures/dublonisland/volcanic_basalt_albedo -26 96 167 0.375 0.375
 }
 }
 // Event #4: Flood the communications tunnel generator hall

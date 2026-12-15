@@ -525,6 +525,53 @@ def prism_brush(
     return "{\n" + "\n".join(planes) + "\n}"
 
 
+def nenengua_landslide_brushes(ground_z) -> list[str]:
+    """One switchable rockfall across the upper road, centred on its level pad."""
+    # Local centre, radii, height and yaw. Interlock the tall spine across the
+    # road and scatter the smaller fragments down both approaches.
+    rocks = [
+        (-12, 8, 76, 63, 154, -24),
+        (12, -69, 63, 50, 108, 13),
+        (26, 69, 66, 47, 122, -9),
+        (-61, 59, 52, 46, 82, 52),
+        (66, -13, 53, 46, 73, 128),
+        (-71, -43, 48, 42, 63, -67),
+        (-91, 12, 29, 27, 37, 36),
+        (85, 45, 32, 24, 41, 76),
+        (-44, -93, 27, 19, 29, 11),
+        (73, -84, 25, 27, 32, -35),
+        (-26, 96, 29, 22, 39, 167),
+    ]
+    ring = [(-1, -0.26), (-0.5, -1), (0.57, -0.82), (1, 0.24), (0.36, 0.93), (-0.67, 0.72)]
+    brushes = []
+    # Vary the height of the widest section, crown width and fracture angle.
+    profiles = [(0.46, 0.42, 0.18), (0.28, 0.58, -0.14), (0.58, 0.32, -0.21), (0.35, 0.5, 0.12)]
+    for index, (dx, dy, rx, ry, height, yaw) in enumerate(rocks):
+        waist, crown, tilt = profiles[index % len(profiles)]
+        x, y = 13800 + dx, 400 + dy
+        z = ground_z(x, y)
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+
+        def point(u, v, h):
+            return f"( {fmt(x + u * rx * c - v * ry * s)} {fmt(y + u * rx * s + v * ry * c)} {fmt(z + h)} )"
+
+        # Outward .map planes around a counterclockwise shoulder. Each rock
+        # tapers into the soil and breaks into steeper facets below a tilted cap.
+        shoulder = [point(u, v, height * (waist + tilt * u)) for u, v in ring]
+        faces = [
+            (point(0, 0, -12), point(1, 0, -12), point(0, 1, -12)),
+            (point(0, 0, height), point(0, 1, height * 0.81), point(1, 0, height * 1.13)),
+        ]
+        for i, (u, v) in enumerate(ring):
+            a, b = shoulder[i], shoulder[(i + 1) % len(ring)]
+            faces.append((a, b, point(u * 0.82, v * 0.82, -12)))
+            faces.append((a, point(u * crown + tilt, v * crown - 0.08, height), b))
+        uv = f"{dx} {dy} {yaw} 0.375 0.375"
+        planes = [f"{a} {b} {d} {TEX_BASALT} {uv}" for a, b, d in faces]
+        brushes.append("{\n" + "\n".join(planes) + "\n}")
+    return brushes
+
+
 def kuchua_wreck_brushes() -> list[str]:
     """Match build_bridge_destroyed in props/military/build_military.py after the 90° yaw."""
     # Cross-section of the slab, parapets, coping, curbs and four underside girders.
@@ -1964,7 +2011,7 @@ def build_map() -> str:
     entities.append(
         entity_block(
             {"classname": "func_static", "targetname": "ev3_landslide", "spawnflags": "1"},  # Start Invisible -> blocks Axis upper road
-            brushes=[box_brush(13680, 280, 960, 13920, 520, 1120, TEX_RUBBLE)],
+            brushes=nenengua_landslide_brushes(ground_z),
         )
     )
 

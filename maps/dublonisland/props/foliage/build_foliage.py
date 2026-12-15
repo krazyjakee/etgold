@@ -798,7 +798,11 @@ def build_bamboo_hedge(c: FM, collide):
         h = rnd.uniform(190, 245)
         lean = Vector((x * 0.0009 + rnd.uniform(-0.08, 0.08), y * 0.003 + rnd.uniform(-0.06, 0.06), 1)).normalized()
         base = Vector((x, y, -6))
-        pts = [base, base + lean * h * 0.5, base + lean * h + Vector((lean.x, lean.y, 0)) * h * 0.06]
+        # Scatter samples the centre of the hedge. On a 32-degree bank the outer
+        # stalks can be ~78 units above the soil. Continue the lower segment down
+        # its own axis in both LODs, keeping the crowns and collision unchanged.
+        root = base - lean * 96
+        pts = [root, base + lean * h * 0.5, base + lean * h + Vector((lean.x, lean.y, 0)) * h * 0.06]
         closed_tube(culm, pts, [3.3, 2.9, 2.0], sides=5 if c.lod1 else 7, v_scale=128.0)
         tops.append(pts[-1])
     link_solid(culm)
