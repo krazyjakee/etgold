@@ -59,14 +59,21 @@ fn native_fire_covers_the_hazard_floor_and_regular_smokers_stay_smoke_only() {
     assert_eq!(fx[0].pos, Vec3::new(100., 58., -200.));
     assert_eq!(fx[0].spread, Vec3::new(400., 0., 300.));
     assert!(fx[0].light.is_some() && fx[1].dir.y > 0.);
-    assert!(fx[1].pool_smoke);
+    assert_eq!(fx[1].pool_half_extents, Some(fx[0].spread));
     assert!(fx[1].pos.y - fx[1].size * 0.5 > fx[0].pos.y);
     pool.state.origin2.x = f32::NAN;
     assert!(desires_for(&pool, 12345).is_empty());
     pool.state.origin2 = glam::Vec3::splat(f32::MAX);
-    assert!(desires_for(&pool, 12345)[0].rate <= 440.);
+    let large = desires_for(&pool, 12345);
+    assert!(large[0].rate <= 440. && large[1].rate <= 24.);
+    assert_eq!(
+        large[1].pool_half_extents,
+        Some(Vec3::new(1024., 0., 1024.))
+    );
     pool.state.effect1_time = 0;
-    assert_eq!(kinds(&desires_for(&pool, 12345)), [EntityFxKind::Smoker]);
+    let regular = desires_for(&pool, 12345);
+    assert_eq!(kinds(&regular), [EntityFxKind::Smoker]);
+    assert_eq!(regular[0].smoker_kind(), SortedSmokeEmitterKind::Smoker);
 }
 
 #[test]

@@ -222,8 +222,13 @@ impl SortedSmokePool {
                     staged: None,
                 }
             }
-            SortedSmokeEmitterKind::Smoker | SortedSmokeEmitterKind::PoolSmoke => {
-                let offset = self.rng.unit_sphere_volume() * 0.5;
+            SortedSmokeEmitterKind::Smoker | SortedSmokeEmitterKind::PoolSmoke { .. } => {
+                let offset =
+                    if let SortedSmokeEmitterKind::PoolSmoke { half_extents } = emitter.kind {
+                        self.rng.vec3_box(-half_extents, half_extents)
+                    } else {
+                        self.rng.unit_sphere_volume() * 0.5
+                    };
                 let jitter = self.rng.vec3_box(Vec3::NEG_ONE, Vec3::ONE) * emitter.spread;
                 let lifetime = emitter.life_scale.max(0.05);
                 let spin_rate = self.rng.range(

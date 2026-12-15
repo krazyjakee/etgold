@@ -990,6 +990,75 @@ fn seat_can_aim_follows_seat_weapons_not_vehicle_names() {
 }
 
 #[test]
+fn amphibious_and_boat_drivers_stay_in_chase_view_without_an_optic_toggle() {
+    let clip = flat_egw_clip();
+    for text in [
+        include_str!("../../../../maps/dublonisland/vehicles/amtrac_lvt.vehicle.toml"),
+        include_str!("../../../../maps/dublonisland/vehicles/gunboat_carrier.vehicle.toml"),
+        include_str!("../../../../maps/dublonisland/vehicles/troop_launch.vehicle.toml"),
+        include_str!("../../../../maps/dublonisland/vehicles/motor_dinghy.vehicle.toml"),
+    ] {
+        let mut registry = VehicleDefRegistry::with_builtins();
+        let id = registry.register_from_toml(text).unwrap();
+        let spec = registry.get_spec(id).unwrap();
+        assert!(spec.allows_driver_chase_camera());
+        let mut state =
+            VehicleMoveState::spawn(fallback_vehicle_type_for_spec(spec), Vec3::ZERO, 0.0, 0);
+        state.hull_angles.x = 20.0;
+        let (_, top) = etgold_physics::vehicle_world_bounds_with_spec(&state, spec);
+        let mut seated = LocalSeatedVehicle {
+            vehicle_entity_num: 512,
+            def_id: id,
+            spec: Arc::new(spec.clone()),
+            seat_index: 0,
+            role: spec.seats[0].role,
+            presentation: VehiclePresentation::still(&state),
+            state,
+            predicted: true,
+        };
+        for optic in [false, true] {
+            assert_eq!(
+                seated.camera_mode(false, optic),
+                VehicleCameraMode::ThirdPerson
+            );
+        }
+        let net = VehicleNetState {
+            entity_num: 512,
+            vehicle_type_id: vehicle_def_id_to_wire_u8(id.0).unwrap(),
+            ..Default::default()
+        };
+        let entities = [net.to_entity_state(1000, 0)];
+        let hud = build_vehicle_hud_with_registry(&seated_ps(1000, 0), &entities, 1000, &registry)
+            .unwrap();
+        assert!(!hud.allows_chase_camera, "no key hint for a fixed camera");
+
+        // Cresting a slope with a lagging pivot, looking up as a wall pulls the arm in.
+        seated.presentation.chase_pivot_z = -120.0;
+        for arm in [0.0, 0.2] {
+            seated.presentation.chase_arm = arm;
+            let view = local_vehicle_view(
+                &seated,
+                Vec3::new(-30.0, 0.0, 0.0),
+                VehicleCameraMode::FirstPerson,
+                &clip,
+                0,
+                0.0,
+            )
+            .unwrap();
+            assert_eq!(view.mode, VehicleCameraMode::ThirdPerson);
+            assert!(view.origin.z > top.z, "{}", spec.name);
+        }
+
+        seated.seat_index = 1;
+        seated.role = spec.seats[1].role;
+        assert_eq!(
+            seated.camera_mode(false, false),
+            VehicleCameraMode::FirstPerson
+        );
+    }
+}
+
+#[test]
 fn wheeled_vehicles_stay_first_person_while_tank_drivers_allow_chase_camera() {
     let reg = builtin_vehicle_registry();
     let (tank_id, tank_spec) = reg.get_spec_by_name("tank").expect("tank");
@@ -1043,6 +1112,15 @@ fn wheeled_vehicles_stay_first_person_while_tank_drivers_allow_chase_camera() {
         truck_driver.camera_mode(true, false),
         VehicleCameraMode::ThirdPerson
     );
+
+    let mut enclosed = truck_spec.clone();
+    enclosed.seats[0].exposed = false;
+    let cab_driver = make_seated(truck_id, &enclosed, 0);
+    assert_eq!(
+        cab_driver.camera_mode(false, true),
+        VehicleCameraMode::ThirdPerson
+    );
+    assert!(!enclosed.can_toggle_driver_camera());
 
     // HUD reports chase toggle availability accurately per vehicle/seat.
     let tank_net = VehicleNetState {

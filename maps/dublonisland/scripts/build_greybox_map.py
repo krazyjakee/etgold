@@ -2158,8 +2158,10 @@ def build_map() -> str:
     mg_sites: list[tuple[float, float, float | None, float]] = [
         # Seaplane perimeter & Oil Depot approaches (open apron flanks)
         (-11000, -16800, None, 90), (-6200, -16800, None, 90),
-        (-6600, -9900, None, 240), (-5800, -9900, None, 270),
-        (-6000, -9100, None, 180), (-3600, -10400, 64.0, 225),
+        # South of the fire's Y=-10000 edge, clear of the tank berms, then
+        # west of the north tank's outer wall (X=-6312).
+        (-6360, -10180, None, 240), (-5640, -10180, None, 270),
+        (-6460, -9020, None, 180), (-3600, -10400, 64.0, 225),
         # Dublon Town & Harbor Seawall (clear of shop-house walls & church steps!)
         (360, -5340, None, 270), (1400, -5340, None, 270),
         (2560, -5340, None, 270), (3360, -5340, None, 225),
@@ -2203,7 +2205,7 @@ def build_map() -> str:
     cabinet_pairs: list[tuple[float, float, float | None, float]] = [
         (-9400, -13020, z_cav, 270), (-9000, -13020, z_cav, 270),  # Allies Cavern HQ north wall -> face South (270)
         (-11280, -16200, None, 0),       # East of Seaplane HQ exterior -> face East (0, away from HQ wall)
-        (-6400, -9400, None, 270),       # Oil Depot courtyard -> face South
+        (-6500, -9340, None, 270),       # Both cabinets west of the oil fire (X=-6400)
         (-3704, -10320, 64.0, 0),        # Main Fuel Dock west edge, facing east clear of the central MG
         (1200, -4700, None, 270),        # Dublon Town Square -> face South
         (2640, -4780, None, 180),        # West exterior of Catholic Church -> face West (180, away from church wall)

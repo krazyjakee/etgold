@@ -306,7 +306,7 @@ def build_stairs(c, acc_tread, acc_rail, acc_pad, collide, upto=N_TREAD, fallen=
         le = [polar(r, TH_E - 0.01, LAND_TOP) for r in end_r]
         for p in lt[1:] + le:
             acc_rail.prism(p, p + Vector((0, 0, RAIL_H)), 2.5)
-        top = [p + Vector((0, 0, RAIL_H)) for p in [tops[-1] - Vector((0, 0, 2))] + lt[1:] + le]
+        top = [p + Vector((0, 0, RAIL_H)) for p in lt + le]
         for a, b in zip(top[:-1], top[1:]):
             acc_rail.prism(a, b, 2.0)
     if collide:
@@ -348,6 +348,54 @@ def tank_foundation(c, collide, burnt=False):
         link_all(fl)
 
 
+def tank_fittings(c, det):
+    """Service bay beside the stair landing, with a staff gauge and roof breather."""
+    steel = Acc("service_steel", c.steel, units_per_tile=80)
+    paint = Acc("gauge_marks", c.m.factor("dublon_ivory", (0.76, 0.72, 0.58), rough=0.9))
+    red = Acc("valve_wheels", c.m.factor("dublon_oxide_red", (0.73, 0.19, 0.095), rough=0.78))
+    n = 8 if c.lod1 else 12
+    # Raised collars, rain hoods and radial seams break up the broad conical roof.
+    for a, r in ((0.6, 200), (3.4, 160), (0, 0)):
+        x, y = r * math.cos(a), r * math.sin(a)
+        z = T_APEX - (T_APEX - TH) * r / TR
+        det.cyl((x, y, z - 4), (x, y, z + 6), 22, seg=n)
+        steel.cyl((x, y, z + 6), (x, y, z + 10), 25, seg=n)
+        if r == 0:
+            det.cyl((x, y, z + 10), (x, y, z + 21), 14, seg=n)
+            steel.cyl((x, y, z + 21), (x, y, z + 30), 24, 6, seg=n)
+        elif not c.lod1:
+            for dx in (-10, 10):
+                det.box((x + dx, y, z + 12), (3, 4, 5))
+            det.box((x, y, z + 15), (23, 4, 3))
+    if not c.lod1:
+        for k in range(16):
+            a = k * math.tau / 16
+            det.prism(polar(20, a, T_APEX - 1), polar(TR - 1, a, TH + 0.5), 3, 4)
+
+    # The gauge and riser follow one tangent to the shell, clear of the stairs.
+    a = math.radians(-15)
+    frame = Matrix.Translation(polar(TR, a, 0)) @ Matrix.Rotation(a, 4, "Z")
+    det.box((2, 0, 122), (6, 24, 188), matrix=frame)
+    for z in range(38, 212, 30 if c.lod1 else 10):
+        width = 16 if (z - 38) % 30 == 0 else 8
+        paint.box((6, -9 + width / 2, z), (2, width, 3), matrix=frame)
+    red.box((8, 2, 152), (3, 21, 6), matrix=frame)
+    low, high = [frame @ Vector((15, -32, z)) for z in (27, TH - 12)]
+    steel.cyl(low, high, 8, seg=n)
+    for p in (low, high):
+        det.cyl(p, p - polar(30, a, 0), 8, seg=n)
+    for z in (58, 114, 170, 194):
+        det.box((6, -32, z), (20, 20, 5), matrix=frame)
+        p = frame @ Vector((15, -32, z))
+        det.cyl(p, p + Vector((0, 0, 6)), 12, seg=n)
+    for y in (-40, 40):
+        det.cyl((TR - 6, y, 22), (382, y, 22), 10, seg=n)
+        steel.cyl((TR + 12, y, 22), (TR + 16, y, 22), 14, seg=n)
+        steel.cyl((374, y, 29), (374, y, 44), 2.5, seg=6)
+        valve_wheel(red, 374, y, 44, c.lod1)
+    link_all(steel, paint, red)
+
+
 def build_oil_tank(c: MM, collide):
     n = 24 if c.lod1 else 48
     shell = Acc("shell", c.rust, box_uv=False)
@@ -373,30 +421,18 @@ def build_oil_tank(c: MM, collide):
         a0, a1 = gap0 + (gap1 - gap0) * i / n, gap0 + (gap1 - gap0) * (i + 1) / n
         cyl_uv_wall(lip, TR + 1.5, 2.5, a0, a1, [(TH - 2, TH - 2), (TH + 10, TH + 10)],
                     caps=i in (0, n - 1))
+    for z in (58.0, 114.0, 170.0):  # keep the three dark courses visible at range
+        for i in range(n):
+            a0, a1 = 2 * math.pi * i / n, 2 * math.pi * (i + 1) / n
+            cyl_uv_wall(det, TR + 1.8, 2, a0, a1, [(z - 1.5, z - 1.5), (z + 1.5, z + 1.5)])
     if not c.lod1:
-        for z in (58.0, 114.0, 170.0):  # riveted course bands
-            for i in range(n):
-                a0, a1 = 2 * math.pi * i / n, 2 * math.pi * (i + 1) / n
-                cyl_uv_wall(det, TR + 1.4, 1.6, a0, a1, [(z - 1.5, z - 1.5), (z + 1.5, z + 1.5)])
         for course, (z0, z1) in enumerate(((4, 58), (58, 114), (114, 170), (170, TH))):
             for k in range(24):  # staggered vertical plate seams
                 a = 2 * math.pi * (k + 0.5 * (course % 2)) / 24
                 # seams stop 2 u short of the course bands / shell rim so no faces share a plane
                 det.box((math.cos(a) * (TR + 0.6), math.sin(a) * (TR + 0.6), (z0 + z1) / 2), (1.6, 3.0, z1 - z0 - 4),
                         rot=(0, 0, math.degrees(a)))
-        # roof hatches, apex vent, gauge
-        for a, r in ((0.6, 200), (3.4, 160)):
-            z = T_APEX - (T_APEX - TH) * r / TR
-            det.box((math.cos(a) * r, math.sin(a) * r, z + 3), (26, 26, 6), rot=(0, 0, math.degrees(a)))
-        det.cyl((0, 0, T_APEX - 2), (0, 0, T_APEX + 6), 10, seg=12)
-        det.cyl((0, 0, T_APEX + 6), (0, 0, T_APEX + 8), 15, seg=12)
-        det.box((TR + 3, -60, 110), (3, 6, 180))
-        # base pipe connections (+X) with flanges and valve wheel
-        for y in (-40.0, 40.0):
-            det.cyl((TR - 2, y, 22), (382.0, y, 22), 10, seg=12)
-            det.cyl((TR + 12, y, 22), (TR + 15, y, 22), 14, seg=12)
-            det.cyl((TR + 22, y, 34), (TR + 22, y, 44), 1.5, seg=6)
-            det.cyl((TR + 22, y, 44), (TR + 22, y, 45.5), 9, seg=12)
+    tank_fittings(c, det)
     # waist-high roof-rim handrail (36 u above the rim walkway), open across the stair landing
     rail = Acc("handrail", c.dark, units_per_tile=64.0)
     n_post = 48 if not c.lod1 else 16
@@ -452,8 +488,10 @@ def build_oil_tank_damaged(c: MM, collide):
     n = 32
     rust = Acc("shell_rust", c.rust, box_uv=False)
     burnt = Acc("shell_scorched", c.dark, box_uv=False)
+    ribs = Acc("torn_ribs", c.rust, units_per_tile=80)
+    rail = Acc("broken_rail", c.steel, units_per_tile=64)
     breach = {0, 31, 15, 16}  # 2 segments centred on +X and on -X
-    steps = 3 if c.lod1 else 12  # short rows keep buckled triangles close to the curved surface
+    steps = 4 if c.lod1 else 12  # match the scorched joint at half height in both LODs
     for i in range(n):
         a0, a1 = 2 * math.pi * i / n, 2 * math.pi * (i + 1) / n
         zt0, zt1 = top_z(a0), top_z(a1)
@@ -463,7 +501,7 @@ def build_oil_tank_damaged(c: MM, collide):
         else:
             zb0 = zb1 = 4.0
         rows = [(zb0 + (zt0 - zb0) * j / steps, zb1 + (zt1 - zb1) * j / steps) for j in range(steps + 1)]
-        split = 6 if not c.lod1 else 2
+        split = steps // 2
         lo_rows = rows[:split + 1] if i not in breach else []
         hi_rows = rows[split:] if i not in breach else rows
         pts = []
@@ -476,23 +514,65 @@ def build_oil_tank_damaged(c: MM, collide):
                            caps=(i + 1) % n in breach or (i - 1) % n in breach or i in breach)
         if collide:
             prop_lib.add_col_hull(f"wall_{i}", pts, surface="metal")
+        if i not in breach:
+            # Stiffeners follow the creases in the same courses as the wall mesh.
+            for row in (steps // 4, 3 * steps // 4):
+                radius = TR + (5 if row > split else 1)
+                za, zb = rows[row]
+                beam = ribs if row > split else rail
+                beam.prism(polar(radius + buckle(a0, za), a0, za),
+                           polar(radius + buckle(a1, zb), a1, zb), 5, 4)
+            if not c.lod1 and (i - 1) % n not in breach:
+                for j in range(0, steps, 2):
+                    r = TR + (5 if j >= split else 1)
+                    z0, z1 = rows[j][0], rows[j + 2][0]
+                    rail.prism(polar(r + buckle(a0, z0), a0, z0),
+                               polar(r + buckle(a0, z1), a0, z1), 3.5)
+    # Curl torn plate edges out from the jambs, away from the walkable openings.
+    for i, side in ((1, 1), (15, -1), (17, 1), (31, -1)):
+        a = i * math.tau / n
+        for z, length in ((8, 19), (43, 32), (78, 14)):
+            base = polar(TR + buckle(a, z) - 2, a, z)
+            tip = base + polar(length, a + side * 0.65, 11)
+            tab = [base, polar(TR + buckle(a, z + 34) - 2, a, z + 34),
+                   tip + Vector((0, 0, 8)), tip]
+            ribs.hull(tab + [p + polar(3, a + side * math.pi / 2, 0) for p in tab])
+    # The roof rail survives in three runs. Bent ends lean into the missing spans.
+    for first, last in ((-2, 4), (9, 15), (17, 21)):
+        previous = None
+        for i in range(first, last + 1):
+            a = i * math.tau / n
+            z = top_z(a)
+            root = polar(TR - 2 + buckle(a, z), a, z - 3)
+            lean = -1 if i == first else 1 if i == last else 0
+            tip = root + polar(lean * 26, a + math.pi / 2, 15 if lean else 42)
+            rail.prism(root, tip, 3)
+            if previous is not None:
+                rail.prism(previous[1], tip, 3)
+                if not c.lod1:
+                    rail.prism(previous[0].lerp(previous[1], 0.5), root.lerp(tip, 0.5), 2)
+            previous = (root, tip)
     # collapsed roof: sagging remnant plates hanging from the rim + plates on the floor
     roof = Acc("roof_remnants", c.dark, units_per_tile=192.0)
     rnd = random.Random(9)
     plates = []
-    for (a0d, a1d, drop) in ((95, 135, 110), (150, 175, 140), (195, 235, 90), (280, 320, 120), (325, 350, 150)):
-        if c.lod1 and a0d in (150, 325):
-            continue
-        a0, a1 = math.radians(a0d), math.radians(a1d)
-        r0 = TR + buckle(a0, TH) - 6
-        r1 = TR + buckle(a1, TH) - 6
-        p0 = Vector((math.cos(a0) * r0, math.sin(a0) * r0, top_z(a0) - 4))
-        p1 = Vector((math.cos(a1) * r1, math.sin(a1) * r1, top_z(a1) - 4))
+    for first, last, drop in ((8, 12, 110), (13, 15, 65), (18, 21, 90), (25, 28, 120), (29, 31, 68)):
+        a0, a1 = first * math.tau / n, last * math.tau / n
+        # Pin the torn sheets to actual shell vertices. The two above the
+        # breaches stay high enough to preserve the through route.
+        p0, p1 = [polar(TR - 2 + buckle(a, top_z(a)), a, top_z(a) - 3) for a in (a0, a1)]
         am = (a0 + a1) / 2
-        p2 = Vector((math.cos(am) * 170, math.sin(am) * 170, max(40.0, top_z(am) - drop)))
-        th = Vector((0, 0, 2.0))
-        pts = [p0, p1, p2, p0 - th, p1 - th, p2 - th]
+        end = polar(158, am, top_z(am) - drop)
+        # Shear the free edge within the plate plane, keeping each piece convex.
+        p2 = p1.lerp(end, 0.83)
+        p3 = p0.lerp(end, 0.56)
+        corners = [p0, p1, p2, p3]
+        pts = corners + [p - Vector((0, 0, 4)) for p in corners]
         roof.hull(pts)
+        ribs.prism(p0, p3, 7)
+        ribs.prism(p1, p2, 7)
+        if not c.lod1:
+            ribs.prism(p0.lerp(p1, 0.5), p3.lerp(p2, 0.5), 5)
         plates.append(pts)
     for k in range(6 if not c.lod1 else 3):  # fallen plates beside the cleared walkway
         a = rnd.uniform(0.6, 2.5) * (1 if k % 2 else -1)
@@ -509,7 +589,7 @@ def build_oil_tank_damaged(c: MM, collide):
     treads = Acc("stairs", c.rust, units_per_tile=64.0)
     pad = Acc("stair_pad", c.conc, units_per_tile=128.0)
     build_stairs(c, treads, det, pad, collide, upto=7, fallen=0 if c.lod1 else 3)
-    link_all(rust, burnt, roof, det, treads, pad)
+    link_all(rust, burnt, roof, ribs, rail, det, treads, pad)
     tank_foundation(c, collide, burnt=True)
     if collide:
         for k, pts in enumerate(plates):
@@ -522,8 +602,24 @@ def build_oil_tank_damaged(c: MM, collide):
 PIPE_Y = (-24.0, 0.0, 24.0)
 
 
+def valve_wheel(rim, x, y, z, lod1):
+    """Open cast wheel on the vertical stem, small enough for the 24 u pipe spacing."""
+    if lod1:
+        rim.cyl((x, y, z - 1), (x, y, z + 1), 9, seg=8)
+        return
+    n = 12
+    points = [(x + 9 * math.cos(i * math.tau / n), y + 9 * math.sin(i * math.tau / n), z)
+              for i in range(n)]
+    for a, b in zip(points, points[1:] + points[:1]):
+        rim.prism(a, b, 2.2)
+    for i in (0, n // 4):
+        rim.prism(points[i], points[i + n // 2], 1.6)
+    rim.cyl((x, y, z - 2), (x, y, z + 2), 3, seg=6)
+
+
 def pump_details(c, acc_pipe, acc_conc, acc_dark, broken=False):
-    rnd = random.Random(31)
+    valves = Acc("valve_wheels", c.m.factor("dublon_oxide_red", (0.73, 0.19, 0.095), rough=0.78))
+    steel = Acc("pump_castings", c.steel, units_per_tile=48)
     for side in (1, -1):
         for yi, y in enumerate(PIPE_Y):
             x0, x1 = side * 88, side * 150
@@ -536,15 +632,18 @@ def pump_details(c, acc_pipe, acc_conc, acc_dark, broken=False):
                 acc_pipe.cyl((x0 - 40, y + 6, 6), (x1, y + 10, 8), 7, seg=10)  # fallen section
                 continue
             acc_pipe.cyl((x0, y, 18), (x1, y, 18), 7, seg=10 if not c.lod1 else 6)
-            acc_pipe.cyl((x1, y, 18), (x1, y, -4), 7, seg=10 if not c.lod1 else 6)
+            # The two outer feeds continue into manifold_brushes in the map.
+            if yi == 1:
+                acc_pipe.cyl((x1, y, 18), (x1, y, -4), 7, seg=10 if not c.lod1 else 6)
             if not c.lod1:
                 for xf in range(int(abs(x0)) + 22, int(abs(x1)), 28):  # clear of plinth faces
                     acc_pipe.cyl((side * xf, y, 18), (side * (xf + 2), y, 18), 9.5, seg=10)
-                if not broken or yi != 0:
-                    xv = side * 120
-                    acc_dark.cyl((xv - 5, y, 18), (xv + 5, y, 18), 10, seg=10)
-                    acc_dark.cyl((xv, y, 26), (xv, y, 40), 1.5, seg=6)
-                    acc_dark.cyl((xv, y, 40), (xv, y, 41.5), 9, seg=12)
+            if not broken or yi != 0:
+                xv = side * 123
+                acc_dark.cyl((xv - 6, y, 18), (xv + 6, y, 18), 10, seg=6 if c.lod1 else 10)
+                steel.cyl((xv, y, 26), (xv, y, 34), 7, 4, seg=6)
+                steel.cyl((xv, y, 33), (xv, y, 42), 1.6, seg=5)
+                valve_wheel(valves, xv, y, 42, c.lod1)
         for xs in (110, 142):
             obox(acc_conc, (side * xs - 6, -32, 0), (side * xs + 6, 32, 11))
     # pump skids
@@ -559,28 +658,67 @@ def pump_details(c, acc_pipe, acc_conc, acc_dark, broken=False):
         acc_dark.cyl((x - 20, 78, 22), (x + 4, 78, 22), 10, seg=10)  # motor
         acc_pipe.cyl((x + 6, 70, 22), (x + 6, 88, 22), 12, seg=10)  # volute
         acc_pipe.cyl((x + 6, 70, 22), (x + 6, 56, 22), 5, seg=8)  # into the wall
-    del rnd
+        steel.box((x - 9, 78, 12), (21, 22, 5))
+        if not c.lod1:
+            for dx in (-17, -12, -7, -2):
+                steel.cyl((x + dx, 78, 22), (x + dx + 2, 78, 22), 11, seg=10)
+            acc_dark.cyl((x + 6, 87, 22), (x + 6, 91, 22), 8, seg=10)
+    link_all(valves, steel)
+
+
+def pump_vent(c, frame, steel, dark):
+    """Raised roof monitor with a folded rain cap. The same unit lands in the wreck."""
+    dark.box((0, 0, 8), (76, 30, 18), matrix=frame)
+    for side in (-1, 1):
+        steel.box((0, side * 10, 19), (88, 22, 3), rot=(-side * 16, 0, 0), matrix=frame)
+        if not c.lod1:
+            for z in (4, 9, 14):
+                steel.box((0, side * 16, z), (74, 3, 4), rot=(side * 25, 0, 0), matrix=frame)
+            for x in (-37, 0, 37):
+                steel.box((x, side * 17, 8), (3, 4, 17), matrix=frame)
 
 
 def build_pumps(c: MM, collide):
     house = Acc("house", c.board, units_per_tile=128.0)
     obox(house, (-88, -56, 0), (88, 56, 88))
     roof = Acc("roof", c.conc, units_per_tile=128.0)
-    obox(roof, (-96, -64, 88), (96, 64, 96))
+    obox(roof, (-96, -64, 88), (96, 64, 96), bevel=0 if c.lod1 else 1.5)
     det = Acc("details", c.dark, units_per_tile=64.0)
-    obox(det, (-16, -57.5, 0), (16, -56, 72))  # steel door
-    obox(det, (-20, -58, 72), (20, -56, 76))
-    obox(det, (-50, 56, 48), (-26, 57.5, 66))  # barred window
+    steel = Acc("shutters", c.steel, units_per_tile=48)
+    piers = Acc("stained_piers", c.algae, units_per_tile=100)
+    for x in (-84, 84):
+        for y in (-52, 52):
+            piers.box((x, y, 44), (14, 16, 88))
+            roof.box((x, y, 81), (18, 20, 10))
+    # Leave the middle bay free for the four server objective plates.
+    for side in (-1, 1):
+        for x in (-54, 54):
+            if side == -1 and x < 0:
+                continue
+            det.box((x, side * 57, 54), (36, 3, 32))
+            for z in (37, 71):
+                roof.box((x, side * 59, z), (40, 8, 4))
+            for z in range(43, 69, 6 if not c.lod1 else 12):
+                steel.box((x, side * 60, z), (33, 3, 5), rot=(side * 28, 0, 0))
+    det.box((-54, -57, 36), (38, 3, 72))
+    steel.box((-54, -59, 35), (32, 2, 69))
+    roof.box((-54, -59, 74), (42, 9, 5))
+    pump_vent(c, Matrix.Translation((-16, 0, 96)), steel, det)
+    for x, y, h in ((57, 30, 122), (65, 4, 112)):
+        det.cyl((x, y, 95), (x, y, h), 5)
+        steel.cyl((x, y, h), (x, y, h + 5), 10, 3)
     if not c.lod1:
-        for x in (-46, -40, -34, -28):
-            det.box((x, 58, 57), (1.5, 1.5, 18))
-        det.cyl((50, 30, 96), (50, 30, 116), 4, seg=8)  # roof vent
-        det.cyl((50, 30, 116), (50, 30, 119), 7, seg=8)
-        obox(det, (60, -58, 50), (80, -56.5, 62))  # sign plate
+        for z in (10, 58):
+            det.box((-66, -61, z), (12, 3, 4))
+        det.box((-42, -61, 33), (3, 4, 10))
+        for z in (18, 48):
+            steel.box((-54, -61, z), (18, 2, 20), bevel=0.8)
+        for x in (-86, 86):
+            det.box((x, 0, 96), (4, 122, 4))
     pipe = Acc("pipes", c.rust, units_per_tile=64.0)
     conc2 = Acc("plinths", c.conc, units_per_tile=64.0)
     pump_details(c, pipe, conc2, det)
-    link_all(house, roof, det, pipe, conc2)
+    link_all(house, roof, det, steel, piers, pipe, conc2)
     if collide:
         col_box("house", (-88, -56, 0), (88, 56, 88))
         col_box("roof", (-96, -64, 88), (96, 64, 96))
@@ -598,40 +736,52 @@ def build_pumps(c: MM, collide):
 
 def build_pumps_destroyed(c: MM, collide):
     rnd = random.Random(77)
-    walls = Acc("walls", c.burnt, units_per_tile=96.0)
+    walls = Acc("walls", c.board, units_per_tile=96.0)
     scorch = Acc("scorched", c.dark, units_per_tile=96.0)
+    steel = Acc("buckled_steel", c.steel, units_per_tile=48)
+    rebar = Acc("exposed_rebar", c.rust, units_per_tile=32)
     rub = Acc("rubble", c.rubble, units_per_tile=96.0)
     cols = []
-    # broken walls: vertical strips with jagged heights (front -Y wall mostly blown out)
+    # Each wall follows one continuous fracture line, lowest at the south breach.
     wall_defs = [((-88, -56), (88, -56), "x", 0.25), ((-88, 56), (88, 56), "x", 0.8),
                  ((-88, -56), (-88, 56), "y", 0.7), ((88, -56), (88, 56), "y", 0.55)]
-    t = 10.0
     for wi, (p0, p1, ax, keep) in enumerate(wall_defs):
-        L = abs((p1[0] - p0[0]) if ax == "x" else (p1[1] - p0[1]))
-        ns = int(L // 16)
+        along_x = ax == "x"
+        start = p0[0] if along_x else p0[1] + 5
+        end = p1[0] if along_x else p1[1] - 5
+        ns = int((end - start) // 16)
+        prev = 50 * keep
         for k in range(ns):
             h = 58 * keep * rnd.uniform(0.55, 1.15)
             if wi == 0 and 4 <= k <= 7:
                 h = rnd.uniform(0, 14)  # blast hole
             h = min(88.0, max(6.0, h))
-            if ax == "x":
-                x0 = p0[0] + k * L / ns
-                lo, hi = (x0, p0[1] - t / 2 if p0[1] < 0 else p0[1] - t / 2, 0), (x0 + L / ns, p0[1] + t / 2, h)
-            else:
-                y0 = p0[1] + k * L / ns
-                lo, hi = (p0[0] - t / 2, y0, 0), (p0[0] + t / 2, y0 + L / ns, h)
-            obox(walls, lo, hi)
-            if h > 28:
-                obox(scorch, (lo[0] - 1.5, lo[1] - 1.5, h - 12), (hi[0] + 1.5, hi[1] + 1.5, h - 2))
-            cols.append((lo, hi))
+            u = start + (end - start) * k / ns
+            v = start + (end - start) * (k + 1) / ns
+            pts = [(t, p0[1] + d, z) if along_x else (p0[0] + d, t, z)
+                   for t, top in ((u, prev), (v, h)) for d in (-5, 5) for z in (0, top)]
+            walls.hull(pts)
+            cols.append(pts)
+            if not c.lod1 and h > 18 and k % 2 == 0:
+                root = Vector((v, p0[1], h)) if along_x else Vector((p0[0], v, h))
+                bend = root + Vector((2, -1, 9))
+                rebar.prism(root - Vector((0, 0, 4)), bend, 1.6)
+                rebar.prism(bend, bend + Vector((5 if k % 4 else -5, wi * 5 - 8, 6)), 1.6)
+            prev = h
     fl = Acc("floor", c.burnt, units_per_tile=96.0)
     obox(fl, (-84, -52, 0), (84, 52, 1))
     # roof: one slab dropped and leaning on the back wall, one cracked piece on the ground
     m1 = Matrix.Translation((-30, 10, 26)) @ Matrix.Rotation(math.radians(15), 4, "X") @ Matrix.Rotation(math.radians(8), 4, "Y")
-    mbox(scorch, (-62, -50, -4), (62, 50, 4), m1)
+    slab = [m1 @ Vector((x, y, z)) for z in (-4, 4)
+            for x, y in ((-62, -32), (-20, -50), (40, -36), (62, 19), (50, 50), (-62, 50))]
+    scorch.hull(slab)
+    pump_vent(c, m1 @ Matrix.Translation((-9, 10, 4)) @ Matrix.Rotation(-0.21, 4, "Z"),
+              steel, scorch)
+    # The blown-out south door is slumped against the sill.
+    steel.box((-51, -68, 9), (34, 3, 68), rot=(-76, 0, 23))
     m2 = Matrix.Translation((64, -86, 10)) @ Matrix.Rotation(math.radians(14), 4, "Y") @ Matrix.Rotation(math.radians(20), 4, "Z")
     mbox(walls, (-34, -14, -4), (34, 14, 4), m2)
-    roof_pts = [box_corners((-62, -50, -4), (62, 50, 4), m1), box_corners((-34, -14, -4), (34, 14, 4), m2)]
+    roof_pts = [slab, box_corners((-34, -14, -4), (34, 14, 4), m2)]
     rubble_pts = []
     for k in range(14 if not c.lod1 else 7):
         a = rnd.uniform(0, 6.28)
@@ -643,10 +793,10 @@ def build_pumps_destroyed(c: MM, collide):
     conc2 = Acc("plinths", c.conc, units_per_tile=64.0)
     det = Acc("details", c.dark, units_per_tile=64.0)
     pump_details(c, pipe, conc2, det, broken=True)
-    link_all(walls, scorch, rub, fl, pipe, conc2, det)
+    link_all(walls, scorch, steel, rebar, rub, fl, pipe, conc2, det)
     if collide:
-        for k, (lo, hi) in enumerate(cols):
-            col_box(f"wall_{k}", lo, hi)
+        for k, pts in enumerate(cols):
+            prop_lib.add_col_hull(f"wall_{k}", pts)
         for k, pts in enumerate(roof_pts):
             prop_lib.add_col_hull(f"roof_{k}", pts)
         for k, pts in enumerate(rubble_pts):
@@ -1196,14 +1346,14 @@ PROPS = {
         "Two tiers of banded timber freight cases on a short length of track."),
     "harbor_seawall_gate": (build_seawall_gate, (256, 64, 128),
         "Dublon Harbor floodgate with tapered concrete piers, paired steel leaves and diagonal braces. Broad faces along +/-Y."),
-    "oil_tank_10000t": (build_oil_tank, (768, 768, 256),
-        "Riveted 10,000-ton cylindrical steel fuel-oil tank on a concrete ring foundation: staggered plate seams and course bands, conical roof with low lip, handrail, hatches and apex vent, climbable 56 u wide helical exterior stairway (concrete entry pad, 13 x 15.2 u risers, 80 x 70 u roof landing) with 36 u outer handrail, 36 u roof-rim rail, base pipe connections."),
-    "oil_tank_10000t_damaged": (build_oil_tank_damaged, (768, 768, 240),
-        "Bomb-buckled scorched 10,000-ton oil tank: sagging buckled shell, collapsed roof plates, burnt floor, broken 56 u wide stair (pad + 7 climbable treads), two walk-through breaches on the X axis."),
+    "oil_tank_10000t": (build_oil_tank, (768, 768, 278),
+        "Riveted 10,000-ton steel fuel-oil tank with a staff gauge, riser, gate valves, ribbed conical roof, access hatches and hooded breather. Climbable 56 u wide helical stairway with concrete entry pad, 13 x 15.2 u risers, 80 x 70 u roof landing and 36 u handrails."),
+    "oil_tank_10000t_damaged": (build_oil_tank_damaged, (768, 768, 264),
+        "Bomb-buckled 10,000-ton oil tank with torn roof plates, bent guardrails, scorched courses and burnt floor. Broken 56 u wide stair with 7 climbable treads and two walk-through breaches on the X axis."),
     "oil_depot_pumps": (build_pumps, (320, 192, 128),
-        "Concrete fuel manifold pump house (core inside solid_boxes -96 -64 0 96 64 96) with steel door, barred window, three-pipe manifold with flanges and gate valves, two motor pumps on plinths."),
+        "Concrete fuel manifold pump house (core inside solid_boxes -96 -64 0 96 64 96) with stained piers, louvered bays, raised roof monitor, three-pipe manifold with red gate valves and twin pumps."),
     "oil_depot_pumps_destroyed": (lambda c, collide: build_pumps_destroyed(c, collide), (320, 192, 128),
-        "Blasted pump house: jagged scorched walls, dropped roof slabs, rubble, broken and bent pipes, overturned pump."),
+        "Blasted pump house: fractured walls with exposed rebar, slumped steel door, collapsed roof monitor, ruptured manifold and overturned pump."),
     "kuchua_bridge_span": (build_bridge, (1024, 224, 96),
         "Kuchua Causeway centre span: concrete deck (top z = 0), board-formed parapets with coping and pilasters, curbs, three girders with diaphragms, expansion joints and scuppers."),
     "kuchua_bridge_span_destroyed": (build_bridge_destroyed, (1024, 339, 260),
@@ -1304,8 +1454,8 @@ slot = "chevron"
 source = "factor"
 name = "dublon_ochre"
 """
-        elif (name not in DEBRIS and name not in objectives.MARKS
-              or name.startswith(("harbor_seawall_gate", "aa_fire_control"))):
+        elif (name == "oil_depot_pumps" or name.startswith(("harbor_seawall_gate", "aa_fire_control"))
+              or (name not in DEBRIS and name not in objectives.MARKS and not name.startswith("oil_"))):
             manifest += ALGAE_MATERIAL
         if name in DEBRIS:
             manifest += """
@@ -1326,7 +1476,14 @@ slot = "demolition_cross"
 source = "factor"
 name = "dublon_signal_yellow"
 """
-        if name.startswith("comms_sluice_valve"):
+        if name == "oil_tank_10000t":
+            manifest += """
+[[material]]
+slot = "gauge_marks"
+source = "factor"
+name = "dublon_ivory"
+"""
+        if name.startswith(("comms_sluice_valve", "oil_depot_pumps")) or name == "oil_tank_10000t":
             manifest += """
 [[material]]
 slot = "handwheel"

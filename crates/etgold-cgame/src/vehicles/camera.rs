@@ -1,8 +1,8 @@
 use etgold_physics::{
     ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_SOLID, SeatRole, VEHICLE_CHASE_CAM_BACK_DIST,
     VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT, VEHICLE_CHASE_CAM_UP_OFFSET, VehicleDefId,
-    VehicleMoveState, angle_vectors, normalize_deg_360, shortest_deg_delta,
-    vehicle_chase_arm_direction, vehicle_seat_world_transform_with_spec,
+    VehicleMoveState, normalize_deg_360, shortest_deg_delta, vehicle_chase_arm_direction,
+    vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;
 
@@ -56,6 +56,17 @@ pub enum VehicleCameraMode {
     FirstPerson,
     /// Third-person chase camera trailing behind the vehicle (clipped against `CollisionWorld`).
     ThirdPerson,
+}
+
+impl VehicleCameraMode {
+    /// Apply the same cab restriction to direct pose requests and live camera preferences.
+    pub(super) fn for_seat(self, spec: &DynamicVehicleSpec, role: SeatRole) -> Self {
+        if role.is_driver() && spec.requires_driver_chase_camera() {
+            Self::ThirdPerson
+        } else {
+            self
+        }
+    }
 }
 
 /// Computed Z-up camera pose for a seated vehicle occupant.
@@ -169,6 +180,25 @@ pub(super) fn chase_arm_direction(view_angles: Vec3) -> Vec3 {
     vehicle_chase_arm_direction(view_angles)
 }
 
+/// Identical pivot for the cached trace and the live camera. A sudden climb can leave
+/// the smoothed base below the rendered body even with the usual vertical offset.
+pub(super) fn chase_pivot(
+    spec: &DynamicVehicleSpec,
+    chassis: &VehicleMoveState,
+    suspension: SuspensionOffset,
+    base_z: f32,
+) -> Vec3 {
+    let mut pivot = chassis.origin;
+    if base_z.is_finite() {
+        pivot.z = base_z;
+    }
+    pivot.z += CHASE_CAM_UP_OFFSET;
+    if suspension.heave.is_finite() {
+        pivot.z += suspension.heave * CHASE_CAM_SUSPENSION_FOLLOW;
+    }
+    spec.clear_chase_pivot(&suspension.apply_for_spec(chassis, spec), pivot)
+}
+
 /// Unobstructed fraction (`0..=1`) of the chase arm from `pivot` back along `-fwd`.
 pub(super) fn chase_arm_fraction(clipmap: &ClipMap, pivot: Vec3, fwd: Vec3) -> f32 {
     if !pivot.is_finite() {
@@ -221,7 +251,7 @@ pub fn compute_vehicle_camera_with_spec(
     vehicle_entity_num: i32,
 ) -> Option<VehicleCameraPose> {
     let seat = spec.seats.get(usize::from(seat_index))?;
-    let pose = vehicle_seat_world_transform_with_spec(vehicle, spec, seat_index)?;
+    let mode = mode.for_seat(spec, seat.role);
 
     let aim_angles = match seat.role {
         SeatRole::DriverGunner => Vec3::new(vehicle.turret_pitch, vehicle.turret_yaw, 0.0),
@@ -237,13 +267,14 @@ pub fn compute_vehicle_camera_with_spec(
 
     match mode {
         VehicleCameraMode::FirstPerson => Some(VehicleCameraPose {
-            origin: pose.eye_origin,
+            origin: vehicle_seat_world_transform_with_spec(vehicle, spec, seat_index)?.eye_origin,
             angles_deg: aim_angles,
             mode,
         }),
         VehicleCameraMode::ThirdPerson => {
-            let (fwd, _, _) = angle_vectors(aim_angles);
-            let pivot = vehicle.origin + Vec3::new(0.0, 0.0, CHASE_CAM_UP_OFFSET);
+            let fwd = chase_arm_direction(aim_angles);
+            let pivot =
+                spec.clear_chase_pivot(vehicle, vehicle.origin + Vec3::Z * CHASE_CAM_UP_OFFSET);
             let desired = pivot - fwd * CHASE_CAM_BACK_DIST;
             let origin = if let Some(w) = world {
                 let tr = w.trace_world_and_entities(
@@ -323,10 +354,9 @@ pub fn local_vehicle_view(
     time_ms: i32,
     sub_ms: f32,
 ) -> Option<VehicleCameraPose> {
-    let _seat = seated.spec.seats.get(usize::from(seated.seat_index))?;
+    let seat = seated.spec.seats.get(usize::from(seated.seat_index))?;
+    let mode = mode.for_seat(&seated.spec, seat.role);
     let (chassis, suspension) = seated.presentation_at(time_ms, sub_ms);
-    let body = suspension.apply_for_spec(&chassis, &seated.spec);
-    let pose = vehicle_seat_world_transform_with_spec(&body, &seated.spec, seated.seat_index)?;
     let angles = clamp_seat_view_angles(
         &seated.spec,
         &chassis,
@@ -335,23 +365,18 @@ pub fn local_vehicle_view(
         mode,
     );
     let origin = match mode {
-        VehicleCameraMode::FirstPerson => pose.eye_origin,
+        VehicleCameraMode::FirstPerson => {
+            let body = suspension.apply_for_spec(&chassis, &seated.spec);
+            vehicle_seat_world_transform_with_spec(&body, &seated.spec, seated.seat_index)?
+                .eye_origin
+        }
         VehicleCameraMode::ThirdPerson => {
             let presentation = &seated.presentation;
-            let base_z = if presentation.chase_pivot_z.is_finite() {
-                presentation.chase_pivot_z
-            } else {
-                chassis.origin.z
-            };
-            let bounce = if suspension.heave.is_finite() {
-                suspension.heave * CHASE_CAM_SUSPENSION_FOLLOW
-            } else {
-                0.0
-            };
-            let pivot = Vec3::new(
-                chassis.origin.x,
-                chassis.origin.y,
-                base_z + CHASE_CAM_UP_OFFSET + bounce,
+            let pivot = chase_pivot(
+                &seated.spec,
+                &chassis,
+                suspension,
+                presentation.chase_pivot_z,
             );
             let fwd = chase_arm_direction(angles);
             let desired = pivot - fwd * CHASE_CAM_BACK_DIST;

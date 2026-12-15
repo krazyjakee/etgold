@@ -19165,21 +19165,21 @@
 }
 {
 "classname" "misc_mg42"
-"origin" "-6600 -9900 216.01"
+"origin" "-6360 -10180 216.01"
 "angle" "240"
 "harc" "60"
 "varc" "45"
 }
 {
 "classname" "misc_mg42"
-"origin" "-5800 -9900 216.01"
+"origin" "-5640 -10180 216.01"
 "angle" "270"
 "harc" "60"
 "varc" "45"
 }
 {
 "classname" "misc_mg42"
-"origin" "-6000 -9100 216.01"
+"origin" "-6460 -9020 216.01"
 "angle" "180"
 "harc" "60"
 "varc" "45"
@@ -19447,12 +19447,12 @@
 }
 {
 "classname" "misc_cabinet_health"
-"origin" "-6428 -9400 192.01"
+"origin" "-6528 -9340 192.01"
 "angle" "270"
 }
 {
 "classname" "misc_cabinet_supply"
-"origin" "-6372 -9400 192.01"
+"origin" "-6472 -9340 192.01"
 "angle" "270"
 }
 {

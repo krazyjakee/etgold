@@ -10,7 +10,7 @@ has_lod1 = true
 wind_sway = false
 dimensions_et = [320.0, 192.0, 128.0]
 forward_axis = "+X"
-description = "Blasted pump house: jagged scorched walls, dropped roof slabs, rubble, broken and bent pipes, overturned pump."
+description = "Blasted pump house: fractured walls with exposed rebar, slumped steel door, collapsed roof monitor, ruptured manifold and overturned pump."
 
 [[material]]
 slot = "concrete"
@@ -48,8 +48,6 @@ source = "vfs"
 vfs_path = "textures/rubble/burn_flr_m01"
 
 [[material]]
-slot = "algae_concrete"
-name = "dublon_concrete_algae"
-source = "original"
-albedo = "../../textures/concrete_algae_albedo.jpg"
-license = "Original / ETGold"
+slot = "handwheel"
+source = "factor"
+name = "dublon_oxide_red"

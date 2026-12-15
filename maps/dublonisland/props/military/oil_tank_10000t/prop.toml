@@ -8,9 +8,9 @@ category = "military"
 solid = true
 has_lod1 = true
 wind_sway = false
-dimensions_et = [768.0, 768.0, 256.0]
+dimensions_et = [768.0, 768.0, 278.0]
 forward_axis = "+X"
-description = "Riveted 10,000-ton cylindrical steel fuel-oil tank on a concrete ring foundation: staggered plate seams and course bands, conical roof with low lip, handrail, hatches and apex vent, climbable 56 u wide helical exterior stairway (concrete entry pad, 13 x 15.2 u risers, 80 x 70 u roof landing) with 36 u outer handrail, 36 u roof-rim rail, base pipe connections."
+description = "Riveted 10,000-ton steel fuel-oil tank with a staff gauge, riser, gate valves, ribbed conical roof, access hatches and hooded breather. Climbable 56 u wide helical stairway with concrete entry pad, 13 x 15.2 u risers, 80 x 70 u roof landing and 36 u handrails."
 
 [[material]]
 slot = "concrete"
@@ -48,8 +48,11 @@ source = "vfs"
 vfs_path = "textures/rubble/burn_flr_m01"
 
 [[material]]
-slot = "algae_concrete"
-name = "dublon_concrete_algae"
-source = "original"
-albedo = "../../textures/concrete_algae_albedo.jpg"
-license = "Original / ETGold"
+slot = "gauge_marks"
+source = "factor"
+name = "dublon_ivory"
+
+[[material]]
+slot = "handwheel"
+source = "factor"
+name = "dublon_oxide_red"

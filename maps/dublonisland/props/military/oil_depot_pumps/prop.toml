@@ -10,7 +10,7 @@ has_lod1 = true
 wind_sway = false
 dimensions_et = [320.0, 192.0, 128.0]
 forward_axis = "+X"
-description = "Concrete fuel manifold pump house (core inside solid_boxes -96 -64 0 96 64 96) with steel door, barred window, three-pipe manifold with flanges and gate valves, two motor pumps on plinths."
+description = "Concrete fuel manifold pump house (core inside solid_boxes -96 -64 0 96 64 96) with stained piers, louvered bays, raised roof monitor, three-pipe manifold with red gate valves and twin pumps."
 
 [[material]]
 slot = "concrete"
@@ -48,6 +48,13 @@ source = "vfs"
 vfs_path = "textures/rubble/burn_flr_m01"
 
 [[material]]
+slot = "algae_concrete"
+name = "dublon_concrete_algae"
+source = "original"
+albedo = "../../textures/concrete_algae_albedo.jpg"
+license = "Original / ETGold"
+
+[[material]]
 slot = "sign_plate"
 source = "factor"
 name = "dublon_charcoal"
@@ -56,3 +63,8 @@ name = "dublon_charcoal"
 slot = "demolition_cross"
 source = "factor"
 name = "dublon_signal_yellow"
+
+[[material]]
+slot = "handwheel"
+source = "factor"
+name = "dublon_oxide_red"

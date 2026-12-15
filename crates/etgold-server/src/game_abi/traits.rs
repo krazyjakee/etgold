@@ -343,8 +343,8 @@ pub trait GameHost {
     /// server-side interest/LOS/PVS culling for the viewer represented by `ps`.
     ///
     /// On-foot players use `ps.origin + (0, 0, ps.viewheight)` with no chase camera. Seated
-    /// vehicle occupants use their seat's exact world eye origin, and tracked armoured vehicle
-    /// drivers (tanks) additionally return their wall-clamped third-person chase camera.
+    /// vehicle occupants use their seat's exact world eye origin. Drivers with a fixed or
+    /// switchable chase view additionally return their wall-clamped third-person camera.
     fn client_observer_eyes(
         &self,
         ps: &PlayerState,

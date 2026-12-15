@@ -430,13 +430,12 @@ impl CGameRuntime {
         };
         // Native drivable vehicles: when seated in a vehicle without personal weapons,
         // `weaponbank <N>` (keys `1`..`7`) switches directly to seat `N`, and `weapalt` (RMB)
-        // toggles the driver's first-person gunner optic vs third-person chase view on vehicles
-        // that allow third-person chase (tanks); wheeled drivers stay in first person.
+        // toggles the driver's optic only on vehicles with a switchable camera.
         if let Some(seated) = self.prediction.seated_vehicle() {
             let spec = &seated.spec;
             let seat_spec = spec.seats.get(usize::from(seated.seat_index));
             if name == "weapalt" && seated.role.is_driver() {
-                if seated.allows_chase_camera() {
+                if spec.can_toggle_driver_camera() {
                     self.vehicle_driver_first_person = !self.vehicle_driver_first_person;
                 }
                 return Some(out);

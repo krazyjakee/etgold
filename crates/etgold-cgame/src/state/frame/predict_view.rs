@@ -297,10 +297,8 @@ impl CGameRuntime {
         };
         let mut view = self.view.calc_view_indexed(&view_input, Some(&view_world));
 
-        // Native drivable vehicles: tracked armoured drivers (tanks) get a third-person chase
-        // camera behind the hull by default (toggleable to first-person gunner optic via `weapalt`
-        // / RMB); wheeled drivers (light cars, transport trucks), gunners & passengers look from
-        // their seat eye unless `cg_thirdPerson` is on.
+        // Share the effective seat camera with the HUD and vehicle audio. A tank optic
+        // preference must never put a driver back inside an enclosed cab or wheelhouse.
         let seated = self.prediction.seated_vehicle().cloned();
         let mut vehicle_optic_zoom = false;
         // First-person Native mounted MG seat (`SeatRole::Gunner`, e.g. the tank cupola MG):

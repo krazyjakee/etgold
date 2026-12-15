@@ -53,7 +53,7 @@ use crate::vfx::smoke::{
     ActiveSmokePlume, COVERT_SMOKE_DEFAULT_RADIUS, COVERT_SMOKE_FADE_OUT_SEC, smoke_pvs_cluster,
     spawn_smoke_plume_with,
 };
-use crate::vfx::sorted_smoke::SortedSmokeEmitter;
+use crate::vfx::sorted_smoke::{SortedSmokeEmitter, SortedSmokeEmitterKind};
 
 /// Flamethrower visual stream reach (`cg_flamethrower.c`: ~400 u under `FLAME_FRICTION_PER_SEC`).
 const FLAME_RANGE: f32 = 420.0;
@@ -144,6 +144,15 @@ impl EntityFxState {
         self.seen_standalone_lights.clear();
         self.gone.clear();
         self.desires.clear();
+    }
+}
+
+impl FxDesire {
+    fn smoker_kind(&self) -> SortedSmokeEmitterKind {
+        match self.pool_half_extents {
+            Some(half_extents) => SortedSmokeEmitterKind::PoolSmoke { half_extents },
+            None => SortedSmokeEmitterKind::Smoker,
+        }
     }
 }
 
@@ -718,6 +727,12 @@ pub fn sync_entity_fx_system(
                             smoke.streak = next_streak;
                         }
                     }
+                    if d.kind == EntityFxKind::Smoker {
+                        let kind = d.smoker_kind();
+                        if smoke.kind != kind {
+                            smoke.kind = kind;
+                        }
+                    }
                     if d.kind == EntityFxKind::BarrelSmoke {
                         let next_tint = tint_value(d.tint);
                         if smoke.tint != next_tint || (smoke.size - d.size).abs() > 1e-4 {
@@ -841,8 +856,8 @@ pub fn sync_entity_fx_system(
                             EntityFxKind::RocketTrail => SortedSmokeEmitter::rocket_trail(rate),
                             _ => unreachable!(),
                         };
-                        if d.pool_smoke {
-                            emitter.kind = super::sorted_smoke::SortedSmokeEmitterKind::PoolSmoke;
+                        if d.kind == EntityFxKind::Smoker {
+                            emitter.kind = d.smoker_kind();
                         }
                         let mut ec = commands.spawn((
                             emitter,

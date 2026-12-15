@@ -139,7 +139,7 @@ pub enum SortedSmokeEmitterKind {
     /// Map `target_smoke` (`ET_SMOKER` / `ET_FIRE_COLUMN_SMOKE`).
     Smoker,
     /// Hot rising soot above a burning surface.
-    PoolSmoke,
+    PoolSmoke { half_extents: Vec3 },
     /// Continuous tinted smoke column (`EF_SMOKING`, `BodySmoke`, `CG_GrenadeTrail`).
     SmokeColumn,
     /// Rocket / mortar contrail smoke (`CG_RocketTrail`).
@@ -159,7 +159,7 @@ impl SortedSmokeEmitterKind {
         match self {
             Self::BurningTank | Self::RocketTrail | Self::PyroSmoke => SmokeAtlas::Wispy,
             Self::CovertSmoke { .. }
-            | Self::PoolSmoke
+            | Self::PoolSmoke { .. }
             | Self::Smoker
             | Self::SmokeColumn
             | Self::BlastSmoke
@@ -488,7 +488,7 @@ impl SmokeParticle {
                 let keys = [(0.0, 22.0), (0.5, 56.0), (1.0, 94.0)];
                 sample_f32_gradient(&keys, t) * self.scale
             }
-            SortedSmokeEmitterKind::PoolSmoke
+            SortedSmokeEmitterKind::PoolSmoke { .. }
             | SortedSmokeEmitterKind::Smoker
             | SortedSmokeEmitterKind::SmokeColumn
             | SortedSmokeEmitterKind::RocketTrail
@@ -621,7 +621,7 @@ impl SmokeParticle {
                 ];
                 sample_vec4_gradient(&keys, t) * lit
             }
-            SortedSmokeEmitterKind::PoolSmoke => {
+            SortedSmokeEmitterKind::PoolSmoke { .. } => {
                 let keys = [
                     (0.0, [1.0, 1.0, 1.0, 0.0]),
                     (0.06, [5.0, 2.3, 1.3, 0.24]),

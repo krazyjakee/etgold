@@ -556,7 +556,10 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         let half = Vec3::splat(VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT);
-        let desired_pivot = hull_origin + Vec3::new(0.0, 0.0, VEHICLE_CHASE_CAM_UP_OFFSET);
+        let desired_pivot = vehicle.spec.clear_chase_pivot(
+            &vehicle.move_state,
+            hull_origin + Vec3::Z * VEHICLE_CHASE_CAM_UP_OFFSET,
+        );
         let anchor_z = (vehicle.spec.hull_maxs.z * 0.5).clamp(8.0, VEHICLE_CHASE_CAM_UP_OFFSET);
         let pivot_anchor = hull_origin + Vec3::new(0.0, 0.0, anchor_z);
         let pivot_tr = world.box_trace(pivot_anchor, desired_pivot, -half, half, 0, MASK_SOLID);

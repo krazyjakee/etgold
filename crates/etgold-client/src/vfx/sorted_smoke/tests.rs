@@ -13,6 +13,36 @@ use crate::vfx::smoke::smoke_fairness_spec;
 use crate::vfx::soft_particles::SOFT_DEPTH_SCALE;
 
 #[test]
+fn pool_smoke_starts_across_the_fire_before_any_wind_or_rise() {
+    let half_extents = Vec3::new(400., 0., 200.);
+    let mut emitter = SortedSmokeEmitter::smoker(
+        24.,
+        Vec4::ONE,
+        120.,
+        480.,
+        Vec3::Y * 165.,
+        Vec3::ZERO,
+        5.5,
+        0.4,
+    );
+    emitter.kind = SortedSmokeEmitterKind::PoolSmoke { half_extents };
+    let mut smoke = SortedSmokePool::default();
+    let origin = GlobalTransform::from_translation(Vec3::new(-6000., 276., 9600.));
+    for _ in 0..128 {
+        smoke.spawn_from_emitter(Entity::PLACEHOLDER, &emitter, &origin, None);
+    }
+    let mut corners = [false; 4];
+    for puff in smoke.particles() {
+        let offset = puff.pos - origin.translation();
+        assert!(offset.abs().cmple(half_extents).all());
+        if offset.x.abs() > 200. && offset.z.abs() > 100. {
+            corners[usize::from(offset.x > 0.) * 2 + usize::from(offset.z > 0.)] = true;
+        }
+    }
+    assert_eq!(corners, [true; 4]);
+}
+
+#[test]
 fn marker_streak_and_drift_stay_on_the_near_side_of_a_thin_wall() {
     let clip = box_clip(
         glam::Vec3::new(3.0, -32.0, -32.0),

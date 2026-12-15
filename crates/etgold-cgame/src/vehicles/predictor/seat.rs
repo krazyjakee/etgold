@@ -13,9 +13,9 @@ use glam::Vec3;
 
 use super::super::camera::{
     CHASE_ARM_CACHE_FRAME_PIVOT_EPS_SQ, CHASE_ARM_IN_SEC, CHASE_ARM_OUT_SEC,
-    CHASE_CAM_SUSPENSION_FOLLOW, CHASE_CAM_UP_OFFSET, CHASE_PIVOT_SMOOTH_SEC,
-    CHASE_PIVOT_SNAP_DIST, CachedChaseArmTrace, VehicleCameraMode, VehiclePresentation,
-    chase_arm_direction, chase_arm_fraction, clamp_seat_view_angles,
+    CHASE_PIVOT_SMOOTH_SEC, CHASE_PIVOT_SNAP_DIST, CachedChaseArmTrace, VehicleCameraMode,
+    VehiclePresentation, chase_arm_direction, chase_arm_fraction, chase_pivot,
+    clamp_seat_view_angles,
 };
 use super::super::motion::{SuspensionOffset, exp_blend, smooth_damp, suspension_tuning_for_spec};
 use super::super::{decode_vehicle_def_id, fallback_vehicle_type_for_spec};
@@ -145,9 +145,7 @@ impl LocalSeatedVehicle {
         seat_can_aim(&self.spec, self.seat_index)
     }
 
-    /// `true` when this seat may use the third-person chase camera in normal gameplay (tracked
-    /// armoured vehicle drivers such as tanks; wheeled cars/trucks and non-driver seats stay in
-    /// first person).
+    /// Whether this seat uses a chase camera by default, including fixed external views.
     #[must_use]
     pub fn allows_chase_camera(&self) -> bool {
         self.role.is_driver() && self.spec.allows_driver_chase_camera()
@@ -161,15 +159,10 @@ impl LocalSeatedVehicle {
         third_person_cvar: bool,
         driver_first_person: bool,
     ) -> VehicleCameraMode {
-        let chase = if self.allows_chase_camera() {
-            third_person_cvar || !driver_first_person
-        } else {
-            third_person_cvar
-        };
-        if chase {
+        if third_person_cvar || (self.allows_chase_camera() && !driver_first_person) {
             VehicleCameraMode::ThirdPerson
         } else {
-            VehicleCameraMode::FirstPerson
+            VehicleCameraMode::FirstPerson.for_seat(&self.spec, self.role)
         }
     }
 
@@ -578,16 +571,7 @@ impl ClientVehiclePredictor {
         self.chase_pivot_z = Some(pivot_z);
         presentation.chase_pivot_z = pivot_z;
 
-        let bounce = if suspension.heave.is_finite() {
-            suspension.heave * CHASE_CAM_SUSPENSION_FOLLOW
-        } else {
-            0.0
-        };
-        let pivot = Vec3::new(
-            chassis.origin.x,
-            chassis.origin.y,
-            pivot_z + CHASE_CAM_UP_OFFSET + bounce,
-        );
+        let pivot = chase_pivot(spec, &chassis, suspension, pivot_z);
         let chase_angles = clamp_seat_view_angles(
             spec,
             &chassis,

@@ -108,8 +108,8 @@ pub struct FxDesire {
     pub life: f32,
     /// Lifetime fraction after which the particle fades out ([`EntityFxKind::Smoker`]).
     pub fade: f32,
-    /// Dark smoke above a burning pool starts translucent at the flame tips.
-    pub pool_smoke: bool,
+    /// Horizontal spawn box for rising soot, independent of its velocity jitter.
+    pub pool_half_extents: Option<Vec3>,
     /// Tactical smoke occlusion radius ([`EntityFxKind::CovertSmoke`]).
     pub radius: f32,
     pub light: Option<(CombatLightKind, Color, f32, f32)>,
@@ -129,7 +129,7 @@ impl FxDesire {
             spread: Vec3::ZERO,
             life: 1.0,
             fade: 0.0,
-            pool_smoke: false,
+            pool_half_extents: None,
             radius: 0.0,
             light: None,
         }
@@ -557,19 +557,21 @@ pub fn entity_fx_desires(
             // of the dimensions supplied by a community map or server.
             let width = size.x.min(2048.);
             let depth = size.y.min(2048.);
+            let half_extents = Vec3::new(width, 0., depth) * 0.5;
             let mut fire = FxDesire::new(EntityFxKind::AreaFire, pos + Vec3::Y * 8.);
-            fire.spread = Vec3::new(width, 0., depth) * 0.5;
+            fire.spread = half_extents;
             fire.size = width.min(depth).clamp(36., 120.);
             fire.rate = (width * depth / 1300.).clamp(28., 440.);
             fire.light = Some(flame_light());
             out.push(fire);
 
-            // Keep the first billboards above the fire bed at every quality level.
-            let mut smoke = FxDesire::new(EntityFxKind::Smoker, pos + Vec3::Y * 110.);
-            smoke.pool_smoke = true;
-            smoke.rate = 10.;
-            smoke.size = width.min(depth).clamp(44., 98.);
-            smoke.size_end = smoke.size * 4.8;
+            // Start translucent soot among the flame tips. Larger pools need more
+            // puffs to merge overhead, but still share a single bounded emitter.
+            let mut smoke = FxDesire::new(EntityFxKind::Smoker, pos + Vec3::Y * 84.);
+            smoke.pool_half_extents = Some(half_extents);
+            smoke.rate = (width * depth / 26_000.).clamp(10., 24.);
+            smoke.size = width.min(depth).clamp(44., 120.);
+            smoke.size_end = smoke.size * 4.;
             smoke.dir = Vec3::new(38., 165., 6.);
             smoke.spread = Vec3::new(56., 22., 56.);
             smoke.tint = Color::srgba(0.16, 0.135, 0.12, 0.54);

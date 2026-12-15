@@ -63,9 +63,9 @@ Unlike Iron Valley's 4 temperate layers, Dublon Island requires a **4-channel Pa
 | `jp_school_municipal` | Enterable Building | `640 × 288 × 192` | Pre-war Natsushima School / Municipal Office with raised verandah & long classroom window bays |
 | `dublon_catholic_church` | Enterable Building | `512 × 288 × 320` | Whitewashed Dublon Town church with central bell cupola landmark |
 | `truk_shinto_shrine` | Landmark Building | `358 × 308 × 262` | Timber sanctuary on a stone plinth with a swept shingle roof, lattice doors and a paired `truk_torii_gate` (`184 × 30 × 198 u`) |
-| `oil_tank_10000t` | Landmark Structure | `896 dia × 288` | Massive riveted cylindrical steel fuel oil tank with exterior spiral stairway (`col_ladder_*` / ramp) to roof deck |
-| `oil_tank_10000t_damaged` | Landmark Structure | `896 dia × 264` | Bomb-buckled, scorched oil tank with torn hull breach players can walk through + dark smoke particle emitter (`28_10000ton_oil_tank_damaged.jpg`) |
-| `oil_depot_pumps` (+ `_destroyed`) | Objective Prop | `320 × 192 × 128` | Pump house with manifold pipes, then scorched walls and a collapsed roof |
+| `oil_tank_10000t` | Landmark Structure | `896 dia × 288` | Riveted tank with a level gauge, riser, hooded breather and climbable exterior stairs to the roof deck |
+| `oil_tank_10000t_damaged` | Landmark Structure | `896 dia × 264` | Buckled tank with broken guardrails, hanging roof sheets and two walk-through breaches (`28_10000ton_oil_tank_damaged.jpg`) |
+| `oil_depot_pumps` (+ `_destroyed`) | Objective Prop | `320 × 192 × 128` | Louvered pump house with red valve wheels, then fractured walls and a collapsed roof. The fire trigger supplies the footprint for both flames and smoke. |
 | `harbor_seawall_gate` (+ `_wreck`) | Objective Prop | `256 × 64 × 128` | Floodgate with concrete piers, then twisted steel on either side of the breach |
 | `comms_sluice_valve` (+ `_destroyed`) | Objective Prop | `98 × 64 × 96` | Sluice housing with red handwheel, then severed pipes and a fallen wheel |
 | `causeway_gatehouse` (+ `_destroyed`) | Objective Prop | `288 × 64 × 134` | Steel gate between stone jambs, then broken masonry along the road edges |

@@ -11,8 +11,10 @@ use super::{DEFAULT_BURST_INTERVAL_MS, DEFAULT_TOP_MG_SLEW_DEG_PER_SEC, VehicleC
 use crate::clipmap::angle_vectors;
 use crate::vehicle::chassis::{ChassisSpecRef, SeatPitchRange};
 use crate::vehicle::{
-    SeatRole, VehicleMoveState, VehicleSpec, VehicleType, normalize_deg_360, shortest_deg_delta,
+    SeatRole, VEHICLE_CHASE_CAM_PITCH_MIN_DEG, VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT,
+    VehicleMoveState, VehicleSpec, VehicleType, normalize_deg_360, shortest_deg_delta,
     vehicle_cannon_muzzle_with_spec, vehicle_local_to_world, vehicle_top_mg_muzzle_with_spec,
+    vehicle_world_bounds_with_spec,
 };
 
 /// Owned runtime seat specification produced by [`to_vehicle_spec`].
@@ -301,14 +303,42 @@ impl DynamicVehicleSpec {
         }
     }
 
-    /// Whether drivers seated in this vehicle may use the third-person chase camera.
-    ///
-    /// Tracked armoured vehicles (tanks) default to third-person chase with a first-person gunner
-    /// optic toggle (`weapalt`). Wheeled vehicles (light cars, transport trucks) are restricted to
-    /// first-person cab view.
+    /// Use an external view for helms and enclosed cabs without a gunner optic. An authored
+    /// eye can clear the front lip yet look straight into the mesh when the driver turns.
+    /// Definitions reserve seat zero for the sole driver.
     #[must_use]
-    pub const fn allows_driver_chase_camera(&self) -> bool {
-        self.tracked
+    pub fn requires_driver_chase_camera(&self) -> bool {
+        self.seats.first().is_some_and(|seat| {
+            seat.role == SeatRole::Driver && (self.class.can_float() || !seat.exposed)
+        })
+    }
+
+    /// The server must include the chase viewpoint for both fixed and switchable cameras.
+    #[must_use]
+    pub fn allows_driver_chase_camera(&self) -> bool {
+        self.tracked || self.requires_driver_chase_camera()
+    }
+
+    /// Whether the driver can switch between the chase camera and a usable first-person view.
+    #[must_use]
+    pub fn can_toggle_driver_camera(&self) -> bool {
+        self.tracked && !self.requires_driver_chase_camera()
+    }
+
+    /// Keep the whole retracting chase arm above a closed cab or boat, including on slopes.
+    /// At maximum upward look the arm descends until it leaves the hull footprint. Bound
+    /// that drop using the furthest hull corner so clearance doesn't vary with camera yaw.
+    #[must_use]
+    pub fn clear_chase_pivot(&self, body: &VehicleMoveState, mut pivot: Vec3) -> Vec3 {
+        if self.requires_driver_chase_camera() {
+            let (_, top) = vehicle_world_bounds_with_spec(body, self);
+            let radius = self.hull_mins.abs().max(self.hull_maxs.abs()).length()
+                + (body.origin - pivot).truncate().length();
+            let drop = radius * (-VEHICLE_CHASE_CAM_PITCH_MIN_DEG).to_radians().tan();
+            let clearance = 2.0 * VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT;
+            pivot.z = pivot.z.max(top.z + drop + clearance);
+        }
+        pivot
     }
 
     /// `true` when the top MG mount rides on the main turret rather than directly on the hull.
