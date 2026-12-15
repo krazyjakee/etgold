@@ -430,10 +430,7 @@ fn tri_plane_matches(ep: &[f32; 4], plane: &[f32; 4], p1: &V3, p2: &V3, p3: &V3)
         return false;
     }
     let d = dot(p3, ep) - ep[3];
-    if d < -PLANE_TRI_EPSILON || d > PLANE_TRI_EPSILON {
-        return false;
-    }
-    true
+    !(d < -PLANE_TRI_EPSILON || d > PLANE_TRI_EPSILON)
 }
 
 /// Intrusive flat-chained quantized spatial hash table over plane indices (`0..MAX_PATCH_PLANES`).

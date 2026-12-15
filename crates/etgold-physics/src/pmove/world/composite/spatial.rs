@@ -80,6 +80,10 @@ impl CompositeSweepBounds {
 
 /// Precomputed collider variant with cached [`OrientedBox`] axes and world-space bounds.
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "keep the per-frame collider cache contiguous and Copy without per-box allocations"
+)]
 enum PreparedColliderKind {
     TempBox {
         entity_num: i32,
