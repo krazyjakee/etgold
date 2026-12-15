@@ -21,6 +21,7 @@ use etgold_cgame::vehicles::interpolated_vehicle_move_with_registry;
 use etgold_net::ENTITYNUM_NONE;
 use etgold_net::TrajectoryType;
 use etgold_physics::PERS_TEAM;
+use etgold_physics::PmFlags;
 use etgold_physics::STAT_PLAYER_CLASS;
 use etgold_physics::SeatRole;
 use std::borrow::Cow;
@@ -313,7 +314,17 @@ pub(super) fn update_character_anim(
     } else {
         LeanInput::None
     };
-    anim.set_presentation(team, e.e_type == ET_CORPSE, lean);
+    // With nobody to follow, a Native limbo camera still draws its own playerstate. A
+    // followed teammate inherits the viewer's LIMBO bit and must keep their own animation.
+    let flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
+    let own_corpse =
+        e.predicted() && flags.contains(PmFlags::LIMBO) && !flags.contains(PmFlags::FOLLOW);
+    anim.set_presentation(team, e.e_type == ET_CORPSE || own_corpse, lean);
+    anim.corpse_anim_end = if e.e_type == ET_CORPSE && view.legacy {
+        e.state.map_or(0, |s| s.effect1_time)
+    } else {
+        0
+    };
     if e.predicted() {
         anim.set_entity_state(
             ps.legs_anim,

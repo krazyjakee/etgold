@@ -458,8 +458,8 @@ pub fn animate_characters_system(
         // that dies or enters view beyond `freeze_distance` freezes upright on frame 0 of
         // `death_*`). Still skip distant shadow cascades via `anim_lod` above.
         let dead_settled = dead
-            && dead_part_settled(anims, &state.legs, state.legs_anim)
-            && dead_part_settled(anims, &state.torso, state.torso_anim);
+            && dead_part_settled(anims, &state.legs, clips.legs)
+            && dead_part_settled(anims, &state.torso, clips.torso);
         let pose_anim_lod = if anim_lod == CharacterAnimLod::Frozen
             && ((dead && !dead_settled)
                 || (!dead && !clips.idle && !anim_budget.impostor_silhouette))

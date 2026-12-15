@@ -285,6 +285,15 @@ pub(super) fn animate_death(set: Option<&PlayerAnimSet>, player: &mut NativePlay
     sync_wire_anim(player);
 }
 
+impl NativePlayer {
+    /// Update the body and the victim's own view before the next snapshot, even if the
+    /// victim sends no more movement commands.
+    pub(in crate::vehicles) fn animate_corpse(&mut self) {
+        self.anim.enter_limbo();
+        sync_wire_anim(self);
+    }
+}
+
 impl NativeVehicleGameHost {
     /// Load the player animation group and script once through the game VFS (qagame's
     /// `G_RegisterPlayerClasses` -> `BG_RegisterCharacter` / `BG_AnimParseAnimScript`). A missing

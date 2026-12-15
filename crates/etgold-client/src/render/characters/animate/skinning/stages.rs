@@ -286,6 +286,16 @@ pub(super) fn advance_rig_angles_and_anims(
     state.torso_yaw = torso_angles.y;
     state.torso_pitch = torso_angles.x;
 
+    let torso_offset = glam::Vec3::new(
+        angle_subtract(torso_angles.x, legs_angles.x),
+        angle_subtract(torso_angles.y, legs_angles.y),
+        angle_subtract(torso_angles.z, legs_angles.z),
+    );
+    if state.corpse && now_ms >= state.corpse_anim_end {
+        clips.hold_corpse_pose(state, anims, now_ms);
+        return (legs_angles, torso_offset, head_angles, torso_angles);
+    }
+
     let mut legs_anim = clips.legs;
     let mut torso_anim = clips.torso;
     if !dead && !state.corpse && state.vehicle_seated && state.vehicle_mounted_mg {
@@ -410,11 +420,6 @@ pub(super) fn advance_rig_angles_and_anims(
         run_torso(torso, legs);
     }
 
-    let torso_offset = glam::Vec3::new(
-        angle_subtract(torso_angles.x, legs_angles.x),
-        angle_subtract(torso_angles.y, legs_angles.y),
-        angle_subtract(torso_angles.z, legs_angles.z),
-    );
     (legs_angles, torso_offset, head_angles, torso_angles)
 }
 

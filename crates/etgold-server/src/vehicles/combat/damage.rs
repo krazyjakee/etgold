@@ -17,8 +17,11 @@ use super::super::{NativeVehicleGameHost, clamp_i16};
 
 /// `GIB_HEALTH`: a body at or below this health is gibbed and can no longer be revived.
 pub(in crate::vehicles) const GIB_HEALTH: i32 = -175;
-/// `FORCE_LIMBO_HEALTH`: a wounded body damaged below this goes straight to limbo.
+/// ET:Legacy `FORCE_LIMBO_HEALTH` for the Native host.
 pub(in crate::vehicles) const FORCE_LIMBO_HEALTH: i32 = -113;
+/// Original W:ET `bg_public.h` cutoff for knife finishes. A 100-point backstab finishes
+/// even a freshly wounded player at 0 HP, while lighter hits accumulate normally.
+const KNIFE_FORCE_LIMBO_HEALTH: i32 = -75;
 /// `G_DamageExt`: a single hit taking more than this on a client gibs outright ("190 is greater
 /// than 2x mauser headshot, so headshots don't gib").
 const DIRECT_GIB_TAKE: i32 = 190;
@@ -268,7 +271,7 @@ pub(in crate::vehicles) fn knockback_velocity(
 impl NativeVehicleGameHost {
     /// `G_DamageExt` for a player: spawn protection, health, `P_DamageFeedback` + `EV_PAIN`,
     /// `player_die` (obituary, "Medic!") and the wounded-body rules: a downed body keeps taking
-    /// damage, goes to limbo below `FORCE_LIMBO_HEALTH` and is gibbed at `GIB_HEALTH`.
+    /// damage, goes to limbo below the damage type's cutoff and is gibbed at `GIB_HEALTH`.
     /// `from` is the damage source point (shooter eye or blast origin), `None` for world damage.
     /// Returns the damage dealt (`0` when blocked).
     #[allow(clippy::too_many_arguments)]
@@ -319,7 +322,11 @@ impl NativeVehicleGameHost {
             return take;
         }
         let gibbed = p.health <= GIB_HEALTH;
-        let past_force_limbo = p.health < FORCE_LIMBO_HEALTH;
+        let force_limbo_health = match cause.mod_id {
+            mod_::MOD_KNIFE | mod_::MOD_KNIFE_KABAR | MOD_BACKSTAB => KNIFE_FORCE_LIMBO_HEALTH,
+            _ => FORCE_LIMBO_HEALTH,
+        };
+        let past_force_limbo = p.health < force_limbo_health;
         let underwater = p.pm_ps.water_level >= 3;
         let gib_dir = dir.unwrap_or(Vec3::ZERO);
         if was_alive {
@@ -448,6 +455,7 @@ impl NativeVehicleGameHost {
         }
         p.pm_ps.pm_flags.insert(PmFlags::LIMBO);
         p.wire_ps.pm_flags |= PmFlags::LIMBO.bits() as i32;
+        p.animate_corpse();
     }
 
     /// `Cmd_Kill_f`: a living player dies by `MOD_SUICIDE` (obituary) and goes straight to limbo;

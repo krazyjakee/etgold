@@ -2,8 +2,14 @@
 //! client fallback when no animation script is available (parity audit E1, #170).
 
 use etgold_net::{EntityState, UserCmd};
+use etgold_physics::bg_classes::{PC_ENGINEER, WP_KNIFE, WP_KNIFE_KABAR};
+use etgold_physics::{EntityFlags, PmFlags, angle_vectors};
+use glam::Vec3;
 
-use super::{NativeVehicleGameHost, TestBridge, duel_test_world, test_host, think};
+use super::{
+    HitscanShot, NativeVehicleGameHost, TestBridge, bullet_weapon_params, duel_test_world,
+    test_host, think,
+};
 use crate::game_abi::{GameEngineBridge, GameHost};
 
 const CHAR: &str = r#"characterDef
@@ -182,6 +188,87 @@ fn players_send_scripted_locomotion_death_and_revive_animation() {
 }
 
 #[test]
+fn finishing_a_wounded_player_with_either_knife_replaces_the_loop_with_a_corpse() {
+    for (attacker, victim, weapon) in [(0, 1, WP_KNIFE), (1, 0, WP_KNIFE_KABAR)] {
+        let mut bridge = bridge_with_anims();
+        let mut host = test_host();
+        host.init(0, 1, false, &mut bridge).expect("init");
+        host.client_begin(0, &mut bridge).expect("axis");
+        host.client_begin(1, &mut bridge).expect("allies");
+        host.set_player_class(victim, PC_ENGINEER);
+        host.kill_player(victim, 0, bridge.collision_world());
+        let death = player_es(&host, victim);
+        assert_eq!(anim_name(&host, death.legs_anim), "death_1");
+        move_for(&mut host, &mut bridge, victim, 0, 1_500, UserCmd::default());
+        let wounded = player_es(&host, victim);
+        assert_eq!(wounded.e_type, 1);
+        assert_eq!(anim_name(&host, wounded.legs_anim), "wounded_idle");
+
+        // One backstab from zero health crosses the original -75 cutoff, but not Legacy's -113.
+        let yaw = host.players[&victim].pm_ps.view_angles.y;
+        let angles = Vec3::new(65.0, yaw, 0.0);
+        host.players
+            .get_mut(&attacker)
+            .expect("attacker")
+            .pm_ps
+            .view_angles = angles;
+        let dir = angle_vectors(angles).0;
+        let eye = wounded.pos.tr_base - dir * 44.0;
+        let params = bullet_weapon_params(weapon).expect("knife");
+        let knife = HitscanShot::for_bullet_weapon(weapon, params);
+        host.apply_hitscan_shot(
+            attacker,
+            attacker,
+            eye,
+            dir,
+            knife,
+            2_000,
+            bridge.collision_world(),
+        );
+        assert!((-104..=-100).contains(&host.players[&victim].health));
+
+        // No intervening victim command: the next snapshot must already show a still corpse.
+        let corpse = player_es(&host, victim);
+        assert_eq!(corpse.e_type, 41);
+        assert_eq!(corpse.modelindex, wounded.team_num);
+        assert_eq!(corpse.modelindex2, PC_ENGINEER);
+        assert_eq!(corpse.solid, 0);
+        assert_ne!(corpse.e_flags & EntityFlags::DEAD.bits() as i32, 0);
+        let pose = (death.legs_anim, death.torso_anim);
+        assert_eq!((corpse.legs_anim, corpse.torso_anim), pose);
+        let ps = host.client_player_state(victim);
+        assert_ne!(ps.pm_flags & PmFlags::LIMBO.bits() as i32, 0);
+        assert_eq!((ps.legs_anim, ps.torso_anim), pose);
+        let tracked = host.tracked_entities(2_000);
+        let body = tracked
+            .iter()
+            .find(|e| e.state.number == victim)
+            .expect("corpse");
+        assert!(!body.is_player);
+        assert_eq!(body.state, corpse);
+
+        host.revive_player(victim, 2, 2_050);
+        move_for(
+            &mut host,
+            &mut bridge,
+            victim,
+            2_050,
+            2_500,
+            UserCmd::default(),
+        );
+        assert_eq!(player_es(&host, victim).e_type, 41);
+        host.respawn_player(victim, 2_600);
+        let alive = player_es(&host, victim);
+        assert_eq!(alive.e_type, 1);
+        assert_eq!(alive.e_flags & EntityFlags::DEAD.bits() as i32, 0);
+        assert_ne!(
+            (alive.e_flags ^ corpse.e_flags) & EntityFlags::TELEPORT_BIT.bits() as i32,
+            0
+        );
+    }
+}
+
+#[test]
 fn players_without_an_animation_script_leave_animation_to_the_client() {
     let mut bridge = TestBridge::new(duel_test_world());
     let mut host = test_host();
@@ -198,4 +285,8 @@ fn players_without_an_animation_script_leave_animation_to_the_client() {
     host.kill_player(0, 500, bridge.collision_world());
     let es = player_es(&host, 0);
     assert_eq!((es.legs_anim, es.torso_anim), (0, 0));
+    host.tap_out(0, 1_500);
+    let corpse = player_es(&host, 0);
+    assert_eq!(corpse.e_type, 41);
+    assert_eq!((corpse.legs_anim, corpse.torso_anim), (0, 0));
 }

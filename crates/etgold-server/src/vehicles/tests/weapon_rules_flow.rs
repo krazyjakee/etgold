@@ -5,7 +5,7 @@
 use etgold_net::{UserCmd, angle2short, buttons};
 use etgold_physics::bg_classes::{
     PC_COVERTOPS, PC_MEDIC, WP_FG42, WP_FG42_SCOPE, WP_GARAND, WP_GARAND_SCOPE, WP_K43,
-    WP_K43_SCOPE, WP_KNIFE, WP_MEDIC_SYRINGE,
+    WP_K43_SCOPE, WP_KNIFE, WP_KNIFE_KABAR, WP_MEDIC_SYRINGE, WP_MP40,
 };
 use etgold_physics::{PmFlags, weapon_entry};
 use glam::Vec3;
@@ -90,6 +90,26 @@ fn knife_deals_ten_plus_rand_doubles_for_covert_ops_and_backstabs_for_one_hundre
     let health = host.player_health(1).expect("target");
     assert!((-4..=0).contains(&health), "backstab left {health}");
     assert!(obituary(&host, MOD_BACKSTAB));
+}
+
+#[test]
+fn ordinary_knife_hits_finish_only_below_the_original_limbo_cutoff() {
+    for weapon in [WP_KNIFE, WP_KNIFE_KABAR, WP_MP40] {
+        let (mut host, bridge) = duel();
+        let world = bridge.collision_world();
+        host.kill_player(1, 100, world);
+        let params = bullet_weapon_params(weapon).expect("weapon");
+        let cause = HitscanShot::for_bullet_weapon(weapon, params).cause;
+        host.damage_player(1, 0, 65, cause, None, 200, world);
+        host.damage_player(1, 0, 10, cause, None, 300, world);
+        assert_eq!(host.player_health(1), Some(-75));
+        assert!(!host.players[&1].pm_ps.pm_flags.contains(PmFlags::LIMBO));
+        host.damage_player(1, 0, 10, cause, None, 400, world);
+        assert_eq!(
+            host.players[&1].pm_ps.pm_flags.contains(PmFlags::LIMBO),
+            weapon != WP_MP40
+        );
+    }
 }
 
 #[test]

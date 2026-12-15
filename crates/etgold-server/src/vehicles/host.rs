@@ -39,9 +39,9 @@ use etgold_net::{
 };
 use etgold_physics::bg_classes;
 use etgold_physics::{
-    ChargeTimes, EntityFlags, PmType, PmoveConfig, STAND_MAXS, STAND_MINS, STAT_HEALTH, SeatRole,
-    VehicleDefRegistry, VehicleMoveState, VmoveConfig, vehicle_seat_world_transform_with_spec,
-    vehicle_world_bounds_with_spec, weapon_entry,
+    ChargeTimes, EntityFlags, PmFlags, PmType, PmoveConfig, STAND_MAXS, STAND_MINS, STAT_HEALTH,
+    SeatRole, VehicleDefRegistry, VehicleMoveState, VmoveConfig,
+    vehicle_seat_world_transform_with_spec, vehicle_world_bounds_with_spec, weapon_entry,
 };
 use glam::Vec3;
 
@@ -63,6 +63,8 @@ use crate::timing::{MAX_ANTILAG_REWIND_MS, clamp_antilag_rewind_ms, native_pmove
 use crate::vote::CallVoteManager;
 
 const MAX_PENDING_COMBAT_EVENTS: usize = 1024;
+const ET_PLAYER: i32 = 1;
+const ET_CORPSE: i32 = 41;
 /// Upper bound on stored sparse interpolation delay entries per viewer client.
 const MAX_SPARSE_INTERP_ENTITIES_PER_VIEWER: usize = 512;
 const SPAWN_SHIELD_MS: i32 = 3_000;
@@ -622,7 +624,8 @@ impl NativeVehicleGameHost {
                 continue;
             }
             let es = self.player_entity_state(client_num, player);
-            let tracked = TrackedEntity::new(es, player.team, true, STAND_MINS, STAND_MAXS);
+            let is_player = es.e_type == ET_PLAYER;
+            let tracked = TrackedEntity::new(es, player.team, is_player, STAND_MINS, STAND_MAXS);
             // `Weapon_FlamethrowerFire`: a flamer stays `SVF_BROADCAST` for 2.5 s.
             out.push(if player.burn.broadcast_until > level_time {
                 tracked.with_broadcast()
@@ -703,7 +706,7 @@ impl NativeVehicleGameHost {
     fn player_entity_state(&self, client_num: i32, player: &NativePlayer) -> EntityState {
         let mut es = EntityState {
             number: client_num,
-            e_type: 1, // ET_PLAYER
+            e_type: ET_PLAYER,
             client_num,
             team_num: i32::from(player.team.wire_id()),
             solid: encode_box_solid(STAND_MINS, STAND_MAXS),
@@ -719,6 +722,22 @@ impl NativeVehicleGameHost {
         es.apos.tr_type = TrajectoryType::Interpolate;
         es.apos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
         es.apos.tr_base = player.wire_ps.viewangles;
+        // `CopyToBodyQue`: Native keeps the corpse in the player's slot until reinforcement.
+        if player.health <= 0 && player.pm_ps.pm_flags.contains(PmFlags::LIMBO) {
+            es.e_type = ET_CORPSE;
+            // Keep this slot's teleport toggle and event cursor so the next spawn snaps to
+            // its new origin without replaying player events from before limbo.
+            let retained = EntityFlags::HEADSHOT | EntityFlags::TELEPORT_BIT;
+            es.e_flags =
+                EntityFlags::DEAD.bits() as i32 | (player.wire_ps.e_flags & retained.bits() as i32);
+            es.event_sequence = player.es_event_sequence;
+            es.modelindex = es.team_num;
+            es.modelindex2 = player.player_class;
+            es.solid = 0;
+            es.legs_anim = player.anim.legs_anim();
+            es.torso_anim = player.anim.torso_anim();
+            return es;
+        }
         es.weapon = player.pm_ps.weapon;
         es.e_flags = player.wire_ps.e_flags & !EF_VEHICLE_SEATED;
         if player.health <= 0 {

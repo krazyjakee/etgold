@@ -178,6 +178,8 @@ pub struct PlayerAnimator {
     pub conds: AnimConditions,
     /// Remaining death animation hold before the wounded (`fallen`) loop, ms.
     pub death_time_left: i32,
+    /// `legsDeathAnim` / `torsoDeathAnim` saved before the revivable wounded loop takes over.
+    death_anims: (i32, i32),
     /// Killer weapon and side noted for the next [`Self::death`] (`player_die`'s inflictor).
     pub killer: Option<(i32, Option<bool>)>,
     rng: u32,
@@ -188,6 +190,7 @@ impl PlayerAnimator {
     pub fn reset(&mut self) {
         self.state = PlayerAnimState::default();
         self.death_time_left = 0;
+        self.death_anims = (0, 0);
         self.killer = None;
     }
 
@@ -504,18 +507,33 @@ impl PlayerAnimator {
         self.state.legs_timer = 0;
         self.state.torso_timer = 0;
         let duration = self.event(set, event::DEATH, false);
+        self.death_anims = (self.state.legs_anim, self.state.torso_anim);
         self.death_time_left = duration.max(0);
         duration
+    }
+
+    /// `CopyToBodyQue`: restore the original death clips for the corpse's final frame.
+    pub fn enter_limbo(&mut self) {
+        if self.state.dead {
+            (self.state.legs_anim, self.state.torso_anim) = self.death_anims;
+            self.state.legs_timer = 0;
+            self.state.torso_timer = 0;
+            self.death_time_left = 0;
+        }
     }
 
     /// `PM_Footsteps` / `PM_DropTimers` for `EF_DEAD`: hold the death animation, then play the
     /// wounded `fallen` loop until the player is in limbo.
     pub fn dead_frame(&mut self, set: &PlayerAnimSet, msec: i32, limbo: bool, client_num: i32) {
+        if limbo {
+            self.enter_limbo();
+            return;
+        }
         self.drop_timers(msec);
         if self.death_time_left > 0 {
             self.death_time_left = (self.death_time_left - msec.max(0)).max(0);
         }
-        if self.state.dead && self.death_time_left == 0 && !limbo {
+        if self.state.dead && self.death_time_left == 0 {
             self.animation(set, movetype::FALLEN, true, client_num);
         }
     }
@@ -783,6 +801,9 @@ revive
         assert_eq!(name(&set, a.legs_anim()), "death_1");
         a.dead_frame(&set, hold, false, 3);
         assert_eq!(name(&set, a.legs_anim()), "wounded_idle");
+        a.dead_frame(&set, 50, true, 3);
+        assert_eq!(name(&set, a.legs_anim()), "death_1");
+        assert_eq!(name(&set, a.torso_anim()), "death_1");
 
         let mut b = PlayerAnimator::default();
         b.death(&set);

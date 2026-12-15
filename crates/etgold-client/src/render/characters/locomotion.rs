@@ -1,9 +1,9 @@
-//! Locomotion for Native hosts without player animation scripts.
+//! Player clip selection, Native locomotion fallback and stationary corpse poses.
 
 use etgold_cgame::WeaponId;
 use etgold_cgame::bg_public::{EF_CROUCHING, EF_PRONE};
-use etgold_models::animscript::{cond, movetype};
-use etgold_models::{AnimConditions, AnimScript, BodyPart, CharacterAnimations};
+use etgold_models::animscript::{cond, event, movetype};
+use etgold_models::{AnimConditions, AnimScript, BodyPart, CharacterAnimations, LerpPart};
 
 use super::{CharacterAnimState, EF_DEAD};
 
@@ -18,11 +18,46 @@ pub(super) struct PlayerClips {
 }
 
 impl PlayerClips {
+    /// `CG_RunLerpFrameRateCorpse`: skip the transition out of wounded idle and never replay
+    /// the death fall, including when the corpse first enters the viewer's snapshot.
+    pub(super) fn hold_corpse_pose(
+        self,
+        state: &mut CharacterAnimState,
+        anims: &CharacterAnimations,
+        now_ms: i32,
+    ) {
+        for (lerp, clip, part) in [
+            (&mut state.legs, self.legs, LerpPart::Legs),
+            (&mut state.torso, self.torso, LerpPart::Torso),
+        ] {
+            if lerp.animation_number != clip || lerp.animation.is_none() {
+                lerp.clear(anims, clip, part, now_ms);
+            }
+            lerp.hold_last_frame(anims, now_ms);
+        }
+    }
+
     pub(super) fn resolve(
         state: &CharacterAnimState,
         anims: &CharacterAnimations,
         script: Option<&AnimScript>,
     ) -> Self {
+        // Hosts without a script send zero for both parts. A character's first clip can
+        // be a standing pose, so prefer its death event when drawing the corpse.
+        if state.corpse && state.legs_anim == 0 && state.torso_anim == 0 {
+            let death = script
+                .and_then(|s| s.script_event(&AnimConditions::default(), event::DEATH, 0))
+                .and_then(|cmd| cmd.parts[0])
+                .map(|part| part.anim_index)
+                .or_else(|| anims.index_of("death_1"));
+            if let Some(index) = death {
+                return Self {
+                    legs: index as i32,
+                    torso: index as i32,
+                    idle: false,
+                };
+            }
+        }
         if state.sits_in_vehicle() {
             // The rider's legs are bent separately. Never run at the vehicle's speed.
             let weapon = if state.vehicle_hide_weapon {
@@ -156,7 +191,7 @@ pub(super) fn local_clips(
 
 #[cfg(test)]
 mod tests {
-    use etgold_models::{ANIM_TOGGLEBIT, AnimGroup, LerpPart};
+    use etgold_models::{ANIM_TOGGLEBIT, AnimGroup};
 
     use super::*;
 
@@ -172,12 +207,40 @@ mod tests {
                     walk_slow         13  8  8  20  50   0  0  0
                     walk_low          21  8  8  20  80   0  0  0
                     crawl             29  8  8  20  30   0  0  0
+                    death_1           37  8  0  20  0    0  0  0
+                    wounded_idle      45  8  8  20  0    0  0  0
                 }
             }"#,
             None,
         )
         .unwrap();
         CharacterAnimations::from_group(&group)
+    }
+
+    #[test]
+    fn corpse_holds_the_final_frame_from_wounded_idle_or_on_first_sight() {
+        let anims = animations();
+        let death = anims.index_of("death_1").expect("death") as i32;
+        let wounded = anims.index_of("wounded_idle").expect("wounded") as i32;
+        let mut state = CharacterAnimState::new("player.char", 7);
+        state.e_flags = EF_DEAD;
+        state.corpse = true;
+        for networked in [0, death | ANIM_TOGGLEBIT] {
+            state.legs_anim = networked;
+            state.torso_anim = networked;
+            if networked != 0 {
+                state.legs.clear(&anims, wounded, LerpPart::Legs, 100);
+                state.torso.clear(&anims, wounded, LerpPart::Torso, 100);
+            }
+            let clips = PlayerClips::resolve(&state, &anims, None);
+            for now in [150, 1_500] {
+                clips.hold_corpse_pose(&mut state, &anims, now);
+                for part in [&state.legs, &state.torso] {
+                    assert_eq!((part.old_frame, part.frame), (44, 44));
+                    assert_eq!(part.backlerp, 0.0);
+                }
+            }
+        }
     }
 
     #[test]
@@ -285,7 +348,10 @@ mod tests {
         assert_eq!((clips.legs, clips.torso), (0, 0));
         state.e_flags = 0;
         state.corpse = true;
-        assert_eq!(PlayerClips::resolve(&state, &anims, None).legs, 0);
+        assert_eq!(
+            PlayerClips::resolve(&state, &anims, None).legs,
+            anims.index_of("death_1").expect("death") as i32
+        );
         state.corpse = false;
         state.vehicle_seated = true;
         assert!(PlayerClips::resolve(&state, &anims, None).idle);

@@ -433,6 +433,8 @@ pub struct CharacterAnimState {
     pub lean_input: LeanInput,
     /// `ET_CORPSE`: the head neither pitches nor rolls (`CG_PlayerAngles`).
     pub corpse: bool,
+    /// ET:Legacy `effect1Time` for a corpse still falling. Zero holds the final pose immediately.
+    pub corpse_anim_end: i32,
     /// Team whose uniform the body wears (`TEAM_AXIS` / `TEAM_ALLIES`, disguise applied), for
     /// team-dependent held weapon skins (`CG_AddPlayerWeapon`).
     pub team: i32,
@@ -491,6 +493,7 @@ impl CharacterAnimState {
             velocity: glam::Vec3::ZERO,
             lean_input: LeanInput::None,
             corpse: false,
+            corpse_anim_end: 0,
             team: 0,
             on_ground: None,
             vehicle_seated: false,

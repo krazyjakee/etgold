@@ -220,19 +220,12 @@ impl NativeVehicleGameHost {
     /// player respawns with their team's next reinforcement wave (`host/reinforce.rs`). Only
     /// once `respawnTime` (death + 800 ms) has passed.
     pub(super) fn tap_out(&mut self, client: i32, now: i32) {
-        let Some(p) = self.players.get_mut(&client) else {
+        let Some(p) = self.players.get(&client) else {
             return;
         };
-        if p.spectator
-            || p.health > 0
-            || p.respawn_at_ms <= 0
-            || p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
-            || now <= p.respawn_at_ms
-        {
-            return;
+        if p.respawn_at_ms > 0 && now > p.respawn_at_ms {
+            self.force_limbo(client, now);
         }
-        p.pm_ps.pm_flags.insert(PmFlags::LIMBO);
-        p.wire_ps.pm_flags |= PmFlags::LIMBO.bits() as i32;
     }
 
     /// `Weapon_Medic` / `Weapon_MagicAmmo`: toss a pack 64 units ahead (`LaunchItem`).
@@ -537,7 +530,7 @@ impl NativeVehicleGameHost {
         let Some(p) = self.players.get_mut(&target) else {
             return;
         };
-        if p.spectator || p.health > 0 {
+        if p.spectator || p.health > 0 || p.pm_ps.pm_flags.contains(PmFlags::LIMBO) {
             return;
         }
         // `healamt = (int)(ps.stats[STAT_MAX_HEALTH] * 0.5)` (or full max_health at First Aid L3).
