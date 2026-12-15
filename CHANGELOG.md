@@ -23,6 +23,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ### Fixed
 
+- Raised the first-person driver views on Dublon Island to clear the gunboat wheelhouse, troop launch ramp, Amtrac hatch and dinghy’s bow passenger.
 - Norddal bots follow doorways around ticket counters and take the stairs to the lower bridge office; bots recover from stalled EGW approaches, stop pitch bobbing/stale aim snaps, request health/ammo once per shortage, and route medics around walls before reviving (#227, #264).
 - Engineer bots complete dynamite actions reliably and no longer oscillate at the edge of the blast radius when defusing (#202, #222, #228).
 - Norddal’s train carries resting packs, grenades, dynamite, and wounded riders with their coach, smooths distant/mounted views without stalling on mounted seats, and moves badges/compass markers smoothly with the middle coach (#264).

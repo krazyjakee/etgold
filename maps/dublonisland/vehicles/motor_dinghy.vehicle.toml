@@ -70,7 +70,8 @@ label = "Helmsman"
 role = "driver"
 attach_tag = "tag_seat_driver"
 local_offset = [-36.0, 0.0, 24.0]
-eye_offset = [0.0, 0.0, 20.0]
+# The bow scout sits directly ahead on the same centreline.
+eye_offset = [0.0, 0.0, 32.0]
 exposed = true
 attached_to_turret = false
 can_fire_personal_weapon = false

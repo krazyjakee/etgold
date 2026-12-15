@@ -70,7 +70,8 @@ label = "Helmsman"
 role = "driver"
 attach_tag = "tag_seat_driver"
 local_offset = [-108.0, 0.0, 46.0]
-eye_offset = [0.0, 0.0, 24.0]
+# Look over the wheelhouse roof (z 79.5) and bow shield (z 81) from the helm.
+eye_offset = [0.0, 0.0, 60.0]
 exposed = false
 attached_to_turret = false
 can_fire_personal_weapon = false

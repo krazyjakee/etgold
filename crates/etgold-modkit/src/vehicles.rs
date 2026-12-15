@@ -822,7 +822,131 @@ pub fn iron_valley_vehicle_files(
 
 #[cfg(test)]
 mod tests {
+    use etgold_models::GlbAlphaMode;
+    use etgold_physics::vehicle::definition::STOCK_TEAM_VEHICLE_DEFS;
+    use etgold_physics::{
+        DynamicVehicleSpec, VehicleMoveState, to_vehicle_spec,
+        vehicle_seat_world_transform_with_spec,
+    };
+
     use super::*;
+
+    // Two-sided Möller–Trumbore so a camera inside a closed cab also hits the exit face.
+    fn blocks_view(eye: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
+        let ab = b - a;
+        let ac = c - a;
+        let p = dir.cross(ac);
+        let det = ab.dot(p);
+        if det.abs() < 1e-6 {
+            return false;
+        }
+        let offset = eye - a;
+        let q = offset.cross(ab);
+        let u = offset.dot(p) / det;
+        let v = dir.dot(q) / det;
+        u >= 0.0 && v >= 0.0 && u + v <= 1.0 && ac.dot(q) / det >= 0.0
+    }
+
+    fn driver_eye(spec: &DynamicVehicleSpec) -> Vec3 {
+        let kind = spec
+            .legacy_vehicle_type
+            .unwrap_or(VehicleType::TransportTruck);
+        let state = VehicleMoveState::spawn(kind, Vec3::ZERO, 0.0, 0);
+        vehicle_seat_world_transform_with_spec(&state, spec, 0)
+            .expect("driver seat")
+            .eye_origin
+    }
+
+    fn assert_driver_view(spec: &DynamicVehicleSpec, path: &str, bytes: &[u8]) {
+        let eye = driver_eye(spec);
+        let mut scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop()).expect("vehicle");
+        scene.convert_to_id_tech_axes();
+
+        // Check the horizon and a little of the road or water below it. Ignore window glass.
+        let down = 4.0_f32.to_radians().tan();
+        for prim in &scene.primitives {
+            if prim
+                .material
+                .is_some_and(|i| scene.materials[i].alpha_mode == GlbAlphaMode::Blend)
+            {
+                continue;
+            }
+            for indices in prim.indices.as_chunks::<3>().0 {
+                let triangle = indices.map(|i| prim.positions[i as usize]);
+                for dir in [Vec3::X, Vec3::X - down * Vec3::Z] {
+                    assert!(
+                        !blocks_view(eye, dir, triangle),
+                        "{} {path} {:?} blocks driver at {eye:?} looking {dir:?}",
+                        spec.name,
+                        prim.node_name
+                    );
+                }
+            }
+        }
+
+        // A passenger directly ahead (dinghy scout, launch aft seat) also needs helmet room.
+        for seat in &spec.seats[1..] {
+            let delta = seat.local_offset + seat.eye_offset - eye;
+            if seat.exposed && delta.x > 0.0 && delta.y.abs() < 8.0 {
+                assert!(
+                    -delta.z - down * delta.x >= 6.0,
+                    "{path} driver cannot see over {}",
+                    seat.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn map_vehicle_drivers_can_see_forward_at_both_detail_levels() {
+        let maps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps");
+        for map in ["dublonisland", "reference_outpost"] {
+            let pack = maps.join(map);
+            let defs = load_and_validate_vehicle_defs(&pack, &[]).expect("vehicle definitions");
+            assert!(!defs.is_empty(), "missing vehicles for {map}");
+            for def in defs {
+                let spec = to_vehicle_spec(&def.definition);
+                for path in [&spec.model_path, &spec.lod1_model_path] {
+                    let bytes = fs::read(pack.join(SOURCE_DIR).join(path)).expect("vehicle GLB");
+                    assert_driver_view(&spec, path, &bytes);
+                }
+            }
+        }
+        let car = light_car_definition(LIGHT_CAR_VEHICLE_TOML).expect("light car");
+        let models = load_light_car_glbs(&car, None).expect("Iron Valley light car");
+        let spec = to_vehicle_spec(&car);
+        assert_driver_view(&spec, &models.lod0_path, &models.lod0_bytes);
+        assert_driver_view(&spec, &models.lod1_path, &models.lod1_bytes);
+    }
+
+    #[test]
+    fn builtin_vehicle_drivers_can_see_forward_through_bundled_geometry() {
+        let models = build_all_vehicle_glbs().expect("built-in models");
+        let cab = "etgold-client/assets/vehicles/blitz_cab_interior/blitz_cab_interior.glb";
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(cab);
+        let interior = fs::read(path).expect("Blitz interior");
+        let builtins = [
+            ("tank", BUILTIN_TANK_VEHICLE_TOML),
+            ("transport_truck", BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML),
+        ];
+        for (name, text) in builtins.into_iter().chain(STOCK_TEAM_VEHICLE_DEFS) {
+            let spec = to_vehicle_spec(&VehicleDefinition::parse_toml(text).expect(name));
+            if name == "axis_tank" {
+                // The Jagdpanther only ships in pak0. Its optic must clear the casemate roof.
+                assert!(driver_eye(&spec).z > spec.hull_maxs.z);
+                continue;
+            }
+            let models = models
+                .iter()
+                .find(|m| m.lod0_path == spec.model_path)
+                .expect(name);
+            assert_driver_view(&spec, &models.lod0_path, &models.lod0_bytes);
+            assert_driver_view(&spec, &models.lod1_path, &models.lod1_bytes);
+            if models.vehicle_type == VehicleType::TransportTruck {
+                assert_driver_view(&spec, cab, &interior);
+            }
+        }
+    }
 
     #[test]
     fn tank_and_truck_glbs_parse_with_seat_tags_and_lod_reduction() {
