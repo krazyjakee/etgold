@@ -144,7 +144,7 @@ fn encode_bc4_block(values: &[u8; 16]) -> [u8; 8] {
     let a0 = u32::from(max_v);
     let range = u32::from(max_v - min_v);
     let denom = range * 2;
-    let mul = ((1u32 << 21) + denom - 1) / denom;
+    let mul = (1u32 << 21).div_ceil(denom);
 
     let mut bits = 0u64;
     for (i, &v) in values.iter().enumerate() {

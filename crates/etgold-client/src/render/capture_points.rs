@@ -686,13 +686,9 @@ pub fn sync_capture_point_flags_system(
                         }
 
                         let active_ring = if show_axis {
-                            axis_entity
-                                .zip(stock.axis_flag.as_ref())
-                                .map(|(ent, ring)| (ent, ring))
+                            axis_entity.zip(stock.axis_flag.as_ref())
                         } else if show_allies {
-                            allies_entity
-                                .zip(stock.allies_flag.as_ref())
-                                .map(|(ent, ring)| (ent, ring))
+                            allies_entity.zip(stock.allies_flag.as_ref())
                         } else {
                             None
                         };

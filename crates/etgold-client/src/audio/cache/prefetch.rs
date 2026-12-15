@@ -168,7 +168,7 @@ pub fn collect_weapon_script_sound_paths(weapons: &WeaponAssetTable) -> Vec<Stri
         for s in &ov.last_shot_sounds {
             push_path(s);
         }
-        for opt in [
+        for s in [
             ov.reload_sound.as_deref(),
             ov.reload_fast_sound.as_deref(),
             ov.switch_sound.as_deref(),
@@ -180,10 +180,11 @@ pub fn collect_weapon_script_sound_paths(weapons: &WeaponAssetTable) -> Vec<Stri
             ov.spinup_sound.as_deref(),
             ov.spindown_sound.as_deref(),
             ov.missile_sound.as_deref(),
-        ] {
-            if let Some(s) = opt {
-                push_path(s);
-            }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            push_path(s);
         }
         for s in &ov.missile_fall_sounds {
             push_path(s);
