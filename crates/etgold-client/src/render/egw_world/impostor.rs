@@ -24,7 +24,7 @@ use bevy::shader::ShaderRef;
 use etgold_models::{GlbAlphaMode, GlbPrimitive, GlbScene};
 use etgold_shader::{AlphaFunc, ShaderLibrary, SurfaceParms};
 
-use super::props::EgwPropModelInfo;
+use super::props::{EgwPropModelInfo, primitive_tint};
 use crate::hardware_profile::HardwareTier;
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::models::glb_embedded_mime_hint;
@@ -442,19 +442,6 @@ fn sample_bake_texture(img: &image::RgbaImage, u: f32, v: f32) -> [u8; 4] {
     img.get_pixel(tx, ty).0
 }
 
-fn factor_tint_for_primitive(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
-    let factor = prim
-        .material
-        .and_then(|i| scene.materials.get(i))
-        .map_or([1.0; 4], |m| m.base_color_factor);
-    let c = Vec3::new(factor[0], factor[1], factor[2]);
-    if c.is_finite() {
-        c.clamp(Vec3::ZERO, Vec3::ONE)
-    } else {
-        Vec3::ONE
-    }
-}
-
 /// Software-bake a `grid × grid` hemi-octahedral albedo + normal atlas for `scene` (whose
 /// geometry is in id Tech 3 Z-up model space, converted to Bevy Y-up inside the baker).
 ///
@@ -521,7 +508,7 @@ pub fn bake_hemi_octahedral_atlas_with_textures(
 
     for prim in &scene.primitives {
         let srgb = srgb_for_primitive(scene, prim);
-        let factor_tint = factor_tint_for_primitive(scene, prim);
+        let factor_tint = primitive_tint(scene, prim);
         let mat_idx = prim.material;
         let count = prim.positions.len();
         for idx in prim.indices.as_chunks::<3>().0 {

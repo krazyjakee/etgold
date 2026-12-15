@@ -1,6 +1,7 @@
 //! Visible server rows: filtering, sorting and the per-frame row cache.
 
 use super::*;
+use crate::ui::state::{ServerSearchMeta, cmp_ascii_lowercase};
 
 /// Minimum interval between visible-row cache rebuilds while a master/LAN refresh or ping sweep
 /// is actively streaming replies (~10 Hz). User filter/sort/tab edits, structural removals, and
@@ -12,7 +13,7 @@ pub const ROW_CACHE_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceholderRow {
     pub(super) entry: ServerEntry,
-    pub(super) hostname_lower: String,
+    meta: ServerSearchMeta,
 }
 
 /// One row in [`BrowserRowCache`]: either a zero-copy index into
@@ -151,124 +152,27 @@ pub(super) fn placeholder_entry(addr: SocketAddr, name: Option<&str>) -> ServerE
 
 fn make_placeholder_row(addr: SocketAddr, name: Option<&str>) -> PlaceholderRow {
     let entry = placeholder_entry(addr, name);
-    let hostname_lower = strip_colors(&entry.hostname).to_ascii_lowercase();
-    PlaceholderRow {
-        entry,
-        hostname_lower,
-    }
+    let meta = ServerSearchMeta::from_entry(&entry);
+    PlaceholderRow { entry, meta }
 }
 
-fn cmp_ascii_lowercase_only(a: &str, b: &str) -> std::cmp::Ordering {
-    a.bytes()
-        .map(|byte| byte.to_ascii_lowercase())
-        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
-}
-
-/// Stable sort of cached browser rows by `browser.sort_by` without cloning [`ServerEntry`] or
-/// allocating temporary strings when precomputed search metadata is present.
-pub(super) fn sort_cached_rows(
-    rows: &mut [CachedRow],
-    browser: &ServerBrowserState,
-    extras: &BrowserExtras,
-) {
-    let ascending = browser.sort_ascending;
-    let order = |ord: std::cmp::Ordering| if ascending { ord } else { ord.reverse() };
-    fn entry_of<'a>(row: &'a CachedRow, browser: &'a ServerBrowserState) -> &'a ServerEntry {
-        match row {
-            CachedRow::Live(idx) => &browser.servers[*idx],
-            CachedRow::Placeholder(p) => &p.entry,
+fn sort_cached_rows(rows: &mut [CachedRow], browser: &ServerBrowserState, extras: &BrowserExtras) {
+    if browser.sort_by == ServerSortColumn::GameType {
+        let game_type = |row: &CachedRow| {
+            row.resolve(&browser.servers)
+                .and_then(|entry| extras.parsed_info(entry.address).gametype)
+                .unwrap_or(i32::MAX)
+        };
+        if browser.sort_ascending {
+            rows.sort_by_cached_key(game_type);
+        } else {
+            rows.sort_by_cached_key(|row| std::cmp::Reverse(game_type(row)));
         }
-    }
-    let has_meta = browser.search_meta_synced();
-    match browser.sort_by {
-        ServerSortColumn::Ping => {
-            rows.sort_by(|a, b| {
-                order(
-                    entry_of(a, browser)
-                        .ping_ms
-                        .cmp(&entry_of(b, browser).ping_ms),
-                )
-            });
-        }
-        ServerSortColumn::Players => rows.sort_by(|a, b| {
-            let ea = entry_of(a, browser);
-            let eb = entry_of(b, browser);
-            order(
-                ea.human_players
-                    .cmp(&eb.human_players)
-                    .then_with(|| ea.total_players().cmp(&eb.total_players())),
-            )
-        }),
-        ServerSortColumn::Name => {
-            if has_meta {
-                fn name_key<'a>(row: &'a CachedRow, browser: &'a ServerBrowserState) -> &'a str {
-                    match row {
-                        CachedRow::Live(idx) => browser.search_meta[*idx].hostname_lower.as_str(),
-                        CachedRow::Placeholder(p) => p.hostname_lower.as_str(),
-                    }
-                }
-                rows.sort_by(|a, b| order(name_key(a, browser).cmp(name_key(b, browser))));
-            } else {
-                rows.sort_by_cached_key(|row| match row {
-                    CachedRow::Live(idx) => {
-                        strip_colors(&browser.servers[*idx].hostname).to_ascii_lowercase()
-                    }
-                    CachedRow::Placeholder(p) => p.hostname_lower.clone(),
-                });
-                if !ascending {
-                    rows.reverse();
-                }
-            }
-        }
-        ServerSortColumn::Map => {
-            if has_meta {
-                fn map_key<'a>(row: &'a CachedRow, browser: &'a ServerBrowserState) -> &'a str {
-                    match row {
-                        CachedRow::Live(idx) => browser.search_meta[*idx].map_lower.as_str(),
-                        CachedRow::Placeholder(p) => p.entry.map_name.as_str(),
-                    }
-                }
-                rows.sort_by(|a, b| order(map_key(a, browser).cmp(map_key(b, browser))));
-            } else {
-                rows.sort_by(|a, b| {
-                    order(cmp_ascii_lowercase_only(
-                        &entry_of(a, browser).map_name,
-                        &entry_of(b, browser).map_name,
-                    ))
-                });
-            }
-        }
-        ServerSortColumn::Mod => {
-            if has_meta {
-                fn mod_key<'a>(row: &'a CachedRow, browser: &'a ServerBrowserState) -> &'a str {
-                    match row {
-                        CachedRow::Live(idx) => browser.search_meta[*idx].mod_lower.as_str(),
-                        CachedRow::Placeholder(p) => p.entry.fs_game.as_str(),
-                    }
-                }
-                rows.sort_by(|a, b| order(mod_key(a, browser).cmp(mod_key(b, browser))));
-            } else {
-                rows.sort_by(|a, b| {
-                    order(cmp_ascii_lowercase_only(
-                        &entry_of(a, browser).fs_game,
-                        &entry_of(b, browser).fs_game,
-                    ))
-                });
-            }
-        }
-        ServerSortColumn::GameType => {
-            rows.sort_by(|a, b| {
-                let ga = extras
-                    .parsed_info(entry_of(a, browser).address)
-                    .gametype
-                    .unwrap_or(i32::MAX);
-                let gb = extras
-                    .parsed_info(entry_of(b, browser).address)
-                    .gametype
-                    .unwrap_or(i32::MAX);
-                order(ga.cmp(&gb))
-            });
-        }
+    } else {
+        browser.sort_rows(rows, |browser, row| match row {
+            CachedRow::Live(idx) => browser.live_row(*idx),
+            CachedRow::Placeholder(p) => (&p.entry, Some(&p.meta)),
+        });
     }
 }
 
@@ -308,7 +212,7 @@ pub(super) fn visible_cached_rows(
         BrowserSource::Favourites | BrowserSource::Recent => {
             let addrs: Vec<SocketAddr> = if extras.source == BrowserSource::Favourites {
                 let mut favs: Vec<SocketAddr> = browser.favorites.iter().copied().collect();
-                favs.sort_by_key(ToString::to_string);
+                favs.sort_by_cached_key(ToString::to_string);
                 favs
             } else {
                 extras.recent.iter().map(|(a, _)| *a).collect()
@@ -322,22 +226,8 @@ pub(super) fn visible_cached_rows(
                     {
                         continue;
                     }
-                    if !needle.is_empty() {
-                        let matched = if has_meta {
-                            let meta = &browser.search_meta[idx];
-                            meta.hostname_lower.contains(&needle)
-                                || meta.map_lower.contains(&needle)
-                                || meta.mod_lower.contains(&needle)
-                        } else {
-                            strip_colors(&srv.hostname)
-                                .to_ascii_lowercase()
-                                .contains(&needle)
-                                || srv.map_name.to_ascii_lowercase().contains(&needle)
-                                || srv.fs_game.to_ascii_lowercase().contains(&needle)
-                        };
-                        if !matched {
-                            continue;
-                        }
+                    if !browser.matches_search(idx, &needle) {
+                        continue;
                     }
                     out.push(CachedRow::Live(idx));
                 } else {
@@ -347,19 +237,7 @@ pub(super) fn visible_cached_rows(
                     {
                         continue;
                     }
-                    if !needle.is_empty()
-                        && !placeholder.hostname_lower.contains(&needle)
-                        && !placeholder
-                            .entry
-                            .map_name
-                            .to_ascii_lowercase()
-                            .contains(&needle)
-                        && !placeholder
-                            .entry
-                            .fs_game
-                            .to_ascii_lowercase()
-                            .contains(&needle)
-                    {
+                    if !placeholder.meta.matches(&needle) {
                         continue;
                     }
                     out.push(CachedRow::Placeholder(Box::new(placeholder)));
@@ -387,10 +265,7 @@ pub fn visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -> Vec
 
 /// Zero-allocation ASCII case-insensitive string comparator for sorting server info keys.
 pub(super) fn cmp_ascii_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
-    a.bytes()
-        .map(|byte| byte.to_ascii_lowercase())
-        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
-        .then_with(|| a.cmp(b))
+    cmp_ascii_lowercase(a, b).then_with(|| a.cmp(b))
 }
 
 pub(super) fn format_ago(since: Instant) -> String {

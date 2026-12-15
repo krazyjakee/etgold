@@ -92,7 +92,7 @@ pub enum ServerSortColumn {
     Name,
     /// Sort alphabetically by map name.
     Map,
-    /// Sort by `g_gametype` (needs the `getinfo` reply, see `browser::sort_rows`).
+    /// Sort by `g_gametype` (requires a `getinfo` reply).
     GameType,
     /// Sort alphabetically by mod directory (`fs_game`).
     Mod,
@@ -275,9 +275,15 @@ impl ServerSearchMeta {
             mod_lower: entry.fs_game.to_ascii_lowercase(),
         }
     }
+
+    pub(in crate::ui) fn matches(&self, needle: &str) -> bool {
+        self.hostname_lower.contains(needle)
+            || self.map_lower.contains(needle)
+            || self.mod_lower.contains(needle)
+    }
 }
 
-fn cmp_ascii_lowercase(a: &str, b: &str) -> std::cmp::Ordering {
+pub(in crate::ui) fn cmp_ascii_lowercase(a: &str, b: &str) -> std::cmp::Ordering {
     a.bytes()
         .map(|byte| byte.to_ascii_lowercase())
         .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
@@ -530,28 +536,18 @@ impl ServerBrowserState {
         if self.max_ping_ms > 0 && srv.ping_ms > self.max_ping_ms {
             return false;
         }
-        if !needle.is_empty() {
-            if self.search_meta.len() == self.servers.len() {
-                let meta = &self.search_meta[idx];
-                if !meta.hostname_lower.contains(needle)
-                    && !meta.map_lower.contains(needle)
-                    && !meta.mod_lower.contains(needle)
-                {
-                    return false;
-                }
-            } else {
-                let clean_name = strip_colors(&srv.hostname).to_ascii_lowercase();
-                let map = srv.map_name.to_ascii_lowercase();
-                let fs_game = srv.fs_game.to_ascii_lowercase();
-                if !clean_name.contains(needle)
-                    && !map.contains(needle)
-                    && !fs_game.contains(needle)
-                {
-                    return false;
-                }
-            }
+        self.matches_search(idx, needle)
+    }
+
+    pub(in crate::ui) fn matches_search(&self, idx: usize, needle: &str) -> bool {
+        if needle.is_empty() {
+            return true;
         }
-        true
+        let (entry, meta) = self.live_row(idx);
+        match meta {
+            Some(meta) => meta.matches(needle),
+            None => ServerSearchMeta::from_entry(entry).matches(needle),
+        }
     }
 
     /// Toggles favorite status for `address` and returns the new favorite state.
@@ -597,88 +593,69 @@ impl ServerBrowserState {
             .filter(|&idx| self.passes_base_filters(idx, client_ver, &needle))
             .collect();
 
-        let order = |ord: std::cmp::Ordering| {
-            if self.sort_ascending {
-                ord
-            } else {
-                ord.reverse()
-            }
-        };
-        let has_meta = self.search_meta_synced();
-        match self.sort_by {
-            ServerSortColumn::Ping => {
-                indices
-                    .sort_by(|&a, &b| order(self.servers[a].ping_ms.cmp(&self.servers[b].ping_ms)));
-            }
-            ServerSortColumn::Players => {
-                indices.sort_by(|&a, &b| {
-                    let sa = &self.servers[a];
-                    let sb = &self.servers[b];
-                    order(
-                        sa.human_players
-                            .cmp(&sb.human_players)
-                            .then_with(|| sa.total_players().cmp(&sb.total_players())),
-                    )
-                });
-            }
-            ServerSortColumn::Name => {
-                if has_meta {
-                    indices.sort_by(|&a, &b| {
-                        order(
-                            self.search_meta[a]
-                                .hostname_lower
-                                .cmp(&self.search_meta[b].hostname_lower),
-                        )
-                    });
-                } else {
-                    indices.sort_by_cached_key(|&i| {
-                        strip_colors(&self.servers[i].hostname).to_ascii_lowercase()
-                    });
-                    if !self.sort_ascending {
-                        indices.reverse();
-                    }
-                }
-            }
-            ServerSortColumn::Map => {
-                if has_meta {
-                    indices.sort_by(|&a, &b| {
-                        order(
-                            self.search_meta[a]
-                                .map_lower
-                                .cmp(&self.search_meta[b].map_lower),
-                        )
-                    });
-                } else {
-                    indices.sort_by(|&a, &b| {
-                        order(cmp_ascii_lowercase(
-                            &self.servers[a].map_name,
-                            &self.servers[b].map_name,
-                        ))
-                    });
-                }
-            }
-            ServerSortColumn::Mod => {
-                if has_meta {
-                    indices.sort_by(|&a, &b| {
-                        order(
-                            self.search_meta[a]
-                                .mod_lower
-                                .cmp(&self.search_meta[b].mod_lower),
-                        )
-                    });
-                } else {
-                    indices.sort_by(|&a, &b| {
-                        order(cmp_ascii_lowercase(
-                            &self.servers[a].fs_game,
-                            &self.servers[b].fs_game,
-                        ))
-                    });
-                }
-            }
-            // The gametype lives in the per-server `getinfo` reply held by the browser extras.
-            ServerSortColumn::GameType => {}
+        // Only the cached browser has getinfo replies for game-type sorting.
+        if self.sort_by != ServerSortColumn::GameType {
+            self.sort_rows(&mut indices, |browser, &idx| browser.live_row(idx));
         }
         indices.into_iter().map(|i| &self.servers[i]).collect()
+    }
+
+    pub(in crate::ui) fn live_row(&self, idx: usize) -> (&ServerEntry, Option<&ServerSearchMeta>) {
+        (
+            &self.servers[idx],
+            self.search_meta_synced().then(|| &self.search_meta[idx]),
+        )
+    }
+
+    /// Both live indices and cached rows with offline placeholders use this ordering.
+    pub(in crate::ui) fn sort_rows<T>(
+        &self,
+        rows: &mut [T],
+        resolve: impl for<'a> Fn(&'a Self, &'a T) -> (&'a ServerEntry, Option<&'a ServerSearchMeta>),
+    ) {
+        if self.sort_by == ServerSortColumn::Name && !self.search_meta_synced() {
+            rows.sort_by_cached_key(|row| {
+                let (entry, meta) = resolve(self, row);
+                meta.map_or_else(
+                    || strip_colors(&entry.hostname).to_ascii_lowercase(),
+                    |m| m.hostname_lower.clone(),
+                )
+            });
+            if !self.sort_ascending {
+                rows.reverse();
+            }
+            return;
+        }
+
+        rows.sort_by(|a, b| {
+            let (a, ma) = resolve(self, a);
+            let (b, mb) = resolve(self, b);
+            let order = match self.sort_by {
+                ServerSortColumn::Ping => a.ping_ms.cmp(&b.ping_ms),
+                ServerSortColumn::Players => a
+                    .human_players
+                    .cmp(&b.human_players)
+                    .then_with(|| a.total_players().cmp(&b.total_players())),
+                ServerSortColumn::Name => ma
+                    .map(|m| &m.hostname_lower)
+                    .cmp(&mb.map(|m| &m.hostname_lower)),
+                ServerSortColumn::Map => match (ma, mb) {
+                    (Some(a), Some(b)) => a.map_lower.cmp(&b.map_lower),
+                    _ => cmp_ascii_lowercase(&a.map_name, &b.map_name),
+                },
+                ServerSortColumn::Mod => match (ma, mb) {
+                    (Some(a), Some(b)) => a.mod_lower.cmp(&b.mod_lower),
+                    _ => cmp_ascii_lowercase(&a.fs_game, &b.fs_game),
+                },
+                // Without getinfo replies, preserve discovery order.
+                ServerSortColumn::GameType => std::cmp::Ordering::Equal,
+            };
+            if self.sort_ascending {
+                order
+            } else {
+                order.reverse()
+            }
+        });
     }
 }
 
