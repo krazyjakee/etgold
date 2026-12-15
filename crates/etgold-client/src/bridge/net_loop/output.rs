@@ -148,6 +148,9 @@ pub fn route_cgame_output_system(
             }
         }
         if let Some(play) = play_sound_from_cgame_for_listener(ev, ps.client_num) {
+            if crate::audio::hq::replaces(&session.cgame.state, &play) {
+                continue;
+            }
             if let Some(debris) = crate::bridge::norddal::nearby_slide(&session.cgame.state, &play)
             {
                 sounds.write(debris);

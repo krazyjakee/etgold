@@ -200,6 +200,12 @@ pub enum ObjectiveHint {
 /// memset defaults (`0`, empty name, no custom image).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OidInfo {
+    /// Authored native objective ID. A slot may be reused for a later stage's flag.
+    #[serde(default)]
+    pub native_id: Option<String>,
+    /// An engineer has made partial progress on this native objective.
+    #[serde(default)]
+    pub under_construction: bool,
     /// Absent for classic maps and servers without native objective guidance.
     #[serde(default)]
     pub hint: Option<ObjectiveHint>,
@@ -244,6 +250,14 @@ impl OidInfo {
         let info = InfoString::parse(value);
         let int = |key: &str| info.get(key).filter(|v| !v.is_empty()).map(atoi);
         Some(Self {
+            native_id: info
+                .get("eg_id")
+                .filter(|id| {
+                    (1..=48).contains(&id.len())
+                        && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                })
+                .map(str::to_owned),
+            under_construction: info.get("eg_work") == Some("1"),
             hint: match info.get("eg_hud") {
                 Some("inactive") => Some(ObjectiveHint::Inactive),
                 Some("build") => Some(ObjectiveHint::Build),

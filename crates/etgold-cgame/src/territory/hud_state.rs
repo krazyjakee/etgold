@@ -306,6 +306,12 @@ impl TerritoryHudState {
         })
     }
 
+    /// Advertised non-HQ sector threshold and hold duration for the mission briefing.
+    #[must_use]
+    pub const fn dominance_rules(&self) -> (usize, i32) {
+        (self.hold_regions_needed, self.hold_duration_ms)
+    }
+
     /// Milliseconds left on the active dominance-hold countdown, or `None` when no team holds
     /// the threshold or the server does not advertise the hold duration (`hd`).
     #[must_use]

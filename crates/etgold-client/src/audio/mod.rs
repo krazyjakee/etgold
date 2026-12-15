@@ -12,6 +12,7 @@ pub mod buses;
 pub mod cache;
 pub mod channels;
 pub mod distant;
+pub(crate) mod hq;
 pub mod music;
 pub mod playback;
 pub mod reverb;

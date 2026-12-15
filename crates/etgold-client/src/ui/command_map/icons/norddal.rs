@@ -27,26 +27,35 @@ const LOOKOUT: Zone = Zone::new(Vec3::new(6656., 7424., 2504.), Vec3::new(132., 
 const TRANSMITTER: Vec3 = Vec3::new(1995., 6731., 566.);
 const RECEIVER: Vec3 = Vec3::new(3., 117., 1456.);
 
-pub(in crate::ui::command_map) struct Mission<'a> {
-    station: i32,
+pub(crate) struct Mission<'a> {
+    pub(crate) station: i32,
+    pub(crate) storm: bool,
+    pub(crate) checkpoint: Option<&'a str>,
+    pub(crate) at_limit: bool,
+    pub(crate) tunnel: bool,
+    pub(crate) camp_open: bool,
+    pub(crate) coasting: bool,
+    pub(crate) coach_contested: bool,
+    pub(crate) rider: bool,
+    pub(crate) winner: Option<CgTeam>,
     hall_speed: i32,
     order: i32,
-    train: Vec2,
-    moving: bool,
-    train_hint: Option<&'a str>,
-    phase: &'a str,
+    pub(crate) train: Vec2,
+    pub(crate) moving: bool,
+    pub(crate) train_hint: Option<&'a str>,
+    pub(crate) phase: &'a str,
     relay: bool,
-    connected: bool,
-    signal_due: Option<i32>,
-    local_courier: Option<bool>,
+    pub(crate) connected: bool,
+    pub(crate) signal_due: Option<i32>,
+    pub(crate) local_courier: Option<bool>,
     dropped: Option<Vec3>,
     return_at: i32,
-    countdown: i32,
-    slide: i32,
-    fire: bool,
-    hall_contested: bool,
+    pub(crate) countdown: i32,
+    pub(crate) slide: i32,
+    pub(crate) fire: bool,
+    pub(crate) hall_contested: bool,
     hut_contested: bool,
-    camp_contested: bool,
+    pub(crate) camp_contested: bool,
 }
 
 fn position(fields: &mut std::str::SplitAsciiWhitespace<'_>) -> Option<Vec2> {
@@ -58,10 +67,10 @@ fn position(fields: &mut std::str::SplitAsciiWhitespace<'_>) -> Option<Vec2> {
 }
 
 impl<'a> Mission<'a> {
-    pub(in crate::ui::command_map) fn read(scene: &'a str, local_client: i32) -> Option<Self> {
+    pub(crate) fn read(scene: &'a str, local_client: i32) -> Option<Self> {
         let (prefix, hud) = scene.split_once(" hud ")?;
         let mut fields = prefix.split_ascii_whitespace();
-        let _storm = fields.next()?;
+        let storm = fields.next()? != "0";
         let fire = fields.next()? == "1";
         let slide = fields.next()?.parse().ok()?;
         let countdown = fields.next()?.parse().ok()?;
@@ -81,8 +90,27 @@ impl<'a> Mission<'a> {
         let mut hall_speed = 1;
         let mut hut_contested = false;
         let mut camp_contested = false;
+        let mut checkpoint = None;
+        let mut at_limit = false;
+        let mut tunnel = false;
+        let mut camp_open = false;
+        let mut coasting = false;
+        let mut coach_contested = false;
+        let mut rider = false;
+        let mut winner = None;
         for hint in hud {
             match hint {
+                "checkpoint=station" | "checkpoint=siding" | "checkpoint=bridgehead" => {
+                    checkpoint = hint.strip_prefix("checkpoint=");
+                }
+                "limit" => at_limit = true,
+                "tunnel" => tunnel = true,
+                "camp-open" => camp_open = true,
+                "coasting" => coasting = true,
+                "coach-contested" => coach_contested = true,
+                "rider" => rider = true,
+                "train-win" => winner = Some(CgTeam::Axis),
+                "bridge-win" => winner = Some(CgTeam::Allies),
                 "relay" => relay = true,
                 "connected" => connected = true,
                 "hall-contested" => hall_contested = true,
@@ -117,6 +145,15 @@ impl<'a> Mission<'a> {
         };
         Some(Self {
             station,
+            storm,
+            checkpoint,
+            at_limit,
+            tunnel,
+            camp_open,
+            coasting,
+            coach_contested,
+            rider,
+            winner,
             hall_speed,
             order,
             train,
@@ -138,11 +175,38 @@ impl<'a> Mission<'a> {
         })
     }
 
-    pub(in crate::ui::command_map) fn briefing(
-        &self,
-        team: CgTeam,
-        now: i32,
-    ) -> Option<&'static str> {
+    pub(crate) fn approach(&self, origin: Vec3, team: CgTeam) -> Option<&'static str> {
+        let near = |zone: &Zone| origin.distance_squared(zone.centre) < 700. * 700.;
+        if self.station < 15 && near(&HALL) {
+            Some("n_station_order")
+        } else if self.phase == "waiting" && near(&HUT) {
+            Some("n_hut_local")
+        } else if !self.connected && OFFICE.contains(origin) {
+            Some("n_desk")
+        } else if !self.connected && near(&OFFICE) && origin.z > 1540. {
+            Some("n_stairs")
+        } else if !self.fire && near(&CAMP) {
+            Some("n_camp")
+        } else if self.slide == 0 && team == CgTeam::Axis && near(&LOOKOUT) {
+            Some(if self.station < 15 {
+                "n_lookout_wait"
+            } else {
+                "n_lookout"
+            })
+        } else if self.slide < 0
+            && origin.distance_squared(Vec3::new(6144., 3584., 1536.)) < 800. * 800.
+        {
+            Some("n_shed")
+        } else if self.station == 15
+            && self.train.distance_squared(origin.truncate()) < 1150. * 1150.
+        {
+            Some("n_escort_local")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn briefing(&self, team: CgTeam, now: i32) -> Option<&'static str> {
         let axis = team == CgTeam::Axis;
         if !axis && team != CgTeam::Allies {
             return None;

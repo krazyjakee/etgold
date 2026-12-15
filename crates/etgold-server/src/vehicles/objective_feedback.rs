@@ -525,11 +525,18 @@ fn command_post_bonus(objectives: &MapObjectives) -> [bool; 2] {
 /// [`MAX_OID_TRIGGERS`].
 fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
     // Keep the classic keys intact. Older clients ignore these extra info-string pairs.
-    let hud = |opts: &crate::objectives::ObjectiveHud, kind: &str| {
+    let hud = |opts: &crate::objectives::ObjectiveHud, kind: &str, id: &str| {
         if !objectives.native_hud {
             return String::new();
         }
         let mut fields = format!("\\eg_hud\\{kind}");
+        // Stable identity across rotating OID slots. Never put raw map keys on the wire.
+        if (1..=48).contains(&id.len())
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            fields.push_str("\\eg_id\\");
+            fields.push_str(id);
+        }
         if let Some(label) = &opts.label {
             fields.push_str("\\eg_label\\");
             fields.push_str(label);
@@ -563,7 +570,7 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
         }
         let entity = o.base_entity.or(o.built_entity).unwrap_or(0);
         let origin = o.def.origin;
-        let hint = hud(
+        let mut hint = hud(
             &o.def.hud,
             if objectives.can_destroy(index, EntityTeam::Axis, false)
                 || objectives.can_destroy(index, EntityTeam::Allies, false)
@@ -578,7 +585,11 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
             } else {
                 "inactive"
             },
+            &o.def.id,
         );
+        if objectives.native_hud && o.under_construction() {
+            hint.push_str("\\eg_work\\1");
+        }
         let data = format!(
             "\\e\\{entity}{hint}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
             origin.x as i32, origin.y as i32, origin.z as i32
@@ -612,6 +623,7 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
             } else {
                 "pickup"
             },
+            &c.def.id,
         );
         let data = format!(
             "\\e\\{entity}{hint}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
@@ -661,9 +673,13 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
             }
         }
         let hint = if couriers.is_empty() {
-            hud(&options, "inactive")
+            hud(&options, "inactive", &z.def.id)
         } else {
-            hud(&options, &format!("deliver\\eg_couriers\\{couriers}"))
+            hud(
+                &options,
+                &format!("deliver\\eg_couriers\\{couriers}"),
+                &z.def.id,
+            )
         };
         let data = format!(
             "\\e\\0{hint}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
@@ -705,7 +721,11 @@ fn oid_strings(objectives: &MapObjectives, index: usize) -> (String, String) {
         }
         let entity = f.entity.unwrap_or(0);
         let origin = f.def.origin;
-        let hint = hud(&f.def.hud, &format!("flag\\eg_radius\\{}", f.def.radius));
+        let hint = hud(
+            &f.def.hud,
+            &format!("flag\\eg_radius\\{}", f.def.radius),
+            &f.def.id,
+        );
         let data = format!(
             "\\e\\{entity}{hint}\\s\\{flags}\\n\\{name}\\x\\{}\\y\\{}\\z\\{}",
             origin.x as i32, origin.y as i32, origin.z as i32

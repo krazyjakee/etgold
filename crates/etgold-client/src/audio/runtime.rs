@@ -508,6 +508,7 @@ pub fn run_announcer(
 
 #[derive(Default)]
 pub struct ObjectiveRadio {
+    director: super::hq::Director,
     last: Option<(i32, i16, &'static str)>,
     play_at: Option<i32>,
 }
@@ -521,6 +522,11 @@ impl ObjectiveRadio {
         use etgold_cgame::bg_public::PERS_SPAWN_COUNT;
         use etgold_physics::pmove::STAT_HEALTH;
 
+        if let Some(cue) = self.director.step(session, input) {
+            self.last = None;
+            self.play_at = None;
+            return cue;
+        }
         if !input.announcer || input.game_state != etgold_cgame::GameStateKind::Playing {
             *self = Self::default();
             return None;

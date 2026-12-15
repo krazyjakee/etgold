@@ -1,0 +1,770 @@
+a_d_allies_win	Both books secured, bunker and depot destroyed. Dublon is ours!
+a_d_axis_win	Time’s up. We couldn’t take Dublon.
+a_d_battery_defuse	Dynamite defused at the Nenengua battery!
+a_d_battery_down	The Nenengua battery is out!
+a_d_battery_last	Finish the landing! Take out the Nenengua battery!
+a_d_battery_order	Take out the battery on Nenengua Hill!
+a_d_battery_plant	Dynamite at the Nenengua battery!
+a_d_bay_open	Bay entrance clear! Bring the boats through!
+a_d_book1_drop	Book one down! Pick it up!
+a_d_book1_recover	Book one recovered! Cover the run to the pier!
+a_d_book1_return	Book one is back at Fleet HQ!
+a_d_book1_taken	We’ve got cipher book one! Make for Signal Pier!
+a_d_book2_drop	Book two down! Pick it up!
+a_d_book2_recover	Book two recovered! Cover the run to the pier!
+a_d_book2_return	Book two is back at Fleet HQ!
+a_d_book2_taken	We’ve got cipher book two! Head for Signal Pier!
+a_d_book_last	One more book to Signal Pier and we win!
+a_d_books_last	Get both cipher books to Signal Pier!
+a_d_books_order	Find the cipher books on the chart table upstairs at Fleet HQ!
+a_d_breach	Depot destroyed! The northeast pillbox is open at the back!
+a_d_bunker_defuse	Dynamite defused at the hilltop bunker!
+a_d_bunker_last	One last target! Destroy the hilltop bunker!
+a_d_bunker_order	Bring down the command bunker on the hill!
+a_d_bunker_plant	Dynamite at the hilltop bunker!
+a_d_bunker_warn	Clear the radio mast! It’s falling!
+a_d_carrier	Take your cipher book to Signal Pier on the bay!
+a_d_causeway_defuse	Dynamite defused on the Kuchua causeway!
+a_d_causeway_down	The causeway’s down! Engineers to Kuchua!
+a_d_causeway_plant	Dynamite on the Kuchua causeway!
+a_d_causeway_start	Cover our engineers on the Kuchua causeway!
+a_d_causeway_up	Kuchua causeway open! Vehicles can cross!
+a_d_crossing	Engineers, build from the yellow chevrons on either bank!
+a_d_deploy2	Reinforcements can deploy at the oil depot!
+a_d_deploy3	Deploy at the north bridgehead or Roro Village!
+a_d_depot_defuse	Dynamite defused at the rail depot!
+a_d_depot_last	Finish the job! Destroy the rail depot!
+a_d_depot_order	Take out the rail depot beside the naval hospital!
+a_d_depot_plant	Dynamite at the rail depot!
+a_d_depot_warn	Clear the tracks!
+a_d_east_defuse	Dynamite defused on the east footbridge!
+a_d_east_down	East footbridge down! Engineers to the reef!
+a_d_east_plant	Dynamite on the east footbridge!
+a_d_east_start	Cover the bridge crew on the eastern reef!
+a_d_east_up	East footbridge ready! Cross over the reef!
+a_d_first	One book delivered! Get the other to Signal Pier!
+a_d_flood	Generator hall flooded. Use the upper galleries!
+a_d_gate_down	Gate’s down! The harbor chains are sinking!
+a_d_gatehouse_defuse	Dynamite defused at the stone gatehouse!
+a_d_gatehouse_down	Gatehouse breached! Bring down Roro HQ!
+a_d_gatehouse_last	The gatehouse is open!
+a_d_gatehouse_order	Breach the stone gatehouse beyond the causeway!
+a_d_gatehouse_plant	Dynamite at the stone gatehouse!
+a_d_harbor_defuse	Dynamite defused at the harbor gate!
+a_d_harbor_last	Just the harbor gate left. Break it open!
+a_d_harbor_order	Break through the harbor gate. Open the bay for our boats!
+a_d_harbor_plant	Dynamite at the harbor gate!
+a_d_landing	Take out the oil manifold, the harbor gate and the Nenengua battery!
+a_d_mast	Bunker destroyed! The fallen mast leads to the HQ balcony!
+a_d_northpost_defuse	Dynamite defused at the Kuchua North command post!
+a_d_northpost_down	Axis command post destroyed at Kuchua North!
+a_d_northpost_plant	Dynamite at the Kuchua North command post!
+a_d_northpost_up	The Axis have a command post at Kuchua North!
+a_d_oil_defuse	Dynamite defused at the oil manifold!
+a_d_oil_down	Oil manifold destroyed! The fuel farm’s ablaze!
+a_d_oil_last	One target left here. Destroy the oil manifold!
+a_d_oil_order	Find the yellow X on the pump house. That’s the oil manifold!
+a_d_oil_plant	Dynamite at the oil manifold!
+a_d_oil_warn	Clear the pumps!
+a_d_oilpost_defuse	Dynamite defused at the oil depot command post!
+a_d_oilpost_down	We’ve lost the oil depot command post!
+a_d_oilpost_order	Engineers, set up a command post at the oil depot!
+a_d_oilpost_plant	Dynamite at the oil depot command post!
+a_d_oilpost_up	Our oil depot command post is ready!
+a_d_ridge_allies	Comms Ridge secured! Deploy on the ridge!
+a_d_ridge_axis	We’ve lost the Comms Ridge spawn!
+a_d_ridge_lock	Comms Ridge is ours for good!
+a_d_ridge_order	Take the courtyard flag on Comms Ridge!
+a_d_roro_defuse	Dynamite defused inside Roro HQ!
+a_d_roro_down	Roro HQ is buried! Breach the gatehouse!
+a_d_roro_last	Roro HQ has collapsed!
+a_d_roro_order	Get underground at Roro. Bring down the HQ pillars!
+a_d_roro_plant	Dynamite inside Roro HQ!
+a_d_roro_warn	Get out of Roro HQ! The roof’s coming down!
+a_d_roropost_defuse	Dynamite defused at the Roro command post!
+a_d_roropost_down	We’ve lost the Roro command post!
+a_d_roropost_order	Engineers, build a command post in Roro Village!
+a_d_roropost_plant	Dynamite at the Roro command post!
+a_d_roropost_up	Roro Village command post ready!
+a_d_second	Both cipher books secured at Signal Pier!
+a_d_slide	Rockslide! The upper road’s blocked!
+a_d_sluice_defuse	Dynamite defused at the tunnel sluice!
+a_d_sluice_order	Break the tunnel sluice to flood the generator hall!
+a_d_sluice_plant	Dynamite at the tunnel sluice!
+a_d_sluice_warn	Get to the ramps! The generator hall’s flooding!
+a_d_stage2	Beachhead secure! Destroy the gatehouse and Roro HQ!
+a_d_stage3	Destroy the hilltop bunker and rail depot. Get both cipher books to Signal Pier!
+a_d_town_allies	Town Square is ours! Deploy in town!
+a_d_town_axis	They’ve taken back Town Square!
+a_d_town_lock	Town Square is ours for good!
+a_d_town_order	Take the flag in Dublon Town Square for a forward spawn!
+a_d_west_defuse	Dynamite defused on the west footbridge!
+a_d_west_down	West footbridge down! Engineers to the mangroves!
+a_d_west_plant	Dynamite on the west footbridge!
+a_d_west_start	Cover the bridge crew in the western mangroves!
+a_d_west_up	West footbridge ready! Cross through the mangroves!
+a_d_yard_allies	Hospital courtyard secured! Deploy by the hospital!
+a_d_yard_axis	We’ve lost the hospital courtyard!
+a_d_yard_order	Take the flag in the hospital courtyard!
+a_i_abandon	We’ve pulled out of the command post!
+a_i_advance	We’ve pushed the line forward! Move to the next sector!
+a_i_attack_hq	Axis headquarters is within reach. Capture it!
+a_i_blocked	Sector cut off! No reinforcements or supplies until we reconnect!
+a_i_bridge_defuse	Dynamite defused on Millford Bridge!
+a_i_bridge_down_ours	Millford Bridge is down! Engineers, repair the span!
+a_i_bridge_down_theirs	Millford Bridge is down! Watch the other crossings!
+a_i_bridge_order_ours	Keep Millford Bridge open!
+a_i_bridge_order_theirs	Cut the highway bridge at Millford!
+a_i_bridge_plant	Dynamite on Millford Bridge!
+a_i_bridge_up_ours	Millford Bridge open! Bring the vehicles across!
+a_i_bridge_up_theirs	They’ve reopened Millford Bridge!
+a_i_broken	We’ve lost our lead! The victory clock has stopped!
+a_i_center	Take the customs yard on Millford’s east bank!
+a_i_conquest	Hold more sectors than the enemy to drain their tickets!
+a_i_cp_eastvale_defuse	Dynamite defused at the Eastvale command post!
+a_i_cp_eastvale_down	Eastvale command post destroyed!
+a_i_cp_eastvale_order	Set up the command post in Eastvale!
+a_i_cp_eastvale_plant	Dynamite at the Eastvale command post!
+a_i_cp_eastvale_up	Eastvale command post ready!
+a_i_cp_hollow_farm_defuse	Dynamite defused at the Hollow Farm command post!
+a_i_cp_hollow_farm_down	Hollow Farm command post destroyed!
+a_i_cp_hollow_farm_order	Build the command post at Hollow Farm!
+a_i_cp_hollow_farm_plant	Dynamite at the Hollow Farm command post!
+a_i_cp_hollow_farm_up	Hollow Farm command post ready!
+a_i_cp_kesselfeld_defuse	Dynamite defused at the Kesselfeld command post!
+a_i_cp_kesselfeld_down	Kesselfeld command post destroyed!
+a_i_cp_kesselfeld_order	Set up the command post at Kesselfeld Farm!
+a_i_cp_kesselfeld_plant	Dynamite at the Kesselfeld command post!
+a_i_cp_kesselfeld_up	Kesselfeld command post ready!
+a_i_cp_millford_e_defuse	Dynamite defused at the east bank command post!
+a_i_cp_millford_e_down	East bank command post destroyed at Millford!
+a_i_cp_millford_e_order	Build the east bank command post at Millford!
+a_i_cp_millford_e_plant	Dynamite at the east bank command post!
+a_i_cp_millford_e_up	Millford’s east bank command post is ready!
+a_i_cp_millford_w_defuse	Dynamite defused at the west bank command post!
+a_i_cp_millford_w_down	West bank command post destroyed at Millford!
+a_i_cp_millford_w_order	Build the west bank command post at Millford!
+a_i_cp_millford_w_plant	Dynamite at the west bank command post!
+a_i_cp_millford_w_up	Millford’s west bank command post is ready!
+a_i_cp_westbrook_defuse	Dynamite defused at the Westbrook command post!
+a_i_cp_westbrook_down	Westbrook command post destroyed!
+a_i_cp_westbrook_order	Build the command post in Westbrook!
+a_i_cp_westbrook_plant	Dynamite at the Westbrook command post!
+a_i_cp_westbrook_up	Westbrook command post ready!
+a_i_dish_defuse	Dynamite defused at the radar dish!
+a_i_dish_down_ours	Radar’s out! Engineers to the summit!
+a_i_dish_down_theirs	Enemy radar is out!
+a_i_dish_order_ours	Protect the dish on Radar Hill!
+a_i_dish_order_theirs	Knock out the dish on Radar Hill!
+a_i_dish_plant	Dynamite at the radar dish!
+a_i_dish_up_ours	Radar restored! Check the command map!
+a_i_dish_up_theirs	Their radar is back in service!
+a_i_drain	We’re losing tickets! Take back ground!
+a_i_draw	Time’s up. Neither side has won the valley.
+a_i_east_fight	Fighting at the customs yard! Reinforce the east bank!
+a_i_east_gain	East bank ours! Take the mill yard on the west bank!
+a_i_east_lost	They’ve taken the east bank! Get to the mill yard!
+a_i_eastvale_cutoff	Eastvale is cut off!
+a_i_eastvale_enemy	They’ve taken Eastvale!
+a_i_eastvale_fight	Fighting in Eastvale market square!
+a_i_eastvale_gain	Eastvale Village secured!
+a_i_eastvale_loss1	We’ve lost Eastvale!
+a_i_eastvale_loss2	Eastvale’s in enemy hands!
+a_i_eastvale_order	Take the market square in Eastvale!
+a_i_eastvale_retake1	Eastvale’s ours again!
+a_i_eastvale_retake2	We’ve retaken Eastvale. Hold the square!
+a_i_eastvale_short	We hold Eastvale!
+a_i_eastvale_supply	Eastvale is back in supply!
+a_i_enemy_broken	We’ve stopped their countdown! Keep pushing!
+a_i_enemy_hold	They hold enough ground to win! Take a sector back!
+a_i_enemy_low	The enemy’s nearly out of tickets! Hold on!
+a_i_enemy_thirty	Thirty seconds to stop them! Retake a sector!
+a_i_foot_abandon_ours	We’ve lost the crossing with the sector!
+a_i_foot_abandon_theirs	Engineers, build our own crossing here!
+a_i_foot_defuse	Dynamite defused on this footbridge!
+a_i_foot_down_ours	Footbridge down! Find another way across!
+a_i_foot_down_theirs	We’ve cut their footbridge!
+a_i_foot_order_ours	Engineers, build a footbridge here!
+a_i_foot_plant	Dynamite on this footbridge!
+a_i_foot_up_ours	Footbridge ready! Cross on foot!
+a_i_foot_up_theirs	They’ve built a footbridge here!
+a_i_forward_down	Our forward spawn is gone! Choose another position!
+a_i_forward_up	Forward spawn ready! Check your command map!
+a_i_frontline	Take the next sector on the front line. Keep it linked to HQ!
+a_i_fuel_defuse	Dynamite defused at the depot fuel pumps!
+a_i_fuel_down_ours	Pumps down! No fresh vehicles at the depot!
+a_i_fuel_down_theirs	We’ve cut off their vehicle supply at the depot!
+a_i_fuel_order_ours	Guard the fuel pumps at the rail depot!
+a_i_fuel_order_theirs	Take out the fuel pumps at the rail depot!
+a_i_fuel_plant	Dynamite at the depot fuel pumps!
+a_i_fuel_up_ours	Fuel pumps working! The depot can issue vehicles again!
+a_i_fuel_up_theirs	They’ve repaired the depot pumps! Expect more vehicles!
+a_i_hold	We hold enough ground! Keep it until the countdown ends!
+a_i_hold_default	Hold at least six sectors for one minute!
+a_i_hold_loss	They held their ground. We’ve lost the valley.
+a_i_hold_win	We held the line! Iron Valley is ours!
+a_i_hollow_farm_cutoff	Hollow Farm is cut off!
+a_i_hollow_farm_enemy	The enemy holds Hollow Farm!
+a_i_hollow_farm_fight	Reinforcements to Hollow Farm!
+a_i_hollow_farm_gain	Hollow Farm is ours!
+a_i_hollow_farm_loss1	Hollow Farm has fallen!
+a_i_hollow_farm_loss2	They’ve taken Hollow Farm from us!
+a_i_hollow_farm_order	Take the yard between the barns at Hollow Farm!
+a_i_hollow_farm_retake1	We’ve retaken Hollow Farm!
+a_i_hollow_farm_retake2	Hollow Farm’s back in our hands!
+a_i_hollow_farm_short	Hollow Farm secured!
+a_i_hollow_farm_supply	Supplies are through to Hollow Farm!
+a_i_hq_attack	Our headquarters is under attack! Get back there now!
+a_i_hq_loss	They’ve taken our headquarters! The valley is lost.
+a_i_hq_safe	Headquarters secure!
+a_i_hq_win	Enemy headquarters captured! Iron Valley is ours!
+a_i_isolated	Our line to HQ is broken! Reconnect the isolated sectors!
+a_i_kesselfeld_cutoff	Kesselfeld Farm is cut off!
+a_i_kesselfeld_enemy	They’ve taken Kesselfeld Farm!
+a_i_kesselfeld_fight	Fighting in the Kesselfeld courtyard!
+a_i_kesselfeld_gain	Kesselfeld Farm secured!
+a_i_kesselfeld_loss1	Kesselfeld Farm lost!
+a_i_kesselfeld_loss2	They’ve driven us out of Kesselfeld!
+a_i_kesselfeld_order	Get into the courtyard at Kesselfeld Farm!
+a_i_kesselfeld_retake1	Kesselfeld’s back in our hands!
+a_i_kesselfeld_retake2	We’ve retaken Kesselfeld. Hold the farm!
+a_i_kesselfeld_short	We hold Kesselfeld Farm!
+a_i_kesselfeld_supply	Kesselfeld Farm is back in supply!
+a_i_lead	They’re losing tickets! Keep those sectors!
+a_i_level	We’re level on sectors! Take the lead!
+a_i_link	Take a neighboring sector with a supply line to HQ first!
+a_i_low	We’re running out of tickets! Make every life count!
+a_i_millford_cutoff	Millford is cut off!
+a_i_millford_e_loss1	We’ve lost Millford’s east bank!
+a_i_millford_e_loss2	Enemy on the east bank! They hold the customs yard!
+a_i_millford_e_retake1	We’ve retaken Millford’s east bank!
+a_i_millford_e_retake2	East bank’s ours again! Hold the customs yard!
+a_i_millford_e_short	Millford east bank secured!
+a_i_millford_enemy	They hold both banks! Millford is theirs!
+a_i_millford_fight	Reinforcements to Millford Crossing!
+a_i_millford_gain	Both banks secured! Millford is ours!
+a_i_millford_loss1	We’ve lost Millford Crossing!
+a_i_millford_loss2	Both banks lost at Millford!
+a_i_millford_order	Secure both banks at Millford!
+a_i_millford_retake1	Millford Crossing retaken!
+a_i_millford_retake2	We’re back on both banks at Millford!
+a_i_millford_short	We hold both banks at Millford!
+a_i_millford_supply	Supplies are through to Millford!
+a_i_millford_w_loss1	We’ve lost Millford’s west bank!
+a_i_millford_w_loss2	Enemy on the west bank! They hold the mill yard!
+a_i_millford_w_retake1	We’ve retaken Millford’s west bank!
+a_i_millford_w_retake2	West bank’s ours again! Hold the mill yard!
+a_i_millford_w_short	Millford west bank secured!
+a_i_north	Push north from Hollow Farm to Radar Hill!
+a_i_opening	Take Hollow Farm and Eastvale! Keep a route back to headquarters!
+a_i_other	We can still deploy at Millford!
+a_i_radar_hill_cutoff	Radar Hill is cut off!
+a_i_radar_hill_enemy	The enemy holds Radar Hill!
+a_i_radar_hill_fight	Reinforce the summit of Radar Hill!
+a_i_radar_hill_gain	We hold Radar Hill!
+a_i_radar_hill_loss1	We’ve lost Radar Hill!
+a_i_radar_hill_loss2	They’ve pushed us off Radar Hill!
+a_i_radar_hill_order	Take the summit of Radar Hill!
+a_i_radar_hill_retake1	We’ve taken back Radar Hill!
+a_i_radar_hill_retake2	Back on Radar Hill! Hold the summit!
+a_i_radar_hill_short	Radar Hill is ours!
+a_i_radar_hill_supply	Supplies are through to Radar Hill!
+a_i_rail_depot_cutoff	The rail depot is cut off!
+a_i_rail_depot_enemy	They’ve taken the rail depot!
+a_i_rail_depot_fight	Fighting in the rail yard!
+a_i_rail_depot_gain	Rail depot secured!
+a_i_rail_depot_loss1	We’ve lost the rail depot!
+a_i_rail_depot_loss2	Rail depot overrun!
+a_i_rail_depot_order	Seize the yard at the rail depot!
+a_i_rail_depot_retake1	Rail depot recaptured!
+a_i_rail_depot_retake2	The rail depot’s ours again!
+a_i_rail_depot_short	We hold the rail depot!
+a_i_rail_depot_supply	The rail depot is back in supply!
+a_i_rally_block	Enemy near the rally point! Spawn elsewhere!
+a_i_rally_clear	Rally point clear! You can deploy here again!
+a_i_rally_down	Rally point gone! We need a new one!
+a_i_rally_up	Rally point set! Regroup here!
+a_i_retreat	The line’s fallen back! Regroup at the next point!
+a_i_rules	Hold six sectors for a minute, or capture Axis headquarters!
+a_i_south	Move south from Eastvale to the rail depot!
+a_i_spawn_off	Sector spawn closed! Engineers, rebuild the command post!
+a_i_spawn_on	Command post ready! Reinforcements can deploy here!
+a_i_thirty	Thirty seconds to victory! Hold the line!
+a_i_tickets_loss	No reinforcements left. We’ve lost Iron Valley.
+a_i_tickets_win	They’re out of reinforcements! The valley is ours!
+a_i_tied	We need more men on the point!
+a_i_time_loss	Time’s up. The enemy holds the valley.
+a_i_time_win	Time’s up! We’ve won Iron Valley!
+a_i_west_fight	Fighting at the mill yard! Reinforce the west bank!
+a_i_west_gain	West bank ours! Take the customs yard on the east bank!
+a_i_west_lost	They’ve taken the west bank! Get to the customs yard!
+a_i_westbrook_cutoff	Westbrook is cut off!
+a_i_westbrook_enemy	The enemy holds Westbrook!
+a_i_westbrook_fight	Reinforcements to Westbrook churchyard!
+a_i_westbrook_gain	Westbrook Village is ours!
+a_i_westbrook_loss1	We’ve lost Westbrook!
+a_i_westbrook_loss2	Westbrook has fallen!
+a_i_westbrook_order	Take the churchyard in Westbrook!
+a_i_westbrook_retake1	We’ve retaken Westbrook!
+a_i_westbrook_retake2	Westbrook’s ours again. Hold the churchyard!
+a_i_westbrook_short	Westbrook secured!
+a_i_westbrook_supply	Supplies are through to Westbrook!
+a_n_blizzard	Blizzard moving in! Keep the bridge in sight!
+a_n_blocked	South camp spawn blocked! Clear the tents!
+a_n_bridge	The engine’s at the east bridgehead! Stop that train!
+a_n_bridge_win	Bridge down! The train won’t reach Narvik!
+a_n_buried	North road buried! Take the covered path or the river!
+a_n_camp	Secure the camp and light the bonfire for a forward spawn!
+a_n_canceled	Countdown stopped! Reconnect the receiver. We still have the orders!
+a_n_carry	Signal sent! Beat the wire. Run the orders to the lower bridge office.
+a_n_clear	Storm’s over. The north road’s still buried!
+a_n_coach	This coach is contested! Check the other coaches!
+a_n_collected	You’ve got the dispatch! Run it to the lower office!
+a_n_connected	Countdown started! Defend the office for thirty-five seconds!
+a_n_courier	Cover the courier to the lower bridge office!
+a_n_cover	Signal sent! Connect the receiver below the bridge.
+a_n_cut_early	Receiver cut! Reconnect below the bridge and send the orders!
+a_n_cut_wire	Receiver cut! Reconnect it. The signal’s still coming!
+a_n_depart	The train’s left the station! Stop it before the Narvik tunnel!
+a_n_desk	Use the receiver on the desk!
+a_n_drop	Dispatch dropped! Recover it or guard the receiver!
+a_n_empty	We’ve stopped reversing! Get back aboard!
+a_n_escort_back	They’ve stopped us! Clear their escorts!
+a_n_escort_local	Keep their escorts off the train and away from the tracks!
+a_n_fight	Clear the camp before you light the fire!
+a_n_fire	Bonfire lit! Deploy at south camp!
+a_n_fort	Reinforcements can deploy at the west fort!
+a_n_guard	Countdown started. Hold the bridge office!
+a_n_hall_clear	They’re taking the station! Get inside!
+a_n_hall_fight	Stay in the hall! They can’t take it while we’re here!
+a_n_hut	Split up! Use the northern telegraph and connect the receiver below the bridge.
+a_n_hut_local	Use the telegraph to send the bridge orders!
+a_n_limit_bridgehead	Back at the bridgehead! Hold the train here!
+a_n_limit_siding	Back at the siding! Hold the train here!
+a_n_limit_station	Back at the station! Keep them off the train!
+a_n_linked	The signal is on its way. Defend the lower office or run the dispatch.
+a_n_opening	Bring down the bridge before the train reaches Narvik!
+a_n_orders	Dispatch back at the hut. Connect the lower office receiver.
+a_n_paper	Courier’s through! Connect the receiver below the bridge!
+a_n_paper_guard	Courier’s through! Hold the office for thirty-five seconds!
+a_n_recover	Orders down! Recover them or connect the lower office.
+a_n_recover_copy	Dispatch recovered! Run it to the bridge office!
+a_n_regained	South camp secure! We can deploy there again!
+a_n_restart	Clock restarted! Hold the office for another thirty-five seconds!
+a_n_resume	They’ve got the train moving again!
+a_n_return_copy	Paper copy back at the hut! The signal’s still on its way!
+a_n_reverse_bridgehead	We’re backing up to the east bridgehead! Stay aboard!
+a_n_reverse_siding	We’re backing up to the mountain siding! Stay aboard!
+a_n_reverse_station	We’re backing up to the station! Stay aboard!
+a_n_rider	Clear every Axis escort before we can reverse!
+a_n_send	Orders sent! The wire takes ninety seconds. A courier can beat it!
+a_n_shed	The snowdrift leads up onto the shed!
+a_n_siding	They’ve reached the mountain siding!
+a_n_slide	Avalanche! Clear the north road!
+a_n_slowing	The train’s slowing! Get aboard!
+a_n_stairs	Take the south stairs at either end. The office is below the tracks!
+a_n_start	Orders received! Use the lower office receiver to start the countdown.
+a_n_station	Station lost! We can’t deploy in the cellar anymore!
+a_n_station_order	Get into the ticket hall to stop the capture!
+a_n_stopped	Train stopped! Board a coach to send it back!
+a_n_ten	Ten seconds! Hold the office!
+a_n_train_win	The last coach is through. We’ve lost the railway.
+a_n_transmit	Receiver connected. Use the telegraph in the northern hut.
+a_n_tunnel	Last coach near the tunnel! Stop it now!
+a_n_wire	Signal received! Connect the receiver in the lower office!
+a_n_wire_guard	Signal received! Hold the office for thirty-five seconds!
+a_s_bridge_start	Bridge crew at work! Cover the crossing!
+a_s_cp_start	Command post under construction! Cover the engineers!
+a_s_decay	Construction lost! Engineers, start again!
+a_s_defuse	We’ve defused the dynamite!
+a_s_draw	Time’s up. It’s a draw.
+a_s_enemy_defuse	They’ve defused our dynamite!
+a_s_enemy_plant	Enemy dynamite at the objective!
+a_s_five	Five minutes left in the battle!
+a_s_loss	Time’s up. We’ve lost the battle.
+a_s_plant	Our dynamite is in place!
+a_s_repair_start	Repairs underway! Cover the engineers!
+a_s_reset	Repairs interrupted! We’ll have to start again!
+a_s_thirty	Thirty seconds left in the round!
+a_s_two	Two minutes remaining!
+a_s_win	Time’s up! The day is ours!
+x_d_allies_win	The Allies have taken Dublon. Withdraw!
+x_d_axis_win	We’ve held Dublon! The landing has failed!
+x_d_battery_defuse	Dynamite defused at the Nenengua battery!
+x_d_battery_down	We’ve lost the Nenengua battery!
+x_d_battery_last	The Nenengua battery is our last line here. Hold it!
+x_d_battery_order	Defend the battery on Nenengua Hill!
+x_d_battery_plant	Dynamite at the Nenengua battery!
+x_d_bay_open	The bay’s open! Watch for boats from the east!
+x_d_book1_drop	Book one dropped! Recover it for Fleet HQ!
+x_d_book1_recover	The Allies have book one again!
+x_d_book1_return	Book one is safe at Fleet HQ!
+x_d_book1_taken	They’ve taken cipher book one! Cut them off at Signal Pier!
+x_d_book2_drop	Book two dropped! Recover it for Fleet HQ!
+x_d_book2_recover	The Allies have book two again!
+x_d_book2_return	Book two is safe at Fleet HQ!
+x_d_book2_taken	They’ve taken cipher book two! Stop them at Signal Pier!
+x_d_book_last	Stop that last book from reaching Signal Pier!
+x_d_books_last	Keep the Allies off Signal Pier!
+x_d_books_order	Guard the chart table on the second floor of Fleet HQ!
+x_d_breach	Depot lost! They’ve breached the rear of the northeast pillbox!
+x_d_bunker_defuse	Dynamite defused at the hilltop bunker!
+x_d_bunker_last	The hilltop bunker is all we have left. Hold it!
+x_d_bunker_order	Defend the hilltop command bunker!
+x_d_bunker_plant	Dynamite at the hilltop bunker!
+x_d_bunker_warn	Clear the radio mast! It’s falling!
+x_d_causeway_defuse	Dynamite defused on the Kuchua causeway!
+x_d_causeway_down	We’ve cut the Kuchua causeway!
+x_d_causeway_plant	Dynamite on the Kuchua causeway!
+x_d_causeway_up	The Allies have repaired the causeway! Watch for vehicles!
+x_d_deploy2	The Allies can reinforce from the oil depot!
+x_d_deploy3	Allied reinforcements are coming from the bridgehead and Roro!
+x_d_depot_defuse	Dynamite defused at the rail depot!
+x_d_depot_last	The rail depot must hold!
+x_d_depot_order	Hold the rail depot beside the naval hospital!
+x_d_depot_plant	Dynamite at the rail depot!
+x_d_depot_warn	Clear the tracks!
+x_d_east_defuse	Dynamite defused on the east footbridge!
+x_d_east_down	We’ve cut the east footbridge!
+x_d_east_plant	Dynamite on the east footbridge!
+x_d_east_up	They’ve built the east footbridge! Watch the reef!
+x_d_first	One book has reached the pier! Stop the second delivery!
+x_d_flood	Generator hall flooded. Use the upper galleries!
+x_d_gate_down	They’ve breached the harbor gate! The chains are sinking!
+x_d_gatehouse_defuse	Dynamite defused at the stone gatehouse!
+x_d_gatehouse_down	The gatehouse has fallen! Hold Roro HQ!
+x_d_gatehouse_last	They’ve broken through the gatehouse!
+x_d_gatehouse_order	Hold the stone gatehouse at the end of the causeway!
+x_d_gatehouse_plant	Dynamite at the stone gatehouse!
+x_d_harbor_defuse	Dynamite defused at the harbor gate!
+x_d_harbor_last	Hold the harbor gate at all costs!
+x_d_harbor_order	Hold the harbor gate. Keep their boats out of the bay!
+x_d_harbor_plant	Dynamite at the harbor gate!
+x_d_landing	Hold the oil manifold, the harbor gate and the Nenengua battery!
+x_d_mast	Bunker lost! Guard the balcony above the fallen mast!
+x_d_northpost_defuse	Dynamite defused at the Kuchua North command post!
+x_d_northpost_down	We’ve lost the Kuchua North command post!
+x_d_northpost_order	Engineers, build the Kuchua North command post!
+x_d_northpost_plant	Dynamite at the Kuchua North command post!
+x_d_northpost_up	Kuchua North command post ready!
+x_d_oil_defuse	Dynamite defused at the oil manifold!
+x_d_oil_down	We’ve lost the manifold! The fuel farm’s on fire!
+x_d_oil_last	Hold the oil manifold! It’s all that’s stopping them!
+x_d_oil_order	Guard the pump house at the fuel farm!
+x_d_oil_plant	Dynamite at the oil manifold!
+x_d_oil_warn	Clear the pumps!
+x_d_oilpost_defuse	Dynamite defused at the oil depot command post!
+x_d_oilpost_down	Allied command post destroyed at the oil depot!
+x_d_oilpost_plant	Dynamite at the oil depot command post!
+x_d_oilpost_up	The Allies have a command post at the oil depot!
+x_d_ridge_allies	They’ve taken Comms Ridge! Get that flag back!
+x_d_ridge_axis	We’ve retaken Comms Ridge!
+x_d_ridge_lock	Comms Ridge is lost. Fall back to Fleet HQ!
+x_d_ridge_order	Hold the courtyard flag on Comms Ridge!
+x_d_roro_defuse	Dynamite defused inside Roro HQ!
+x_d_roro_down	Roro HQ has collapsed! Hold the gatehouse!
+x_d_roro_last	We’ve lost Roro HQ!
+x_d_roro_order	Defend the pillars inside Roro HQ!
+x_d_roro_plant	Dynamite inside Roro HQ!
+x_d_roro_warn	Evacuate Roro HQ! The roof’s coming down!
+x_d_roropost_defuse	Dynamite defused at the Roro command post!
+x_d_roropost_down	Allied command post destroyed at Roro!
+x_d_roropost_plant	Dynamite at the Roro command post!
+x_d_roropost_up	The Allies have a command post in Roro Village!
+x_d_second	Both cipher books have reached the pier!
+x_d_slide	Rockslide! The upper road’s blocked!
+x_d_sluice_defuse	Dynamite defused at the tunnel sluice!
+x_d_sluice_order	Guard the tunnel sluice! Keep the generator hall dry!
+x_d_sluice_plant	Dynamite at the tunnel sluice!
+x_d_sluice_warn	Get to the ramps! The generator hall’s flooding!
+x_d_stage2	Fall back! Defend the gatehouse and Roro HQ!
+x_d_stage3	Hold the hilltop bunker and rail depot. Keep both cipher books out of Allied hands!
+x_d_town_allies	We’ve lost Town Square! Take back the flag!
+x_d_town_axis	Town Square is ours again!
+x_d_town_lock	Town Square is lost. Pull back to Comms Ridge!
+x_d_town_order	Defend the flag in Dublon Town Square!
+x_d_west_defuse	Dynamite defused on the west footbridge!
+x_d_west_down	We’ve cut the west footbridge!
+x_d_west_plant	Dynamite on the west footbridge!
+x_d_west_up	They’ve built the west footbridge! Watch the mangroves!
+x_d_yard_allies	The Allies have the hospital flag! Retake the courtyard!
+x_d_yard_axis	The hospital courtyard is ours again!
+x_d_yard_order	Hold the flag in the hospital courtyard!
+x_i_abandon	We’ve pulled out of the command post!
+x_i_advance	We’ve pushed the line forward! Move to the next sector!
+x_i_attack_hq	Allied headquarters is within reach. Capture it!
+x_i_blocked	Sector cut off! No reinforcements or supplies until we reconnect!
+x_i_bridge_defuse	Dynamite defused on Millford Bridge!
+x_i_bridge_down_ours	Millford Bridge is down! Engineers, repair the span!
+x_i_bridge_down_theirs	Millford Bridge is down! Watch the other crossings!
+x_i_bridge_order_ours	Keep Millford Bridge open!
+x_i_bridge_order_theirs	Cut the highway bridge at Millford!
+x_i_bridge_plant	Dynamite on Millford Bridge!
+x_i_bridge_up_ours	Millford Bridge open! Bring the vehicles across!
+x_i_bridge_up_theirs	They’ve reopened Millford Bridge!
+x_i_broken	We’ve lost our lead! The victory clock has stopped!
+x_i_center	Take the mill yard on Millford’s west bank!
+x_i_conquest	Hold more sectors than the enemy to drain their tickets!
+x_i_cp_eastvale_defuse	Dynamite defused at the Eastvale command post!
+x_i_cp_eastvale_down	Eastvale command post destroyed!
+x_i_cp_eastvale_order	Set up the command post in Eastvale!
+x_i_cp_eastvale_plant	Dynamite at the Eastvale command post!
+x_i_cp_eastvale_up	Eastvale command post ready!
+x_i_cp_hollow_farm_defuse	Dynamite defused at the Hollow Farm command post!
+x_i_cp_hollow_farm_down	Hollow Farm command post destroyed!
+x_i_cp_hollow_farm_order	Build the command post at Hollow Farm!
+x_i_cp_hollow_farm_plant	Dynamite at the Hollow Farm command post!
+x_i_cp_hollow_farm_up	Hollow Farm command post ready!
+x_i_cp_kesselfeld_defuse	Dynamite defused at the Kesselfeld command post!
+x_i_cp_kesselfeld_down	Kesselfeld command post destroyed!
+x_i_cp_kesselfeld_order	Set up the command post at Kesselfeld Farm!
+x_i_cp_kesselfeld_plant	Dynamite at the Kesselfeld command post!
+x_i_cp_kesselfeld_up	Kesselfeld command post ready!
+x_i_cp_millford_e_defuse	Dynamite defused at the east bank command post!
+x_i_cp_millford_e_down	East bank command post destroyed at Millford!
+x_i_cp_millford_e_order	Build the east bank command post at Millford!
+x_i_cp_millford_e_plant	Dynamite at the east bank command post!
+x_i_cp_millford_e_up	Millford’s east bank command post is ready!
+x_i_cp_millford_w_defuse	Dynamite defused at the west bank command post!
+x_i_cp_millford_w_down	West bank command post destroyed at Millford!
+x_i_cp_millford_w_order	Build the west bank command post at Millford!
+x_i_cp_millford_w_plant	Dynamite at the west bank command post!
+x_i_cp_millford_w_up	Millford’s west bank command post is ready!
+x_i_cp_westbrook_defuse	Dynamite defused at the Westbrook command post!
+x_i_cp_westbrook_down	Westbrook command post destroyed!
+x_i_cp_westbrook_order	Build the command post in Westbrook!
+x_i_cp_westbrook_plant	Dynamite at the Westbrook command post!
+x_i_cp_westbrook_up	Westbrook command post ready!
+x_i_dish_defuse	Dynamite defused at the radar dish!
+x_i_dish_down_ours	Radar’s out! Engineers to the summit!
+x_i_dish_down_theirs	Enemy radar is out!
+x_i_dish_order_ours	Protect the dish on Radar Hill!
+x_i_dish_order_theirs	Knock out the dish on Radar Hill!
+x_i_dish_plant	Dynamite at the radar dish!
+x_i_dish_up_ours	Radar restored! Check the command map!
+x_i_dish_up_theirs	Their radar is back in service!
+x_i_drain	We’re losing tickets! Take back ground!
+x_i_draw	Time’s up. Neither side has won the valley.
+x_i_east_fight	Fighting at the customs yard! Reinforce the east bank!
+x_i_east_gain	East bank ours! Take the mill yard on the west bank!
+x_i_east_lost	They’ve taken the east bank! Get to the mill yard!
+x_i_eastvale_cutoff	Eastvale is cut off!
+x_i_eastvale_enemy	They’ve taken Eastvale!
+x_i_eastvale_fight	Fighting in Eastvale market square!
+x_i_eastvale_gain	Eastvale Village secured!
+x_i_eastvale_loss1	We’ve lost Eastvale!
+x_i_eastvale_loss2	Eastvale’s in enemy hands!
+x_i_eastvale_order	Take the market square in Eastvale!
+x_i_eastvale_retake1	Eastvale’s ours again!
+x_i_eastvale_retake2	We’ve retaken Eastvale. Hold the square!
+x_i_eastvale_short	We hold Eastvale!
+x_i_eastvale_supply	Eastvale is back in supply!
+x_i_enemy_broken	We’ve stopped their countdown! Keep pushing!
+x_i_enemy_hold	They hold enough ground to win! Take a sector back!
+x_i_enemy_low	The enemy’s nearly out of tickets! Hold on!
+x_i_enemy_thirty	Thirty seconds to stop them! Retake a sector!
+x_i_foot_abandon_ours	We’ve lost the crossing with the sector!
+x_i_foot_abandon_theirs	Engineers, build our own crossing here!
+x_i_foot_defuse	Dynamite defused on this footbridge!
+x_i_foot_down_ours	Footbridge down! Find another way across!
+x_i_foot_down_theirs	We’ve cut their footbridge!
+x_i_foot_order_ours	Engineers, build a footbridge here!
+x_i_foot_plant	Dynamite on this footbridge!
+x_i_foot_up_ours	Footbridge ready! Cross on foot!
+x_i_foot_up_theirs	They’ve built a footbridge here!
+x_i_forward_down	Our forward spawn is gone! Choose another position!
+x_i_forward_up	Forward spawn ready! Check your command map!
+x_i_frontline	Take the next sector on the front line. Keep it linked to HQ!
+x_i_fuel_defuse	Dynamite defused at the depot fuel pumps!
+x_i_fuel_down_ours	Pumps down! No fresh vehicles at the depot!
+x_i_fuel_down_theirs	We’ve cut off their vehicle supply at the depot!
+x_i_fuel_order_ours	Guard the fuel pumps at the rail depot!
+x_i_fuel_order_theirs	Take out the fuel pumps at the rail depot!
+x_i_fuel_plant	Dynamite at the depot fuel pumps!
+x_i_fuel_up_ours	Fuel pumps working! The depot can issue vehicles again!
+x_i_fuel_up_theirs	They’ve repaired the depot pumps! Expect more vehicles!
+x_i_hold	We hold enough ground! Keep it until the countdown ends!
+x_i_hold_default	Hold at least six sectors for one minute!
+x_i_hold_loss	They held their ground. We’ve lost the valley.
+x_i_hold_win	We held the line! Iron Valley is ours!
+x_i_hollow_farm_cutoff	Hollow Farm is cut off!
+x_i_hollow_farm_enemy	The enemy holds Hollow Farm!
+x_i_hollow_farm_fight	Reinforcements to Hollow Farm!
+x_i_hollow_farm_gain	Hollow Farm is ours!
+x_i_hollow_farm_loss1	Hollow Farm has fallen!
+x_i_hollow_farm_loss2	They’ve taken Hollow Farm from us!
+x_i_hollow_farm_order	Take the yard between the barns at Hollow Farm!
+x_i_hollow_farm_retake1	We’ve retaken Hollow Farm!
+x_i_hollow_farm_retake2	Hollow Farm’s back in our hands!
+x_i_hollow_farm_short	Hollow Farm secured!
+x_i_hollow_farm_supply	Supplies are through to Hollow Farm!
+x_i_hq_attack	Our headquarters is under attack! Get back there now!
+x_i_hq_loss	They’ve taken our headquarters! The valley is lost.
+x_i_hq_safe	Headquarters secure!
+x_i_hq_win	Enemy headquarters captured! Iron Valley is ours!
+x_i_isolated	Our line to HQ is broken! Reconnect the isolated sectors!
+x_i_kesselfeld_cutoff	Kesselfeld Farm is cut off!
+x_i_kesselfeld_enemy	They’ve taken Kesselfeld Farm!
+x_i_kesselfeld_fight	Fighting in the Kesselfeld courtyard!
+x_i_kesselfeld_gain	Kesselfeld Farm secured!
+x_i_kesselfeld_loss1	Kesselfeld Farm lost!
+x_i_kesselfeld_loss2	They’ve driven us out of Kesselfeld!
+x_i_kesselfeld_order	Get into the courtyard at Kesselfeld Farm!
+x_i_kesselfeld_retake1	Kesselfeld’s back in our hands!
+x_i_kesselfeld_retake2	We’ve retaken Kesselfeld. Hold the farm!
+x_i_kesselfeld_short	We hold Kesselfeld Farm!
+x_i_kesselfeld_supply	Kesselfeld Farm is back in supply!
+x_i_lead	They’re losing tickets! Keep those sectors!
+x_i_level	We’re level on sectors! Take the lead!
+x_i_link	Take a neighboring sector with a supply line to HQ first!
+x_i_low	We’re running out of tickets! Make every life count!
+x_i_millford_cutoff	Millford is cut off!
+x_i_millford_e_loss1	We’ve lost Millford’s east bank!
+x_i_millford_e_loss2	Enemy on the east bank! They hold the customs yard!
+x_i_millford_e_retake1	We’ve retaken Millford’s east bank!
+x_i_millford_e_retake2	East bank’s ours again! Hold the customs yard!
+x_i_millford_e_short	Millford east bank secured!
+x_i_millford_enemy	They hold both banks! Millford is theirs!
+x_i_millford_fight	Reinforcements to Millford Crossing!
+x_i_millford_gain	Both banks secured! Millford is ours!
+x_i_millford_loss1	We’ve lost Millford Crossing!
+x_i_millford_loss2	Both banks lost at Millford!
+x_i_millford_order	Secure both banks at Millford!
+x_i_millford_retake1	Millford Crossing retaken!
+x_i_millford_retake2	We’re back on both banks at Millford!
+x_i_millford_short	We hold both banks at Millford!
+x_i_millford_supply	Supplies are through to Millford!
+x_i_millford_w_loss1	We’ve lost Millford’s west bank!
+x_i_millford_w_loss2	Enemy on the west bank! They hold the mill yard!
+x_i_millford_w_retake1	We’ve retaken Millford’s west bank!
+x_i_millford_w_retake2	West bank’s ours again! Hold the mill yard!
+x_i_millford_w_short	Millford west bank secured!
+x_i_north	Push north from Westbrook to Radar Hill!
+x_i_opening	Take Westbrook and Kesselfeld! Keep a route back to headquarters!
+x_i_other	We can still deploy at Millford!
+x_i_radar_hill_cutoff	Radar Hill is cut off!
+x_i_radar_hill_enemy	The enemy holds Radar Hill!
+x_i_radar_hill_fight	Reinforce the summit of Radar Hill!
+x_i_radar_hill_gain	We hold Radar Hill!
+x_i_radar_hill_loss1	We’ve lost Radar Hill!
+x_i_radar_hill_loss2	They’ve pushed us off Radar Hill!
+x_i_radar_hill_order	Take the summit of Radar Hill!
+x_i_radar_hill_retake1	We’ve taken back Radar Hill!
+x_i_radar_hill_retake2	Back on Radar Hill! Hold the summit!
+x_i_radar_hill_short	Radar Hill is ours!
+x_i_radar_hill_supply	Supplies are through to Radar Hill!
+x_i_rail_depot_cutoff	The rail depot is cut off!
+x_i_rail_depot_enemy	They’ve taken the rail depot!
+x_i_rail_depot_fight	Fighting in the rail yard!
+x_i_rail_depot_gain	Rail depot secured!
+x_i_rail_depot_loss1	We’ve lost the rail depot!
+x_i_rail_depot_loss2	Rail depot overrun!
+x_i_rail_depot_order	Seize the yard at the rail depot!
+x_i_rail_depot_retake1	Rail depot recaptured!
+x_i_rail_depot_retake2	The rail depot’s ours again!
+x_i_rail_depot_short	We hold the rail depot!
+x_i_rail_depot_supply	The rail depot is back in supply!
+x_i_rally_block	Enemy near the rally point! Spawn elsewhere!
+x_i_rally_clear	Rally point clear! You can deploy here again!
+x_i_rally_down	Rally point gone! We need a new one!
+x_i_rally_up	Rally point set! Regroup here!
+x_i_retreat	The line’s fallen back! Regroup at the next point!
+x_i_rules	Hold six sectors for a minute, or capture Allied headquarters!
+x_i_south	Move south from Kesselfeld to the rail depot!
+x_i_spawn_off	Sector spawn closed! Engineers, rebuild the command post!
+x_i_spawn_on	Command post ready! Reinforcements can deploy here!
+x_i_thirty	Thirty seconds to victory! Hold the line!
+x_i_tickets_loss	No reinforcements left. We’ve lost Iron Valley.
+x_i_tickets_win	They’re out of reinforcements! The valley is ours!
+x_i_tied	We need more men on the point!
+x_i_time_loss	Time’s up. The enemy holds the valley.
+x_i_time_win	Time’s up! We’ve won Iron Valley!
+x_i_west_fight	Fighting at the mill yard! Reinforce the west bank!
+x_i_west_gain	West bank ours! Take the customs yard on the east bank!
+x_i_west_lost	They’ve taken the west bank! Get to the customs yard!
+x_i_westbrook_cutoff	Westbrook is cut off!
+x_i_westbrook_enemy	The enemy holds Westbrook!
+x_i_westbrook_fight	Reinforcements to Westbrook churchyard!
+x_i_westbrook_gain	Westbrook Village is ours!
+x_i_westbrook_loss1	We’ve lost Westbrook!
+x_i_westbrook_loss2	Westbrook has fallen!
+x_i_westbrook_order	Take the churchyard in Westbrook!
+x_i_westbrook_retake1	We’ve retaken Westbrook!
+x_i_westbrook_retake2	Westbrook’s ours again. Hold the churchyard!
+x_i_westbrook_short	Westbrook secured!
+x_i_westbrook_supply	Supplies are through to Westbrook!
+x_n_blizzard	Blizzard moving in! Stay close to the train!
+x_n_blocked	We’ve cut off their south camp spawn!
+x_n_bridge	East bridgehead reached! Escort the train across!
+x_n_bridge_spawn	Deploy at the east bridgehead to defend the office!
+x_n_bridge_win	The bridge is down. We’ve lost the train.
+x_n_buried	The avalanche has closed the north road!
+x_n_camp	Keep them from lighting the bonfire at south camp!
+x_n_cancel	Save the bridge! Cancel the countdown in the lower office.
+x_n_canceled	Countdown stopped! Keep them off the receiver!
+x_n_clear	Skies are clearing. The drift’s still there!
+x_n_coach	This coach is contested! Escort from beside the train!
+x_n_connected	Countdown started! Disconnect the receiver now!
+x_n_courier	Intercept the courier before the orders reach the office!
+x_n_cut	The Allies have linked the office! Disconnect the receiver below the bridge.
+x_n_cut_early	Receiver disconnected! Keep them away from the desk!
+x_n_cut_wire	Receiver disconnected! Keep them out of the office!
+x_n_depart	We’re rolling! Stay with the train all the way to Narvik!
+x_n_desk	Keep the Allies off that receiver!
+x_n_drop	They’ve dropped the dispatch! The signal’s still coming!
+x_n_empty	They’ve stopped reversing! Get an escort alongside!
+x_n_escort	Board the train. Escort it to the Narvik tunnel.
+x_n_escort_back	We’ve stopped them backing up! Stay with the train!
+x_n_escort_local	Ride a coach or walk alongside the train!
+x_n_fight	Stay in camp! They can’t light the fire yet!
+x_n_fire	Bonfire sighted! The Allies can deploy at south camp!
+x_n_hall	Take the ticket hall. Get more men inside to capture it faster.
+x_n_hall_clear	Hall clear! Stay inside until it’s ours!
+x_n_hall_fight	Capture stalled! Clear the ticket hall!
+x_n_hut_local	Keep the Allies away from the telegraph!
+x_n_limit_bridgehead	We’re back at the bridgehead. Get us across!
+x_n_limit_siding	We’re back at the siding. Resume the escort!
+x_n_limit_station	We’re back at the station. Get the train moving!
+x_n_lookout	Use the lookout to bring snow down on the north road!
+x_n_lookout_wait	Take the ticket hall before using the lookout!
+x_n_opening	Get the train to Narvik before the Allies bring down the bridge!
+x_n_paper	The courier’s through! Keep the receiver disconnected!
+x_n_paper_guard	The courier’s through! Cancel the countdown in the office!
+x_n_recover_copy	Their courier’s moving again! Guard the office!
+x_n_regained	They’ve reopened the south camp spawn!
+x_n_restart	They’ve restarted the countdown! Get back to the receiver!
+x_n_resume	Train moving again! Keep pace!
+x_n_return_copy	The dispatch is back at the hut. Watch the receiver!
+x_n_reverse_bridgehead	They’re sending us back to the bridgehead! Get alongside!
+x_n_reverse_siding	They’re pushing us back to the siding! Escort the train!
+x_n_reverse_station	They’re sending us back to the station! Get alongside!
+x_n_rider	Keep an escort alongside! Don’t let them turn us back!
+x_n_send	The Allies have sent the orders! Guard the bridge office!
+x_n_shed	Watch the shed roof! The drift leads right up to it!
+x_n_siding	Mountain siding secured! Deploy at the siding!
+x_n_slide	Avalanche! Clear the north road!
+x_n_slowing	We’re losing speed! Get an escort alongside!
+x_n_stairs	South stairs, either end! Get to the office beneath the tracks!
+x_n_station	Station secured! Deploy in the baggage yard and board the train!
+x_n_station_order	Get three men into the ticket hall!
+x_n_stopped	Train stopped! Get aboard before they reverse it!
+x_n_ten	Ten seconds! Cut the receiver now!
+x_n_train_win	Last coach through the tunnel! The train’s clear!
+x_n_tunnel	Almost there! Get the last coach into the tunnel!
+x_n_wire	Orders received! Keep them off the receiver!
+x_n_wire_guard	The signal’s through! Cancel the countdown below the bridge!
+x_s_bridge_start	Bridge crew at work! Cover the crossing!
+x_s_cp_start	Command post under construction! Cover the engineers!
+x_s_decay	Construction lost! Engineers, start again!
+x_s_defuse	We’ve defused the dynamite!
+x_s_draw	Time’s up. It’s a draw.
+x_s_enemy_defuse	They’ve defused our dynamite!
+x_s_enemy_plant	Enemy dynamite at the objective!
+x_s_five	Five minutes left in the battle!
+x_s_loss	Time’s up. We’ve lost the battle.
+x_s_plant	Our dynamite is in place!
+x_s_repair_start	Repairs underway! Cover the engineers!
+x_s_reset	Repairs interrupted! We’ll have to start again!
+x_s_thirty	Thirty seconds left in the round!
+x_s_two	Two minutes remaining!
+x_s_win	Time’s up! The day is ours!

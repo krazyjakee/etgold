@@ -34,6 +34,7 @@ use crate::ui::vfs_assets::{UiVfsImage, UiVfsImages, ensure_ui_image, load_comma
 pub(in crate::ui) mod guidance;
 pub(crate) use guidance::norddal_briefing;
 mod icons;
+pub(crate) use icons::norddal::Mission as NorddalMission;
 mod objectives;
 mod paint;
 mod projection;

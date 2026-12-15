@@ -841,7 +841,7 @@ impl NativeVehicleGameHost {
         let package = dropped.map_or_else(String::new, |pos| {
             format!(" {:.0} {:.0} {:.0}", pos.x, pos.y, pos.z)
         });
-        let scene = format!(
+        let mut scene = format!(
             "norddal {} {} {} {}{package} {}",
             if s.storm {
                 s.slide_at.unwrap_or(now).saturating_add(STORM_MS)
@@ -857,6 +857,40 @@ impl NativeVehicleGameHost {
             s.deadline.unwrap_or(0),
             s.hud(&actors),
         );
+        // Optional radio hints follow the backwards-compatible scene and HUD fields.
+        // Use committed motion: an escort request alone doesn't mean the train moved.
+        let (limit, checkpoint) = checkpoint(s.distance);
+        scene.push_str(" checkpoint=");
+        scene.push_str(checkpoint);
+        if s.distance <= limit {
+            scene.push_str(" limit");
+        }
+        if s.distance >= FINISH - TRAIN_SPEED * 12. {
+            scene.push_str(" tunnel");
+        }
+        if s.camp {
+            scene.push_str(" camp-open");
+        }
+        if rolling && s.velocity > 0. && s.train_control != TrainControl::Forward {
+            scene.push_str(" coasting");
+        }
+        if s.train_control == TrainControl::Contested {
+            scene.push_str(" coach-contested");
+        } else if s.train_control == TrainControl::Forward
+            && actors.iter().any(|a| {
+                a.team == Allies
+                    && train_control(std::slice::from_ref(a), s.distance) == TrainControl::Reverse
+            })
+        {
+            scene.push_str(" rider");
+        }
+        if let Some(team) = winner {
+            scene.push_str(if team == Axis {
+                " train-win"
+            } else {
+                " bridge-win"
+            });
+        }
         if scene != s.last_scene {
             engine.set_configstring(CS_SCENE, &scene);
             s.last_scene = scene;
