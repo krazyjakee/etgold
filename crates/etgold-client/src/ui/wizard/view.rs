@@ -14,6 +14,8 @@ pub fn render_first_launch_wizard_system(
     mut hd_textures: ResMut<HdTextures>,
     mut cvars: ResMut<CvarStore>,
     mut confirmed_writer: MessageWriter<EtDataPathConfirmedEvent>,
+    mut app_exit: MessageWriter<AppExit>,
+    mut confirm_quit: Local<bool>,
     mut emblem_tex: Local<Option<egui::TextureHandle>>,
 ) {
     if *screen.get() != UiScreen::FirstLaunchWizard {
@@ -59,8 +61,16 @@ pub fn render_first_launch_wizard_system(
 
     let emblem_id = brand::egui_emblem_texture(ctx, &mut emblem_tex).map(|t| t.id());
 
+    // Closing the dialog must not also trigger the current step's Back shortcut.
+    if (*confirm_quit || wizard.step == OnboardingStep::Welcome)
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        *confirm_quit = !*confirm_quit;
+    }
+
     egui::Window::new(tr("ETGOLD FIRST-RUN SETUP"))
         .id(egui::Id::new("etgold_setup_wizard"))
+        .enabled(!*confirm_quit)
         .title_bar(false)
         .frame(et_ingame_frame())
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -69,6 +79,9 @@ pub fn render_first_launch_wizard_system(
         .fixed_size([win_w, win_h])
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("ETGOLD — FIRST-RUN SETUP"), |ui| {
+                if et_danger_button(ui, &tr("EXIT"), egui::vec2(64.0, 20.0)).clicked() {
+                    *confirm_quit = true;
+                }
                 ui.label(
                     egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .size(11.0)
@@ -113,6 +126,20 @@ pub fn render_first_launch_wizard_system(
                 }
             }
         });
+
+    if *confirm_quit {
+        if crate::ui::quit::render_quit_confirmation(
+            ctx,
+            &mut confirm_quit,
+            &tr("Any downloads in progress will stop."),
+        ) {
+            if let Some(downloader) = &wizard.downloader {
+                downloader.cancel();
+            }
+            app_exit.write(AppExit::Success);
+        }
+        return;
+    }
 
     if let Some(detected_base) = use_detected {
         wizard.resolved_base_path = Some(detected_base);

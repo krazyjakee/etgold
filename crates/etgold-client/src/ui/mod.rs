@@ -37,6 +37,7 @@ pub mod mod_compat_ui;
 pub mod overlays;
 pub mod popups;
 pub mod quickmessage;
+mod quit;
 pub mod scoreboard;
 pub mod server_prompts;
 pub mod settings;

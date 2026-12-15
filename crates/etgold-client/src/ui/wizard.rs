@@ -41,8 +41,8 @@ use crate::ui::brand;
 use crate::ui::hd_textures::{self, HdTextures, PackEdit, PackStatus};
 use crate::ui::state::{CvarStore, EtDataPathConfirmedEvent, UiScreen};
 use crate::ui::theme::{
-    egui_colors, et_box_frame, et_button, et_cancel_button, et_ingame_frame, et_primary_button,
-    et_progress_bar, et_subwindow, et_titlebar, monospace_quake_colored,
+    egui_colors, et_box_frame, et_button, et_cancel_button, et_danger_button, et_ingame_frame,
+    et_primary_button, et_progress_bar, et_subwindow, et_titlebar, monospace_quake_colored,
 };
 
 mod view;
