@@ -24,8 +24,7 @@ use super::EgwWorldRenderState;
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::presets::{RenderSettings, VisualPreset};
 
-/// Environment kill switch: `ETGOLD_EGW_GPU_OCCLUSION=0` keeps direct drawing / CPU culling on
-/// `.egw` maps.
+/// Set to `0` to keep direct drawing or `1` to opt into indirect drawing on eligible worlds.
 pub const EGW_GPU_OCCLUSION_ENV: &str = "ETGOLD_EGW_GPU_OCCLUSION";
 
 /// Minimum `.egw` prop instance count required before enabling two-phase Hi-Z GPU occlusion
@@ -98,19 +97,15 @@ pub struct EgwIndirectTransitionPending {
 static EGW_GPU_OCCLUSION_VALUE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled on `tier`
-/// given `is_metal` and [`EGW_GPU_OCCLUSION_ENV`].
+/// given the adapter preference and [`EGW_GPU_OCCLUSION_ENV`].
 ///
 /// - `"0"` / `"false"` / `"off"` explicitly disables it on every platform.
 /// - `"1"` / `"true"` / `"on"` explicitly enables it (except on [`HardwareTier::Software`]).
-/// - When unset, disabled by default on macOS / Metal: `bevy_render` clamps Metal's
-///   `AUTO_BINDLESS_SLAB_RESOURCE_LIMIT` to 64 (32× smaller than Vulkan/DX12), which fragments
-///   indirect batch sets and triggers hundreds of per-frame `wgpu::Queue::write_buffer` staging
-///   `MTLIOAccelBuffer` allocations/deallocations (`IOAccelResourceCreate` /
-///   `ioAccelResourceFinalize` kernel IPC overhead of ~20+ ms/frame on discrete AMD Metal GPUs).
+/// - When unset, use direct drawing on Low tier and adapters that prefer it.
 #[must_use]
 pub fn gpu_occlusion_supported_for_platform(
     tier: Option<HardwareTier>,
-    is_metal: bool,
+    prefer_direct: bool,
     env_value: Option<&str>,
 ) -> bool {
     if tier == Some(HardwareTier::Software) {
@@ -127,37 +122,38 @@ pub fn gpu_occlusion_supported_for_platform(
     }
     // Disable DepthPrepass + two-phase Hi-Z occlusion culling on `HardwareTier::Low` by default
     // so weak iGPUs and 1 GB dGPUs stay on the single-pass direct path without prepass/Hi-Z cost.
-    !is_metal && tier != Some(HardwareTier::Low)
+    !prefer_direct && tier != Some(HardwareTier::Low)
 }
 
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled on `tier`
-/// given [`EGW_GPU_OCCLUSION_ENV`] (`"0"` / `"false"` / `"off"` disable it) on non-Metal backends.
+/// given [`EGW_GPU_OCCLUSION_ENV`] without an adapter-specific preference.
 #[must_use]
 pub fn gpu_occlusion_supported(tier: Option<HardwareTier>, env_value: Option<&str>) -> bool {
     gpu_occlusion_supported_for_platform(tier, false, env_value)
 }
 
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled for the active
-/// world given `tier`, `preset`, `instance_count`, `is_metal`, and [`EGW_GPU_OCCLUSION_ENV`].
+/// world given its size, visual preset, hardware and [`EGW_GPU_OCCLUSION_ENV`].
 ///
 /// Disabled in [`VisualPreset::Classic`] (no shadows, SSAO, or refractive water require a depth
 /// prepass, and the direct SDR path is ~2x faster without Hi-Z + indirect overhead), on small
-/// `.egw` worlds below [`EGW_GPU_OCCLUSION_MIN_INSTANCES`], and by default on macOS / Metal.
+/// `.egw` worlds below [`EGW_GPU_OCCLUSION_MIN_INSTANCES`], and by default on adapters that
+/// prefer direct drawing.
 #[must_use]
 pub fn gpu_occlusion_enabled_for_world_on_platform(
     tier: Option<HardwareTier>,
     preset: Option<VisualPreset>,
     instance_count: usize,
-    is_metal: bool,
+    prefer_direct: bool,
     env_value: Option<&str>,
 ) -> bool {
     preset != Some(VisualPreset::Classic)
         && instance_count >= EGW_GPU_OCCLUSION_MIN_INSTANCES
-        && gpu_occlusion_supported_for_platform(tier, is_metal, env_value)
+        && gpu_occlusion_supported_for_platform(tier, prefer_direct, env_value)
 }
 
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled for the active
-/// world on non-Metal backends.
+/// world without an adapter-specific preference.
 #[must_use]
 pub fn gpu_occlusion_enabled_for_world(
     tier: Option<HardwareTier>,
@@ -168,18 +164,17 @@ pub fn gpu_occlusion_enabled_for_world(
     gpu_occlusion_enabled_for_world_on_platform(tier, preset, instance_count, false, env_value)
 }
 
-/// Returns `true` when the active GPU backend is Apple Metal (where Bevy's 64-slot bindless slab
-/// limit causes indirect binning to thrash per-frame `MTLIOAccelBuffer` allocations).
-///
-/// Headless test worlds without [`HardwareProfileState`] return `false` so backend-agnostic unit
-/// tests exercise the indirect path identically across OS targets.
+/// Metal's 64-slot bindless slabs fragment batches and churn staging allocations. On NVIDIA
+/// Vulkan, Bevy 0.20's per-view buffer writes and preprocessing bind groups also cost more
+/// than the draw calls they save (Iron Valley, RTX 3090: 4.2 ms vs 0.7 ms in Prepare).
+/// Direct drawing retains GPU mesh preprocessing and the main and shadow visibility lists.
 #[must_use]
-fn is_metal_backend(hw_profile: Option<&HardwareProfileState>) -> bool {
+fn prefers_direct_drawing(hw_profile: Option<&HardwareProfileState>) -> bool {
     let Some(hp) = hw_profile else {
         return false;
     };
     if hp.snapshot.gpu.probed {
-        hp.snapshot.gpu.backend.eq_ignore_ascii_case("metal")
+        hp.is_metal_backend() || hp.is_nvidia_vulkan()
     } else {
         cfg!(any(target_os = "macos", target_os = "ios"))
     }
@@ -214,7 +209,7 @@ pub fn sync_egw_gpu_occlusion_system(
     mut meshes: Query<&mut Mesh3d, Without<Camera3d>>,
 ) {
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
-    let is_metal = is_metal_backend(hw_profile.as_deref());
+    let prefer_direct = prefers_direct_drawing(hw_profile.as_deref());
     let preset = render_settings.as_deref().map(|s| s.preset);
     let env_val = EGW_GPU_OCCLUSION_VALUE
         .get_or_init(|| std::env::var(EGW_GPU_OCCLUSION_ENV).ok())
@@ -224,7 +219,7 @@ pub fn sync_egw_gpu_occlusion_system(
             tier,
             preset,
             egw.manifest.instances.len(),
-            is_metal,
+            prefer_direct,
             env_val,
         )
     });
@@ -386,6 +381,31 @@ mod tests {
 
     fn dummy_egw() -> Arc<EgwWorldAssets> {
         dummy_egw_with_instances(EGW_GPU_OCCLUSION_MIN_INSTANCES)
+    }
+
+    #[test]
+    fn nvidia_vulkan_defaults_to_direct_drawing_but_allows_explicit_opt_in() {
+        let mut profile = HardwareProfileState::default();
+        profile.snapshot.gpu.probed = true;
+        profile.snapshot.gpu.vendor = 0x10de;
+        profile.snapshot.gpu.backend = "Vulkan".to_owned();
+        let enabled = |profile: &HardwareProfileState, value: Option<&str>| {
+            gpu_occlusion_enabled_for_world_on_platform(
+                Some(HardwareTier::High),
+                Some(VisualPreset::EtGold),
+                14_792,
+                prefers_direct_drawing(Some(profile)),
+                value,
+            )
+        };
+        assert!(!enabled(&profile, None));
+        assert!(enabled(&profile, Some("1")));
+
+        profile.snapshot.gpu.vendor = 0x1002;
+        assert!(enabled(&profile, None));
+        profile.snapshot.gpu.vendor = 0x10de;
+        profile.snapshot.gpu.backend = "Dx12".to_owned();
+        assert!(enabled(&profile, None));
     }
 
     #[test]

@@ -281,6 +281,13 @@ impl HardwareProfileState {
         self.snapshot.gpu.backend.eq_ignore_ascii_case("metal")
     }
 
+    /// Whether the active adapter is an NVIDIA GPU using Vulkan.
+    #[must_use]
+    pub fn is_nvidia_vulkan(&self) -> bool {
+        let gpu = &self.snapshot.gpu;
+        gpu.vendor == compat::PCI_VENDOR_NVIDIA && gpu.backend.eq_ignore_ascii_case("vulkan")
+    }
+
     /// Returns `true` when the probed primary GPU adapter is an integrated GPU.
     #[must_use]
     pub const fn is_integrated_gpu(&self) -> bool {

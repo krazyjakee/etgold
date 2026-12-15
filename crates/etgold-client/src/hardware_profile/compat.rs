@@ -40,7 +40,7 @@ pub const SMALL_GPU_LOW_FREE_VRAM_WARN_MB: u64 = 768;
 /// Native dialog title shown when free VRAM is too low to start safely.
 pub const INSUFFICIENT_VRAM_DIALOG_TITLE: &str = "ETGold — Insufficient Graphics Memory";
 
-const PCI_VENDOR_NVIDIA: u32 = 0x10de;
+pub(super) const PCI_VENDOR_NVIDIA: u32 = 0x10de;
 #[cfg(target_os = "linux")]
 const PCI_VENDOR_AMD: u32 = 0x1002;
 
