@@ -806,6 +806,16 @@ pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
 /// [`index_pk3`]) and the same [`MAX_PK3_ENTRY_BYTES`] bound. Returns `Ok(None)` when the archive
 /// has no such file entry.
 pub fn read_pk3_archive_entry(pk3_path: &Path, entry: &str) -> Result<Option<Vec<u8>>, VfsError> {
+    read_pk3_archive_entry_capped(pk3_path, entry, MAX_PK3_ENTRY_BYTES)
+}
+
+/// Like [`read_pk3_archive_entry`], with a tighter limit for small known assets.
+pub fn read_pk3_archive_entry_capped(
+    pk3_path: &Path,
+    entry: &str,
+    limit: u64,
+) -> Result<Option<Vec<u8>>, VfsError> {
+    let limit = limit.min(MAX_PK3_ENTRY_BYTES);
     let zip_err = |source| VfsError::Zip {
         path: pk3_path.to_path_buf(),
         source,
@@ -831,7 +841,7 @@ pub fn read_pk3_archive_entry(pk3_path: &Path, entry: &str) -> Result<Option<Vec
     };
     let mut file = archive.by_index(index).map_err(zip_err)?;
     let declared = file.size();
-    read_bounded(&mut file, declared, MAX_PK3_ENTRY_BYTES, || {
+    read_bounded(&mut file, declared, limit, || {
         format!("{}#{wanted}", pk3_path.display())
     })
     .map(Some)

@@ -718,30 +718,86 @@ def build_fuel_pipeline(b: DB):
 
 
 def build_barge_wreck(b: DB):
-    """Beached 14 m landing barge, bow ramp dropped; the open well is waist-high cover."""
-    b.box(T_RUST, (-216, -52, -14), (150, 52, 6), col="metal")
-    b.box(T_BURNT, (-140, -46, 6), (150, 46, 8), col=None)                         # scorched well boards
+    """Broached landing lighter, stern to sea. Keep the well and ramp traversable."""
+    paint = "@wreck"
+    # Hard chine and tapered bows. Each span has its own convex floor and two
+    # independent side plates so the open ramp remains the way into the well.
+    stations = [(-216, 39), (-176, 44), (144, 44), (181, 40), (206, 34)]
+    for (xa, wa), (xb, wb) in zip(stations, stations[1:]):
+        ends = ((xa, wa), (xb, wb))
+        b.hull(T_DARK, [(x, s * (w + flare), z) for x, w in ends for s in (-1, 1)
+                        for flare, z in ((-5, -14), (5, -3), (5, 6))], col="metal")
+        b.hull(T_PLANKS, [(x, s * w, z) for x, w in ends for s in (-1, 1)
+                          for z in (6, 8)], col=None)
+        for s in (-1, 1):
+            b.hull(paint, [(x, s * (w + flare + t), z) for x, w in ends
+                           for flare, z in ((0, 6), (3, 47)) for t in (0, 5)], col="metal")
+            b.hull(T_RUST, [(x, s * (w + t), z) for x, w in ends
+                            for t in (1, 9) for z in (47, 51)], col=None)
+            b.strut(T_DARK, (xa, s * (wa + 5), 10), (xb, s * (wb + 5), 10), 3, 6)
     for s in (-1, 1):
-        b.box(T_RUST, (-216, s * 52 - (0 if s < 0 else 5), 6), (150, s * 52 + (5 if s < 0 else 0), 48), col="metal")
-        b.hull(T_RUST, [(x, s * y, z) for (x, y0, y1) in ((150, 47, 52), (206, 34, 39)) for y in (y0, y1) for z in (-14, 48)],
-               col="metal")
-        b.box(T_RUST, (-216, s * 52 - (-1 if s < 0 else 9), 46), (150, s * 52 + (9 if s < 0 else -1), 50), col=None,
-              lod="lod0")                                                          # gunwale cap
-        for k in range(6):                                                         # hull frames
-            x = -120 + k * 50
-            b.box(T_DARK, (x - 1.5, s * 47 - 2.5, 8), (x + 1.5, s * 47 + 2.5, 46), col=None, lod="lod0")
-    b.hull(T_RUST, [(x, y, z) for (x, yy) in ((150, 47), (206, 34)) for y in (-yy, yy) for z in (-14, 6)], col="metal")
-    b.box(T_RUST, (-216, -52, 6), (-211, 52, 54), col="metal")                     # transom
-    b.box(T_RUST, (-211, -47, 6), (-140, 47, 40), col="metal")                     # engine room / after deck
-    b.box(T_DARK, (-196, -20, 40), (-156, 20, 52), col="metal")                    # engine hatch
-    b.box(T_RUST, (-146, -30, 40), (-142, 30, 84), col="metal")                    # helmsman's shield
-    b.box(T_DARK, (-146, -12, 62), (-141.5, 12, 70), col=None, lod="lod0")         # vision slot
-    b.cyl(T_DARK, (-154, 0, 58), (-152, 0, 58), 9, seg=10, col=None, lod="lod0")   # wheel
-    b.rbox(T_RUST, (236, 0, 12), (66, 68, 4), pitch=-17, col="metal")              # dropped ramp
-    for sy in (-1, 1):
-        b.strut(T_DARK, (206, sy * 35, 46), (262, sy * 30, 6), 1.4, lod="lod0")    # ramp chains
-    b.box(T_DARK, (-226, -3, -10), (-216, 3, 20), col=None, lod="lod0")            # rudder
-    b.rbox(T_RUST, (20, -51, 30), (60, 2.5, 26), roll=12, lod="lod0")              # sprung plate
+        for x in range(-128, 145, 34):
+            b.strut(T_RUST, (x, s * 43, 8), (x, s * 46, 47), 3, 4, lod="lod0")
+            b.hull(paint, [(x + dx, s * y, z) for dx in (-1, 1)
+                           for y, z in ((37, 8), (43, 8), (44, 22))], col=None, lod="lod0")
+            b.strut(T_STEEL, (x, s * 49, 13), (x, s * 52, 47), 3, 2.5, lod="lod0")
+            for z in (16, 44):
+                y = 49 + (z - 6) * 3 / 41
+                b.cyl(T_RUST, (x, s * y, z), (x, s * (y + 2.2), z), 1, seg=6, lod="lod0")
+
+        # Slung rubber fenders with an open centre and twin lashings.
+        for x, z in ((-92, 29), (104, 25)):
+            n = 8 if b.lod1 else 14
+            ring = [(x + 10 * math.cos(a), s * 54, z + 10 * math.sin(a))
+                    for a in (2 * math.pi * i / n for i in range(n))]
+            for p, q in zip(ring, ring[1:] + ring[:1]):
+                b.cyl("@iron", p, q, 3.5, seg=6)
+            for dx in (-2, 2):
+                b.strut(T_ROPE, (x + dx, s * 46, 45), (x + dx, s * 50, 53), 1.8)
+                b.strut(T_ROPE, (x + dx, s * 50, 53), (x + dx, s * 56, z + 8), 1.8)
+
+    # Vented engine trunk and offset sloping helm shield. Cut the slot through
+    # the plate, including the collision, so it also reads from the stern.
+    b.box(paint, (-216, -39, 8), (-211, 39, 49), col="metal")
+    b.box(paint, (-211, -38, 8), (-140, 38, 34), col="metal")
+    b.box(T_RUST, (-211, -39, 34), (-139, 39, 37), col="metal")
+    b.box(paint, (-204, -36, 37), (-148, -3, 63), col="metal", bevel=2)
+    b.box(T_STEEL, (-205, -37, 63), (-147, -2, 66), col="metal")
+    b.cyl(T_DARK, (-192, -26, 66), (-192, -26, 84), 4, seg=10)
+    b.cyl(T_RUST, (-192, -26, 81), (-192, -26, 83), 5, seg=10)
+    b.box(T_BURNT, (-148, -32, 41), (-146, -7, 59), col=None)
+    for z in range(43, 60, 4):
+        b.rbox(T_STEEL, (-145, -19.5, z), (4, 25, 1.4), pitch=-25, lod="lod0")
+    for a, c, lo, hi in ((1, 37, 37, 66), (1, 37, 74, 81),
+                         (1, 6, 66, 74), (32, 37, 66, 74)):
+        b.hull(paint, [(-140 - (z - 37) * 0.3 - t, y, z)
+                       for y in (a, c) for z in (lo, hi) for t in (0, 4)], col="metal")
+    for y in (1, 35):
+        b.hull(paint, [(x, y + d, z) for d in (0, 2)
+                       for x, z in ((-173, 37), (-144, 37), (-157, 80))], col="metal")
+    b.strut(T_RUST, (-150, 1, 75), (-150, 37, 75), 4, 2)
+    b.wheel((-168, 19, 54), 9, 1.7, axis="x", spokes=4, lod="lod0")
+    b.cyl(T_DARK, (-168, 19, 54), (-145, 19, 54), 2, lod="lod0")
+
+    # Hinge at the well floor. Drop the toe into the sand (origin is 12 u
+    # above the low beach sample), with tread bars following the ramp slope.
+    def ramp(x):
+        return 8 - (x - 206) * 0.34
+
+    b.hull(T_RUST, [(x, y, ramp(x) - t) for x in (206, 270)
+                    for y in (-34, 34) for t in (0, 4)], col="metal")
+    for x in range(211, 269, 6):
+        b.rbox(T_STEEL, (x, 0, ramp(x) + 0.5), (2, 64, 1.4), pitch=-18.8, lod="lod0")
+    for s in (-1, 1):
+        b.rbox(T_DARK, (237, 16 * s, ramp(237) + 1.4), (64, 3, 2.4), pitch=-18.8)
+        b.cyl(T_DARK, (206, s * 20, 7), (206, s * 39, 7), 3, seg=10)
+        b.hull(paint, [(x, s * y, z) for x, z in ((184, 48), (206, 40), (204, 58), (195, 58))
+                       for y in (37, 43)], col=None)
+        b.cyl(T_RUST, (201, s * 34, 52), (201, s * 45, 52), 3, seg=8)
+        cable = [(201, s * 35, 52), (224, s * 34, 24), (254, s * 32, ramp(254) + 2)]
+        for a, c in zip(cable, cable[1:]):
+            b.cyl(T_DARK, a, c, 0.9, seg=6)
+        b.cyl(T_RUST, (254, s * 30, ramp(254) + 1), (254, s * 34, ramp(254) + 1), 2.5, seg=8)
 
 
 def build_outrigger_canoe(b: DB):
@@ -1102,7 +1158,7 @@ PROPS = {
     "searchlight_150cm": (build_searchlight, (92, 92, 122), True, "150 cm searchlight drum on a yoke and turntable over a concrete pad"),
     "octagonal_water_tank": (build_water_tank, (180, 204, 99), True, "Octagonal reinforced-concrete hillside water tank with hatch, rungs and outlet valve"),
     "fuel_pipeline_run": (build_fuel_pipeline, (256, 40, 27), True, "Twin fuel lines on concrete saddles with flanged joints (256 u run)"),
-    "barge_wreck_daihatsu": (build_barge_wreck, (486, 104, 98), True, "Beached 14 m landing barge wreck with dropped bow ramp, helmsman's shield and open cargo well"),
+    "barge_wreck_daihatsu": (build_barge_wreck, (486, 115, 102), True, "Beached Daihatsu with flared plates, rope-slung fenders, open timber well, ribbed ramp and vented aft engine trunk"),
     "outrigger_canoe": (build_outrigger_canoe, (280, 100, 48), True, "Chuukese outrigger paddling canoe on log rollers"),
     "chuuk_thatch_hut": (build_thatch_hut, (220, 196, 206), True, "Chuukese family house on a coral-stone platform: plaited walls, door on -Y, steep pandanus thatch"),
     "chuuk_meeting_house": (build_meeting_house, (440, 280, 224), True, "Open-sided village meeting house: stone platform, palm posts, low plaited screens, great thatch roof"),
@@ -1162,7 +1218,7 @@ def main() -> None:
             lo, hi = prop_lib.scene_render_bounds()
             print(f"[{name}] {'LOD1' if lod1 else 'LOD0'} triangles: {K.tri_count()} col: {b.ncol} "
                   f"bounds: {[round(v) for v in lo]} .. {[round(v) for v in hi]}")
-            if "--no-preview" not in flags and (not lod1 or name in ("ceramic_jar_cluster", "truck_wreck_burnt")):
+            if "--no-preview" not in flags and (not lod1 or name in ("ceramic_jar_cluster", "truck_wreck_burnt", "barge_wreck_daihatsu")):
                 sheet = "preview_lod1.png" if lod1 else "preview.png"
                 K.render_preview(HERE / name / sheet, samples=8, collision_panel=solid and not lod1)
             K.export_prop_glb(OUT_DIR / (f"{name}_lod1.glb" if lod1 else f"{name}.glb"), include_collision=not lod1)

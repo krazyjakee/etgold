@@ -11,7 +11,7 @@ has_lod1 = true
 wind_sway = false
 dimensions_et = [128.0, 56.0, 36.0]
 forward_axis = "+X"
-description = "Ribbed wooden WWII outboard dinghy: clinker-look planked hull, steam-bent ribs, three thwarts, floorboards, oarlocks and a stern outboard motor with tiller."
+description = "Ribbed wooden WWII outboard dinghy: clinker-look planked hull, steam-bent ribs, three thwarts, sealed raised floorboards, oarlocks and a stern outboard motor with tiller."
 
 [[material]]
 slot = "hull_steel"

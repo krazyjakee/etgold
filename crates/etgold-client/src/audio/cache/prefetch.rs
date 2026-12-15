@@ -105,9 +105,8 @@ pub fn collect_map_precache_sound_paths(
         }
     }
 
-    if raw_entries.is_empty() {
-        return Vec::new();
-    }
+    // Resolve local HUD samples off-thread before the first hit.
+    raw_entries.extend(super::LEGACY_HITS.map(|(path, _)| path.to_owned()));
 
     let needs_script_lookup = raw_entries.iter().any(|entry| !has_sound_extension(entry));
     let owned_scripts = (needs_script_lookup && loaded_scripts.is_none()).then(|| {

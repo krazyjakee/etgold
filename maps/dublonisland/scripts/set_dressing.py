@@ -40,7 +40,7 @@ FOOT = {
     "checkpoint_barrier": (14, 14, 10), "fuel_drum_cluster": (58, 30, 0), "torpedo_trolley": (104, 20, 0),
     "seaplane_float_dolly": (118, 26, 0), "searchlight_150cm": (46, 46, 12),
     "octagonal_water_tank": (90, 95, 24), "fuel_pipeline_run": (128, 20, 16),
-    "barge_wreck_daihatsu": (240, 54, 14), "outrigger_canoe": (140, 60, 0),
+    "barge_wreck_daihatsu": (270, 58, 14), "outrigger_canoe": (140, 60, 0),
     "chuuk_thatch_hut": (112, 98, 28), "chuuk_meeting_house": (222, 140, 28),
     "burned_shop_ruin": (160, 136, 32), "stretcher_trestle": (46, 13, 0), "cookhouse_kamado": (62, 28, 0),
     "shop_kanban": (9, 12, 0), "sign_board": (4, 52, 12),

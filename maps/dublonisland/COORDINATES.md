@@ -69,7 +69,7 @@ Terrain heightfields MUST grade smooth, flat build pads (within `±2 u` over the
 | **Oil Tank Farm Plateau** | `(-6400, -9600)` | `+192` | `1600` | 3 tanks + **`[1A] oil_tank_inferno`** at `(-6000, -9600, +192)` + `cp_oil_depot` |
 | **Main Fuel Dock** | `(-3600, -11000)` | `-160` seabed | `1000` | Brush dock at `Z = +64`; Stage 2 boat/amtrac/tank unlock pad |
 | **Dublon Town Center (`flag_dublon_town`)** | `(+1400, -4800)` | `+96` | `2200 × 1500` | Town square, shop houses, warehouses, school, Catholic church |
-| **Harbor Seawall (`[1B] seawall_breach`)** | `(+5200, -5400)` | `+64` | `512` | Concrete seawall gate guarding eastern channel into Mwanon Bay |
+| **Harbor Seawall (`[1B] seawall_breach`)** | `(+5200, -5400)` | `+64` | `512` | Gate from the town road to the cargo pier. Berth boom at Y −7000 between X 5344 and 5808, linked to the Mwanon Bay boom |
 | **Anti-Boat Boom Channel (Event #2)** | `(+7800, -2800)` | `-224` seabed | `2600` wide | Deep navigable entry channel from SE Open Sea into Mwanon Bay |
 | **1928 Chuuk Civil Hospital** | `(+6200, -1600)` | `+224` | `640` | Terrace beside road climbing east to Truk Shrine |
 | **Truk Shinto Shrine** | `(+9200, -2800)` | `+480` | `512` | Grand stairs climbing from `(+8000, -2800, +240)` to `+480` |

@@ -294,6 +294,57 @@ fn driver_presentation_blends_command_ticks_and_feeds_the_sprung_body() {
 }
 
 #[test]
+fn gunboat_helm_stays_outside_the_hull_even_with_old_seat_data_and_a_clipped_arm() {
+    let clip = flat_egw_clip();
+    let source =
+        include_str!("../../../../maps/dublonisland/vehicles/gunboat_carrier.vehicle.toml");
+    let eye = source
+        .lines()
+        .find(|line| line.starts_with("eye_offset = "))
+        .unwrap();
+    let old = source.replacen(eye, "eye_offset = [0.0, 0.0, 24.0]", 1);
+    for definition in [source, old.as_str()] {
+        let mut registry = VehicleDefRegistry::with_builtins();
+        let id = registry.register_from_toml(definition).unwrap();
+        let mut predictor = ClientVehiclePredictor::new();
+        predictor.set_registry(Arc::new(registry));
+        let mut boat = VehicleNetState {
+            entity_num: 512,
+            vehicle_type_id: vehicle_def_id_to_wire_u8(id.0).unwrap(),
+            origin: Vec3::new(800.0, 300.0, 64.0),
+            hull_angles: Vec3::new(0.0, 90.0, 0.0),
+            health: 420,
+            max_health: 420,
+            seat_count: 6,
+            ..Default::default()
+        };
+        boat.occupants[0] = Some(0);
+        boat.occupants[1] = Some(1);
+        let entities = [boat.to_entity_state(1000, 0)];
+        let mut driver = predictor
+            .resolve_local_seat(&seated_ps(1000, 0), &entities, &[], &[], &clip, 1000)
+            .unwrap();
+        for arm in [0.0, 0.25, 0.5, 1.0] {
+            driver.presentation.chase_arm = arm;
+            for pitch in [-35.0, 0.0, 35.0] {
+                let view = local_vehicle_view(
+                    &driver,
+                    Vec3::new(pitch, 90.0, 0.0),
+                    VehicleCameraMode::FirstPerson,
+                    &clip,
+                    1000,
+                    0.5,
+                )
+                .unwrap();
+                assert_eq!(view.mode, VehicleCameraMode::ThirdPerson);
+                let delta = view.origin - driver.visual_state(1000, 0.5).origin;
+                assert!(delta.z > 98.0 || delta.y.abs() > 168.0, "{delta:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn chase_camera_eases_pivot_pops_and_releases_the_arm_slowly() {
     let clip = flat_egw_clip();
     let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];

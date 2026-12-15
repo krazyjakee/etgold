@@ -238,6 +238,9 @@ fn background_sound_precache_populates_cache_and_durations_without_main_thread_v
     assert_eq!(
         paths,
         vec![
+            "sound/hitsounds/hit.wav".to_owned(),
+            "sound/hitsounds/hithead.wav".to_owned(),
+            "sound/hitsounds/hitteam.wav".to_owned(),
             "sound/missing/absent.wav".to_owned(),
             "sound/vo/news.wav".to_owned(),
             "sound/weapons/mp40/mp40_fire.wav".to_owned(),
@@ -245,14 +248,15 @@ fn background_sound_precache_populates_cache_and_durations_without_main_thread_v
     );
 
     let prefetched = prefetch_sounds_from_vfs(&vfs, &paths);
-    assert_eq!(prefetched.entries.len(), 2);
+    assert_eq!(prefetched.entries.len(), 5);
     assert_eq!(prefetched.missing, vec!["sound/missing/absent.wav"]);
 
     // Install before SampleRate is ready: durations + shared Arc<[u8]> are immediately warm.
     let mut cache = SoundCache::new();
     let installed = cache.install_prefetched_for_vfs(&vfs, prefetched, None, None, None, None);
-    assert_eq!(installed, 2);
-    assert_eq!(cache.cached_wav_bytes_count(), 2);
+    assert_eq!(installed, 5);
+    assert_eq!(cache.cached_wav_bytes_count(), 5);
+    assert!(cache.has_cached_wav_bytes("sound/hitsounds/hithead"));
     assert!(cache.has_cached_wav_bytes("sound/vo/news"));
     assert!(cache.is_missing("sound/missing/absent.wav"));
     assert!(
@@ -444,6 +448,36 @@ fn compressed_sound_decode_budget_scales_with_resampling_and_rejects_garbage() {
         check_encoded_sound_decode_budget("sound/x.wav", &wav, NonZeroU32::new(48_000)),
         Ok(())
     );
+}
+
+#[test]
+fn inactive_legacy_pack_can_only_supply_the_expected_hit_sample() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let (dir, vfs) = temp_cache_vfs("installed-hit");
+    let legacy = dir.join("base/legacy");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let file = std::fs::File::create(legacy.join("legacy_v1.pk3")).unwrap();
+    let mut archive = zip::ZipWriter::new(file);
+    let entry = LEGACY_HITS[0].0;
+    let bytes = test_pcm_wav(1, 22_050, &[3; 100]);
+    archive
+        .start_file(entry, SimpleFileOptions::default())
+        .unwrap();
+    archive.write_all(&bytes).unwrap();
+    archive.finish().unwrap();
+
+    let digest = etgold_vfs::hex_lower(&Sha256::digest(&bytes));
+    assert_eq!(read_installed_cue(&vfs, entry, &digest), Some(bytes));
+    assert!(installed_hit_sound(&vfs, entry).is_none());
+    assert_eq!(
+        read_sound_bytes(&vfs, entry).unwrap(),
+        bundled_sound_bytes(entry).unwrap()
+    );
+    assert!(vfs.read_bytes(entry).is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

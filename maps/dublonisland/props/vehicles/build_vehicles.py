@@ -4,7 +4,7 @@
 Vehicles (dimensions & nodes match maps/dublonisland/vehicles/<name>.vehicle.toml):
   motor_dinghy     128 x 56 x 36   2-seat ribbed wooden outboard dinghy
   troop_launch     288 x 96 x 64   Daihatsu-style open-well squad launch with raised bow ramp
-  gunboat_carrier  336 x 108 x 80  armoured assault gunboat, aft wheelhouse, shielded bow MG
+  gunboat_carrier  336 x 108 x 80  armoured assault gunboat, open aft helm, shielded bow MG
                                    turret node `turret_bow` pivoting at (118, 0, 64)
   amtrac_lvt       256 x 104 x 76  LVT-style tracked amphibious tractor, armoured cab, open
                                    cargo well, `pintle_mg` node pivoting at (78, -18, 68)
@@ -111,11 +111,12 @@ class Hull:
     (y = 0) up to the gunwale. Builds outer skin, inner skin (offset `t`), gunwale caps,
     transom (stern) and either a pointed stem or a blunt bow transom."""
 
-    def __init__(self, xs, section, t=1.6, z_mid=None):
+    def __init__(self, xs, section, t=1.6, z_mid=None, floor_z=None):
         self.xs = xs
         self.sec = [section(x) for x in xs]
         self.t = t
         self.z_mid = z_mid
+        self.floor_z = floor_z
 
     def pt(self, i, j, side):
         y, z = self.sec[i][j]
@@ -126,6 +127,9 @@ class Hull:
         n = len(self.sec[i])
         yi = max(0.0, y - self.t) if j > 0 else 0.0
         zi = z + (self.t if j < n - 1 else 0.0)
+        # The sole meets the skin at the same stations, without gaps around ribs or ends.
+        if self.floor_z is not None:
+            zi = max(zi, self.floor_z)
         return Vector((self.xs[i] + (self.t if i == 0 else 0.0), side * yi, zi))
 
     def build(self, outer: Acc, inner: Acc | None, cap: Acc, *, inner_end: int | None = None,
@@ -241,12 +245,13 @@ def dinghy_section(x):
 
 def build_dinghy(c: VM) -> None:
     xs = [-56, -44, -28, -10, 8, 24, 38, 48, 56, 61, 64] if not c.lod1 else [-56, -28, 8, 38, 56, 64]
-    h = Hull(xs, dinghy_section, t=1.5, z_mid=16.0)
+    # Continuous opaque sole above the 12 u draft. Both LODs include the full well.
+    h = Hull(xs, dinghy_section, t=1.5, z_mid=20.0, floor_z=16.0)
     outer = Acc("hull_outer", c.planks, units_per_tile=48.0)
-    inner = Acc("hull_inner", c.deck, units_per_tile=48.0)
+    inner = Acc("hull_inner", c.planks, units_per_tile=48.0)
     cap = Acc("hull_cap", c.timber, units_per_tile=48.0)
-    fore = Acc("foredeck", c.deck, units_per_tile=48.0)
-    h.build(outer, inner, cap, inner_end=len(xs) - 3, foredeck=fore)
+    fore = Acc("foredeck", c.planks, units_per_tile=48.0)
+    h.build(outer, inner, cap, inner_end=xs.index(56), foredeck=fore)
     fit = Acc("fittings", c.dark, units_per_tile=24.0)
     wood = Acc("wood_parts", c.timber, units_per_tile=32.0)
     # thwarts: stern (helmsman), midship, bow (scout)
@@ -267,20 +272,20 @@ def build_dinghy(c: VM) -> None:
         for xr in (-46, -36, -24, -14, -2, 10, 22, 34, 44):
             sec = dinghy_section(xr)
             for s in (1, -1):
-                pts = [Vector((xr, s * max(0.0, y - 2.3), z + 2.0)) for (y, z) in sec[:-1]]
+                pts = [Vector((xr, s * max(0.0, y - 2.3), max(15.0, z + 2.0))) for (y, z) in sec[:-1]]
                 pts.append(Vector((xr, s * (sec[-1][0] - 2.3), sec[-1][1] - 1.0)))
                 band_along(wood, pts, 2.2, 1.4)
-        # floorboards
+        # Raised timber runners on the sealed floor, tapering short of the stem.
         for y in (-12, -6, 0, 6, 12):
-            obox(wood, (-48, y - 2.4, 3.6), (36, y + 2.4, 4.6))
+            obox(wood, (-53, y - 2.6, 15.5), (39 - abs(y), y + 2.6, 16.9))
         # oarlocks, bow cleat, painter ring, fuel can
         for s in (1, -1):
             fit.cyl((-4, s * 27.4, 28.0), (-4, s * 27.4, 31.5), 0.9, seg=6)
         fit.box((57, 0, 33.6), (6, 2, 1.4))
         fit.cyl((63.0, 0, 27), (65.5, 0, 27), 1.6, seg=8)  # painter ring 1.5 u proud of the stem
         fuel = Acc("fuel_can", c.steel("dinghy_motor", (0.42, 0.46, 0.36), rough=0.45), units_per_tile=24.0)
-        obox(fuel, (-52, 8, 5), (-44, 18, 16), bevel=0.6)
-        fit.cyl((-48, 13, 16), (-48, 13, 18), 1.2, seg=6)
+        obox(fuel, (-52, 8, 16.5), (-44, 18, 25), bevel=0.6)
+        fit.cyl((-48, 13, 25), (-48, 13, 27), 1.2, seg=6)
         link_v(fuel)
     # outboard motor on the transom (stern = -X)
     motor = Acc("outboard", c.steel("dinghy_motor", (0.42, 0.46, 0.36), rough=0.45), units_per_tile=24.0)
@@ -297,9 +302,8 @@ def build_dinghy(c: VM) -> None:
     fit.box((-56.6, 0, 28.0), (2.0, 8.0, 4.0))  # transom clamp bracket
     fit.prism((-57.5, 0, 31.5), (-42.0, 0, 30.0), 1.6)  # tiller arm toward the helmsman
     fit.cyl((-43.5, 0, 30.1), (-40.0, 0, 30.0), 1.4, seg=6)
-    CLOSED = ()
     for a in (outer, inner, cap, fore, fit, wood, motor):
-        link_v(a, closed=a in CLOSED)
+        link_v(a)
     hull = K.join([o for o in bpy.context.scene.objects if o.type == "MESH"], "hull")
     tags({"tag_seat_driver": (-36.0, 0.0, 24.0), "tag_seat_pass_1": (24.0, 0.0, 24.0)})
     del hull
@@ -413,7 +417,7 @@ def build_gunboat(c: VM) -> None:
     xs = ([-160, -140, -110, -60, 0, 40, 80, 110, 136, 154, 164, 168] if not c.lod1
           else [-160, -110, 0, 80, 136, 168])
     navy = c.steel("gunboat_hull", (0.6, 0.64, 0.68), rough=0.5, double_sided=True)
-    h = Hull(xs, gunboat_section, t=2.0, z_mid=30.0)
+    h = Hull(xs, gunboat_section, t=2.0, z_mid=32.0, floor_z=27.0)
     outer = Acc("hull_outer", navy, units_per_tile=96.0)
     inner = Acc("hull_inner", navy, units_per_tile=96.0)
     cap = Acc("hull_cap", c.dark, units_per_tile=64.0)
@@ -428,17 +432,18 @@ def build_gunboat(c: VM) -> None:
     obox(deck, (78, -48, 28.0), (80, 48, 52.0))  # forecastle bulkhead
     obox(deck, (-66, -46, 28.0), (-64, 46, 38.0))  # step to aft deck
     arm = Acc("armour", navy, units_per_tile=64.0)
-    # aft armoured wheelhouse (x -150..-74): walls to z 78, vision slits, roof
-    wx0, wx1, wy = -150.0, -74.0, 34.0
-    for s in (1, -1):
-        obox(arm, (wx0, s * wy - 2, 38), (wx1, s * wy + 2, 74))
-    obox(arm, (wx1 - 3, -wy, 38), (wx1 + 1, wy, 52))  # front wall lower
-    obox(arm, (wx1 - 3, -wy, 60), (wx1 + 1, wy, 74))  # front wall upper (slit 52..60)
-    for y in (-wy + 4, -8, 8, wy - 4):
-        obox(arm, (wx1 - 3, y - 4 if y < 0 else y - 4, 52), (wx1 + 1, y + 4, 60))
-    obox(arm, (wx0 - 1, -wy, 38), (wx0 + 3, wy, 70))  # rear wall with door gap above
-    arm.hull([(x, s * (wy + 2), 74) for x in (wx0 - 1, wx1 + 1) for s in (1, -1)] +
-             [(x, s * (wy - 6), 79.5) for x in (wx0 + 4, wx1 - 4) for s in (1, -1)])  # roof
+    # Open bridge. Keep the coaming below eye level even for the older seated
+    # view (z 70). No roof, centre posts or slit plates in the forward sightline.
+    for side in (-1, 1):
+        y = side * 34
+        obox(arm, (-150, y - 2, 38), (-76, y + 2, 55))
+        arm.hull([(x, y + dy, z) for x, top in ((-150, 76), (-114, 55))
+                  for dy in (-2, 2) for z in (54, top)])
+        cap.prism((-114, side * 34, 55), (-76, side * 34, 55), 3, 5)
+    obox(arm, (-78, -32, 38), (-74, 32, 54))
+    obox(cap, (-79, -36, 54), (-73, 36, 56))
+    obox(arm, (-152, -32, 38), (-148, 32, 76))
+    obox(cap, (-153, -36, 76), (-147, 36, 78))
     # armoured bulwark plates around the troop well (personal weapons fire over them)
     for s in (1, -1):
         pts = [Vector((x, s * (gunboat_section(x)[-1][0] - 1.0), 60.0)) for x in (-64, -20, 30, 78)]
@@ -448,16 +453,20 @@ def build_gunboat(c: VM) -> None:
     fit = Acc("fittings", c.dark, units_per_tile=32.0)
     # turret ring base on the forecastle (stays with the hull)
     fit.cyl((GB_PIVOT.x, 0, 52), (GB_PIVOT.x, 0, 56), 20.0, seg=seg(c, 24, 12))
-    fit.cyl((-120, 0, 79.5), (-120, 0, 86), 2.0, seg=6)  # wheelhouse mast stub / aerial base
+    fit.cyl((-150, 27, 78), (-150, 27, 86), 2.0, seg=6)  # wheelhouse mast stub / aerial base
     if not c.lod1:
-        fit.cyl((-120, 0, 86), (-121, 0, 98), 0.6, seg=5)  # whip aerial stub
+        fit.cyl((-150, 27, 86), (-151, 27, 98), 0.6, seg=5)  # whip aerial stub
         for s in (1, -1):
             fit.cyl((150, s * 18, 52), (150, s * 18, 57), 2.4, seg=8)  # bitts
             fit.cyl((-154, s * 30, 38), (-154, s * 30, 43), 2.4, seg=8)
             for x in (-40, 20):  # rope fenders
                 fit.cyl((x, s * 54.0, 30), (x, s * 54.0, 46), 3.2, seg=8)
-        fit.box((-111, 0, 54), (3, 10, 4))  # helm wheel housing
-        fit.cyl((-108, 0, 56), (-106, 0, 56), 7, seg=14, caps=False)
+        obox(arm, (-92, -12, 38), (-81, 12, 54))  # instrument pedestal
+        fit.cyl((-99, 0, 51), (-91, 0, 51), 2, seg=8)
+        fit.cyl((-98, 0, 51), (-96, 0, 51), 7, seg=14, caps=False)
+        for angle in (0, 120, 240):
+            a = math.radians(angle)
+            fit.prism((-97, 0, 51), (-97, 7 * math.cos(a), 51 + 7 * math.sin(a)), 1.0)
         obox(fit, (-161, -1.2, 0), (-153, 1.2, 18))  # rudder
         fit.cyl((-170, 0, 6), (-160, 0, 6), 2.0, seg=8)  # prop shaft stub
         for k in range(3):
@@ -655,12 +664,12 @@ def build_amtrac(c: VM) -> None:
 VEHICLES = {
     "motor_dinghy": (build_dinghy, (128, 56, 36),
         "Ribbed wooden WWII outboard dinghy: clinker-look planked hull, steam-bent ribs, three "
-        "thwarts, floorboards, oarlocks and a stern outboard motor with tiller."),
+        "thwarts, sealed raised floorboards, oarlocks and a stern outboard motor with tiller."),
     "troop_launch": (build_launch, (288, 96, 64),
         "Daihatsu-style open-well steel squad launch: raised bow ramp, plank well deck, three "
         "squad benches, aft helm with wheel pedestal, engine hatch and exhaust stack."),
     "gunboat_carrier": (build_gunboat, (336, 108, 80),
-        "Armoured steel assault gunboat: aft armoured wheelhouse with vision slits, open troop "
+        "Armoured steel assault gunboat: open helm with a low armoured coaming, open troop "
         "well behind armoured bulwarks, forecastle with a shielded heavy MG turret (turret_bow)."),
     "amtrac_lvt": (build_amtrac, (256, 104, 76),
         "Boxy LVT-style tracked amphibious tractor: armoured cab, gunner ring with pintle MG "
@@ -729,8 +738,9 @@ def main() -> None:
             prop_lib.reset_scene()
             fn(VM(lod1))
             print(f"[{name}] {'LOD1' if lod1 else 'LOD0'} triangles: {K.tri_count()}")
-            if not lod1 and "--no-preview" not in flags:
-                K.render_preview(pdir / "preview.png", samples=12, collision_panel=False)
+            if "--no-preview" not in flags:
+                sheet = "preview_lod1.png" if lod1 else "preview.png"
+                K.render_preview(pdir / sheet, samples=8, collision_panel=False)
             K.export_vehicle_glb(OUT_DIR / f"{name}_{'lod1' if lod1 else 'lod0'}.glb")
 
 

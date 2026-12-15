@@ -501,10 +501,12 @@ def prism_brush(
     tex: str = TEX_METAL,
     *,
     along_x: bool = False,
+    transform=None,
 ) -> str:
     """Extrude a convex X-Z (or Y-Z for along_x) ring with either winding."""
     def point(u, v, h):
-        return (v, u, h) if along_x else (u, v, h)
+        xyz = (v, u, h) if along_x else (u, v, h)
+        return transform(*xyz) if transform else xyz
 
     pts = [(offset + du, z + dz) for du, dz in ring]
     cu = sum(u for u, _ in pts) / len(pts)
@@ -603,23 +605,165 @@ def octagon_ring(flat: float, corner: float) -> list[tuple[float, float]]:
     ]
 
 
-def harbor_boom_brushes(x: float, y0: float, y1: float) -> list[str]:
-    """Floating anti-boat boom along Y: half-submerged octagonal steel drum floats strung on one
+def harbor_boom_brushes(x: float, y0: float, y1: float, *, along_x=False) -> list[str]:
+    """Floating anti-boat boom along either axis: half-submerged octagonal steel drum floats strung on one
     line, each with two raised hoops and a lifting lug, over a hanging chain curtain whose top
     edge is the cable between the drums and which keeps one unbroken hull-stopping barrier from
     end to end. All of it belongs to one sinking `func_door`."""
-    out = [box_brush(x - 4.0, y0, -72.0, x + 4.0, y1, 9.0, TEX_METAL_DARK)]
+    def box(a, b, lo, c, d, hi, mat):
+        return box_brush(b, a, lo, d, c, hi, mat) if along_x else box_brush(a, b, lo, c, d, hi, mat)
+
+    out = [box(x - 4.0, y0, -72.0, x + 4.0, y1, 9.0, TEX_METAL_DARK)]
     n = max(2, round((y1 - y0) / 256.0))
     seg = (y1 - y0) / n
     drum = octagon_ring(28.0, 12.0)
     hoop = octagon_ring(31.0, 13.0)
     for i in range(n):
         cy = y0 + (i + 0.5) * seg
-        out.append(prism_brush(x, 4.0, cy - 72.0, cy + 72.0, drum, TEX_METAL))
+        out.append(prism_brush(x, 4.0, cy - 72.0, cy + 72.0, drum, TEX_METAL, along_x=along_x))
         for hy in (cy - 52.0, cy + 44.0):
-            out.append(prism_brush(x, 4.0, hy, hy + 8.0, hoop, TEX_METAL_DARK))
-        out.append(box_brush(x - 3.0, cy - 10.0, 30.0, x + 3.0, cy + 10.0, 42.0, TEX_METAL_DARK))
+            out.append(prism_brush(x, 4.0, hy, hy + 8.0, hoop, TEX_METAL_DARK, along_x=along_x))
+        out.append(box(x - 3.0, cy - 10.0, 30.0, x + 3.0, cy + 10.0, 42.0, TEX_METAL_DARK))
     return out
+
+
+def harbor_quay_brushes():
+    """The town road ends at the gate. Its opening leads straight onto the cargo pier."""
+    out = []
+    # Buttressed seawall, with continuous returns down the beach. Overlap the
+    # outside edges of the tapered gate piers but leave the entire breach clear.
+    for side in (-1, 1):
+        end = 5200 + side * 608
+        out.append(box_brush(5200 + side * 118, -5418, 32, end, -5382, 170, TEX_CONCRETE))
+        out.append(box_brush(5200 + side * 120, -5422, 170, end, -5378, 180, TEX_CONCRETE_ALT))
+        for dx in (156, 354, 570):
+            x = 5200 + side * dx
+            out.append(box_brush(x - 12, -5428, 32, x + 12, -5372, 166, TEX_CONCRETE_ALT))
+        for i, top in enumerate((170, 142, 106, 72)):
+            y = -5378 - i * 216
+            out.append(box_brush(end, y - 216, -72, end + side * 40, y, top, TEX_CONCRETE))
+            out.append(box_brush(end if i == 0 else end - side * 4, y - 216, top, end + side * 44, y,
+                                 top + 10, TEX_CONCRETE_ALT))
+    # Flush apron either side of the gate sill. A clear central lane down to
+    # the water, a covered holding area, and the checkpoint office pad.
+    out.extend([
+        # Turn off the town road from the north-west, then pass straight through.
+        box_brush(4792, -5240, 42, 5084, -5056, 68, TEX_CONCRETE_ALT, top_plane=(65, 65, 68)),
+        box_brush(5084, -5368, 42, 5316, -5056, 68, TEX_CONCRETE),
+        box_brush(5064, -5728, 42, 5336, -5432, 68, TEX_CONCRETE),
+        box_brush(5376, -5832, 32, 5704, -5464, 68, TEX_CONCRETE_ALT),
+        box_brush(4800, -5896, 22, 5056, -5712, 68, TEX_CONCRETE),
+        box_brush(4816, -5880, 68, 4912, -5784, 100, TEX_BOARDS),
+        box_brush(4918, -5876, 68, 4974, -5794, 112, TEX_WOOD),
+        box_brush(4826, -5860, 100, 4898, -5798, 138, TEX_PLANK),
+    ])
+    out.extend(lean_to(4928, -5804, 68, 232, 158))
+    out.extend(pier_brushes(5200, -6448, 288, 1440, 68, "quay"))
+    # Keep a continuous way out at the shallow head of the berth for swimmers.
+    out.append(ramp_south_brush(5424, 5648, -6000, -5832, 60, 68, 24, TEX_CONCRETE))
+    out.append(ramp_south_brush(5424, 5648, -6400, -6000, -16, 60, 24, TEX_CONCRETE))
+    # The breakwater and the wharf enclose a 464 u berth. Its mouth and
+    # the distant bay boom share a relay, but have separate mover bounds.
+    out.append(box_brush(5808, -7168, -128, 5968, -6242, 56, TEX_CONCRETE_ALT))
+    out.append(box_brush(5806, -7168, 56, 5970, -6242, 68, TEX_CONCRETE))
+    for y in (-6300, -6540, -6780, -7120):
+        out.append(box_brush(5792, y - 12, -48, 5808, y + 12, 64, TEX_TEAK))
+        out.append(box_brush(5820, y - 10, 68, 5840, y + 10, 88, TEX_METAL_DARK))
+    out.extend(pier_ladder_brushes(5808, -6660, "x", -1, -24, 68))
+    # Winch drums and cheeks at both ends of the floating line.
+    for x in (5290, 5832):
+        out.append(box_brush(x - 26, -7028, 68, x + 26, -6972, 76, TEX_METAL_DARK))
+        for dx in (-20, 20):
+            out.append(box_brush(x + dx - 3, -7024, 76, x + dx + 3, -6976, 113, TEX_RUST))
+        out.append(prism_brush(-7000, 95, x - 17, x + 17, octagon_ring(17, 7),
+                               TEX_METAL_DARK, along_x=True))
+    return out
+
+
+def manifold_brushes(z):
+    """Continue the pump model's outer pipe stubs to the north and west tanks."""
+    out = []
+    for side, stop in ((-1, -6840), (1, -5800)):
+        x0 = -6000 + side * 150
+        for y in (-9624, -9576):
+            out.append(prism_brush(y, z + 18, min(x0, stop), max(x0, stop),
+                                   octagon_ring(7, 3), TEX_RUST, along_x=True))
+        for x in range(x0 + side * 24, stop, side * 144):
+            out.append(box_brush(x - 8, -9636, z - 12, x + 8, -9564, z + 11, TEX_CONCRETE))
+            for y in (-9624, -9576):
+                out.append(prism_brush(y, z + 18, x - 2, x + 2, octagon_ring(10, 4),
+                                       TEX_METAL_DARK, along_x=True))
+    # The lines turn together around the east corner. The outer run is
+    # extended to meet its elbow, leaving the pump's south door clear.
+    out.append(prism_brush(-9624, z + 18, -5800, -5752, octagon_ring(7, 3), TEX_RUST, along_x=True))
+    for x, y in ((-5800, -9576), (-5752, -9624)):
+        out.append(prism_brush(x, z + 18, y, -9340, octagon_ring(7, 3), TEX_RUST))
+        out.append(box_brush(x - 9, y - 9, z - 8, x + 9, y + 9, z + 27, TEX_METAL_DARK))
+    for y in (-9500, -9380):
+        out.append(box_brush(-5812, y - 8, z - 12, -5740, y + 8, z + 11, TEX_CONCRETE))
+    return out
+
+
+# The depot and all three carts lie along a 2:1 line down to the shore.
+RAIL_YAW = math.degrees(math.atan2(1, 2))
+RAIL_CARTS = (13700, 14200, 14700)
+
+
+def depot_siding(ground_z):
+    """Continue the depot GLB's 84 u gauge, including the sloping coastal stretch."""
+    track, carts = [], {}
+    scale = math.hypot(1, 0.5)
+
+    def xy(x, across):
+        return x - 0.5 * across / scale, 16800 + (x - 13200) / 2 + across / scale
+
+    def bed(x):
+        return max(ground_z(*xy(x, v)) for v in (-65, -42, 0, 42, 65))
+
+    def section(x0, x1, v0, v1, low, high, mat, height):
+        def place(x, v, z):
+            return (*xy(x, v), height(x) + z)
+
+        return prism_brush(0, 0, x0, x1, [(v0, low), (v1, low), (v1, high), (v0, high)],
+                           mat, along_x=True, transform=place)
+
+    # End the rails flush against both ends of the destructible stockpile.
+    for start, end in ((12600, 13200 - 96 / scale), (13200 + 96 / scale, 15060)):
+        count = math.ceil((end - start) / 80)
+        step = (end - start) / count
+        for i in range(count):
+            a, b = start + i * step, start + (i + 1) * step
+            za, zb = bed(a), bed(b)
+
+            def grade(x, a=a, za=za, zb=zb):
+                return za + (zb - za) * (x - a) / step
+
+            track.append(section(a, b, -65, 65, -24, 1, TEX_BASALT, grade))
+            for t in (0.25, 0.75):
+                x = a + t * step
+                track.append(section(x - 6, x + 6, -63, 63, 1, 5, TEX_TEAK, grade))
+            for v in (-42, 42):
+                track.append(section(a, b, v - 5, v + 5, 5, 11, TEX_RUST, grade))
+            for cx in RAIL_CARTS:
+                if a <= cx < b:
+                    # Each little flatbed and its cargo leave with the existing event.
+                    def cart(u0, u1, v0, v1, lo, hi, mat):
+                        return section(cx + u0, cx + u1, v0, v1, lo, hi, mat, grade)
+
+                    carts[cx] = [cart(-48, 48, -54, 54, 20, 27, TEX_METAL_DARK)]
+                    for v in (-42, 42):
+                        carts[cx].append(cart(-38, 38, v - 6, v + 6, 11, 20, TEX_RUST))
+                    for u in (-22, 22):
+                        carts[cx].append(cart(u - 20, u + 20, -44, 44, 27, 60, TEX_BOARDS))
+                        for dx in (-13, 13):
+                            carts[cx].append(cart(u + dx - 2, u + dx + 2, -46, 46, 27, 62, TEX_METAL))
+    # Buffer stops, with loading space alongside the depot on its hospital side.
+    for x in (12612, 15048):
+        for v in (-42, 42):
+            track.append(section(x - 6, x + 6, v - 6, v + 6, 10, 35, TEX_METAL_DARK, bed))
+        track.append(section(x - 7, x + 7, -56, 56, 35, 46, TEX_WOOD, bed))
+    track.extend(lean_to(13180, 17040, ground_z(13180, 17040), 284, 158))
+    return track, carts
 
 
 def tunnel_box_segment(
@@ -938,6 +1082,8 @@ def build_map() -> str:
     # 2. STAGE 1: OIL TANK FARM, DUBLON TOWN, HARBOR SEAWALL, NENENGUA AA
     # ------------------------------------------------------------------
     z_oil = site_z(-6400, -9600, 192.0)
+    world_brushes.extend(manifold_brushes(z_oil))
+    world_brushes.extend(harbor_quay_brushes())
     # Main Fuel Dock
     world_brushes.extend(pier_brushes(-3600, -11000, 288, 1600, 64, "fuel"))
     # 3 Oil Tank Farm Structures: 2 intact oil_tank_10000t + 1 bomb-breached walkable oil_tank_10000t_damaged
@@ -1006,6 +1152,22 @@ def build_map() -> str:
     world_brushes.append(box_brush(-1768, 6312, -224, -1432, 9600, 80, TEX_STONE, top_tex=TEX_CONCRETE))
     # Smooth 48u ramp up from north causeway deck (+80) onto 4th Fleet Gatehouse apron (+128)
     world_brushes.append(ramp_south_brush(-1768, -1432, 9600, 9840, 80, 128, 32, TEX_CONCRETE))
+    # Stone wing walls close the road at the gatehouse. The low stepped
+    # ends return towards the shore, leaving the two outside paths open.
+    for side in (-1, 1):
+        def across(d):
+            return -1600 + side * d
+
+        for start, end, height in ((134, 360, 232), (360, 540, 210), (540, 680, 190)):
+            world_brushes.extend([
+                box_brush(across(start), 10380, 88, across(end), 10420, height, TEX_STONE),
+                box_brush(across(start), 10376, height, across(end), 10424, height + 8, TEX_CONCRETE),
+                box_brush(across(end - 24), 10368, 88, across(end), 10432, height - 4, TEX_CONCRETE_ALT),
+            ])
+        world_brushes.append(box_brush(across(646), 10112, 60, across(678), 10380, 181, TEX_STONE))
+        world_brushes.append(box_brush(across(643), 10112, 181, across(681), 10376, 187, TEX_CONCRETE))
+    # Recess the supply point beside the through lane, beneath a rain shelter.
+    world_brushes.extend(lean_to(-1940, 10540, 128, 232, 168))
     # Solid slipways on both sides of each abutment. The second plane
     # bevels the outer edge down into the water, so swimmers can also
     # climb out from the sides. Keep the middle of the boat channel clear.
@@ -1151,6 +1313,9 @@ def build_map() -> str:
 
     # 4th Fleet Naval Hospital uses 3x authored NIDS-blueprint ijn_hospital_ward.glb below
     z_hosp = site_z(10400, 15200, 320.0)
+
+    track, carts = depot_siding(ground_z)
+    world_brushes.extend(track)
 
     # NE Shoreline Concrete Pillbox (rear wall is func_explosive destroyed by Event #7!)
     z_pb = site_z(15200, 17800, 96.0)
@@ -1326,8 +1491,8 @@ def build_map() -> str:
     # (All verified on dry shoreline bluffs with pz >= 20 u — never submerged on seabed!)
     pillboxes = [
         (-5700, -16200, 270),   # Seaplane East Shoreline bluff
-        (4900, -5500, 225),     # Dublon Harbor Seawall west flank
-        (5500, -5300, 315),     # Dublon Harbor Seawall east flank
+        (4850, -5570, 225),     # Dublon Harbor Seawall west flank
+        (5560, -5180, 315),     # Dublon Harbor Seawall east flank
         (-1350, 10250, 225),    # 4th Fleet Gatehouse east casemate
         (-1850, 10250, 315),    # 4th Fleet Gatehouse west casemate
         (-16900, 4400, 180),    # West Submarine Cove dry shoreline bluff
@@ -1338,6 +1503,28 @@ def build_map() -> str:
         pz = footprint_max_z(px, py, 72, 72, 64.0)
         assert pz >= 20.0, f"Pillbox at ({px}, {py}) would be submerged/wet at z={pz:.1f}"
         add_prop("models/dublonisland/props/ijn_pillbox.glb", px, py, pz, yaw=pyaw, lod1_dist=3072)
+
+    # The crane swings over the berth. Keep its foot out of the lane and both ladder exits.
+    for model, x, y, z, yaw in (
+        ("wharf_crane_10t", 5872, -6410, 68, 180),
+        ("sentry_box", 5440, -5512, 68, 180),
+        ("supply_crate", 5644, -5560, 68, 0),
+        ("supply_crate", 5578, -5560, 68, 0),
+        ("burlap_sack_stack", 5640, -5624, 68, 8),
+        ("sake_barrel_stack", 5008, -5800, 68, 0),
+        ("burlap_sack_stack", 5288, -6656, 68, 90),
+        ("supply_crate", 5280, -6720, 68, 95),
+        ("sign_board_keep_out", 5332, -5280, ground_z(5332, -5280), 90),
+        ("handcart_rearcar", 5250, -5940, 68, 270),
+        ("fuel_drum_cluster", 5160, -6480, 68, 90),
+        ("utility_pole", 5910, -7112, 68, 0),
+    ):
+        add_prop(f"models/dublonisland/props/{model}.glb", x, y, z, yaw=yaw)
+
+    add_prop("models/dublonisland/props/handcart_rearcar.glb", 13100, 17040,
+             ground_z(13100, 17040), yaw=90)
+    add_prop("models/dublonisland/props/fuel_drum_cluster.glb", 13236, 17040,
+             ground_z(13236, 17040))
 
     # Tactical Military Dressing (grounded directly to terrain/decks!)
     add_prop("models/dublonisland/props/radio_mast.glb", -1450, 1050, ground_z(-1450, 1050, 256), yaw=0, lod1_dist=4096)
@@ -1640,7 +1827,7 @@ def build_map() -> str:
             "origin": "5200 -5400 64",
             "model_built": "models/dublonisland/props/harbor_seawall_gate.glb",
             "model_destroyed": "models/dublonisland/props/harbor_seawall_gate_wreck.glb",
-            "angle": "90",
+            "angle": "0",
             "kind": "destructible",
             "team": "axis",
             "rebuildable": "0",
@@ -1790,7 +1977,7 @@ def build_map() -> str:
             "objective_name": "Naval Hospital Munitions & Rail Depot",
             "hud_label": "Rail depot",
             "origin": f"13200 16800 {fmt(ground_z(13200, 16800, z_hosp))}",
-            "angle": "30",
+            "angle": fmt(RAIL_YAW),
             "kind": "destructible",
             "team": "axis",
             "rebuildable": "0",
@@ -1987,6 +2174,15 @@ def build_map() -> str:
         )
     )
 
+    entities.append(
+        entity_block(
+            {"classname": "func_door", "targetname": "ev2_boom_chains", "angle": "-2",
+             "speed": "64", "wait": "-1", "lip": "-160"},
+            brushes=harbor_boom_brushes(-7000, 5344, 5808, along_x=True),
+            comment="Harbor landing boom across the crane berth",
+        )
+    )
+
     # Event #3: Nenengua AA Magazine Cook-Off & Cliff Landslide
     entities.append(entity_block({"classname": "target_relay", "targetname": "ev3_aa_relay", "target": "ev3_cookoff_1", "origin": f"15900 -1000 {fmt(z_aa + 64)}"}, comment="Event #3: Nenengua AA Cook-Off & Landslide"))
     # The ready-ammunition stack sits in the gunless fourth revetment, not inside a gun mount.
@@ -2082,20 +2278,15 @@ def build_map() -> str:
 
     # Event #7: Naval Hospital Narrow-Gauge Ordnance Rail Chain -> blows rear wall off NE Pillbox
     entities.append(entity_block({"classname": "target_relay", "targetname": "ev7_rail_relay", "target": "ev7_cart_1", "origin": f"13200 16800 {fmt(ground_z(13200, 16800, z_hosp) + 64)}"}, comment="Event #7: Hospital Munitions Rail Chain"))
-    for step, (cx, cy, cz_fallback, nxt) in enumerate(
-        [
-            (13700, 17050, 280, "ev7_cart_2"),
-            (14200, 17300, 220, "ev7_cart_3"),
-            (14700, 17550, 160, "ev7_pillbox_rear"),
-        ],
-        start=1,
-    ):
-        cz = ground_z(cx, cy, cz_fallback)
+    for step, cx in enumerate(RAIL_CARTS, start=1):
+        cy = 16800 + (cx - 13200) // 2
+        nxt = f"ev7_cart_{step + 1}" if step < len(RAIL_CARTS) else "ev7_pillbox_rear"
+        cz = ground_z(cx, cy)
         entities.append(entity_block({"classname": "target_delay", "targetname": f"ev7_cart_{step}", "wait": "0.5", "target": f"ev7_boom_{step}", "origin": f"{cx} {cy} {fmt(cz + 64)}"}))
         entities.append(
             entity_block(
                 {"classname": "func_explosive", "targetname": f"ev7_boom_{step}", "health": "9999", "dmg": "220", "radius": "256", "target": nxt},
-                brushes=[box_brush(cx - 32, cy - 24, cz, cx + 32, cy + 24, cz + 48, TEX_METAL_DARK)],
+                brushes=carts[cx],
             )
         )
     # Rear wall of NE Shoreline Pillbox blown open by the rail chain!
@@ -2171,7 +2362,8 @@ def build_map() -> str:
         {"vehicle_role": "tank", "team": "allies", "origin": f"-5020 -9240 {fmt(ground_z(-5020, -9240, z_oil) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
         # Afloat off the town beach (the +96 town pad and airstrip reach Y=-6300; the waterline is Y~=-7050)
         {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2400 -7500 0", "angle": "270", "requires_objectives": s1_reqs},
-        {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2800 -7500 0", "angle": "270", "requires_objectives": s1_reqs},
+        # The second town dinghy waits beside the pier ladder, facing out through the open boom.
+        {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "5440 -6808 0", "angle": "270", "requires_objectives": s1_reqs},
         {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "-18600 3880 0", "angle": "90", "requires_objectives": s1_reqs},
         {"vehicle_type": "light_car", "team": "allies", "origin": f"1800 -4800 {fmt(ground_z(1800, -4800, z_town) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
         # Stage 3 Unlocked Allied North Bridgehead Recon Car
@@ -2261,7 +2453,7 @@ def build_map() -> str:
         (15600, -1200, None, 180),       # Nenengua AA courtyard -> face West
         (-1000, 960, None, 270),         # South exterior of Comms Ridge HQ -> face South (270, away from HQ wall)
         (-4906, 1700, z_hall, 0),          # 100m Tunnel Generator Hall west wall -> face East (0)
-        (-1600, 10620, None, 90),        # North side of 4th Fleet Gatehouse -> face North (90)
+        (-1940, 10474, None, 90),        # Covered supply bay west of the north gatehouse lane
         (-11800, 5600, None, 270),       # Roro Village courtyard -> face South
         (-17700, 4200, 64.0, 180),       # West Submarine Cove Pier deck (ON pier at Y=4200, z=64!) -> face West
         (-2000, 12880, None, 270),       # South exterior courtyard of 4th Fleet HQ -> face South (270, away from HQ!)

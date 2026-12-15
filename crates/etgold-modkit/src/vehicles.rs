@@ -907,6 +907,41 @@ mod tests {
     }
 
     #[test]
+    fn dinghy_has_an_opaque_floor_above_the_water_between_benches() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/dublonisland");
+        let definition = VehicleDefinition::parse_toml(include_str!(
+            "../../../maps/dublonisland/vehicles/motor_dinghy.vehicle.toml"
+        ))
+        .expect("dinghy");
+        let spec = to_vehicle_spec(&definition);
+        let draft = spec.buoyancy.as_ref().expect("draft").draft;
+        for path in [&spec.model_path, &spec.lod1_model_path] {
+            let bytes = fs::read(pack.join(SOURCE_DIR).join(path)).expect("dinghy GLB");
+            let mut scene = GlbScene::from_bytes(&bytes, &GlbLimits::runtime_prop()).unwrap();
+            scene.convert_to_id_tech_axes();
+            // Sample both the runners and the seams between them, clear of ribs and seats.
+            for x in [-19.0, 6.0, 36.0] {
+                for y in [-9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0] {
+                    let water = Vec3::new(x, y, draft + 1.0);
+                    let dry = scene.primitives.iter().any(|prim| {
+                        if prim
+                            .material
+                            .is_some_and(|i| scene.materials[i].alpha_mode == GlbAlphaMode::Blend)
+                        {
+                            return false;
+                        }
+                        prim.indices.as_chunks::<3>().0.iter().any(|indices| {
+                            let tri = indices.map(|i| prim.positions[i as usize]);
+                            blocks_view(water, Vec3::Z, tri)
+                        })
+                    });
+                    assert!(dry, "{path} exposes water at {water:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn map_vehicle_drivers_can_see_forward_at_both_detail_levels() {
         let maps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps");
         for map in ["dublonisland", "reference_outpost"] {

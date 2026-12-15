@@ -1332,13 +1332,16 @@ fn dublon_announced_changes_follow_the_objective_chains() {
         }
         now += 5050;
     }
-    let boom = host
+    let booms: Vec<_> = host
         .world_ents
         .doors
         .iter()
-        .find(|d| d.def.targetname == "ev2_boom_chains")
-        .unwrap();
-    assert!(boom.cur_origin.z + boom.maxs.z < -160.);
+        .filter(|d| d.def.targetname == "ev2_boom_chains")
+        .collect();
+    assert_eq!(booms.len(), 2, "harbor berth and Mwanon Bay entrance");
+    for boom in booms {
+        assert!(boom.cur_origin.z + boom.maxs.z < -160.);
+    }
     let mast = host
         .world_ents
         .doors

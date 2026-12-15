@@ -116,15 +116,75 @@ fn bundled_sound_bytes(path: &str) -> Option<&'static [u8]> {
     }
 }
 
+// ET:Legacy 2.83.2 PCM files. A native etmain game doesn't mount the sibling
+// legacy mod. Accept only these exact UI samples from an inactive installation,
+// without mounting a mod, adding a referenced pak or shipping any of its audio.
+const LEGACY_HITS: [(&str, &str); 3] = [
+    (
+        "sound/hitsounds/hit.wav",
+        "579f7226efda9fa4fba9d1edf3ec249bb133e81d32340af192926f58ca7ebaeb",
+    ),
+    (
+        "sound/hitsounds/hithead.wav",
+        "3a1903c214daeb7151863c44d42d39198cd9523e315eb2cedf3bfcc22d6baaa6",
+    ),
+    (
+        "sound/hitsounds/hitteam.wav",
+        "5dd03a5970068f7e6e6cfbcabd1f1feb713417b363048ddbf34b06e8936dbf20",
+    ),
+];
+
+fn installed_hit_sound(vfs: &Vfs, path: &str) -> Option<Vec<u8>> {
+    let path = normalize_sound_path_cow(path);
+    let &(entry, digest) = LEGACY_HITS
+        .iter()
+        .find(|(name, _)| *name == path.as_ref())?;
+    read_installed_cue(vfs, entry, digest)
+}
+
+fn read_installed_cue(vfs: &Vfs, entry: &str, digest: &str) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+
+    let cfg = vfs.config();
+    for root in [&cfg.base_path, &cfg.home_path] {
+        if root.as_os_str().is_empty() {
+            continue;
+        }
+        let dir = root.join("legacy");
+        let packs = [dir.clone(), dir.join("dlcache")]
+            .into_iter()
+            .filter_map(|path| std::fs::read_dir(path).ok())
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|f| {
+                let name = f.file_name().to_string_lossy().to_ascii_lowercase();
+                name.starts_with("legacy_v") && name.ends_with(".pk3") && f.path().is_file()
+            });
+        for file in packs.take(8) {
+            if let Ok(Some(bytes)) =
+                etgold_vfs::vfs::read_pk3_archive_entry_capped(&file.path(), entry, 8192)
+                && etgold_vfs::hex_lower(&Sha256::digest(&bytes)) == digest
+            {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
 /// Reads a sound file from the VFS; menu sounds ([`is_menu_sound_path`]) only from base assets.
-/// Falls back to [`bundled_sound_bytes`] when the VFS has no such file.
+/// Missing hit cues can use a verified local ET:Legacy sample before the bundled fallback.
 pub(crate) fn read_sound_bytes(vfs: &Vfs, path: &str) -> Result<Vec<u8>, VfsError> {
     let read = if is_menu_sound_path(path) {
         vfs.read_base_bytes(path)
     } else {
         vfs.read_bytes(path)
     };
-    read.or_else(|err| bundled_sound_bytes(path).map(<[u8]>::to_vec).ok_or(err))
+    read.or_else(|err| {
+        installed_hit_sound(vfs, path)
+            .or_else(|| bundled_sound_bytes(path).map(<[u8]>::to_vec))
+            .ok_or(err)
+    })
 }
 
 /// [`read_sound_bytes`] for on-demand loads: rejects (with a warning) files larger than

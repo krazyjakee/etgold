@@ -11,7 +11,7 @@ has_lod1 = true
 wind_sway = false
 dimensions_et = [336.0, 108.0, 80.0]
 forward_axis = "+X"
-description = "Armoured steel assault gunboat: aft armoured wheelhouse with vision slits, open troop well behind armoured bulwarks, forecastle with a shielded heavy MG turret (turret_bow)."
+description = "Armoured steel assault gunboat: open helm with a low armoured coaming, open troop well behind armoured bulwarks, forecastle with a shielded heavy MG turret (turret_bow)."
 
 [[material]]
 slot = "hull_steel"
