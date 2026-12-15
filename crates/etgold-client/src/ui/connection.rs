@@ -410,7 +410,7 @@ fn render_connecting_screen(
     view: &LoadingView,
 ) -> bool {
     // In game, Escape belongs to the in-game menu; the curtain keeps only its ABORT button.
-    let mut abort = view.curtain.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let escape = view.curtain.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let screen = ctx.content_rect();
     let frame = et_limbo_frame();
     let content = egui::vec2(
@@ -430,43 +430,27 @@ fn render_connecting_screen(
         panel.inner
     };
 
-    if view.curtain.is_some() {
-        // One layer holding backdrop + dossier so the whole loading screen fades as a unit to
-        // reveal the settled world. `Tooltip` order: in-game HUD widgets paint raw `Foreground`
-        // layers, which egui draws above `Foreground` areas.
-        let shown = egui::Area::new(egui::Id::new("etgold_map_reveal_curtain"))
-            .fixed_pos(screen.min)
-            .order(egui::Order::Tooltip)
-            .interactable(view.interactive())
-            .show(ctx, |ui| {
-                ui.multiply_opacity(view.opacity);
-                ui.set_min_size(screen.size());
-                ui.painter()
-                    .rect_filled(screen, egui::CornerRadius::ZERO, egui::Color32::BLACK);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(panel_rect), draw_panel)
-                    .inner
-            });
-        abort |= shown.inner;
+    // Keep the same area ID so egui reuses its measured size on the first in-game frame.
+    // Changing layer order can restart egui's fade-in, so only the curtain drives opacity.
+    let order = if view.curtain.is_some() {
+        egui::Order::Tooltip // Above the HUD's raw Foreground layers.
     } else {
-        egui::Area::new(egui::Id::new("etgold_connecting_backdrop"))
-            .fixed_pos(screen.min)
-            .order(egui::Order::Background)
-            .interactable(false)
-            .show(ctx, |ui| {
-                ui.painter()
-                    .rect_filled(screen, egui::CornerRadius::ZERO, egui::Color32::BLACK);
-                ui.set_min_size(screen.size());
-            });
-        let shown = egui::Area::new(egui::Id::new("etgold_connecting_screen"))
-            .fixed_pos(panel_rect.min)
-            .order(egui::Order::Middle)
-            .show(ctx, |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(panel_rect), draw_panel)
-                    .inner
-            });
-        abort |= shown.inner;
-    }
-    abort && view.interactive()
+        egui::Order::Middle // Below connection dialogs.
+    };
+    let shown = egui::Area::new(egui::Id::new("etgold_connecting_screen"))
+        .fixed_pos(screen.min)
+        .order(order)
+        .fade_in(false)
+        .interactable(view.interactive())
+        .show(ctx, |ui| {
+            ui.multiply_opacity(view.opacity);
+            ui.set_min_size(screen.size());
+            ui.painter()
+                .rect_filled(screen, egui::CornerRadius::ZERO, egui::Color32::BLACK);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(panel_rect), draw_panel)
+                .inner
+        });
+    (escape || shown.inner) && view.interactive()
 }
 
 /// Dossier contents of the loading screen; returns `true` when ABORT is clicked.

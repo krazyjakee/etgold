@@ -93,6 +93,37 @@ fn sample(frames_rendered: u64, busy: bool, waiting_pipelines: u32) -> RevealSam
 }
 
 #[test]
+fn loading_backdrop_stays_opaque_on_first_finalizing_frame() {
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+    let state = ConnectionUiState {
+        stage: Some(ConnectStage::WarmingPipelines),
+        ..Default::default()
+    };
+    let draws_opaque_backdrop = |view: &LoadingView| {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            render_connecting_screen(ui.ctx(), &state, None, view);
+        });
+        output.textures_delta.clear();
+        output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Rect(rect)
+                if rect.rect == screen && rect.fill == egui::Color32::BLACK)
+        })
+    };
+
+    let connecting = LoadingView::connecting(&state);
+    draws_opaque_backdrop(&connecting); // Initial egui sizing pass.
+    assert!(draws_opaque_backdrop(&connecting));
+    let mut curtain = MapRevealCurtain::default();
+    curtain.begin(1.0, 10);
+    assert!(draws_opaque_backdrop(&LoadingView::curtain(&state, &curtain)));
+}
+
+#[test]
 fn reveal_curtain_holds_while_compiling_then_fades_into_the_world() {
     let mut curtain = MapRevealCurtain::default();
     assert!(!curtain.is_visible());
