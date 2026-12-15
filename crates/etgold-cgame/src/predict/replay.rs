@@ -941,8 +941,8 @@ impl PredictionState {
         self.last_replayed_count = replayed;
         self.valid = true;
 
-        let on_world_or_air = pm_state.ground_entity_num <= 0
-            || pm_state.ground_entity_num >= ENTITYNUM_MAX_NORMAL;
+        let on_world_or_air =
+            pm_state.ground_entity_num <= 0 || pm_state.ground_entity_num >= ENTITYNUM_MAX_NORMAL;
         let cache_eligible = optimize
             && !self.stats.exceeded_cmd_backup
             && self.config.show_miss == 0

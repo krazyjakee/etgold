@@ -542,9 +542,7 @@ impl RemoteMotionTracks {
             };
             track.seen_time = snap_time;
             let teleport_bit = ent.e_flags & EF_TELEPORT_BIT;
-            if track.is_empty()
-                || track.e_type != ent.e_type
-                || track.teleport_bit != teleport_bit
+            if track.is_empty() || track.e_type != ent.e_type || track.teleport_bit != teleport_bit
             {
                 track.reset(ent.e_type, teleport_bit);
             }

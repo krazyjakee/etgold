@@ -279,15 +279,15 @@ impl CGameRuntime {
         }
 
         let free_look = allow_free_look(step.interpolating, predicted_ps);
-        let viewangles_override =
-            if free_look && let Some(live_angles) = input.live_view_angles_deg {
-                Some(live_render_view_angles(
-                    live_angles,
-                    predicted_ps.delta_angles,
-                ))
-            } else {
-                None
-            };
+        let viewangles_override = if free_look && let Some(live_angles) = input.live_view_angles_deg
+        {
+            Some(live_render_view_angles(
+                live_angles,
+                predicted_ps.delta_angles,
+            ))
+        } else {
+            None
+        };
         let view_input = ViewInput {
             ps: predicted_ps,
             snap_ps,

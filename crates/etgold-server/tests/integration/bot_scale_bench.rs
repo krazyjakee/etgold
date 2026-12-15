@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use etgold_bsp::{
-    ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_WALKABLE, NavLink, NavPoly, NavPolyRef,
-    NavPolyVerts, NavTile,
+    ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_WALKABLE, NavLink, NavPoly, NavPolyRef, NavPolyVerts,
+    NavTile,
 };
 use etgold_server::bots::path::{BotTeam, DynamicNavState, PathFilter};
 use etgold_server::bots::scheduler::{

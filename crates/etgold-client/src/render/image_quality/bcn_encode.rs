@@ -553,7 +553,10 @@ mod tests {
         let interior = gather_4x4_block(&src, w, h, 0, 0);
         for dy in 0..4 {
             for dx in 0..4 {
-                assert_eq!(interior[dy * 4 + dx], [dx as u8, dy as u8, (dx + dy) as u8, 255]);
+                assert_eq!(
+                    interior[dy * 4 + dx],
+                    [dx as u8, dy as u8, (dx + dy) as u8, 255]
+                );
             }
         }
         // Edge clamped path: (4, 4) clamps to x=5, y=4.

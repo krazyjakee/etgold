@@ -3,6 +3,24 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.3]
+
+### Added
+
+- Team HQ now calls out objectives on Native maps and highlights them on the minimap. World packs can define scenarios and HQ announcements (#57, #191).
+
+### Changed
+
+- Rebuilt Dublon Island’s harbour and boats, improved routes across the island and cleared first-person driver views in boats and enclosed cabs (#228).
+- Reduced work per frame in rendering and audio, streamlined server snapshots and limited how much pathfinding bots do at once (#139, #227).
+- Offline play now defaults to `g_fixedphysics 0`. ETJump movement follows the 3.7.1 rules for rapid jumps and standing up from prone.
+
+### Fixed
+
+- Restored Legacy hit sounds and stopped sustained vehicle sounds from feeding back through reverb (#125, #191).
+- Kept fixed props such as the Oasis pump bases visible during construction and destruction in hosted Classic matches.
+- Kept the loading screen opaque until the map is ready and allowed players to quit at every step of first-run setup (#320).
+
 ## [0.3.2]
 
 ### Added

@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.3",
+        &[
+            "Added team HQ calls and minimap highlights for Native objectives",
+            "Rebuilt Dublon Island’s harbour and boats and improved driver views",
+            "Optimised frame pacing, bot routing and server snapshots",
+            "Restored Legacy hit sounds and fixed vehicle reverb feedback",
+            "Matched ETJump 3.7.1 jump delays and kept Oasis pump bases visible",
+        ],
+    ),
+    (
         "0.3.2",
         &[
             "Added Norddal winter railway map with articulated train escort, telegraph and avalanche",

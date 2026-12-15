@@ -572,8 +572,7 @@ impl super::DedicatedServer {
                                 } else {
                                     usize::MAX
                                 };
-                                let desired_cap =
-                                    snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES);
+                                let desired_cap = snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES);
                                 if job.visible_entities.capacity() < desired_cap {
                                     job.visible_entities
                                         .reserve(desired_cap - job.visible_entities.len());

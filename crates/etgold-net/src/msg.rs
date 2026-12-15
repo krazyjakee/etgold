@@ -528,7 +528,10 @@ impl<'a> MsgReader<'a> {
             return Err(NetError::InvalidBitCount(8));
         }
         let max_bits = self.data.len() << 3;
-        let Some(sym) = self.huff.offset_receive(self.data, &mut self.bit, max_bits)? else {
+        let Some(sym) = self
+            .huff
+            .offset_receive(self.data, &mut self.bit, max_bits)?
+        else {
             self.readcount = self.data.len() + 1;
             return Err(NetError::UnexpectedEof("Huffman symbol past EOF"));
         };
@@ -597,7 +600,9 @@ impl<'a> MsgReader<'a> {
 
         if rem_bits > 0 {
             for i in (0..rem_bits).step_by(8) {
-                let Some(sym) = self.huff.offset_receive(self.data, &mut self.bit, max_bits)?
+                let Some(sym) = self
+                    .huff
+                    .offset_receive(self.data, &mut self.bit, max_bits)?
                 else {
                     self.readcount = self.data.len() + 1;
                     return Err(NetError::UnexpectedEof("Huffman symbol past EOF"));
@@ -661,10 +666,8 @@ impl<'a> MsgReader<'a> {
                 v
             }
             16 => {
-                let v = u16::from_le_bytes([
-                    self.data[self.readcount],
-                    self.data[self.readcount + 1],
-                ]);
+                let v =
+                    u16::from_le_bytes([self.data[self.readcount], self.data[self.readcount + 1]]);
                 self.readcount += 2;
                 self.bit += 16;
                 u32::from(v)

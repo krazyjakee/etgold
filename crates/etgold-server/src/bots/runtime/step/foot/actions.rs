@@ -96,8 +96,8 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
         tick_out: &mut BotTickOutput,
     ) -> Option<BotStepAction> {
-        let mg42_mounted = EntityFlags::from_bits_truncate(obs.e_flags as u32)
-            .contains(EntityFlags::MG42_ACTIVE);
+        let mg42_mounted =
+            EntityFlags::from_bits_truncate(obs.e_flags as u32).contains(EntityFlags::MG42_ACTIVE);
 
         // Native MG42 gunner job: straight final approach to the mount spot, then aim at the gun
         // and tap `+activate`.

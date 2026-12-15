@@ -980,9 +980,10 @@ pub fn load_egw_world(
                             let Some(scene) = read_glb_scene(vfs, path) else {
                                 continue;
                             };
-                            let has_q3_mat = scene.materials.iter().any(|m| {
-                                m.name.as_deref().is_some_and(stock::is_q3_material_name)
-                            });
+                            let has_q3_mat = scene
+                                .materials
+                                .iter()
+                                .any(|m| m.name.as_deref().is_some_and(stock::is_q3_material_name));
                             if has_q3_mat {
                                 // Q3-shader materials need `ShaderLibrary`, baked during spawn.
                                 continue;

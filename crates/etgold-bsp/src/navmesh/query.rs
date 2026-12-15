@@ -142,7 +142,8 @@ impl EgwNavMesh {
                     }
                 }
                 if dense_ok {
-                    return best.map(|(poly_ref, closest)| (poly_ref, closest, best_dist_sq.sqrt()));
+                    return best
+                        .map(|(poly_ref, closest)| (poly_ref, closest, best_dist_sq.sqrt()));
                 }
                 best = None;
                 best_dist_sq = max_dist * max_dist;

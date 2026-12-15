@@ -10,9 +10,9 @@ use glam::Vec3;
 use crate::clipmap::TraceResult;
 use crate::contents::{CONTENTS_BODY, CONTENTS_CORPSE, ENTITYNUM_NONE};
 use crate::pmove::{
-    DT_BACK, DT_FORWARD, EntityFlags, ForcedWeaponSelect, PM_JUMP_DELAY, PRONEDELAY_JUMP,
-    PRONEDELAY_TOGGLE, PRONE_JUMP_DELAY_TIME, PmFlags, PmType, PmoveConfig, PmoveInput,
-    PmoveLocals, PmovePlayerState, PmoveWorld,
+    DT_BACK, DT_FORWARD, EntityFlags, ForcedWeaponSelect, PM_JUMP_DELAY, PRONE_JUMP_DELAY_TIME,
+    PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig, PmoveInput, PmoveLocals,
+    PmovePlayerState, PmoveWorld,
 };
 use crate::slide::{DEAD_SQUARE_MAXS, pm_step_slide_move};
 use crate::weapon::{

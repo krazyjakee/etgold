@@ -2083,14 +2083,24 @@ fn etjump_rapid_rejump_surface_stamina_and_prone_rules_match_3_7_1() {
     let mut ps_normal = player(Vec3::new(0.0, 0.0, STANDING_Z));
     ps_normal.ext.jump_time = BASE_TIME;
     ps_normal.command_time = BASE_TIME + 704;
-    pmove(&mut ps_normal, &jump_input(BASE_TIME + 712), &normal_floor, &cfg);
+    pmove(
+        &mut ps_normal,
+        &jump_input(BASE_TIME + 712),
+        &normal_floor,
+        &cfg,
+    );
     assert!(ps_normal.velocity.z <= 0.0);
 
     let mut ps_pad = player(Vec3::new(0.0, 0.0, STANDING_Z));
     ps_pad.ext.jump_time = BASE_TIME;
     ps_pad.ext.sprint_time = MAX_SPRINT_TIME as f32;
     ps_pad.command_time = BASE_TIME + 704;
-    pmove(&mut ps_pad, &jump_input(BASE_TIME + 712), &nodelay_floor, &cfg);
+    pmove(
+        &mut ps_pad,
+        &jump_input(BASE_TIME + 712),
+        &nodelay_floor,
+        &cfg,
+    );
     assert!(ps_pad.velocity.z > 200.0);
     assert_eq!(ps_pad.ext.jump_time, BASE_TIME + 712);
     assert_eq!(ps_pad.ext.sprint_time, MAX_SPRINT_TIME as f32);
@@ -2101,7 +2111,12 @@ fn etjump_rapid_rejump_surface_stamina_and_prone_rules_match_3_7_1() {
     ps_bug.ext.jump_time = BASE_TIME;
     ps_bug.ext.sprint_time = MAX_SPRINT_TIME as f32;
     ps_bug.command_time = BASE_TIME + 704;
-    pmove(&mut ps_bug, &jump_input(BASE_TIME + 712), &nodelay_floor, &cfg);
+    pmove(
+        &mut ps_bug,
+        &jump_input(BASE_TIME + 712),
+        &nodelay_floor,
+        &cfg,
+    );
     assert!(ps_bug.velocity.z > 200.0);
     assert_eq!(ps_bug.ext.jump_time, BASE_TIME);
     assert_eq!(ps_bug.ext.sprint_time, MAX_SPRINT_TIME as f32);
@@ -2113,13 +2128,23 @@ fn etjump_rapid_rejump_surface_stamina_and_prone_rules_match_3_7_1() {
     let mut ps_inv_normal = player(Vec3::new(0.0, 0.0, STANDING_Z));
     ps_inv_normal.ext.jump_time = BASE_TIME;
     ps_inv_normal.command_time = BASE_TIME + 704;
-    pmove(&mut ps_inv_normal, &jump_input(BASE_TIME + 712), &normal_floor, &cfg);
+    pmove(
+        &mut ps_inv_normal,
+        &jump_input(BASE_TIME + 712),
+        &normal_floor,
+        &cfg,
+    );
     assert!(ps_inv_normal.velocity.z > 200.0);
 
     let mut ps_inv_pad = player(Vec3::new(0.0, 0.0, STANDING_Z));
     ps_inv_pad.ext.jump_time = BASE_TIME;
     ps_inv_pad.command_time = BASE_TIME + 704;
-    pmove(&mut ps_inv_pad, &jump_input(BASE_TIME + 712), &nodelay_floor, &cfg);
+    pmove(
+        &mut ps_inv_pad,
+        &jump_input(BASE_TIME + 712),
+        &nodelay_floor,
+        &cfg,
+    );
     assert!(ps_inv_pad.velocity.z <= 0.0);
 
     // Standing up from prone (`prone_time = -stand_time`, `jump_time = stand_time - 650`) still
@@ -2128,7 +2153,12 @@ fn etjump_rapid_rejump_surface_stamina_and_prone_rules_match_3_7_1() {
     ps_prone.ext.prone_time = -BASE_TIME;
     ps_prone.ext.jump_time = BASE_TIME - PRONE_JUMP_DELAY_TIME;
     ps_prone.command_time = BASE_TIME + 92;
-    pmove(&mut ps_prone, &jump_input(BASE_TIME + 100), &normal_floor, &cfg);
+    pmove(
+        &mut ps_prone,
+        &jump_input(BASE_TIME + 100),
+        &normal_floor,
+        &cfg,
+    );
     assert!(ps_prone.velocity.z <= 0.0);
 
     // Once the remaining 200 ms elapses (`850 ms` since `jump_time`), jumping succeeds and drains
@@ -2138,5 +2168,6 @@ fn etjump_rapid_rejump_surface_stamina_and_prone_rules_match_3_7_1() {
     ps_prone.ext.sprint_time = MAX_SPRINT_TIME as f32;
     pmove(&mut ps_prone, &jump_input(after_prone), &normal_floor, &cfg);
     assert!(ps_prone.velocity.z > 200.0);
-    assert!(ps_prone.ext.sprint_time <= (MAX_SPRINT_TIME - 2500) as f32);
+    // PM_Sprint runs after the jump and restores 1000 units/s above 5000 stamina.
+    assert_eq!(ps_prone.ext.sprint_time, (MAX_SPRINT_TIME - 2500 + 8) as f32);
 }

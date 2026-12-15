@@ -120,7 +120,9 @@ fn loading_backdrop_stays_opaque_on_first_finalizing_frame() {
     assert!(draws_opaque_backdrop(&connecting));
     let mut curtain = MapRevealCurtain::default();
     curtain.begin(1.0, 10);
-    assert!(draws_opaque_backdrop(&LoadingView::curtain(&state, &curtain)));
+    assert!(draws_opaque_backdrop(&LoadingView::curtain(
+        &state, &curtain
+    )));
 }
 
 #[test]

@@ -118,7 +118,8 @@ impl SparseInterpDelayTable {
             && slot < crate::config::NATIVE_MAX_CLIENTS
         {
             if self.dense.len() <= slot {
-                self.dense.resize_with(crate::config::NATIVE_MAX_CLIENTS, Vec::new);
+                self.dense
+                    .resize_with(crate::config::NATIVE_MAX_CLIENTS, Vec::new);
             }
             &mut self.dense[slot]
         } else {

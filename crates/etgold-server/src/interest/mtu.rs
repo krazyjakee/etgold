@@ -2,9 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use etgold_net::protocol::{
-    ENTITY_RAW_FIELDS, ZERO_ENTITY_RAW_FIELDS, delta_entity_bit_len_raw,
-};
+use etgold_net::protocol::{ENTITY_RAW_FIELDS, ZERO_ENTITY_RAW_FIELDS, delta_entity_bit_len_raw};
 use etgold_net::{
     EntityState, FRAGMENT_SIZE, MsgWriter, ProtocolProfile, Snapshot, TrajectoryType,
     delta_entity_bit_len,

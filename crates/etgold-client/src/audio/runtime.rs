@@ -353,8 +353,8 @@ pub fn tick_script_speakers(
         .next()
         .map(|tf| bevy_to_et_pos(tf.translation()));
     let has_bsp = loaded_map.as_deref().is_some_and(|m| m.bsp.is_some());
-    let map_changed = loaded_map.as_ref().is_some_and(|m| m.is_changed())
-        || has_bsp != tick_state.last_has_bsp;
+    let map_changed =
+        loaded_map.as_ref().is_some_and(|m| m.is_changed()) || has_bsp != tick_state.last_has_bsp;
     let speakers_changed = speakers.generation() != tick_state.last_speakers_gen;
     let due_oneshot = speakers
         .next_due_oneshot_ms()

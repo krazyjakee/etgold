@@ -18,9 +18,7 @@ impl BotRuntime {
         obs: &BotPlayerObservation,
         ctx: &BotWorldContext<'_>,
     ) -> Option<BotStepAction> {
-        if !EntityFlags::from_bits_truncate(obs.e_flags as u32)
-            .contains(EntityFlags::MOUNTEDTANK)
-        {
+        if !EntityFlags::from_bits_truncate(obs.e_flags as u32).contains(EntityFlags::MOUNTEDTANK) {
             return None;
         }
         let (mount_origin, hull_yaw_deg, tank_damaged, at_destination) =

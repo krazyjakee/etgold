@@ -218,10 +218,9 @@ fn remount_vfs_slot(
     let Some(current) = vfs_slot.as_deref() else {
         return Ok(false);
     };
-    let (vfs, rebuilt) =
-        rescope_or_build_vfs_with(current, fs_game, force_rebuild, |vfs| {
-            gamestate.apply_to_vfs(vfs);
-        })?;
+    let (vfs, rebuilt) = rescope_or_build_vfs_with(current, fs_game, force_rebuild, |vfs| {
+        gamestate.apply_to_vfs(vfs);
+    })?;
     let resource = MapVfsResource::new(vfs);
     *vfs_slot = Some(Arc::clone(&resource.vfs));
     commands.insert_resource(AudioVfs(Arc::clone(&resource.vfs)));

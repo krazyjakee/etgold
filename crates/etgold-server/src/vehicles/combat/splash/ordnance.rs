@@ -378,9 +378,10 @@ impl NativeVehicleGameHost {
                             0.5 * CUSTOM_PROJECTILE_GRAVITY * g_scale * step_dt,
                         );
                 }
-                let motion = ordnance::step_missile(&mut o, level_time, world, &bodies, |id, pos| {
-                    self.world_ents.train_velocity(id, pos)
-                });
+                let motion =
+                    ordnance::step_missile(&mut o, level_time, world, &bodies, |id, pos| {
+                        self.world_ents.train_velocity(id, pos)
+                    });
                 if let Some((v0, g_scale)) = custom_vel_start
                     && matches!(motion, Motion::Moving)
                 {

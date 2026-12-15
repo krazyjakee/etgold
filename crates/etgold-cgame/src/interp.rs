@@ -613,10 +613,9 @@ impl SnapshotInterpolator {
         let snap = &snap_buf.snap;
         let snap_sorted = snap_buf.sorted;
 
-        let (next_entities, next_sorted) = self
-            .next_snap
-            .as_ref()
-            .map_or((&[][..], true), |ns| (ns.snap.entities.as_slice(), ns.sorted));
+        let (next_entities, next_sorted) = self.next_snap.as_ref().map_or((&[][..], true), |ns| {
+            (ns.snap.entities.as_slice(), ns.sorted)
+        });
 
         let snap_dt_sec = self
             .next_snap

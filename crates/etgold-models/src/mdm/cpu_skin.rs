@@ -279,10 +279,7 @@ pub fn lod_indices_into(surface: &MdmSurface, render_count: usize, out: &mut Vec
             if u < render_count {
                 idx
             } else {
-                resolved
-                    .get(u - render_count)
-                    .copied()
-                    .unwrap_or(fallback)
+                resolved.get(u - render_count).copied().unwrap_or(fallback)
             }
         };
         for &[i0, i1, i2] in &surface.triangles {

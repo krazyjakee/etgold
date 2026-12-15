@@ -353,8 +353,7 @@ pub(super) fn sample_chunk_subcells(
             let y = chunk_origin_et.y
                 + (sy as f32 + 0.15 + 0.7 * u64_to_unit(rng)) * GRASS_SUBCELL_SIZE;
 
-            let Some((hit_tile, z, n)) =
-                sample_normal_fast(&egw.tiles, tile_grid, last_tile, x, y)
+            let Some((hit_tile, z, n)) = sample_normal_fast(&egw.tiles, tile_grid, last_tile, x, y)
             else {
                 samples.push(None);
                 continue;
@@ -527,15 +526,15 @@ pub(super) fn build_chunk_layer_mesh(
                         |x, y| data.grid_height(x, y),
                     )
                 };
-                let Some((pz, normal)) = egw
-                    .tiles
-                    .get(sub.tile_idx)
-                    .and_then(sample_tile)
-                    .or_else(|| {
-                        tile_grid
-                            .find_tile_at(&egw.tiles, px, py, None)
-                            .and_then(|idx| egw.tiles.get(idx).and_then(sample_tile))
-                    })
+                let Some((pz, normal)) =
+                    egw.tiles
+                        .get(sub.tile_idx)
+                        .and_then(sample_tile)
+                        .or_else(|| {
+                            tile_grid
+                                .find_tile_at(&egw.tiles, px, py, None)
+                                .and_then(|idx| egw.tiles.get(idx).and_then(sample_tile))
+                        })
                 else {
                     continue;
                 };

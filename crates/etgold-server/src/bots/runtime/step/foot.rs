@@ -136,8 +136,7 @@ impl BotRuntime {
 
         let pickup_sel = if obs.alive && !ctx.pickups.is_empty() {
             let max_hp = obs.max_health.max(1);
-            let wants_health =
-                obs.health < max_hp && (obs.health as f32 / max_hp as f32) < 0.85;
+            let wants_health = obs.health < max_hp && (obs.health as f32 / max_hp as f32) < 0.85;
             let ammo_low = obs.ammo_fraction < 0.25;
             if wants_health || ammo_low {
                 self.spatial_grid.query_radius(

@@ -523,9 +523,7 @@ pub fn build_tile_terrain_data_image(
     world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
 ) -> Image {
     let grid = WorldTileGrid::build(world_tiles);
-    let hint_tile = world_tiles
-        .iter()
-        .position(|(t, _)| std::ptr::eq(t, tile));
+    let hint_tile = world_tiles.iter().position(|(t, _)| std::ptr::eq(t, tile));
     build_tile_terrain_data_image_indexed(tile, data, sun, world_tiles, &grid, hint_tile)
 }
 

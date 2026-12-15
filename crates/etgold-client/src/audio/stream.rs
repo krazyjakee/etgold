@@ -539,9 +539,11 @@ mod tests {
         let rate_22k = NonZeroU32::new(22_050).unwrap();
 
         // Same-rate 16-bit stereo with >2 output channels (extra channel stays untouched).
-        let stereo_i16 =
-            StreamedWav::new(test_pcm_wav(2, 48_000, &[0, 16384, -16384, 8192]).into(), rate_48k)
-                .unwrap();
+        let stereo_i16 = StreamedWav::new(
+            test_pcm_wav(2, 48_000, &[0, 16384, -16384, 8192]).into(),
+            rate_48k,
+        )
+        .unwrap();
         let mut l = [9.0f32; 4];
         let mut r = [9.0f32; 4];
         let mut extra = [5.0f32; 4];
