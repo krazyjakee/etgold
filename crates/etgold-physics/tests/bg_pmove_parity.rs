@@ -2169,5 +2169,8 @@ fn etjump_rapid_rejump_surface_stamina_and_prone_rules_match_3_7_1() {
     pmove(&mut ps_prone, &jump_input(after_prone), &normal_floor, &cfg);
     assert!(ps_prone.velocity.z > 200.0);
     // PM_Sprint runs after the jump and restores 1000 units/s above 5000 stamina.
-    assert_eq!(ps_prone.ext.sprint_time, (MAX_SPRINT_TIME - 2500 + 8) as f32);
+    assert_eq!(
+        ps_prone.ext.sprint_time,
+        (MAX_SPRINT_TIME - 2500 + 8) as f32
+    );
 }
