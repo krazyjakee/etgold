@@ -101,6 +101,12 @@ struct HurtTrigger {
     timestamp: i32,
 }
 
+#[derive(Debug, Clone)]
+struct GameModelState {
+    state: EntityState,
+    gate: Option<(String, bool)>,
+}
+
 /// Runtime state of the authored `.egw` world entities.
 #[derive(Debug, Clone, Default)]
 pub(in crate::vehicles) struct WorldEntState {
@@ -112,7 +118,7 @@ pub(in crate::vehicles) struct WorldEntState {
     doors: Vec<Door>,
     explosives: Vec<Explosive>,
     statics: Vec<StaticBrush>,
-    models: Vec<(EntityState, (String, bool))>,
+    models: Vec<GameModelState>,
     triggers: Vec<TriggerVolume>,
     pushers: Vec<PushTrigger>,
     relays: Vec<RelayDef>,
@@ -425,7 +431,10 @@ impl NativeVehicleGameHost {
                 weapon: if model.frames > 0 { 50 } else { 0 },
                 ..Default::default()
             };
-            self.world_ents.models.push((state, model.gate));
+            self.world_ents.models.push(GameModelState {
+                state,
+                gate: model.gate,
+            });
         }
         self.world_ents.relays = parsed.relays;
         self.world_ents.delays = parsed.delays;
@@ -750,6 +759,7 @@ impl NativeVehicleGameHost {
             + self.world_ents.doors.len()
             + self.world_ents.explosives.len()
             + self.world_ents.statics.len()
+            + self.world_ents.models.len()
             + self.world_ents.markers.len()
             + 1;
         let mut out = Vec::with_capacity(cap);
@@ -827,14 +837,14 @@ impl NativeVehicleGameHost {
                 TrackedEntity::new(es, EntityTeam::Neutral, false, e.mins, e.maxs).with_broadcast(),
             );
         }
-        for (es, (id, built)) in &self.world_ents.models {
-            if self
-                .objectives
-                .get(id)
-                .is_some_and(|o| o.is_built() == *built)
-            {
+        for model in &self.world_ents.models {
+            if model.gate.as_ref().is_none_or(|(id, built)| {
+                self.objectives
+                    .get(id)
+                    .is_some_and(|o| o.is_built() == *built)
+            }) {
                 out.push(TrackedEntity::new(
-                    *es,
+                    model.state,
                     EntityTeam::Neutral,
                     false,
                     Vec3::splat(-64.),
