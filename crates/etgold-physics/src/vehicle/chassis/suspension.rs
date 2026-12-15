@@ -95,12 +95,30 @@ pub(super) fn sample_suspension(
             false,
         );
         let contact_point = if tr.start_solid || tr.all_solid {
-            // Mount buried in geometry: fully bottomed, climb out gradually.
-            sample.lift = sample.lift.max(EMBEDDED_PROBE_LIFT);
-            sample.contacts += 1;
-            sample.accel += (stiffness * max_compression - damping * heave_speed).max(0.0);
-            normal_sum += frame.up;
-            mount
+            // Only a reachable top can support the suspension. An embedded probe
+            // against a tall wall must not lift the vehicle another step every tick.
+            let top = world.trace_world_and_entities(
+                mount + Vec3::Z * spec.step_height,
+                mount,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                pass_entity_num,
+                PROBE_MASK,
+                false,
+            );
+            if !top.start_solid
+                && !top.all_solid
+                && top.fraction < 1.0
+                && top.plane_normal.z >= super::collision::WALL_NORMAL_Z
+            {
+                sample.lift = sample.lift.max(EMBEDDED_PROBE_LIFT);
+                sample.contacts += 1;
+                sample.accel += (stiffness * max_compression - damping * heave_speed).max(0.0);
+                normal_sum += top.plane_normal;
+                mount
+            } else {
+                end
+            }
         } else if tr.fraction < 1.0 {
             let wheel_z = mount_z - tr.fraction * ray_len;
             let mut compression = sag + wheel_z;

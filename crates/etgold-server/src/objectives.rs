@@ -50,6 +50,7 @@ use capture_flags::parse_capture_flag;
 pub use capture_flags::{
     CaptureFlag, CaptureFlagDef, DEFAULT_CAPTURE_FLAG_RADIUS, MAX_CAPTURE_FLAGS,
 };
+pub(crate) use capture_flags::{POLE_MAXS, POLE_MINS};
 pub use carryables::{
     Carryable, CarryableDef, CarryableState, CarryableTouchResult, DEFAULT_CARRYABLE_RADIUS,
     DEFAULT_CARRYABLE_RETURN_MS, DEFAULT_DROPOFF_RADIUS, DROP_REPICKUP_COOLDOWN_MS, DeliveryResult,
@@ -79,6 +80,7 @@ pub struct MapObjectives {
     dropoff_zones: Vec<DropoffZone>,
     dropoff_by_id: HashMap<String, usize>,
     capture_flags: Vec<CaptureFlag>,
+    flag_time_ms: i32,
     capture_flag_by_id: HashMap<String, usize>,
     regions: RegionView,
     /// Distinct model paths.
@@ -223,6 +225,7 @@ impl MapObjectives {
                 out.capture_flags.push(CaptureFlag {
                     def,
                     owner,
+                    transition: None,
                     locked: false,
                     entity: None,
                     model_indices: [0; 3],
@@ -735,43 +738,7 @@ impl MapObjectives {
             es.apos.tr_base = angles;
             out.push((es, item_mins, item_maxs));
         }
-        // CG_Trap uses teamNum 1 to select flagpole animation. The frame encodes ownership.
-        let flag_mins = Vec3::new(-24.0, -24.0, 0.0);
-        let flag_maxs = Vec3::new(24.0, 24.0, 128.0);
-        for f in &self.capture_flags {
-            let Some(number) = f.entity else {
-                continue;
-            };
-            let modelindex = self.model_cs(f.active_model_slot());
-            if modelindex <= 0 {
-                continue;
-            }
-            let angles = Vec3::new(0.0, f.def.yaw_deg, 0.0);
-            let mut es = EntityState {
-                number,
-                e_type: ET_GENERAL,
-                modelindex,
-                origin: f.def.origin,
-                angles,
-                ..Default::default()
-            };
-            if self
-                .models
-                .get((f.active_model_slot() - 1) as usize)
-                .is_some_and(|path| path.eq_ignore_ascii_case(capture_flags::STOCK_POLE))
-            {
-                es.e_type = 18; // ET_TRAP
-                es.team_num = 1;
-                es.frame = match f.owner {
-                    EntityTeam::Axis => 3,
-                    EntityTeam::Allies => 4,
-                    EntityTeam::Neutral => 0,
-                };
-            }
-            es.pos.tr_base = f.def.origin;
-            es.apos.tr_base = angles;
-            out.push((es, flag_mins, flag_maxs));
-        }
+        self.push_flag_states(&mut out);
         out
     }
 }

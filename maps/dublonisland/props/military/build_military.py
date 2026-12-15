@@ -23,9 +23,8 @@ kit's original algae-stained concrete. id Tech 3 Z-up, 32 u = 1 m, origin on the
                                     rear (-X) entry ramp.
   gun_type89_127mm                  twin 12.7 cm/40 mount, barrels to +X at 18 deg elevation.
   aa_fire_control (+ _destroyed)    octagonal lookout pit, stereo rangefinder, comms mast.
-  ijn_pillbox                       144 x 144 x 88 casemate, 18 u walls, 64 x 18 slits at
-                                    z 48..66 on +X and +Y, rear (-X) door behind an internal
-                                    blast baffle, MG shelves.
+  ijn_pillbox                       144 x 144 x 144 casemate, 18 u walls, 64 x 18 slits at
+                                    z 48..66 on +X and +Y, open 80 x 112 rear (-X) door, MG shelves.
 
 Usage:
   blender -b --python maps/dublonisland/props/military/build_military.py -- [names...] [--no-preview]
@@ -1060,11 +1059,13 @@ def build_fire_control(c: MM, collide, destroyed=False):
 # IJN pillbox (+6 u raised floor & -24 u solid foundation skirt -> zero terrain Z-fight/poke!)
 # =============================================================================================
 PB_FL = 6.0
+PB_DOOR = 112.0
+PB_CEILING = PB_DOOR + 8.0
 
 
 def pillbox_boxes():
-    """(label, lo, hi) solid pieces: walls split around slits and the door, baffle, shelves."""
-    W, I, F, R0 = 72.0, 54.0, PB_FL, PB_FL + 70.0
+    """(label, lo, hi) solid pieces: walls split around slits and the door, shelves."""
+    W, I, F, R0 = 72.0, 54.0, PB_FL, PB_FL + PB_CEILING
     b = [
         # +X wall (slit y -32..32, z F+48..F+66)
         ("px_a", (I, -W, F), (W, -32, R0)), ("px_b", (I, 32, F), (W, W, R0)),
@@ -1072,13 +1073,10 @@ def pillbox_boxes():
         # +Y wall (slit x -10..54)
         ("py_a", (-I, I, F), (-10, W, R0)), ("py_low", (-10, I, F), (I, W, F + 48)),
         ("py_top", (-10, I, F + 66), (I, W, R0)),
-        # -X wall (door y -54..-14, z F..F+64)
-        ("nx_a", (-W, -W, F), (-I, -I, R0)), ("nx_b", (-W, -14, F), (-I, W, R0)),
-        ("nx_lintel", (-W, -I, F + 64), (-I, -14, R0)),
-        # -Y wall
+        # Centered, straight approach even with the player box at 45 degrees to the door.
+        ("nx_a", (-W, -W, F), (-I, -40, R0)), ("nx_b", (-W, 40, F), (-I, W, R0)),
+        ("nx_lintel", (-W, -40, F + PB_DOOR), (-I, 40, R0)),
         ("ny", (-I, -W, F), (I, -I, R0)),
-        # internal blast baffle shielding the door
-        ("baffle", (-14, -I, F), (-4, 0, R0)),
         # MG shelves under the slits
         ("shelf_x", (40, -34, F + 40), (I, 34, F + 46)), ("shelf_y", (-8, 40, F + 40), (I, I, F + 46)),
     ]
@@ -1092,10 +1090,11 @@ def build_pillbox(c: MM, collide):
     # Solid concrete foundation plinth (-24..+6 u) so pillbox seals sloped bluffs & never Z-fights terrain
     obox(inner, (-72, -72, -24), (72, 72, F))
     for label, lo, hi in pillbox_boxes():
-        obox(inner if label.startswith("shelf") or label == "baffle" else walls, lo, hi)
-    roof_pts = [Vector((x, y, F + 70.0)) for x in (-72, 72) for y in (-72, 72)] + \
-               [Vector((x, y, F + 80.0)) for x in (-72, 72) for y in (-72, 72)] + \
-               [Vector((x, y, F + 88.0)) for x in (-60, 60) for y in (-60, 60)]
+        obox(inner if label.startswith("shelf") else walls, lo, hi)
+    ceiling = F + PB_CEILING
+    roof_pts = [Vector((x, y, ceiling)) for x in (-72, 72) for y in (-72, 72)] + \
+               [Vector((x, y, ceiling + 10)) for x in (-72, 72) for y in (-72, 72)] + \
+               [Vector((x, y, ceiling + 18)) for x in (-60, 60) for y in (-60, 60)]
     walls.hull(roof_pts)
     if not c.lod1:
         det = Acc("details", c.dark, units_per_tile=48.0)
@@ -1112,12 +1111,14 @@ def build_pillbox(c: MM, collide):
                 walls.hull([(72, -40, F + 66), (72, 40, F + 66), (73.5, -40, F + 70), (73.5, 40, F + 70), (72, -40, F + 68), (72, 40, F + 68)])
             else:
                 walls.hull([(-18, 72, F + 66), (62, 72, F + 66), (-18, 73.5, F + 70), (62, 73.5, F + 70), (-18, 72, F + 68), (62, 72, F + 68)])
-        obox(det, (-73, -56, F), (-71.5, -52, F + 64))  # door frame
-        obox(det, (-73, -16, F), (-71.5, -12, F + 64))
-        obox(det, (-73, -56, F + 62), (-71.5, -12, F + 66))
+        # Trim stays outside the clear opening.
+        lintel = F + PB_DOOR
+        for y in (-44, 40):
+            obox(det, (-74, y, F), (-72, y + 4, lintel))
+        obox(det, (-74, -44, lintel), (-72, 44, lintel + 4))
         for y in (-20.0, 20.0):  # MG pintle sockets on the shelf
             det.cyl((47, y, F + 46), (47, y, F + 50), 2.5, seg=8)
-        det.cyl((0, 0, F + 68), (0, 0, F + 71), 6, seg=10)  # vent collar, 2 u proud of the ceiling
+        det.cyl((0, 0, ceiling - 2), (0, 0, ceiling + 1), 6, seg=10)  # vent collar, 2 u proud of the ceiling
         link_all(det)
     link_all(walls, inner)
     if collide:
@@ -1215,8 +1216,8 @@ PROPS = {
         "Octagonal concrete fire-control lookout pit with a twin-arm stereoscopic rangefinder on a pedestal, comms mast with yard and guys, telephone box and plotting table."),
     "aa_fire_control_destroyed": (lambda c, collide: build_fire_control(c, collide, True), (224, 224, 90),
         "Wrecked fire-control pit: shattered scorched walls, broken pedestal, rangefinder wreckage on the burnt floor, snapped mast lying across the pit, rubble."),
-    "ijn_pillbox": (build_pillbox, (144, 144, 88),
-        "Shoreline concrete MG casemate: 18 u algae-stained walls, chamfered roof slab, two 64 x 18 firing slits (z 48..66) with splayed frames on +X and +Y, MG shelves, rear door behind an internal blast baffle."),
+    "ijn_pillbox": (build_pillbox, (144, 144, 144),
+        "Shoreline concrete MG casemate: 18 u algae-stained walls, chamfered roof slab, two 64 x 18 firing slits (z 48..66) with splayed frames on +X and +Y, MG shelves, 80 x 112 rear doorway."),
 }
 
 PROP_TOML = """# Dublon Island military prop. Built by ../build_military.py (Blender) into

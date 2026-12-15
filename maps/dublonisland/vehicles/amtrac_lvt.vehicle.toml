@@ -70,8 +70,8 @@ label = "Driver"
 role = "driver"
 attach_tag = "tag_seat_driver"
 local_offset = [64.0, 18.0, 44.0]
-# Periscope above the closed driver's hatch (z 67.5).
-eye_offset = [0.0, 0.0, 34.0]
+# Look over the forward lip of the cab, clear of the roof even looking down 30 degrees.
+eye_offset = [16.0, 0.0, 44.0]
 exposed = false
 attached_to_turret = false
 can_fire_personal_weapon = false

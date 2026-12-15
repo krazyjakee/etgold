@@ -158,10 +158,11 @@ impl NativeVehicleGameHost {
 
     /// Per-frame `egw_capture_flag` / `team_WOLF_checkpoint` upkeep: evaluate `lock_on_objectives`
     /// stage locks and let living on-foot players capture unlocked forward flags on touch.
-    pub(super) fn tick_capture_flags(&mut self) {
+    pub(super) fn tick_capture_flags(&mut self, level_time: i32) {
         if !self.objectives.has_capture_flags() {
             return;
         }
+        self.objectives.advance_flags(level_time);
         let _ = self.objectives.tick_capture_flag_locks();
 
         let mut cids: Vec<i32> = self.players.keys().copied().collect();

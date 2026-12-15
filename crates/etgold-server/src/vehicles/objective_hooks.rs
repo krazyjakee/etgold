@@ -31,7 +31,9 @@ use super::{
 };
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
-use crate::objectives::{BuildOutcome, CABINET_MAXS, CABINET_MINS, MapObjectives};
+use crate::objectives::{
+    BuildOutcome, CABINET_MAXS, CABINET_MINS, MapObjectives, POLE_MAXS, POLE_MINS,
+};
 use crate::territory::TerritoryHostEvent;
 
 /// `GAMESOUND_WORLD_BUILD` ("sound/world/build.wav") for `EV_GENERAL_SOUND`.
@@ -162,6 +164,21 @@ impl NativeVehicleGameHost {
                 self.objective_host.linked.push(num);
             }
         }
+        for flag in self.objectives.capture_flags() {
+            if let Some(num) = flag.entity.filter(|_| flag.solid_pole()) {
+                engine.link_entity(LinkedEntity::with_world_bounds(
+                    num,
+                    flag.def.origin,
+                    Vec3::ZERO,
+                    POLE_MINS,
+                    POLE_MAXS,
+                    CONTENTS_SOLID,
+                    None,
+                    ENTITYNUM_NONE,
+                ));
+                self.objective_host.linked.push(num);
+            }
+        }
         // `SP_misc_cabinet_*`: a networked stand is a solid axial box (a stand baked into the
         // static world collides through the world instead).
         for c in self.objectives.cabinets() {
@@ -219,7 +236,7 @@ impl NativeVehicleGameHost {
             }
         }
         self.tick_carryables(level_time, engine.collision_world());
-        self.tick_capture_flags();
+        self.tick_capture_flags(level_time);
         for event in self.objectives.drain_events() {
             self.announce_objective_event(&event, engine);
             self.objective_event_feedback(&event, level_time, engine);

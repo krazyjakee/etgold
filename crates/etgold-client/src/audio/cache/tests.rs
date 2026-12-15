@@ -445,3 +445,16 @@ fn compressed_sound_decode_budget_scales_with_resampling_and_rejects_garbage() {
         Ok(())
     );
 }
+
+#[test]
+fn base_only_clients_have_distinct_pcm_hit_cues() {
+    let (dir, vfs) = temp_cache_vfs("hit-cues");
+    let cues = ["hit", "hithead", "hitteam"].map(|name| {
+        let bytes = read_sound_bytes(&vfs, &format!("sound/hitsounds/{name}.wav")).unwrap();
+        assert!(parse_wav_header(&bytes).unwrap().duration_ms() > 50.0);
+        bytes
+    });
+    assert_ne!(cues[0], cues[1]);
+    assert_ne!(cues[0], cues[2]);
+    let _ = std::fs::remove_dir_all(dir);
+}

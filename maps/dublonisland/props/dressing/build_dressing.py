@@ -152,20 +152,49 @@ def build_sake_barrels(b: DB):
 
 
 def jar(b: DB, cx, cy, s, mat, lid=False, col="", lod="both"):
-    prof = [(8, 0), (15, 7), (18.5, 20), (16, 32), (9.5, 39), (11, 42)]
-    b.lathe(mat, cx, cy, [(r * s, z * s) for r, z in prof], seg=12, col=col, lod=lod)
+    if b.lod1 and lod == "lod0":
+        return
+    # Share vertices across the wheel-thrown profile, with a single UV seam at +X.
+    profile = [(8, 0), (9, 2), (15, 7), (17, 12), (18.5, 20), (18, 26),
+               (16, 32), (13, 36), (9.5, 39), (11, 41), (11, 42)]
+    if b.lod1:
+        profile = [profile[i] for i in (0, 2, 4, 6, 8, 10)]
+    if not lid:
+        profile.extend([(8, 42), (7, 35)])  # rolled lip and recessed mouth
+    a = K.Acc("stoneware", b.extra[mat], box_uv=False)
+    n = 8 if b.lod1 else 16
+    angles = [math.tau * i / n for i in range(n)]
+    rings = []
+    for r, z in profile:
+        ring = [a.bm.verts.new((cx + r * s * math.cos(t), cy + r * s * math.sin(t), z * s))
+                for t in angles]
+        if rings:
+            v0, v1 = rings[-1][1], (z + 1) / 44
+            prev = rings[-1][0]
+            for i in range(n):
+                j = (i + 1) % n
+                f = a.bm.faces.new((prev[i], prev[j], ring[j], ring[i]))
+                u0, u1 = i / n, (i + 1) / n
+                for loop, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                    loop[a.uv].uv = uv
+        rings.append((ring, (z + 1) / 44))
+    for ring, v in (rings[0], rings[-1]):
+        cap = a.bm.faces.new(ring)
+        for loop, t in zip(cap.loops, angles):
+            loop[a.uv].uv = (0.5 + 0.25 * math.cos(t), v + 0.018 * math.sin(t))
+    K.link_acc(a, sharp_deg=50)
+    if col is not None:
+        b.colcyl((cx, cy), 18.5 * s, 0, 42 * s, col)
     if lid:
-        b.cyl(T_TIMBER, (cx, cy, 42 * s), (cx, cy, 42 * s + 2.5), 12.5 * s, seg=10, col=None, lod="lod0")
-    else:
-        b.cyl("@ceramic_dark", (cx, cy, 41 * s), (cx, cy, 41.6 * s), 8.5 * s, seg=10, col=None, lod="lod0")
+        b.cyl(T_TIMBER, (cx, cy, 42 * s), (cx, cy, 42 * s + 2.5), 12.5 * s, seg=12, col=None)
 
 
 def build_jar_cluster(b: DB):
     """Glazed stoneware storage jars for water, shoyu and pickles."""
-    jar(b, -12, -8, 1.15, "@ceramic", lid=True)
-    jar(b, 20, 12, 0.9, "@ceramic_dark")
-    jar(b, 16, -22, 0.66, "@ceramic", lid=True)
-    jar(b, -14, 26, 0.6, "@ceramic_dark", col=None, lod="lod0")
+    jar(b, -12, -8, 1.15, "@jar", lid=True)
+    jar(b, 20, 12, 0.9, "@jar_dark")
+    jar(b, 16, -22, 0.66, "@jar", lid=True)
+    jar(b, -14, 26, 0.6, "@jar_dark", col=None, lod="lod0")
     b.cyl(T_STEEL, (-12, -8, 51), (-12, -8, 55), 4.5, seg=8, col=None, lod="lod0")  # dipper cup on the lid
     b.strut(T_TIMBER, (-12, -8, 53), (4, -2, 56), 1.2, lod="lod0")
 
@@ -425,46 +454,90 @@ def build_aa_gun_25mm(b: DB):
 
 
 def build_truck_wreck(b: DB):
-    """Burnt-out six-wheel navy cargo truck stripped to the frame."""
-    for sy in (-1, 1):
-        b.box(T_RUST, (-108, sy * 15 - 3, 24), (112, sy * 15 + 3, 32), col=None)   # chassis rails
-    for (x, y, flat) in ((84, 36, False), (84, -36, True), (-52, 36, False), (-52, -36, False), (-86, 36, True)):
-        z = 12 if flat else 17
-        b.wheel((x, y, z), 17 if not flat else 13, 10)
-    b.strut(T_RUST, (84, -38, 16), (84, 38, 16), 4)
-    b.strut(T_RUST, (-52, -38, 17), (-52, 38, 17), 4)
-    b.strut(T_RUST, (-86, -30, 15), (-86, 38, 16), 4)
-    b.cyl(T_RUST, (-86, -38, 7), (-86, -30, 7), 8, seg=10, col=None, lod="lod0")   # bare hub on the ground
-    # engine bay and scorched bonnet, one side panel sprung open
-    b.box(T_RUST, (62, -20, 32), (114, 20, 58), col="metal")
-    b.box(T_DARK, (114, -17, 34), (116.5, 17, 56), col=None, lod="lod0")           # radiator
-    b.rbox(T_RUST, (88, 27, 60), (50, 20, 1.6), roll=52, lod="lod0")
-    for sy in (-1, 1):
-        b.hull(T_RUST, [(x, sy * y, z) for (x, z) in ((66, 30), (104, 30), (72, 40), (98, 40)) for y in (22, 44)], col=None)
-    # roofless cab
-    b.box(T_BURNT, (14, -34, 32), (62, 34, 36), col=None)
-    for sy in (-1, 1):
-        b.box(T_RUST, (16, sy * 34 - 1.5, 36), (60, sy * 34 + 1.5, 60), col=None)
-        b.strut(T_RUST, (60, sy * 33, 58), (54, sy * 33, 92), 2.5)
-    b.strut(T_RUST, (54, -34, 91), (54, 34, 91), 2.5)
-    b.box(T_RUST, (14, -34, 36), (17, 34, 74), col=None)                           # cab back
-    b.box(T_DARK, (22, -28, 36), (40, 28, 46), col=None, lod="lod0")               # seat springs
-    b.strut(T_DARK, (56, 16, 52), (44, 16, 66), 1.6, lod="lod0")                   # steering column
-    b.cyl(T_DARK, (43, 16, 65), (42, 16, 67), 9, seg=10, col=None, lod="lod0")
-    # cargo bed: one side burnt away, tailgate dropped
-    b.box(T_BURNT, (-112, -38, 34), (12, 38, 39), col=None)
-    b.box(T_BURNT, (-112, 36, 39), (12, 39, 60), col=None)
-    b.box(T_BURNT, (-112, -39, 39), (-70, -36, 54), col=None)
-    b.box(T_BURNT, (-30, -39, 39), (12, -36, 47), col=None, lod="lod0")
-    b.rbox(T_BURNT, (-118, 0, 28), (3, 74, 22), pitch=-20, lod="lod0")
-    for x in (-96, -44):                                                           # bare tilt hoops
-        for sy in (-1, 1):
-            b.strut(T_RUST, (x, sy * 37, 58), (x, sy * 30, 92), 2)
-        b.strut(T_RUST, (x, -30, 92), (x, 30, 92), 2)
-    b.box(T_RUST, (-64, -24, 39), (-36, 4, 62), col=None, lod="lod0")              # scorched drum
-    b.colbox((-112, -39, 20), (12, 39, 40), "metal")
-    b.colbox((-112, 35, 40), (12, 39, 60), "wood")
-    b.colbox((14, -35, 20), (62, 35, 60), "metal")
+    """Fire-damaged cargo truck. Front is +X, nearside door and bed boards are missing."""
+    paint = "@wreck"
+    # Twin channels, crossmembers, axles and differentials. The rear wheel on the
+    # burnt side has lost its tyre but the hub is still attached to the axle.
+    for y in (-18, 18):
+        b.box(T_DARK, (-112, y - 3, 22), (114, y + 3, 30), col="metal")
+    for x in (-104, -64, -18, 16, 58, 96):
+        b.box(paint, (x - 2, -37, 29), (x + 2, 37, 34), col=None, lod="lod0")
+    for x in (-88, -50, 84):
+        b.cyl(T_DARK, (x, -36, 17), (x, 36, 17), 3.5, seg=8)
+        b.cyl(paint, (x - 6, 0, 17), (x + 6, 0, 17), 7, seg=8, lod="lod0")
+        for side in (-1, 1):
+            # Leaf springs couple the axle to the underside of each chassis rail.
+            b.box(T_DARK, (x - 14, side * 18 - 2, 19), (x + 14, side * 18 + 2, 23), col=None)
+            y = 34 * side
+            bare = x == -88 and side < 0
+            radius = 11 if bare else 17
+            b.cyl(paint if bare else T_DARK, (x, y - 6, 17), (x, y + 6, 17), radius,
+                  seg=16, col="metal")
+            b.cyl(paint, (x, y + side * 6, 17), (x, y + side * 8, 17), 9, seg=12)
+            b.cyl(T_DARK, (x, y + side * 8, 17), (x, y + side * 10, 17), 4, seg=8, lod="lod0")
+            if not b.lod1:
+                for k in range(6):
+                    t = k * math.tau / 6
+                    ax, az = x + 6 * math.cos(t), 17 + 6 * math.sin(t)
+                    b.cyl(T_DARK, (ax, side * 42, az), (ax, side * 43, az), 1.5, seg=5)
+    # Canted bonnet, open radiator grille, one surviving headlamp and folded fenders.
+    b.box(T_DARK, (58, -20, 30), (109, 20, 57), col="metal", bevel=3)
+    b.rbox(paint, (84, 0, 59), (54, 44, 4), pitch=-4)
+    b.box(paint, (108, -21, 29), (112, 21, 58), col="metal", bevel=1.5)
+    b.box(T_DARK, (112, -17, 32), (113, 17, 54), col=None)
+    for y in range(-15, 16, 4):
+        b.strut(paint, (113, y, 32), (114, y + (2 if y > 0 else 0), 54), 1.8, lod="lod0")
+    b.rbox(paint, (114, 0, 24), (5, 82, 6), yaw=-2, roll=5, col="metal")
+    for side in (-1, 1):
+        y = 31 * side
+        b.box(paint, (54, y - 12, 37), (102, y + 12, 41), col="metal", bevel=1)
+        b.rbox(paint, (105, y, 36), (12, 24, 3), pitch=-38 if side < 0 else -20)
+        b.cyl(paint, (95, y, 46), (103, y, 46), 6, seg=10)
+        b.cyl(T_DARK if side < 0 else T_STEEL, (103, y, 46), (105, y, 46), 4.5, seg=10)
+        b.box(paint, (59, side * 20 - 1, 33), (100, side * 20 + 1, 58), col=None)
+        for x in range(66, 90, 4):
+            b.strut(T_DARK, (x, side * 22, 45), (x + 1, side * 22, 54), 1.5, lod="lod0")
+    # Bent cab pillars meet the window rails, the remains of the door and the dash.
+    b.box(T_DARK, (8, -34, 30), (59, 34, 35), col="metal")
+    b.box(paint, (8, -33, 35), (12, 33, 66), col="metal")
+    b.box(paint, (51, -33, 35), (59, 33, 62), col="metal", bevel=2)
+    for side in (-1, 1):
+        y = 32 * side
+        b.box(paint, (10, y - 2, 34), (58, y + 2, 42 if side < 0 else 61), col="metal")
+        b.box(T_DARK, (14, side * 38 - 5, 23), (53, side * 38 + 5, 26), col="metal")
+        b.strut(paint, (56, y, 59), (51, y, 87), 3.5)
+        b.strut(paint, (10, y, 61), (10, y, 86 + side * 3), 4)
+        b.strut(paint, (10, y, 86 + side * 3), (51, y, 87), 3)
+        b.box(T_BURNT, (16, side * 15 - 12, 36), (38, side * 15 + 12, 44), col=None)
+        b.rbox(T_BURNT, (18, side * 15, 53), (5, 24, 22), pitch=12, lod="lod0")
+    b.strut(paint, (51, -33, 87), (51, 33, 87), 4)
+    b.strut(paint, (56, 0, 61), (51, 0, 87), 2)
+    b.rbox(paint, (24, 0, 87), (30, 68, 3), roll=5, col="metal")
+    b.strut(T_DARK, (56, 14, 46), (40, 14, 62), 2, lod="lod0")
+    wheel = [(40 + 5 * math.cos(t), 14 + 8 * math.sin(t), 62 + 5 * math.cos(t))
+             for t in (math.tau * k / 12 for k in range(12))]
+    for k, a in enumerate(wheel):
+        b.strut(T_DARK, a, wheel[(k + 1) % 12], 1.4, lod="lod0")
+        if k % 4 == 0:
+            b.strut(paint, a, (40, 14, 62), 1, lod="lod0")
+    # Split sideboards and bent canvas supports terminate on their steel stakes.
+    b.box(T_BURNT, (-112, -38, 34), (7, 38, 39), col="wood")
+    for side in (-1, 1):
+        y = 37 * side
+        for i in range(3):
+            z = 39 + 8 * i
+            if side > 0:
+                b.box(T_BURNT, (-112, y - 1.5, z), (7, y + 1.5, z + 7), col="wood")
+            else:
+                b.box(T_BURNT, (-112, y - 1.5, z), (-60 - i * 10, y + 1.5, z + 7), col="wood")
+                b.box(T_BURNT, (-27 + i * 9, y - 1.5, z), (7, y + 1.5, z + 7), col="wood")
+        for x in (-110, -83, -23, 4):
+            b.box(paint, (x - 2, y - 2.5, 33), (x + 2, y + 2.5, 65), col=None)
+    for x, lean in ((-83, 10), (-23, -5)):
+        for side in (-1, 1):
+            b.strut(paint, (x, side * 37, 61), (x + lean, side * 31, 81), 2.5)
+            b.strut(paint, (x + lean, side * 31, 81), (x + lean, 0, 88), 2.5)
+    b.rbox(T_BURNT, (-114, 0, 28), (3, 74, 22), pitch=-12, col="wood")
     b.colbox((-114, -44, 0), (116, 44, 60), "metal", clip=True)
 
 
@@ -1020,7 +1093,7 @@ PROPS = {
     "log_barricade": (build_log_barricade, (60, 176, 62), True, "Coconut-log crib barricade between paired posts"),
     "palm_log_pile": (build_log_pile, (172, 112, 52), True, "Felled coconut logs stacked and chocked for fortification work"),
     "aa_gun_25mm_twin": (build_aa_gun_25mm, (116, 68, 104), True, "Twin 25 mm naval anti-aircraft mount on a conical pedestal with layers' seats and box magazines"),
-    "truck_wreck_burnt": (build_truck_wreck, (232, 88, 92), True, "Burnt-out six-wheel navy cargo truck: sprung bonnet, roofless cab, scorched bed and bare tilt hoops"),
+    "truck_wreck_burnt": (build_truck_wreck, (236, 86, 91), True, "Burnt-out six-wheel navy cargo truck: buckled bumper, torn cab roof, scorched bed and bent tilt hoops"),
     "sentry_box": (build_sentry_box, (66, 64, 118), True, "Timber sentry box with pyramid roof, open to +X"),
     "checkpoint_barrier": (build_checkpoint_barrier, (28, 100, 240), True, "Counterweighted red-and-white road barrier pole, raised"),
     "fuel_drum_cluster": (build_drum_cluster, (116, 60, 44), True, "Five fuel drums on dunnage with one tipped over"),
@@ -1089,8 +1162,9 @@ def main() -> None:
             lo, hi = prop_lib.scene_render_bounds()
             print(f"[{name}] {'LOD1' if lod1 else 'LOD0'} triangles: {K.tri_count()} col: {b.ncol} "
                   f"bounds: {[round(v) for v in lo]} .. {[round(v) for v in hi]}")
-            if "--no-preview" not in flags and not lod1:
-                K.render_preview(HERE / name / "preview.png", samples=8, collision_panel=solid)
+            if "--no-preview" not in flags and (not lod1 or name in ("ceramic_jar_cluster", "truck_wreck_burnt")):
+                sheet = "preview_lod1.png" if lod1 else "preview.png"
+                K.render_preview(HERE / name / sheet, samples=8, collision_panel=solid and not lod1)
             K.export_prop_glb(OUT_DIR / (f"{name}_lod1.glb" if lod1 else f"{name}.glb"), include_collision=not lod1)
         write_toml(name, dims, solid, desc, mats)
 

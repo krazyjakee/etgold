@@ -14,12 +14,14 @@ description = "Glazed stoneware storage jars with wooden lids and a dipper"
 [[material]]
 slot = "dublon_glaze_black"
 name = "dublon_glaze_black"
-source = "factor"
+source = "original"
+license = "Original / ETGold"
 
 [[material]]
 slot = "dublon_glaze_brown"
 name = "dublon_glaze_brown"
-source = "factor"
+source = "original"
+license = "Original / ETGold"
 
 [[material]]
 slot = "metal_m04g2"

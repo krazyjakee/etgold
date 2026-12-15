@@ -24,7 +24,7 @@ use glam::Vec3;
 
 use super::NativeVehicleGameHost;
 use super::host::CS_CHARGETIMES;
-use super::ordnance::{OrdnanceKind, temp_event_state};
+use super::ordnance::{EV_GENERAL_SOUND, OrdnanceKind, temp_event_state};
 use crate::game_abi::{GameEngineBridge, sanitized_player_name};
 use crate::interest::EntityTeam;
 use crate::objectives::{
@@ -298,10 +298,18 @@ impl NativeVehicleGameHost {
                     self.team_voice(team, &script, level_time, engine);
                 }
             }
-            ObjectiveEvent::CaptureFlagCaptured { team, .. }
-            | ObjectiveEvent::CaptureFlagLocked { team, .. }
+            ObjectiveEvent::CaptureFlagCaptured { index, team, .. }
+            | ObjectiveEvent::CaptureFlagLocked { index, team }
                 if team != EntityTeam::Neutral =>
             {
+                // A stage lock can leave the current owner in place, with no hoist.
+                if let Some(flag) = self.objectives.capture_flags().get(index)
+                    && flag.just_changed(level_time)
+                    && let Some(sound) = sound_index(engine, "sound/movers/doors/door6_open.wav")
+                {
+                    let es = temp_event_state(0, flag.def.origin, EV_GENERAL_SOUND, sound);
+                    let _ = self.ordnance.spawn_temp_event(es, level_time);
+                }
                 let own = voice_prefix(team);
                 let other_team = enemy_of(team);
                 let other = voice_prefix(other_team);
@@ -903,7 +911,7 @@ fn sound_index(engine: &mut dyn GameEngineBridge, name: &str) -> Option<i32> {
             return Some(i32::from(i) + GAMESOUND_MAX);
         }
     }
-    tracing::warn!(name, "CS_SOUNDS full; voice line not registered");
+    tracing::warn!(name, "CS_SOUNDS full; objective sound not registered");
     None
 }
 

@@ -287,15 +287,7 @@ impl NativeVehicleGameHost {
                 self.spawn_hit_feedback(es, level_time);
             }
         } else {
-            self.spawn_bullet_event(
-                shooter_client,
-                impact_ent,
-                origin,
-                impact,
-                shot,
-                HIT_NONE,
-                level_time,
-            );
+            self.spawn_bullet_event(shooter_client, impact_ent, origin, impact, shot, level_time);
         }
 
         // Light weapons can still damage enemy (or unoccupied friendly) soft-skinned vehicles
@@ -322,8 +314,7 @@ impl NativeVehicleGameHost {
 
     /// `G_DamageExt` for a hitscan or knife hit on a client: `IsHeadShot` (living, damageable
     /// target, `modTable.isHeadshot`), head-shot damage with falloff and the first-shot helmet,
-    /// `EF_HEADSHOT` + `EV_LOSE_HAT`, then the hit feedback: `EV_BULLET` carrying the hit sound
-    /// (`Bullet_Fire_Extended`) or, for the knife, `EV_MISSILE_HIT` + `EV_PLAYER_HIT`.
+    /// `EF_HEADSHOT` + `EV_LOSE_HAT`, then attacker-local hit feedback and cosmetic impacts.
     #[allow(clippy::too_many_arguments)]
     fn hitscan_hit_player(
         &mut self,
@@ -435,6 +426,13 @@ impl NativeVehicleGameHost {
             world,
         );
 
+        // The distant impact can be outside the shooter's interest set or dropped when
+        // the temp entity pool fills. Send one confirmation through the player's event ring.
+        if hit_type != HIT_NONE
+            && let Some(p) = self.players.get_mut(&shooter_client)
+        {
+            p.add_client_event(EV_PLAYER_HIT, hit_type);
+        }
         let impact = origin + dir * tr.distance;
         if mod_is_melee(shot.cause.mod_id) {
             if impact.is_finite() {
@@ -444,21 +442,8 @@ impl NativeVehicleGameHost {
                 es.client_num = shooter_client;
                 self.spawn_hit_feedback(es, level_time);
             }
-            if hit_type != HIT_NONE
-                && let Some(p) = self.players.get_mut(&shooter_client)
-            {
-                p.add_client_event(EV_PLAYER_HIT, hit_type);
-            }
         } else {
-            self.spawn_bullet_event(
-                shooter_client,
-                victim,
-                origin,
-                impact,
-                shot,
-                hit_type,
-                level_time,
-            );
+            self.spawn_bullet_event(shooter_client, victim, origin, impact, shot, level_time);
         }
     }
 
@@ -489,8 +474,7 @@ impl NativeVehicleGameHost {
     }
 
     /// `Bullet_Fire_Extended`'s `G_TempEntity(impactPos, EV_BULLET)`: `otherEntityNum` shooter,
-    /// `otherEntityNum2` hit entity, `modelindex` hit sound, `weapon` the MOD's icon.
-    #[allow(clippy::too_many_arguments)]
+    /// `otherEntityNum2` hit entity, `weapon` the MOD's icon. Leave `modelindex` silent.
     fn spawn_bullet_event(
         &mut self,
         shooter_client: i32,
@@ -498,7 +482,6 @@ impl NativeVehicleGameHost {
         origin: Vec3,
         impact: Vec3,
         shot: HitscanShot,
-        hit_type: i32,
         level_time: i32,
     ) {
         if !impact.is_finite() || !origin.is_finite() {
@@ -509,7 +492,7 @@ impl NativeVehicleGameHost {
         es.other_entity_num = shooter_client;
         es.other_entity_num2 = hit_entity;
         es.weapon = mod_weapon_icon(shot.cause.mod_id, shot.cause.weapon);
-        es.modelindex = hit_type;
+        es.modelindex = HIT_NONE;
         self.spawn_hit_feedback(es, level_time);
     }
 

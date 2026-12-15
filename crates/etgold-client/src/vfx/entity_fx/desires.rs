@@ -108,6 +108,8 @@ pub struct FxDesire {
     pub life: f32,
     /// Lifetime fraction after which the particle fades out ([`EntityFxKind::Smoker`]).
     pub fade: f32,
+    /// Dark smoke above a burning pool starts translucent at the flame tips.
+    pub pool_smoke: bool,
     /// Tactical smoke occlusion radius ([`EntityFxKind::CovertSmoke`]).
     pub radius: f32,
     pub light: Option<(CombatLightKind, Color, f32, f32)>,
@@ -127,6 +129,7 @@ impl FxDesire {
             spread: Vec3::ZERO,
             life: 1.0,
             fade: 0.0,
+            pool_smoke: false,
             radius: 0.0,
             light: None,
         }
@@ -556,18 +559,20 @@ pub fn entity_fx_desires(
             let depth = size.y.min(2048.);
             let mut fire = FxDesire::new(EntityFxKind::AreaFire, pos + Vec3::Y * 8.);
             fire.spread = Vec3::new(width, 0., depth) * 0.5;
-            fire.size = width.min(depth).clamp(36., 152.);
-            fire.rate = (width * depth / 1500.).clamp(28., 440.);
+            fire.size = width.min(depth).clamp(36., 120.);
+            fire.rate = (width * depth / 1300.).clamp(28., 440.);
             fire.light = Some(flame_light());
             out.push(fire);
 
-            let mut smoke = FxDesire::new(EntityFxKind::Smoker, pos + Vec3::Y * 78.);
-            smoke.rate = 12.;
-            smoke.size = width.min(depth).clamp(56., 190.);
-            smoke.size_end = smoke.size * 2.6;
+            // Keep the first billboards above the fire bed at every quality level.
+            let mut smoke = FxDesire::new(EntityFxKind::Smoker, pos + Vec3::Y * 110.);
+            smoke.pool_smoke = true;
+            smoke.rate = 10.;
+            smoke.size = width.min(depth).clamp(44., 98.);
+            smoke.size_end = smoke.size * 4.8;
             smoke.dir = Vec3::new(38., 165., 6.);
             smoke.spread = Vec3::new(56., 22., 56.);
-            smoke.tint = Color::srgba(0.085, 0.07, 0.065, 0.78);
+            smoke.tint = Color::srgba(0.16, 0.135, 0.12, 0.54);
             smoke.life = 5.5;
             smoke.fade = 0.4;
             out.push(smoke);

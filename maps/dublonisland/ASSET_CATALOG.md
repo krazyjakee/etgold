@@ -76,7 +76,7 @@ Unlike Iron Valley's 4 temperate layers, Dublon Island requires a **4-channel Pa
 | `aa_gun_revetment` | Fortification | `320 dia × 64` | Circular concrete AA pit with 6 recessed shell niches & rear entry ramp (`35_127mm_aa_gun_revetment.jpg`) |
 | `gun_type89_127mm` | Centerpiece Prop | `224 × 128 × 128` | Twin-barrel 12.7 cm/40 Type 89 naval dual-purpose gun mount with curved steel shield (`36_127mm_type89_aa_gun_1.jpg`) |
 | `aa_fire_control` (+ `_destroyed`) | Objective Prop | `224 dia × 200` | Octagonal lookout pit and comms mast, then shattered walls and a toppled mast |
-| `ijn_pillbox` | Fortification | `144 × 144 × 88` | Shoreline concrete MG casemate with twin low firing slits & rear baffled entrance (sized for `misc_mg42`) |
+| `ijn_pillbox` | Fortification | `144 × 144 × 144` | Shoreline concrete MG casemate with twin low firing slits & 80 × 112 rear entrance (sized for `misc_mg42`) |
 | `wharf_crane_10t` | Maritime Landmark | `192 × 192 × 320` | Kokuso Dock 10-ton rotating steel wharf crane (`col_clip_metal_*` lattice boom + solid cab/pedestal) |
 
 ### Phase P1b — Modular Subterranean Tunnel & Bunker Kit (Used across all 5 Tunnel Complexes)

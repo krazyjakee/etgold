@@ -10,6 +10,8 @@
   hinomaru.jpg      national flag, red disc on white cloth (256 x 170)
   chart_truk.jpg    stylised lagoon plotting chart with soundings and pencil marks (512 x 384)
   sake_komo.jpg     straw-matted sake cask wrap with brand character and rope bands (256 x 128)
+  wreck_paint.jpg   scorched olive enamel over oxidized steel (512^2)
+  glaze_brown/black.jpg  wheel-thrown stoneware wraps, foot to rim (512 x 256)
   burlap.jpg        seamless sun-bleached jute sandbag weave with coral-dust staining (256^2)
   palm_log.jpg      seamless weathered coconut-trunk bark: grey-brown fibre with leaf-scar bands (256^2)
   earth/sand/turf.jpg  256^2 copies of the map's terrain albedos (laterite mud, coral sand, jungle floor)
@@ -296,6 +298,47 @@ def palm_log():
     save_rgb((bark * (1 - lichen) + pale * lichen) * tone[..., None], "palm_log.jpg")
 
 
+def wreck_paint():
+    """Blistered enamel with a thin rim of exposed primer and sooty oxidized patches."""
+    n = 512
+    rng = np.random.default_rng(151)
+    coarse = tile_noise(n, n, 15, 96)
+    oxide = tile_noise(n, n, 16, 24)
+    pits = tile_noise(n, n, 17, 4)
+    chips = rng.normal(0, 0.035, (n, n))
+    wear = coarse * 0.53 + oxide * 0.32 + pits * 0.15 + chips
+    panel = np.array([0.31, 0.32, 0.23]) * (0.78 + 0.33 * oxide[..., None])
+    for threshold, colour in ((0.53, [0.48, 0.38, 0.25]), (0.555, [0.38, 0.20, 0.105]),
+                              (0.64, [0.20, 0.14, 0.10]), (0.71, [0.095, 0.085, 0.08])):
+        panel += (colour - panel) * np.clip((wear - threshold) * 38, 0, 1)[..., None]
+    soot = np.clip((tile_noise(n, n, 18, 55) - 0.46) * 1.25, 0, 0.6)
+    save_rgb(panel * (1 - soot[..., None]) + chips[..., None], "wreck_paint.jpg", quality=94)
+
+
+def stoneware():
+    """Cylindrical wraps. Exposed clay foot, runny iron glaze and brushed slip bands."""
+    w, h = 512, 256
+    u = np.arange(w)[None, :] / w
+    v = 1 - (np.arange(h)[:, None] + 0.5) / h
+    for name, seed, base in (("brown", 71, [0.45, 0.245, 0.12]), ("black", 91, [0.21, 0.225, 0.20])):
+        rng = np.random.default_rng(seed)
+        bloom = tile_noise(w, h, seed, 32)
+        fleck = tile_noise(w, h, seed + 1, 4)
+        streak = tile_noise(w, h, seed + 2, 6)[0:1]
+        run = tile_noise(w, h, seed + 3, 12)[0:1]
+        height = v + 0.0025 * np.sin(math.tau * u * 3) + 0.003 * (fleck - 0.5)
+        tone = 0.74 + 0.28 * bloom + 0.17 * fleck + 0.04 * np.sin(350 * height)
+        glaze = tone[..., None] * base
+        glaze += ((streak - 0.5) * 0.14 * v)[..., None] * [1, 0.78, 0.5]
+        foot = np.clip((0.19 - 0.09 * run**4 - height) * 180, 0, 1)
+        glaze += foot[..., None] * (tone[..., None] * [0.58, 0.39, 0.255] - glaze)
+        for z, width in ((0.665, 0.005), (0.705, 0.016), (0.745, 0.005), (0.975, 0.009)):
+            band = np.clip((width - abs(height - z)) * 240 + 0.45, 0, 1) * (0.4 + 0.5 * fleck)
+            glaze += band[..., None] * ([0.86, 0.68, 0.43] - glaze)
+        glaze += (rng.normal(0, 0.025, (h, w)) - 0.15 * (rng.random((h, w)) < 0.016))[..., None]
+        save_rgb(glaze, f"glaze_{name}.jpg", quality=95)
+
+
 def terrain_swatches():
     src = OUT.parents[2] / "src" / "textures" / "dublonisland"
     for name, out in (("laterite_mud", "earth.jpg"), ("coral_sand", "sand.jpg"), ("tropical_jungle", "turf.jpg")):
@@ -315,6 +358,8 @@ def main():
     hinomaru()
     chart()
     sake_komo()
+    stoneware()
+    wreck_paint()
 
 
 if __name__ == "__main__":

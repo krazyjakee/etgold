@@ -172,16 +172,29 @@ fn resolve_hit_sound_path<'a>(path: &'a str, vfs: Option<&MapVfsResource>) -> &'
     let Some(vfs) = vfs else {
         return path;
     };
-    if vfs.vfs.exists(path) {
-        return path;
-    }
-    let alt = match path {
-        "sound/hitsounds/hit.wav" => "sound/jclient/hit.wav",
-        "sound/hitsounds/hithead.wav" => "sound/jclient/hithead.wav",
-        "sound/hitsounds/hitteam.wav" => "sound/jclient/hitteam.wav",
+    // Prefer both formats from either pack before falling back to the bundled WAV.
+    let alternatives = match path {
+        "sound/hitsounds/hit.wav" => [
+            "sound/hitsounds/hit.ogg",
+            "sound/jclient/hit.wav",
+            "sound/jclient/hit.ogg",
+        ],
+        "sound/hitsounds/hithead.wav" => [
+            "sound/hitsounds/hithead.ogg",
+            "sound/jclient/hithead.wav",
+            "sound/jclient/hithead.ogg",
+        ],
+        "sound/hitsounds/hitteam.wav" => [
+            "sound/hitsounds/hitteam.ogg",
+            "sound/jclient/hitteam.wav",
+            "sound/jclient/hitteam.ogg",
+        ],
         _ => return path,
     };
-    if vfs.vfs.exists(alt) { alt } else { path }
+    std::iter::once(path)
+        .chain(alternatives)
+        .find(|name| vfs.vfs.exists(name))
+        .unwrap_or(path)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]

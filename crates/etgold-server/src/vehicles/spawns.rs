@@ -803,7 +803,8 @@ mod tests {
         assert_eq!(allies.len(), 1);
         assert_eq!(allies[0].origin, Vec3::new(520.0, 0.0, 32.0));
 
-        // Axis recapture before Stage 1 completes -> Allies drop back to HQ.
+        // Axis recapture after the handover and before Stage 1 completes.
+        objectives.advance_flags(1000);
         assert!(
             objectives
                 .try_touch_capture_flag(2, EntityTeam::Axis, Vec3::new(500.0, 0.0, 32.0))

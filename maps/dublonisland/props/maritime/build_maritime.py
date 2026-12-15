@@ -11,7 +11,7 @@ prop.toml (+ preview.png).
   seaplane_wreck_jake    bomb-damaged Aichi E13A-type floatplane on the apron: scorched
                          fuselage, buckled port wing with torn skin and exposed ribs, twin floats (solid col_metal).
   ijn_cipher_books       two bound codebooks + brass dispatch case (carryable, no collision).
-  flagpole_axis / _allies / _neutral   octagonal plinth, steel pole, wind-swayed banner
+  flagpole_axis / _allies / _neutral   moving banner on a separate solid flag_mast
                          (col on plinth + pole only).
   jp_gate_pillars        twin fluted concrete gate posts with a kanji plaque, 224 u clear gap.
 
@@ -254,12 +254,19 @@ def build_cipher_books(b: BB, lod1=False):
 # =============================================================================================
 # Flagpoles
 # =============================================================================================
-def build_flagpole(b: BB, which: str, lod1=False):
+def build_mast(b: BB, lod1=False):
     b.cyl(T_CONC, (0, 0, 0), (0, 0, 18), 24, 22, seg=8, col="")
     b.cyl(T_CONC, (0, 0, 18), (0, 0, 24), 18, 16, seg=8, col="")
     b.cyl(T_STEEL, (0, 0, 24), (0, 0, 158), 2.4, 1.8, seg=8, col="metal")
     b.cyl(T_RUST, (0, 0, 157), (0, 0, 161), 3.5, seg=8, col=None)
     b.emit(collide=not lod1)
+    # halyard
+    hal = Acc("halyard", b.m.vfs(T_DARK), units_per_tile=16.0)
+    hal.prism((2.6, 0.5, 30), (2.6, 0.5, 156), 0.5)
+    K.link_acc(hal)
+
+
+def build_flagpole(b: BB, which: str, lod1=False):
     mat = b.m.original(f"dublon_flag_{which}", TEX / f"flag_{which}.jpg", rough=0.9, double_sided=True)
     cl = Acc("banner", mat, box_uv=False)
     nu, nv = (2, 1) if lod1 else (10, 4)
@@ -280,10 +287,7 @@ def build_flagpole(b: BB, which: str, lod1=False):
     if not lod1 and o is not None:
         prop_lib.apply_canopy_sway_weights(o, [(0, 0, Z0 + k * 10) for k in range(5)], anchor_radius=4.0,
                                            falloff_radius=60.0, max_weight=0.95)
-    # halyard
-    hal = Acc("halyard", b.m.vfs(T_DARK), units_per_tile=16.0)
-    hal.prism((2.6, 0.5, 30), (2.6, 0.5, 156), 0.5)
-    K.link_acc(hal)
+
 
 
 # =============================================================================================
@@ -328,12 +332,14 @@ PROPS = {
         "Bomb-damaged Aichi E13A-type floatplane wreck: scorched tail, bent propeller, buckled port wing with torn skin and exposed ribs, crushed float nose; solid metal cover hulls on floats, fuselage and wings."),
     "ijn_cipher_books": ("raw", build_cipher_books, (28, 20, 14), False, False,
         "Two bound IJN 4th Fleet codebooks stamped 機密 tied with string, with a brass dispatch case (carryable, no collision)."),
-    "flagpole_axis": ("flag", "axis", (48, 48, 160), True, True,
-        "Capture-flag pole: octagonal concrete plinth, steel pole, crimson sunburst naval banner (wind sway)."),
-    "flagpole_allies": ("flag", "allies", (48, 48, 160), True, True,
-        "Capture-flag pole: octagonal concrete plinth, steel pole, blue star-and-bar Allied banner (wind sway)."),
-    "flagpole_neutral": ("flag", "neutral", (48, 48, 160), True, True,
-        "Capture-flag pole: octagonal concrete plinth, steel pole, weathered white/tan neutral banner (wind sway)."),
+    "flag_mast": ("raw", build_mast, (48, 48, 161), True, False,
+        "Capture flag mast with octagonal concrete plinth and halyard. Cloth is a network entity."),
+    "flagpole_axis": ("flag", "axis", (64, 10, 46), False, True,
+        "Hoistable crimson sunburst naval banner (wind sway)."),
+    "flagpole_allies": ("flag", "allies", (64, 10, 46), False, True,
+        "Hoistable blue star-and-bar Allied banner (wind sway)."),
+    "flagpole_neutral": ("flag", "neutral", (64, 10, 46), False, True,
+        "Hoistable weathered white/tan neutral banner (wind sway)."),
     "jp_gate_pillars": ("gate", build_gate_pillars, (288, 48, 96), True, False,
         "Twin fluted concrete compound gate posts with a carved 第四艦隊司令部 name plaque, 224 u clear vehicle gap."),
 }

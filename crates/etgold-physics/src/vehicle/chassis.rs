@@ -209,11 +209,31 @@ pub(super) fn vmove_single(
     let water = sample_water_buoyancy(spec, state, &frame, gravity, world, pass_entity_num);
     state.grounded = sample.contacts > 0 || water.contacts > 0;
     state.ground_normal = sample.ground_normal;
-    let traction = sample.traction();
+    let mut traction = sample.traction();
     let water_frac = water.fraction();
 
     // Bump stop / un-embed: lift the chassis out and absorb downward motion.
     let mut old_shape: Option<ChassisShape> = None;
+    // A narrow obstruction can catch the belly between all wheel rays. Give a
+    // supported hull enough grip to pull free. Never grant mid-air drive or
+    // use the recovery contact to climb another step.
+    if driving
+        && sample.contacts == 0
+        && water.contacts == 0
+        && !spec.class.is_watercraft_only()
+        && (throttle != 0.0 || steer != 0.0)
+        && state.velocity.z.abs() < 16.0
+    {
+        let shape = chassis_shape_from_frames(spec, state.origin, &frame, &yaw_frame);
+        if let Some(hit) = sweep_chassis(&shape, Vec3::ZERO, -Vec3::Z, world, pass_entity_num)
+            && hit.normal.z >= collision::WALL_NORMAL_Z
+        {
+            traction = 0.5;
+            state.grounded = true;
+            state.ground_normal = hit.normal;
+        }
+        old_shape = Some(shape);
+    }
     if sample.lift > 0.0 {
         let lift = sample.lift.min(MAX_LIFT_PER_STEP);
         let mut shape = chassis_shape_from_frames(spec, state.origin, &frame, &yaw_frame);

@@ -64,6 +64,7 @@ def box_brush(
     top_plane: tuple[float, float, float] | None = None,
     top_uv: str = "0 0 0 1 1",
     side_slope: tuple[float, float] | None = None,
+    side_uv: str = "0 0 0 1 1",
 ) -> str:
     """Set the top by SW, NW and SE heights. A second west/east slope can bevel one side."""
     x0, x1 = min(x0, x1), max(x0, x1)
@@ -77,10 +78,10 @@ def box_brush(
     fx1, fy1, fz1 = fmt(x1), fmt(y1), fmt(z1)
     sw, nw, se = map(fmt, top_plane or (z1, z1, z1))
     planes = [
-        f"( {fx0} {fy0} {fz0} ) ( {fx0} {fy1} {fz0} ) ( {fx0} {fy0} {fz1} ) {tex} 0 0 0 1 1",
-        f"( {fx1} {fy0} {fz0} ) ( {fx1} {fy0} {fz1} ) ( {fx1} {fy1} {fz0} ) {tex} 0 0 0 1 1",
-        f"( {fx0} {fy0} {fz0} ) ( {fx0} {fy0} {fz1} ) ( {fx1} {fy0} {fz0} ) {tex} 0 0 0 1 1",
-        f"( {fx0} {fy1} {fz0} ) ( {fx1} {fy1} {fz0} ) ( {fx0} {fy1} {fz1} ) {tex} 0 0 0 1 1",
+        f"( {fx0} {fy0} {fz0} ) ( {fx0} {fy1} {fz0} ) ( {fx0} {fy0} {fz1} ) {tex} {side_uv}",
+        f"( {fx1} {fy0} {fz0} ) ( {fx1} {fy0} {fz1} ) ( {fx1} {fy1} {fz0} ) {tex} {side_uv}",
+        f"( {fx0} {fy0} {fz0} ) ( {fx0} {fy0} {fz1} ) ( {fx1} {fy0} {fz0} ) {tex} {side_uv}",
+        f"( {fx0} {fy1} {fz0} ) ( {fx1} {fy1} {fz0} ) ( {fx0} {fy1} {fz1} ) {tex} {side_uv}",
         f"( {fx0} {fy0} {fz0} ) ( {fx1} {fy0} {fz0} ) ( {fx0} {fy1} {fz0} ) {bt} 0 0 0 1 1",
         f"( {fx0} {fy0} {sw} ) ( {fx0} {fy1} {nw} ) ( {fx1} {fy0} {se} ) {tt} {top_uv}",
     ]
@@ -150,6 +151,7 @@ def stairs_brushes_x(
     steps: int,
     tex: str = TEX_CONCRETE,
     inset_y: float = 0.0,
+    uv: str = "0 0 0 1 1",
 ) -> list[str]:
     """Walkable staircase rising or descending from (x_start, z_start) to (x_end, z_end)."""
     out: list[str] = []
@@ -166,7 +168,7 @@ def stairs_brushes_x(
         sz1 = z_start + (i + 1) * dz if dz >= 0 else z_start + i * dz
         if sz1 <= z_base + 0.5:
             continue
-        out.append(box_brush(sx0, sy0, z_base, sx1, sy1, sz1, tex))
+        out.append(box_brush(sx0, sy0, z_base, sx1, sy1, sz1, tex, top_uv=uv, side_uv=uv))
     return out
 
 
@@ -460,15 +462,16 @@ def settlement_brushes(town, civil, shrine, ground_z):
             x = 6200 + side * (444 + 14 * (i % 2))
             out.append(box_brush(x - 15, y, civil - 82, x + 15, y + 172, civil + 38 - 5 * i,
                                  TEX_BASALT, top_tex=TEX_STONE))
-    # Stone-lined processional stairs. Moss on alternating coping stones, never
-    # in the walking lane. Terrace the outer courtyard to meet the jungle.
+    # 1024 px basalt repeats every 128 u on the cheeks. Cap each pair of steps
+    # with dressed stone, keeping the terrain foliage texture off the masonry.
     for side in (-1, 1):
         y = -2800 + side * 82
         for i in range(8):
             x = 8000 + i * 87.5
             top = shrine - (7 - i) * 30 + 18
             out.append(box_brush(x, y - 16, top - 94, x + 87.5, y + 16, top, TEX_BASALT,
-                                 top_tex=TEX_MOSS if (i + side) % 3 == 0 else TEX_STONE))
+                                 top_tex=TEX_STONE, top_uv="0 0 0 0.25 0.25",
+                                 side_uv="0 0 0 0.125 0.125"))
         for i in range(4):
             x = 8900 + i * 146
             y = -2800 + side * (320 + (i % 2) * 25)
@@ -905,7 +908,8 @@ def build_map() -> str:
     # 1928 Chuuk Civil Hospital (chuuk_civil_hospital.glb) & Truk Shinto Shrine Grand Staircase
     z_civil = site_z(6200, -1600, 224.0)
     z_shrine = site_z(9200, -2800, 480.0)
-    world_brushes.extend(stairs_brushes_x(8000, 8700, -2864, -2736, ground_z(8000, -2800, 240.0), z_shrine, 16, TEX_STONE))
+    world_brushes.extend(stairs_brushes_x(8000, 8700, -2864, -2736, ground_z(8000, -2800, 240.0), z_shrine, 16,
+                                            TEX_STONE, uv="0 0 0 0.25 0.25"))
 
     for shop in SHOPS:
         world_brushes.extend(shop_details(shop, footprint_max_z(shop.x, shop.y, 160, 128)))
@@ -1291,7 +1295,7 @@ def build_map() -> str:
     # Tactical Military Dressing (grounded directly to terrain/decks!)
     add_prop("models/dublonisland/props/radio_mast.glb", -1450, 1050, ground_z(-1450, 1050, 256), yaw=0, lod1_dist=4096)
     add_prop("models/dublonisland/props/radio_mast.glb", -560, 1050, ground_z(-560, 1050, 256), yaw=45, lod1_dist=4096)
-    add_prop("models/dublonisland/props/field_generator.glb", -4720, 1700, z_hall, yaw=90, lod1_dist=2048)
+    add_prop("models/dublonisland/props/field_generator.glb", -4692, 1700, z_hall, yaw=90, lod1_dist=2048)
     add_prop("models/dublonisland/props/field_generator.glb", 15900, -1400, ground_z(15900, -1400, z_aa), yaw=0, lod1_dist=2048)
     for cx, cy, cyaw in (
         (-10600, -15500, 0),
@@ -1526,8 +1530,8 @@ def build_map() -> str:
 
     # Subterranean Tunnel Interiors (Comms Tunnel switchboards, Roro War Room, Cavern workshop, Citadel bunks)
     tunnel_interiors = [
-        ("tunnel_switchboard_desk", -4860, 1480, z_hall, 90),
-        ("tunnel_switchboard_desk", -4860, 2120, z_hall, 90),
+        ("tunnel_switchboard_desk", -4908, 1480, z_hall, 90),
+        ("tunnel_switchboard_desk", -4908, 2120, z_hall, 90),
         ("ijn_map_table", -13360, 5780, z_roro, 0),  # Clear of the destructible HQ pillars.
         ("tunnel_switchboard_desk", -13580, 5780, z_roro, 180),
         ("bunker_bunk_bed", -13610, 5440, z_roro, 0),
@@ -1901,6 +1905,10 @@ def build_map() -> str:
         },
     ]
     for fl in flags:
+        # Static GLB hulls keep the plinth and mast solid while the cloth travels.
+        x, y, z = map(float, fl["origin"].split())
+        add_prop("models/dublonisland/props/flag_mast.glb", x, y, z)
+        fl["hoist_drop"] = "76"
         entities.append(entity_block(fl, comment=f"Forward Capture Flag: {fl['flag_id']}"))
 
     # ------------------------------------------------------------------
@@ -1979,18 +1987,6 @@ def build_map() -> str:
         brushes=[box_brush(-4928, 1056, water_top - rise - lip, -4672, 2344, water_top,
                            "textures/common/caulk", top_tex=TEX_WATER)],
     ))
-    # The surge lasts only while the water rises. A spent ONCE trigger ignores
-    # the second activation. SILENT suppresses the default barbed-wire sound.
-    for classname, wait in (("target_relay", {}), ("target_delay", {"wait": fmt(rise / speed)})):
-        entities.append(entity_block({
-            "classname": classname, "targetname": "ev4_flood_water", "target": "ev4_surge",
-            "origin": f"-4800 1900 {fmt(z_hall + 96)}", **wait,
-        }))
-    entities.append(entity_block(
-        {"classname": "trigger_hurt", "targetname": "ev4_surge", "dmg": "200", "spawnflags": "37"},
-        brushes=[box_brush(-4928, 1700, z_hall, -4672, 2100, z_hall + 128, TEX_TRIGGER)],
-    ))
-
     # Event #5: Roro IJA Underground HQ Total Cave-In (5s rumble -> instant kill + rubble collapse)
     entities.append(entity_block({"classname": "target_relay", "targetname": "ev5_roro_relay", "target": "ev5_roro_delay", "origin": f"-13400 5600 {fmt(z_roro + 96)}"}, comment="Event #5: Roro Underground HQ Cave-In"))
     entities.append(entity_block({"classname": "target_delay", "targetname": "ev5_roro_delay", "wait": "5.0", "target": "ev5_roro_crush", "origin": f"-13400 5600 {fmt(z_roro + 112)}"}))
@@ -2124,7 +2120,8 @@ def build_map() -> str:
         {"vehicle_type": "troop_launch", "team": "allies", "origin": "-3100 -10800 0", "angle": "90", "requires_objectives": s1_reqs},
         {"vehicle_type": "gunboat_carrier", "team": "allies", "origin": "-4100 -11400 0", "angle": "90", "requires_objectives": "seawall_breach"},
         {"vehicle_type": "amtrac_lvt", "team": "allies", "origin": f"-4400 -10200 {fmt(ground_z(-4400, -10200, 64) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
-        {"vehicle_role": "tank", "team": "allies", "origin": f"-5600 -9400 {fmt(ground_z(-5600, -9400, z_oil) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
+        # East of the silo berm and fire, facing the clear lane beyond the infantry spawns.
+        {"vehicle_role": "tank", "team": "allies", "origin": f"-5020 -9240 {fmt(ground_z(-5020, -9240, z_oil) + 16)}", "angle": "90", "requires_objectives": s1_reqs},
         # Afloat off the town beach (the +96 town pad and airstrip reach Y=-6300; the waterline is Y~=-7050)
         {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2400 -7500 0", "angle": "270", "requires_objectives": s1_reqs},
         {"vehicle_type": "motor_dinghy", "team": "allies", "origin": "2800 -7500 0", "angle": "270", "requires_objectives": s1_reqs},
@@ -2214,14 +2211,14 @@ def build_map() -> str:
         (9200, -2580, None, 90),         # North exterior of Shinto Shrine -> face North (90, away from shrine)
         (15600, -1200, None, 180),       # Nenengua AA courtyard -> face West
         (-1000, 960, None, 270),         # South exterior of Comms Ridge HQ -> face South (270, away from HQ wall)
-        (-4800, 1700, z_hall, 0),          # 100m Tunnel Generator Hall west wall -> face East (0)
+        (-4906, 1700, z_hall, 0),          # 100m Tunnel Generator Hall west wall -> face East (0)
         (-1600, 10620, None, 90),        # North side of 4th Fleet Gatehouse -> face North (90)
         (-11800, 5600, None, 270),       # Roro Village courtyard -> face South
         (-17700, 4200, 64.0, 180),       # West Submarine Cove Pier deck (ON pier at Y=4200, z=64!) -> face West
         (-2000, 12880, None, 270),       # South exterior courtyard of 4th Fleet HQ -> face South (270, away from HQ!)
         (-4400, 17200, None, 270),       # Axis Citadel south courtyard -> face South
         (-4000, 17200, None, 270),       # Axis Citadel east courtyard -> face South
-        (10400, 15200, None, 270),       # Naval Hospital central courtyard -> face South
+        (10512, 15200, None, 270),       # Naval Hospital central courtyard -> face South
         (13000, 16600, None, 180),       # Hospital Munitions Depot -> face West
     ]
     for cx, cy, floor_z, yaw in cabinet_pairs:

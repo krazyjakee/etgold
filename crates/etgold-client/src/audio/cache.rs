@@ -108,6 +108,10 @@ const BUNDLED_TRUCK_HORN_WAV: &[u8] = include_bytes!("../../assets/sounds/truck_
 fn bundled_sound_bytes(path: &str) -> Option<&'static [u8]> {
     match normalize_sound_path_cow(path).as_ref() {
         "sound/etgold/vehicles/truck_horn.wav" => Some(BUNDLED_TRUCK_HORN_WAV),
+        // Original synthesized cues for clients with only base ET assets.
+        "sound/hitsounds/hit.wav" => Some(include_bytes!("../../assets/sounds/hit.wav")),
+        "sound/hitsounds/hithead.wav" => Some(include_bytes!("../../assets/sounds/hithead.wav")),
+        "sound/hitsounds/hitteam.wav" => Some(include_bytes!("../../assets/sounds/hitteam.wav")),
         path => super::hq::bytes(path),
     }
 }

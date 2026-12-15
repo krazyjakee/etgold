@@ -21,7 +21,7 @@ const MIN_CHASSIS_BOX_HALF_HEIGHT: f32 = 4.0;
 const MAX_SLIDE_BUMPS: usize = 4;
 
 /// Contact normals with `z` below this count as walls (eligible for step-up).
-const WALL_NORMAL_Z: f32 = 0.7;
+pub(super) const WALL_NORMAL_Z: f32 = 0.7;
 
 /// id Tech 3 slide overclip (`OVERCLIP`).
 const VEHICLE_OVERCLIP: f32 = 1.001;
@@ -247,7 +247,7 @@ pub(super) fn shapes_rotation_clear(
 }
 
 /// `PM_SlideMove`-style compound sweep: move, clip velocity against hit planes (with crease
-/// handling), repeat. Returns the first blocking plane normal.
+/// handling), repeat. Returns the first wall normal.
 fn slide_chassis(
     shape: &ChassisShape,
     base: Vec3,
@@ -260,7 +260,7 @@ fn slide_chassis(
     let mut time_left = dt;
     let mut planes = [Vec3::ZERO; MAX_SLIDE_BUMPS];
     let mut num_planes = 0usize;
-    let mut first_block = None;
+    let mut wall = None;
     for _ in 0..MAX_SLIDE_BUMPS {
         if velocity.length_squared() < 1e-6 || time_left <= 1e-6 {
             break;
@@ -271,7 +271,10 @@ fn slide_chassis(
             break;
         };
         *origin += disp * hit.fraction;
-        first_block.get_or_insert(hit.normal);
+        // A downward ground hit often precedes a curb hit in the same sub-step.
+        if hit.normal.z < WALL_NORMAL_Z {
+            wall.get_or_insert(hit.normal);
+        }
         time_left *= 1.0 - hit.fraction;
 
         let mut clipped = pm_clip_velocity(*velocity, hit.normal, VEHICLE_OVERCLIP);
@@ -288,7 +291,7 @@ fn slide_chassis(
         }
         *velocity = clipped;
     }
-    first_block
+    wall
 }
 
 /// Move the chassis by `velocity * dt`, stepping up small ledges when a wall blocks it.
@@ -315,7 +318,7 @@ pub(super) fn move_chassis(
         pass_entity_num,
     );
 
-    let hit_wall = block.is_some_and(|n| n.z < WALL_NORMAL_Z);
+    let hit_wall = block.is_some();
     if hit_wall && grounded && spec.step_height > 0.0 {
         let up = Vec3::new(0.0, 0.0, spec.step_height);
         let lift = spec.step_height
@@ -342,7 +345,9 @@ pub(super) fn move_chassis(
             stepped += down * settle.map_or(1.0, |h| h.fraction);
             let flat_progress = (origin - base).truncate().length_squared();
             let step_progress = (stepped - base).truncate().length_squared();
-            if walkable && step_progress > flat_progress + 0.25 {
+            // At low speed a complete tick can cover far less than half a unit.
+            // Compare relative progress so the driver can start against a curb.
+            if walkable && step_progress > flat_progress * 1.001 + 1e-6 {
                 origin = stepped;
                 velocity = stepped_velocity;
             }

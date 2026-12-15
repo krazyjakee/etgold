@@ -864,6 +864,15 @@ mod tests {
 
         // Check the horizon and a little of the road or water below it. Ignore window glass.
         let down = 4.0_f32.to_radians().tan();
+        let mut directions = vec![Vec3::X, Vec3::X - down * Vec3::Z];
+        if spec.name == "amtrac_lvt" {
+            // The closed cab can clear the horizon while blocking the lower windscreen.
+            let pitch = 30.0_f32.to_radians().tan();
+            for yaw in [-30.0_f32, 0.0, 30.0] {
+                let (sin, cos) = yaw.to_radians().sin_cos();
+                directions.push(Vec3::new(cos, sin, -pitch));
+            }
+        }
         for prim in &scene.primitives {
             if prim
                 .material
@@ -873,7 +882,7 @@ mod tests {
             }
             for indices in prim.indices.as_chunks::<3>().0 {
                 let triangle = indices.map(|i| prim.positions[i as usize]);
-                for dir in [Vec3::X, Vec3::X - down * Vec3::Z] {
+                for &dir in &directions {
                     assert!(
                         !blocks_view(eye, dir, triangle),
                         "{} {path} {:?} blocks driver at {eye:?} looking {dir:?}",

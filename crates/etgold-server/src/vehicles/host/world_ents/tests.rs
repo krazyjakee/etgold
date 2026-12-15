@@ -1089,6 +1089,7 @@ fn scripted_checkpoint_changes_flag_animation_and_forward_spawns_on_touch() {
     };
     let initial = pole(&host);
     assert_eq!((initial.team_num, initial.frame), (1, 3));
+    assert_ne!(initial.solid, 0);
     assert_eq!(
         bridge.get_configstring(64 + initial.modelindex as u16),
         "models/multiplayer/flagpole/flagpole.md3"
@@ -1099,14 +1100,74 @@ fn scripted_checkpoint_changes_flag_animation_and_forward_spawns_on_touch() {
         .insert(0, player(Vec3::Z * 42., EntityTeam::Allies, 0.));
     host.objectives_frame(50, &mut bridge);
     assert_eq!(pole(&host).number, initial.number);
-    assert_eq!(pole(&host).frame, 4);
+    assert_eq!(pole(&host).frame, 5);
     assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, 100.);
     assert_eq!(host.pick_spawn_for(0, EntityTeam::Axis).0.x, 500.);
     host.players
         .insert(0, player(Vec3::Z * 42., EntityTeam::Axis, 0.));
     host.objectives_frame(100, &mut bridge);
+    assert_eq!(pole(&host).frame, 5);
+    host.objectives_frame(1050, &mut bridge);
+    assert_eq!(pole(&host).frame, 6);
+    host.objectives_frame(2050, &mut bridge);
     assert_eq!(pole(&host).frame, 3);
     assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, -500.);
+}
+
+#[test]
+fn native_checkpoint_lowers_old_cloth_then_raises_new_cloth_on_static_mast() {
+    use crate::game_abi::GameHost;
+    use crate::vehicles::ordnance::ET_EVENTS;
+
+    let ents = r#"
+        { "classname" "worldspawn" }
+        { "classname" "egw_capture_flag" "flag_id" "post" "origin" "0 0 32"
+          "model_axis" "models/red.glb" "model_allies" "models/blue.glb" "hoist_drop" "76" }
+    "#;
+    let mut bridge = MiniBridge::new(world_with_models(vec![], vec![], ents));
+    let mut host = host_with_pool();
+    host.init(0, 1, false, &mut bridge).unwrap();
+    let number = host.objectives.capture_flags()[0].entity.unwrap();
+    let cloth = |host: &NativeVehicleGameHost| {
+        host.snapshot_entities()
+            .into_iter()
+            .find(|es| es.number == number)
+            .unwrap()
+    };
+    let top = cloth(&host);
+    assert_eq!(top.solid, 0);
+    host.players
+        .insert(0, player(Vec3::new(40., 0., 56.), EntityTeam::Allies, 0.));
+    host.objectives_frame(50, &mut bridge);
+    let down = cloth(&host);
+    assert_eq!(down.modelindex, top.modelindex);
+    assert_eq!(down.pos.tr_type, TrajectoryType::LinearStop);
+    assert_eq!((down.pos.tr_time, down.pos.tr_duration), (50, 500));
+    assert_eq!(down.pos.tr_delta, -Vec3::Z * 152.);
+    let sounds: Vec<_> = host
+        .snapshot_entities()
+        .into_iter()
+        .filter(|es| es.e_type == ET_EVENTS + EV_GENERAL_SOUND)
+        .collect();
+    assert_eq!(sounds.len(), 1);
+    assert_eq!(sounds[0].pos.tr_base, top.pos.tr_base);
+    let sound_slot = (sounds[0].event_parm - GAMESOUND_MAX) as u16;
+    assert_eq!(
+        bridge.get_configstring(CS_SOUNDS + sound_slot),
+        "sound/movers/doors/door6_open.wav"
+    );
+
+    host.objectives_frame(550, &mut bridge);
+    let up = cloth(&host);
+    assert_ne!(up.modelindex, top.modelindex);
+    assert_eq!(up.pos.tr_base, top.pos.tr_base - Vec3::Z * 76.);
+    assert_eq!(up.pos.tr_delta, -down.pos.tr_delta);
+    assert_eq!((up.pos.tr_time, up.pos.tr_duration), (550, 500));
+    host.objectives_frame(1050, &mut bridge);
+    let raised = cloth(&host);
+    assert_eq!(raised.modelindex, up.modelindex);
+    assert_eq!(raised.pos.tr_base, top.pos.tr_base);
+    assert_eq!(raised.pos.tr_delta, Vec3::ZERO);
 }
 
 #[test]
@@ -1322,6 +1383,9 @@ fn dublon_sluice_floods_the_hall_from_the_floor_and_keeps_both_portals_dry() {
         .unwrap();
     assert!(host.objectives.destroy(index, EntityTeam::Allies));
     host.objectives_frame(100, &mut bridge);
+    let origin = Vec3::new(-4800., 1780., 80.);
+    host.players
+        .insert(0, player(origin, EntityTeam::Allies, 0.));
     host.world_ents_frame(4_100, &mut bridge);
     assert!(!wet(&bridge, -4800., 1350., 57.));
     host.world_ents_frame(6_000, &mut bridge);
@@ -1333,13 +1397,10 @@ fn dublon_sluice_floods_the_hall_from_the_floor_and_keeps_both_portals_dry() {
         assert!(wet(&bridge, -4800., 1350., z), "gap in raised water at {z}");
     }
     assert!(!wet(&bridge, -4800., 1350., 117.));
-    let surge = host
-        .world_ents
-        .hurts
-        .iter()
-        .find(|h| h.def.targetname == "ev4_surge")
-        .unwrap();
-    assert!(!surge.active);
+    let occupant = &host.players[&0];
+    assert_eq!(occupant.health, 100);
+    assert_eq!(occupant.pm_ps.origin, origin);
+    assert!(wet(&bridge, origin.x, origin.y, origin.z));
 }
 
 #[test]

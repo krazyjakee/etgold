@@ -425,6 +425,29 @@ fn pivoting_against_a_wall_is_blocked_instead_of_rotating_into_it() {
 }
 
 #[test]
+fn a_vehicle_resting_on_a_narrow_obstacle_can_reverse_off_it() {
+    for kind in [VehicleType::Tank, VehicleType::TransportTruck] {
+        let mut world = flat_egw_world();
+        let bottom = 24.0;
+        let top = bottom + vehicle_spec(kind).ground_clearance;
+        world.link_entity(LinkedEntity::with_world_bounds(
+            700,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::new(-10., -10., -16.),
+            Vec3::new(10., 10., top),
+            CONTENTS_SOLID,
+            None,
+            ENTITYNUM_NONE,
+        ));
+        let mut v = VehicleMoveState::spawn(kind, Vec3::Z * (bottom + 0.2), 0., 0);
+        drive(&mut v, &world, 3000, -127, 0, |_| {});
+        assert!(v.origin.x < -180., "{kind:?} hung up at {:?}", v.origin);
+        assert!(v.origin.z < 8.);
+    }
+}
+
+#[test]
 fn chassis_boxes_cover_the_hull_footprint_above_the_clearance() {
     for vehicle_type in [VehicleType::Tank, VehicleType::TransportTruck] {
         let spec = vehicle_spec(vehicle_type);

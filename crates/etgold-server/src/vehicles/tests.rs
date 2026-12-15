@@ -1406,7 +1406,10 @@ fn pmove_fire_events_drive_hitscan_damage_ammo_and_entity_events() {
     assert_eq!(shooter.weapon, WP_MP40);
     assert!(shooter.event_sequence > 0);
     assert!(shooter.events.contains(&EV_FIRE_WEAPON));
-    // `Bullet_Fire_Extended`: one `EV_BULLET` per round carrying the hit sound.
+    // Feedback survives culling the distant impact and never plays twice.
+    assert!(ps.events.iter().zip(&ps.event_parms).any(|(&evt, &parm)| {
+        evt == super::hitbox::EV_PLAYER_HIT && parm == super::hitbox::HIT_BODYSHOT
+    }));
     let bullet = host
         .snapshot_entities()
         .into_iter()
@@ -1419,7 +1422,7 @@ fn pmove_fire_events_drive_hitscan_damage_ammo_and_entity_events() {
             bullet.modelindex,
             bullet.weapon
         ),
-        (0, 1, super::hitbox::HIT_BODYSHOT, WP_MP40)
+        (0, 1, super::hitbox::HIT_NONE, WP_MP40)
     );
 
     let mut t = 50;

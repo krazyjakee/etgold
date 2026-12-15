@@ -48,6 +48,9 @@ T_TURF = "@turf"
 
 # key: (material name, file, roughness, double sided, units per UV tile)
 ORIGINAL = {
+    "@wreck": ("dublon_wreck_paint", "wreck_paint.jpg", 0.83, False, 72.0),
+    "@jar": ("dublon_glaze_brown", "glaze_brown.jpg", 0.55, False, 64.0),
+    "@jar_dark": ("dublon_glaze_black", "glaze_black.jpg", 0.49, False, 64.0),
     "@burlap": ("dublon_burlap", "burlap.jpg", 0.95, False, 40.0),
     "@palmlog": ("dublon_palm_log", "palm_log.jpg", 0.95, False, 56.0),
     "@earth": ("dublon_earthwork_mud", "earth.jpg", 0.95, False, 192.0),

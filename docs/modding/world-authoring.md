@@ -795,6 +795,19 @@ works without any moving geometry.
 Check both teams, stage changes, contests, hidden compass, scoped view and reset
 during a live playtest.
 
+### Forward flag handover
+
+When ownership changes, the server plays a sound at the flag and pauses further
+captures for one second. For a moving banner, place a solid `misc_gltf_prop`
+mast at the `egw_capture_flag` origin. Give `model_axis`, `model_allies` and
+`model_neutral` the cloth alone, each in its raised position relative to the
+base of the mast. Set `hoist_drop` to the distance in map units (1–256) that
+keeps the lowered cloth above the base. Dublon uses 76. The old banner drops
+for half a second and the new one rises for half a second.
+
+Leave `hoist_drop` at zero for complete pole models. The server supplies a
+solid pole when a model is active. The stock checkpoint uses its own animation.
+
 ## 9d. Map Objectives & Supply Cabinets (`egw_objective`, `misc_cabinet_*`)
 
 `.egw` maps declare constructible and destructible objectives as point entities. The Native game

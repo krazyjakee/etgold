@@ -612,6 +612,7 @@ mod tests {
                 .is_some()
         );
         assert_eq!(host.pick_spawn_for(0, EntityTeam::Allies).0.x, 1000.);
+        host.objectives.advance_flags(1000);
         assert!(
             host.objectives
                 .try_touch_capture_flag(1, EntityTeam::Axis, flag)

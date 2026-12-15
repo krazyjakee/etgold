@@ -325,6 +325,7 @@
     model_axis(string) : "Axis Flag Model" : "" : "Optional VFS .glb/.md3 model drawn while Axis own this flag"
     model_allies(string) : "Allies Flag Model" : "" : "Optional VFS .glb/.md3 model drawn while Allies own this flag"
     model_neutral(string) : "Neutral Flag Model" : "" : "Optional VFS .glb/.md3 model drawn while neutral"
+    hoist_drop(float) : "Banner Travel" : "0" : "Use 0 for complete poles or 1..256 units for cloth models on a separate solid mast at this origin"
     requires_objectives(string) : "Required Objectives" : "" : "Optional objective_ids that must be complete before this flag can be captured"
     lock_on_objectives(string) : "Lock-On Objectives" : "" : "Optional objective_ids whose completion permanently locks this flag to lock_team"
     on_capture_target(target_destination) : "On Capture Target" : "" : "Named world entity target(s) fired on every capture"

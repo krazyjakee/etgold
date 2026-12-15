@@ -216,20 +216,21 @@ const AREA_FIRE: FxSpec = FxSpec {
     box_position: true,
     additive: false,
     drift: false,
+    // Keep the long axis on the rising velocity. Cooler fringes go translucent
+    // before the particle detaches from the main flame.
+    along_velocity: true,
     colors: &[
-        (0.0, [3.4, 1.6, 0.24, 0.0]),
-        (0.09, [3.4, 1.6, 0.24, 0.98]),
-        (0.48, [2.5, 0.62, 0.045, 0.88]),
-        (0.82, [1.1, 0.13, 0.012, 0.52]),
-        (1.0, [0.28, 0.04, 0.01, 0.0]),
+        (0.0, [2.8, 1.6, 0.55, 0.0]),
+        (0.12, [2.8, 1.45, 0.42, 0.76]),
+        (0.36, [1.95, 0.55, 0.085, 0.62]),
+        (0.68, [0.95, 0.16, 0.025, 0.34]),
+        (0.88, [0.32, 0.064, 0.012, 0.12]),
+        (1.0, [0.16, 0.045, 0.012, 0.0]),
     ],
-    size: Size::Property {
-        start: 1.0,
-        end: 0.28,
-    },
-    velocity: Velocity::Box(Vec3::new(-28., 65., -36.), Vec3::new(52., 175., 36.)),
-    lifetime: (0.42, 0.85),
-    accel: Vec3::new(18., 110., 0.),
+    size: Size::FlameTongue,
+    velocity: Velocity::Box(Vec3::new(-32., 55., -26.), Vec3::new(42., 125., 26.)),
+    lifetime: (0.46, 0.93),
+    accel: Vec3::new(28., 135., 0.),
     ..FIRE
 };
 

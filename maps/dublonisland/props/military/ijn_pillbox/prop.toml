@@ -8,9 +8,9 @@ category = "military"
 solid = true
 has_lod1 = true
 wind_sway = false
-dimensions_et = [144.0, 144.0, 88.0]
+dimensions_et = [144.0, 144.0, 144.0]
 forward_axis = "+X"
-description = "Shoreline concrete MG casemate: 18 u algae-stained walls, chamfered roof slab, two 64 x 18 firing slits (z 48..66) with splayed frames on +X and +Y, MG shelves, rear door behind an internal blast baffle."
+description = "Shoreline concrete MG casemate: 18 u algae-stained walls, chamfered roof slab, two 64 x 18 firing slits (z 48..66) with splayed frames on +X and +Y, MG shelves, 80 x 112 rear doorway."
 
 [[material]]
 slot = "concrete"

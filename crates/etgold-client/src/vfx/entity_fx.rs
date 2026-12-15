@@ -811,7 +811,7 @@ pub fn sync_entity_fx_system(
                             continue;
                         }
                         let rate = (d.rate * density).max(1.0);
-                        let emitter = match d.kind {
+                        let mut emitter = match d.kind {
                             EntityFxKind::MarkerSmoke => SortedSmokeEmitter::pyro_smoke(
                                 rate,
                                 tint_value(d.tint),
@@ -841,6 +841,9 @@ pub fn sync_entity_fx_system(
                             EntityFxKind::RocketTrail => SortedSmokeEmitter::rocket_trail(rate),
                             _ => unreachable!(),
                         };
+                        if d.pool_smoke {
+                            emitter.kind = super::sorted_smoke::SortedSmokeEmitterKind::PoolSmoke;
+                        }
                         let mut ec = commands.spawn((
                             emitter,
                             Transform::from_translation(d.pos).with_rotation(rotation),
@@ -967,7 +970,7 @@ const MAX_LINGERING_FIRE: usize = 16;
 /// particle lifetime rather than lingering for 8 seconds).
 const fn retirement_secs(kind: EntityFxKind) -> f32 {
     match kind {
-        EntityFxKind::AreaFire => 0.85,
+        EntityFxKind::AreaFire => 0.93,
         EntityFxKind::FlameChunk | EntityFxKind::BodyFire | EntityFxKind::BarrelFire => 0.65,
         EntityFxKind::FlamePilot => 0.14,
         EntityFxKind::FlameStream => 1.7,

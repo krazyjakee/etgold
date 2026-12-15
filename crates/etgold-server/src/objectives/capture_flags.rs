@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use etgold_bsp::parse_vec3;
+use etgold_net::{EntityState, Trajectory, TrajectoryType};
 use glam::Vec3;
 
 use super::MapObjectives;
@@ -15,6 +16,11 @@ use super::types::ObjectiveEvent;
 use crate::interest::EntityTeam;
 
 pub(super) const STOCK_POLE: &str = "models/multiplayer/flagpole/flagpole.md3";
+
+// checkpoint_touch disables further touches for the one-second CG_Trap animation.
+const HANDOVER_MS: i32 = 1000;
+pub(crate) const POLE_MINS: Vec3 = Vec3::new(-8.0, -8.0, 0.0);
+pub(crate) const POLE_MAXS: Vec3 = Vec3::new(8.0, 8.0, 128.0);
 
 /// Most `egw_capture_flag` / `team_WOLF_checkpoint` entities parsed from one map.
 pub const MAX_CAPTURE_FLAGS: usize = 32;
@@ -66,6 +72,8 @@ pub struct CaptureFlagDef {
     pub lock_team: EntityTeam,
     /// Touch capture radius (Quake units).
     pub radius: f32,
+    /// Travel of a separately modelled banner. Positive values require a static solid mast.
+    pub hoist_drop: f32,
     /// Optional VFS model drawn while Axis own the flag.
     pub model_axis: String,
     /// Optional VFS model drawn while Allies own the flag.
@@ -97,6 +105,8 @@ pub struct CaptureFlagDef {
 pub struct CaptureFlag {
     /// Static definition.
     pub def: CaptureFlagDef,
+    /// Previous owner and server time when the one-second handover began.
+    pub(super) transition: Option<(EntityTeam, i32)>,
     /// Current owning team.
     pub owner: EntityTeam,
     /// `true` once permanently locked by `lock_on_objectives`.
@@ -111,11 +121,73 @@ impl CaptureFlag {
     /// Model slot for the current [`Self::owner`] (`0` = none).
     #[must_use]
     pub const fn active_model_slot(&self) -> i32 {
-        match self.owner {
+        self.model_for(self.owner)
+    }
+
+    const fn model_for(&self, team: EntityTeam) -> i32 {
+        match team {
             EntityTeam::Axis => self.model_indices[0],
             EntityTeam::Allies => self.model_indices[1],
             EntityTeam::Neutral => self.model_indices[2],
         }
+    }
+
+    fn set_owner(&mut self, team: EntityTeam, now: i32) {
+        if team != self.owner {
+            self.transition = Some((self.owner, now));
+            self.owner = team;
+        }
+    }
+
+    pub(crate) fn just_changed(&self, now: i32) -> bool {
+        self.transition.is_some_and(|(_, start)| start == now)
+    }
+
+    pub(crate) fn solid_pole(&self) -> bool {
+        self.def.hoist_drop == 0.0 && self.active_model_slot() > 0
+    }
+
+    fn stock_frame(&self) -> i32 {
+        match (self.transition.map(|(from, _)| from), self.owner) {
+            (Some(EntityTeam::Neutral), EntityTeam::Axis) => 1,
+            (Some(EntityTeam::Neutral), EntityTeam::Allies) => 2,
+            (Some(EntityTeam::Axis), EntityTeam::Allies) => 5,
+            (Some(EntityTeam::Allies), EntityTeam::Axis) => 6,
+            (_, EntityTeam::Axis) => 3,
+            (_, EntityTeam::Allies) => 4,
+            (_, EntityTeam::Neutral) => 0,
+        }
+    }
+
+    // Keep the old cloth visible down to the base. Swap models there, then raise the
+    // new cloth. LinearStop gives smooth client motion even at low snapshot rates.
+    fn banner_pose(&self, now: i32) -> (i32, Trajectory) {
+        let top = self.def.origin;
+        let mut pos = Trajectory {
+            tr_base: top,
+            ..Default::default()
+        };
+        if let Some((from, start)) = self.transition
+            && self.def.hoist_drop > 0.0
+        {
+            let half = HANDOVER_MS / 2;
+            let rising = now.saturating_sub(start) >= half;
+            let drop = Vec3::Z * self.def.hoist_drop;
+            pos.tr_type = TrajectoryType::LinearStop;
+            pos.tr_type_raw = pos.tr_type as i32;
+            pos.tr_duration = half;
+            pos.tr_time = if rising {
+                start.saturating_add(half)
+            } else {
+                start
+            };
+            pos.tr_base = if rising { top - drop } else { top };
+            pos.tr_delta = (if rising { drop } else { -drop }) * (1000.0 / half as f32);
+            if !rising {
+                return (self.model_for(from), pos);
+            }
+        }
+        (self.active_model_slot(), pos)
     }
 }
 
@@ -183,6 +255,11 @@ pub(super) fn parse_capture_flag(ent: &HashMap<String, String>) -> Option<Captur
     };
     Some(CaptureFlagDef {
         hud: super::parse::parse_hud(ent),
+        hoist_drop: ent
+            .get("hoist_drop")
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|d| (1.0..=256.0).contains(d))
+            .unwrap_or(0.0),
         model_axis: model("model_axis"),
         model_allies: model("model_allies"),
         model_neutral: model("model_neutral"),
@@ -235,6 +312,53 @@ impl MapObjectives {
             .is_some_and(|f| self.are_objectives_complete(&f.def.requires_objectives))
     }
 
+    /// Advance before touches so simultaneous opponents cannot flip a flag every frame.
+    pub fn advance_flags(&mut self, now: i32) {
+        self.flag_time_ms = now;
+        for f in &mut self.capture_flags {
+            if let Some((_, start)) = f.transition
+                && !(0..HANDOVER_MS).contains(&now.saturating_sub(start))
+            {
+                f.transition = None;
+            }
+        }
+    }
+
+    pub(super) fn push_flag_states(&self, out: &mut Vec<(EntityState, Vec3, Vec3)>) {
+        for f in &self.capture_flags {
+            let Some(number) = f.entity else { continue };
+            let (slot, pos) = f.banner_pose(self.flag_time_ms);
+            let modelindex = self.model_cs(slot);
+            if modelindex <= 0 {
+                continue;
+            }
+            let angles = Vec3::new(0.0, f.def.yaw_deg, 0.0);
+            let mut es = EntityState {
+                number,
+                e_type: super::ET_GENERAL,
+                modelindex,
+                origin: f.def.origin,
+                pos,
+                angles,
+                ..Default::default()
+            };
+            es.apos.tr_base = angles;
+            if f.solid_pole() {
+                es.solid = super::encode_box_solid(POLE_MINS, POLE_MAXS);
+            }
+            if self
+                .models
+                .get((slot - 1) as usize)
+                .is_some_and(|p| p.eq_ignore_ascii_case(STOCK_POLE))
+            {
+                es.e_type = 18; // ET_TRAP
+                es.team_num = 1;
+                es.frame = f.stock_frame();
+            }
+            out.push((es, POLE_MINS, POLE_MAXS));
+        }
+    }
+
     /// Evaluate `lock_on_objectives` across all forward capture flags. Any unlocked, non-locked
     /// flag whose lock objectives are all complete locks permanently to its `lock_team`.
     pub fn tick_capture_flag_locks(&mut self) -> Vec<usize> {
@@ -248,8 +372,11 @@ impl MapObjectives {
                 continue;
             }
             let team = self.capture_flags[idx].def.lock_team;
-            self.capture_flags[idx].owner = team;
-            self.capture_flags[idx].locked = true;
+            let flag = &mut self.capture_flags[idx];
+            let was_solid = flag.solid_pole();
+            flag.set_owner(team, self.flag_time_ms);
+            self.collision_dirty |= was_solid != flag.solid_pole();
+            flag.locked = true;
             self.effects_dirty = true;
             self.events
                 .push(ObjectiveEvent::CaptureFlagLocked { index: idx, team });
@@ -272,7 +399,11 @@ impl MapObjectives {
         }
         let mut best: Option<(usize, f32)> = None;
         for (idx, f) in self.capture_flags.iter().enumerate() {
-            if f.locked || f.owner == team || !self.capture_flag_unlocked(idx) {
+            if f.locked
+                || f.transition.is_some()
+                || f.owner == team
+                || !self.capture_flag_unlocked(idx)
+            {
                 continue;
             }
             let dist = pos.distance(f.def.origin);
@@ -281,7 +412,10 @@ impl MapObjectives {
             }
         }
         let (idx, _) = best?;
-        self.capture_flags[idx].owner = team;
+        let flag = &mut self.capture_flags[idx];
+        let was_solid = flag.solid_pole();
+        flag.set_owner(team, self.flag_time_ms);
+        self.collision_dirty |= was_solid != flag.solid_pole();
         self.effects_dirty = true;
         self.events.push(ObjectiveEvent::CaptureFlagCaptured {
             index: idx,

@@ -130,8 +130,8 @@ Every dynamic event uses **zero custom map scripts**—built entirely from ETGol
    - `on_destroyed_target` chains three staggered `target_delay (0.6s, 1.4s, 2.2s)` blasts inside the 12.7 cm gun pits (`func_explosive` ammo crates + brief `trigger_hurt`), while `aa_cliff_landslide` (`func_static`, Start Invisible) drops massive volcanic boulders across the Axis upper switchback road—cutting off Axis vehicle reinforcements to Enin Hill!
 4. **🌊 Event #4 — Flooding the 100 m Communications Tunnel (`comms_sluice_valve`):**
    - Located in the central Generator Hall of the **100 m Communications Tunnel**, a reinforced concrete sea-sluice wall holds back a tidal surge reservoir.
-   - A four-second warning gives players time to reach either ramp. The surge at the sluice can deal damage once during the rise.
-   - The `ev4_flood_water` mover raises the water 64 u at 18 u/s. Its surface starts 4 u below the floor and stops 60 u above it. Both entrances and the approach galleries remain dry. Players can wade across the hall once the surge ends.
+   - A four-second warning gives players time to reach either ramp. The moving water submerges players without applying impact damage.
+   - The `ev4_flood_water` mover raises the water 64 u at 18 u/s. Its surface starts 4 u below the floor and stops 60 u above it. Both entrances and the approach galleries remain dry. Players can wade across the hall throughout the rise.
 5. **🪨 Event #5 — Roro IJA Underground HQ Total Cave-In (`roro_hq_collapse`):**
    - Planting dynamite on the central concrete bunker support columns inside Roro's underground command war room triggers a **5-second seismic rumble & dust-cloud warning** (`target_speaker` + `target_delay (5.0s)`):
      - `roro_cavein_kill` (`trigger_hurt`, Start Off + Once, `dmg 999`, `spawnflags 8` No Protection) **instantly crushes every player still trapped inside the subterranean war room**;

@@ -33,7 +33,12 @@ pub(crate) enum Velocity {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Size {
     Gradient(&'static [(f32, [f32; 3])]),
-    Property { start: f32, end: f32 },
+    Property {
+        start: f32,
+        end: f32,
+    },
+    /// A widening root stretched along the velocity, tapering to a narrow tip.
+    FlameTongue,
 }
 
 /// Edge treatment of untextured particles.
@@ -187,7 +192,7 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     let light = spec
         .lit
         .then(|| crate::vfx::particle_lighting::add_particle_light_property(&writer));
-    let size_prop = matches!(spec.size, Size::Property { .. })
+    let size_prop = matches!(spec.size, Size::Property { .. } | Size::FlameTongue)
         .then(|| writer.add_property("size", 1.0_f32.into()));
     let drift = spec
         .drift
@@ -317,6 +322,17 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         (None, None, None)
     };
     let update_size = match (spec.size, size_prop) {
+        (Size::FlameTongue, Some(s)) => {
+            let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
+            // X follows buoyancy. Narrow the cross-section faster than the length.
+            let shape = writer.lit(Vec2::new(0.92, 0.72))
+                + writer.lit(Vec2::new(0.95, -0.64)) * t.clone()
+                - writer.lit(Vec2::new(1.54, 0.0)) * (t.clone() * t);
+            Some(SetAttributeModifier::new(
+                Attribute::SIZE2,
+                (shape * writer.prop(s)).expr(),
+            ))
+        }
         (Size::Property { start, end }, Some(s)) => {
             let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
             let scale = writer.lit(start) + t * writer.lit(end - start);

@@ -7,9 +7,15 @@ category = "prop"
 solid = true
 has_lod1 = true
 wind_sway = false
-dimensions_et = [232.0, 88.0, 92.0]
+dimensions_et = [236.0, 86.0, 91.0]
 forward_axis = "+X"
-description = "Burnt-out six-wheel navy cargo truck: sprung bonnet, roofless cab, scorched bed and bare tilt hoops"
+description = "Burnt-out six-wheel navy cargo truck: buckled bumper, torn cab roof, scorched bed and bent tilt hoops"
+
+[[material]]
+slot = "dublon_wreck_paint"
+name = "dublon_wreck_paint"
+source = "original"
+license = "Original / ETGold"
 
 [[material]]
 slot = "ametal_m04a"
@@ -17,9 +23,9 @@ source = "vfs"
 vfs_path = "textures/metal_misc/ametal_m04a"
 
 [[material]]
-slot = "metal_m06"
+slot = "metal_m04g2"
 source = "vfs"
-vfs_path = "textures/metal_misc/metal_m06"
+vfs_path = "textures/metal_misc/metal_m04g2"
 
 [[material]]
 slot = "burn_flr_m01"
