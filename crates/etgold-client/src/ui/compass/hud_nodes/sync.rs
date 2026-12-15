@@ -47,6 +47,7 @@ pub(in crate::ui::compass) struct CompassReadParams<'w, 's> {
     layout: Res<'w, crate::ui::hud_layout::HudLayout>,
     mortar: Option<Res<'w, crate::ui::hud_extras::MortarTracker>>,
     time: Option<Res<'w, Time<Real>>>,
+    radio: Option<Res<'w, crate::audio::runtime::ObjectiveRadio>>,
     art: Option<Res<'w, CompassProceduralArt>>,
 }
 
@@ -370,6 +371,7 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
     if let Some(marker) = mortar_marker.as_ref() {
         icons.push(MapIcon::mortar_impact(marker, live.team));
     }
+    crate::ui::command_map::highlight_announcements(icons, state, live, params.radio.as_deref());
     let primary = primary_objective_summary(icons, live.origin.truncate());
 
     let centre_local = inner_local.center();
@@ -448,18 +450,18 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         let icon = &icons[idx as usize];
         let raw_p = proj.world_to_screen(icon.world);
         let mut p = raw_p;
-        let highlighted = icon.priority >= MapIconPriority::Primary;
+        let highlighted = icon.highlighted();
         let mut size = icon.display_size(icon_px);
-        if highlighted {
-            size *= 1.15;
-        }
         let mut clamped = false;
         if !compass_shape_contains(inner_local, square, p) {
             // Secondary jobs stay on the full map and appear here when in range.
             if icon.tag_override.is_some() && !highlighted {
                 continue;
             }
-            if coords.is_some() && icon.kind.clamps_to_edge() && edge_scale > 0.0 {
+            if coords.is_some()
+                && (icon.announced || icon.kind.clamps_to_edge())
+                && edge_scale > 0.0
+            {
                 let eff_scale = if highlighted {
                     edge_scale.max(0.88)
                 } else {
@@ -498,10 +500,14 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             z.set_if_neq(ZIndex(compass_icon_draw_order(icon)));
         }
 
+        let urgent = icon.announced || icon.priority == MapIconPriority::Urgent;
+        let accent = if icon.announced {
+            crate::ui::theme::ACCENT_RADIO
+        } else {
+            bevy_priority_accent_color(icon.priority)
+        };
         // Objective highlight backing disc, breathing ring, and expanding radar ripple.
         if highlighted {
-            let urgent = icon.priority == MapIconPriority::Urgent;
-            let accent = bevy_priority_accent_color(icon.priority);
             let breathe = objective_breathe_alpha(anim_secs, urgent);
             let rim_tight = coords.is_some()
                 && !compass_shape_contains_disc(inner_local, square, p, size * PULSE_RING_MAX);
@@ -713,8 +719,6 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         }
         if show_beacon && let Some(art_res) = params.art.as_deref() {
             let dir = delta.normalize();
-            let urgent = icon.priority == MapIconPriority::Urgent;
-            let accent = bevy_priority_accent_color(icon.priority);
             let alpha = 0.72 + 0.28 * objective_breathe_alpha(anim_secs, urgent);
             let offset = dir * (size * 0.62 + 2.5) * inv;
             let beacon_sz = 9.0 * inv;

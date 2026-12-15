@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use etgold_cgame::{CGameState, Team, TerritoryPreset, TerritoryRegionView};
 
-use super::{Listener, Priority::*, Radio};
+use super::{Focus, Listener, Priority::*, Radio};
 
 const SECTORS: [&str; 7] = [
     "westbrook",
@@ -17,6 +17,7 @@ const SECTORS: [&str; 7] = [
 
 #[derive(Default)]
 struct History {
+    focus: Focus,
     owner: Option<Team>,
     last_side: Team,
     held: bool,
@@ -88,7 +89,12 @@ impl History {
         } else {
             enemy(id)
         };
-        radio.say(id, &key, if location == id { Major } else { Report });
+        radio.say_at(
+            self.focus,
+            id,
+            &key,
+            if location == id { Major } else { Report },
+        );
         true
     }
 
@@ -105,7 +111,7 @@ impl History {
                 && here
                 && radio.side == Some(owner)
             {
-                radio.say(id, &format!("i_{id}_short"), Report);
+                radio.say_at(self.focus, id, &format!("i_{id}_short"), Report);
             } else {
                 radio
                     .pending
@@ -116,7 +122,7 @@ impl History {
 
     fn pressure(&mut self, id: &'static str, fight: bool, radio: &mut Radio) {
         if fight && !self.contested && radio.now >= self.next_fight {
-            radio.say(id, &format!("i_{}_fight", bank(id)), Local);
+            radio.say_at(self.focus, id, &format!("i_{}_fight", bank(id)), Local);
             self.next_fight = radio.now.saturating_add(30_000);
         }
         self.contested = fight;
@@ -178,6 +184,7 @@ impl Valley {
                 continue;
             };
             let h = self.places.entry(id).or_default();
+            h.focus = Focus::Region(r.index);
             let ours = r.owner == us;
             let local = here.is_some_and(|zone| zone.index == r.index);
             balance += if ours {
@@ -201,7 +208,12 @@ impl Valley {
                 if !conquest && h.cut != r.cut_off {
                     cuts += usize::from(r.cut_off);
                     let event = if r.cut_off { "cutoff" } else { "supply" };
-                    radio.say(id, &format!("i_{id}_{event}"), Report);
+                    radio.say_at(
+                        Focus::Region(r.index),
+                        id,
+                        &format!("i_{id}_{event}"),
+                        Report,
+                    );
                 }
                 if h.forward != r.has_forward_spawn {
                     let key = if r.has_forward_spawn {
@@ -209,7 +221,7 @@ impl Valley {
                     } else {
                         "i_forward_down"
                     };
-                    radio.say("forward", key, Report);
+                    radio.say_at(Focus::Region(r.index), "forward", key, Report);
                 }
             }
             if same && (ours || local) && h.cut == r.cut_off {
@@ -232,6 +244,7 @@ impl Valley {
                         _ => continue,
                     };
                     let b = self.places.entry(bank_id).or_default();
+                    b.focus = Focus::Point(point.origin);
                     let change = b.ownership(bank_id, point.owner, us, !millford_changed, radio);
                     if !change && !millford_changed && self.started {
                         b.pressure(
@@ -268,14 +281,19 @@ impl Valley {
             && region.owner == us
             && region.cut_off
         {
-            radio.say("deployment", "i_blocked", Report);
+            radio.say_at(Focus::Point(pos), "deployment", "i_blocked", Report);
         }
         self.selected_spawn = selected;
         let zone = p.origin.and(st.active_capture_zone.as_ref());
         if let Some(z) = zone {
+            let focus = view
+                .capture_points
+                .iter()
+                .find(|pt| pt.region_index == z.region_index && pt.point_index == z.point_index)
+                .map_or(Focus::Region(z.region_index), |pt| Focus::Point(pt.origin));
             let stalled = z.contested && z.rate_pct_per_sec == 0. && z.progress_pct > 0;
             if stalled && !self.stalled {
-                radio.say("zone", "i_tied", Local);
+                radio.say_at(focus, "zone", "i_tied", Local);
             }
             self.stalled = stalled;
             if self.zone != Some(z.region_index)
@@ -283,9 +301,9 @@ impl Valley {
                 && let Some(r) = view.regions.iter().find(|r| r.index == z.region_index)
             {
                 if r.owner == us && r.cut_off {
-                    radio.say("zone", "i_blocked", Local);
+                    radio.say_at(focus, "zone", "i_blocked", Local);
                 } else if r.owner != us && !open(r, us) {
-                    radio.say("zone", "i_link", Local);
+                    radio.say_at(focus, "zone", "i_link", Local);
                 }
             }
         } else {
@@ -299,7 +317,12 @@ impl Valley {
             && !p.spawn
             && SECTORS.contains(&r.id.as_str())
         {
-            radio.say("order", &format!("i_{}_order", r.id), Local);
+            radio.say_at(
+                Focus::Region(r.index),
+                "order",
+                &format!("i_{}_order", r.id),
+                Local,
+            );
         }
         self.approach = approach.map(|r| r.index);
         if p.spawn {
@@ -337,7 +360,7 @@ impl Valley {
                     id if SECTORS.contains(&id) => format!("i_{id}_order"),
                     _ => String::new(),
                 };
-                radio.after("order", &key, Order, 1500);
+                radio.after_at(Focus::Region(r.index), "order", &key, Order, 1500);
             }
         }
 
@@ -399,11 +422,17 @@ impl Valley {
         self.front = view.active_front_index;
 
         let attack = !conquest && t.hq_under_attack(us);
+        let own_hq = || {
+            view.regions
+                .iter()
+                .find(|r| r.is_hq_team == Some(us))
+                .map_or(Focus::Auto, |r| Focus::Region(r.index))
+        };
         if attack && !self.hq && radio.now >= self.next_alert {
-            radio.say("hq", "i_hq_attack", Urgent);
+            radio.say_at(own_hq(), "hq", "i_hq_attack", Urgent);
             self.next_alert = radio.now.saturating_add(30_000);
         } else if !attack && self.hq {
-            radio.say("hq", "i_hq_safe", Major);
+            radio.say_at(own_hq(), "hq", "i_hq_safe", Major);
         }
         self.hq = attack;
         let remaining = t.dominance_hold_remaining_ms();

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use etgold_cgame::objectives::{ObjectiveHint as Hint, OidInfo};
 use etgold_cgame::{CGameState, Team};
 
-use super::{Listener, Map, Priority::*, Radio};
+use super::{Focus, Listener, Map, Priority::*, Radio};
 
 pub(super) fn owner(oid: &OidInfo) -> Team {
     match oid.spawnflags & 3 {
@@ -65,6 +65,7 @@ impl Sites {
             let Some(id) = o.native_id.as_deref() else {
                 continue;
             };
+            let focus = Focus::Site(index, o.origin);
             let name = site(id).unwrap_or("unknown");
             let cp = id.starts_with("cp_");
             let foot = name == "i_foot";
@@ -88,16 +89,16 @@ impl Sites {
             if near && !p.spawn && prev.is_some_and(|s| !s.near) && alert.is_none() && !now.work {
                 if o.hint == Some(Hint::Build) && ours {
                     if cp {
-                        radio.say("site", &format!("{name}_order"), Local);
+                        radio.say_at(focus, "site", &format!("{name}_order"), Local);
                     } else if crossing {
-                        radio.say("site", "d_crossing", Local);
+                        radio.say_at(focus, "site", "d_crossing", Local);
                     } else if foot {
-                        radio.say("site", "i_foot_order_ours", Local);
+                        radio.say_at(focus, "site", "i_foot_order_ours", Local);
                     }
                 } else if repair && built && side != Team::Free {
-                    radio.say("site", &format!("{name}_order_{voice}"), Local);
+                    radio.say_at(focus, "site", &format!("{name}_order_{voice}"), Local);
                 } else if map == Map::Island && built && !cp && !crossing && !o.is_destroyed() {
-                    radio.say("site", &format!("{name}_order"), Local);
+                    radio.say_at(focus, "site", &format!("{name}_order"), Local);
                 }
             }
             let Some(old) = prev else { continue };
@@ -132,15 +133,15 @@ impl Sites {
                 };
                 if let Some((event, fallback)) = notice {
                     if name != "unknown" {
-                        radio.say(name, &format!("{name}_{event}"), Major);
+                        radio.say_at(focus, name, &format!("{name}_{event}"), Major);
                     } else if near {
-                        radio.say(name, fallback, Report);
+                        radio.say_at(focus, name, fallback, Report);
                     }
                 }
             }
             if now.work && !old.work && ours {
                 if crossing {
-                    radio.say(name, &format!("{name}_start"), Report);
+                    radio.say_at(focus, name, &format!("{name}_start"), Report);
                 } else if near {
                     let key = if cp {
                         "s_cp_start"
@@ -149,42 +150,57 @@ impl Sites {
                     } else {
                         "s_bridge_start"
                     };
-                    radio.say(name, key, Local);
+                    radio.say_at(focus, name, key, Local);
                 }
             } else if old.work && !now.work && !built && near && ours && old.side == side {
-                radio.say(name, if repair { "s_reset" } else { "s_decay" }, Local);
+                radio.say_at(
+                    focus,
+                    name,
+                    if repair { "s_reset" } else { "s_decay" },
+                    Local,
+                );
             }
             if old.built == built || !(crossing || cp || foot || repair) {
                 continue;
             }
             let change = if built { "up" } else { "down" };
             if map == Map::Island {
-                radio.say(name, &format!("{name}_{change}"), Report);
+                radio.say_at(focus, name, &format!("{name}_{change}"), Report);
             } else if cp {
                 if lost && old.side != side {
                     if old.side == p.team {
-                        radio.say(name, "i_abandon", Report);
+                        radio.say_at(focus, name, "i_abandon", Report);
                     }
                 } else {
-                    radio.say(name, &format!("{name}_{change}"), Report);
+                    radio.say_at(focus, name, &format!("{name}_{change}"), Report);
                     if near
                         && ours
                         && let Some(zone) = st.territory.region_containing_xy(o.origin)
                     {
-                        let another = id.starts_with("cp_millford")
-                            && st.objective_cs.oid_info.values().any(|other| {
-                                other
-                                    .native_id
-                                    .as_deref()
-                                    .is_some_and(|k| k != id && k.starts_with("cp_millford"))
-                                    && other.hint == Some(Hint::Built)
-                                    && owner(other) == p.team
-                            });
+                        let another =
+                            id.starts_with("cp_millford")
+                                .then(|| {
+                                    st.objective_cs.oid_info.iter().find(|(_, other)| {
+                                        other.native_id.as_deref().is_some_and(|k| {
+                                            k != id && k.starts_with("cp_millford")
+                                        }) && other.hint == Some(Hint::Built)
+                                            && owner(other) == p.team
+                                    })
+                                })
+                                .flatten();
                         if !zone.cut_off && zone.owner == p.team {
-                            if !built && another {
-                                radio.say("spawn", "i_other", Report);
-                            } else if !another {
-                                radio.say(
+                            if let Some((&slot, other)) = another {
+                                if !built {
+                                    radio.say_at(
+                                        Focus::Site(slot, other.origin),
+                                        "spawn",
+                                        "i_other",
+                                        Report,
+                                    );
+                                }
+                            } else {
+                                radio.say_at(
+                                    focus,
                                     "spawn",
                                     if built { "i_spawn_on" } else { "i_spawn_off" },
                                     Report,
@@ -199,9 +215,9 @@ impl Sites {
                 } else {
                     "i_foot_abandon_theirs"
                 };
-                radio.say(name, key, Report);
+                radio.say_at(focus, name, key, Report);
             } else if (foot && near || repair) && side != Team::Free {
-                radio.say(name, &format!("{name}_{change}_{voice}"), Report);
+                radio.say_at(focus, name, &format!("{name}_{change}_{voice}"), Report);
             }
         }
     }

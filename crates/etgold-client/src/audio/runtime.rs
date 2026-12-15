@@ -454,7 +454,7 @@ pub fn run_announcer(
     mut state: ResMut<AnnouncerState>,
     mut out: MessageWriter<AnnouncerEvent>,
     mut was_connected: Local<bool>,
-    mut briefing: Local<ObjectiveRadio>,
+    mut briefing: ResMut<ObjectiveRadio>,
 ) {
     let (Some(frame), Some(session)) = (frame, session) else {
         return;
@@ -506,7 +506,7 @@ pub fn run_announcer(
     }
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub struct ObjectiveRadio {
     director: super::hq::Director,
     last: Option<(i32, i16, &'static str)>,
@@ -514,6 +514,10 @@ pub struct ObjectiveRadio {
 }
 
 impl ObjectiveRadio {
+    pub(crate) fn on_air(&self) -> Option<&super::hq::Call> {
+        self.director.on_air()
+    }
+
     fn step(
         &mut self,
         session: &ClientGameSession,

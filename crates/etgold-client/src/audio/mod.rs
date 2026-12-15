@@ -101,6 +101,7 @@ impl Plugin for EtAudioPlugin {
         .init_resource::<MusicPlayer>()
         .init_resource::<PendingUiAudio>()
         .init_resource::<AnnouncerState>()
+        .init_resource::<runtime::ObjectiveRadio>()
         .init_resource::<AudioRng>()
         .init_resource::<reverb::EnclosureCache>()
         .init_resource::<reverb::ReverbState>()

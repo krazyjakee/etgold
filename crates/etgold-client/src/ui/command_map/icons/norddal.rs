@@ -44,11 +44,11 @@ pub(crate) struct Mission<'a> {
     pub(crate) moving: bool,
     pub(crate) train_hint: Option<&'a str>,
     pub(crate) phase: &'a str,
-    relay: bool,
+    pub(crate) relay: bool,
     pub(crate) connected: bool,
     pub(crate) signal_due: Option<i32>,
     pub(crate) local_courier: Option<bool>,
-    dropped: Option<Vec3>,
+    pub(crate) dropped: Option<Vec3>,
     return_at: i32,
     pub(crate) countdown: i32,
     pub(crate) slide: i32,
@@ -172,6 +172,21 @@ impl<'a> Mission<'a> {
             hall_contested,
             hut_contested,
             camp_contested,
+        })
+    }
+
+    pub(crate) fn radio_point(&self, name: &str) -> Option<Vec3> {
+        Some(match name {
+            "capture" => HALL.centre,
+            "receiver" => OFFICE.centre,
+            "desk" => RECEIVER,
+            "transmitter" => TRANSMITTER,
+            "sender" => HUT.centre,
+            "outpost" => CAMP.centre,
+            "hazard" => LOOKOUT.centre,
+            "danger" => Vec3::new(5632., 5376., 1560.),
+            "shelter" => Vec3::new(6144., 3584., 1536.),
+            _ => return None,
         })
     }
 

@@ -73,6 +73,7 @@ pub fn render_compass_system(
     mortar: Option<Res<crate::ui::hud_extras::MortarTracker>>,
     time: Option<Res<Time<Real>>>,
     scroll: Option<Res<AccumulatedMouseScroll>>,
+    radio: Option<Res<crate::audio::runtime::ObjectiveRadio>>,
     mut cache: Local<CompassCache>,
 ) {
     if data.is_changed() {
@@ -154,6 +155,7 @@ pub fn render_compass_system(
     if let Some(marker) = mortar_marker.as_ref() {
         icons.push(MapIcon::mortar_impact(marker, live.team));
     }
+    crate::ui::command_map::highlight_announcements(icons, state, live, radio.as_deref());
     let expanded_primary = primary_objective_summary(icons, live.origin.truncate());
 
     let header_h = vs.px(16.0).max(20.0);

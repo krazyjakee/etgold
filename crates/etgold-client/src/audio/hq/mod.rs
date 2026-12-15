@@ -1,4 +1,5 @@
 //! Team radio for native maps. Only locally defined identifiers can address the sound bank.
+mod highlights;
 mod island;
 mod norddal;
 mod sites;
@@ -8,6 +9,8 @@ mod valley;
 
 use etgold_cgame::{CGameState, GameStateKind, Team};
 use glam::Vec3;
+use highlights::Focus;
+pub(crate) use highlights::Marker;
 
 use super::PlaySoundEvent;
 use super::announcer::{AnnouncerCue, AnnouncerInput};
@@ -117,7 +120,8 @@ enum Priority {
     Result,
 }
 
-struct Call {
+pub(crate) struct Call {
+    focus: Focus,
     topic: &'static str,
     clip: &'static Clip,
     due: i32,
@@ -128,12 +132,20 @@ struct Call {
 struct Radio {
     pending: Vec<Call>,
     busy_until: i32,
-    current: Option<Priority>,
+    current: Option<Call>,
     now: i32,
     side: Option<Team>,
 }
 
+const RADIO_GAP_MS: i32 = 180;
+
 impl Radio {
+    fn on_air(&self) -> Option<&Call> {
+        self.current
+            .as_ref()
+            .filter(|_| self.now < self.busy_until.saturating_sub(RADIO_GAP_MS))
+    }
+
     fn cancel(&mut self, topic: &str) {
         self.pending.retain(|c| c.topic != topic);
     }
@@ -143,6 +155,21 @@ impl Radio {
     }
 
     fn after(&mut self, topic: &'static str, key: &str, priority: Priority, delay: i32) {
+        self.after_at(Focus::Auto, topic, key, priority, delay);
+    }
+
+    fn say_at(&mut self, focus: Focus, topic: &'static str, key: &str, priority: Priority) {
+        self.after_at(focus, topic, key, priority, 0);
+    }
+
+    fn after_at(
+        &mut self,
+        focus: Focus,
+        topic: &'static str,
+        key: &str,
+        priority: Priority,
+        delay: i32,
+    ) {
         let side = if self.side == Some(Team::Axis) {
             "x"
         } else {
@@ -156,6 +183,7 @@ impl Radio {
             self.pending.clear();
         }
         self.pending.push(Call {
+            focus,
             topic,
             clip,
             priority,
@@ -188,14 +216,16 @@ impl Radio {
             .filter(|(_, c)| c.due <= self.now)
             .max_by_key(|(_, c)| (c.priority, std::cmp::Reverse(c.due)))?;
         let interrupt = call.priority == Priority::Result
-            || (call.priority >= Priority::Urgent && self.current < Some(call.priority));
+            || (call.priority >= Priority::Urgent
+                && self.current.as_ref().map(|c| c.priority) < Some(call.priority));
         if self.now < self.busy_until && !interrupt {
             return None;
         }
         let call = self.pending.remove(index);
-        self.busy_until = self.now.saturating_add(call.clip.duration + 180);
-        self.current = Some(call.priority);
-        Some(AnnouncerCue::Objective(call.clip.path))
+        self.busy_until = self.now.saturating_add(call.clip.duration + RADIO_GAP_MS);
+        let cue = AnnouncerCue::Objective(call.clip.path);
+        self.current = Some(call);
+        Some(cue)
     }
 }
 
@@ -228,6 +258,10 @@ pub(super) struct Director {
 }
 
 impl Director {
+    pub(super) fn on_air(&self) -> Option<&Call> {
+        self.radio.on_air()
+    }
+
     /// Outer option indicates whether this map supplies native radio.
     pub(super) fn step(
         &mut self,

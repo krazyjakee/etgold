@@ -213,7 +213,8 @@ pub fn compass_arrow_rotation_rad(dir: Vec2) -> f32 {
 #[must_use]
 pub fn compass_icon_draw_order(icon: &MapIcon) -> i32 {
     match icon.kind {
-        MapIconKind::LocalPlayer => 5,
+        MapIconKind::LocalPlayer => 6,
+        _ if icon.announced => 5,
         _ if icon.is_armed_site() => 4,
         MapIconKind::Teammate
         | MapIconKind::FireteamMate

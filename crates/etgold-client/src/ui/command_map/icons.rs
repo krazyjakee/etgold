@@ -168,6 +168,10 @@ pub struct MapIcon {
     pub spawn_id: Option<u8>,
     /// Highlighted (selected spawn / selected buddy).
     pub selected: bool,
+    /// Set only on the maps while HQ is speaking. Independent of mission priority.
+    pub(in crate::ui) announced: bool,
+    /// Native slot, including when the displayed icon is at a planted charge.
+    oid: Option<u8>,
     /// Visual priority for objective highlighting and subtle animations.
     pub priority: MapIconPriority,
     /// Optional explicit action tag for [`super::objectives::primary_objective_summary`] (e.g.
@@ -176,6 +180,10 @@ pub struct MapIcon {
 }
 
 impl MapIcon {
+    pub(in crate::ui) fn highlighted(&self) -> bool {
+        self.announced || self.priority >= MapIconPriority::Primary
+    }
+
     pub(in crate::ui) fn is_armed_site(&self) -> bool {
         matches!(self.tag_override, Some("DEFUSE" | "GUARD"))
     }
@@ -186,10 +194,17 @@ impl MapIcon {
 
     /// Leave enough space to read the cross even at small HUD scales.
     pub(crate) fn display_size(&self, base: f32) -> f32 {
-        if self.medic {
+        let size = if self.medic {
             (base * 1.5).max(12.0)
         } else {
             base * self.kind.size_factor()
+        };
+        if self.announced {
+            size * 1.4
+        } else if self.highlighted() {
+            size * 1.15
+        } else {
+            size
         }
     }
 
@@ -216,6 +231,8 @@ impl MapIcon {
             yaw: None,
             spawn_id: None,
             selected: false,
+            announced: false,
+            oid: None,
             priority: MapIconPriority::Normal,
             tag_override: None,
         }
@@ -367,6 +384,8 @@ fn next_icon<'a>(
         icon.yaw = None;
         icon.spawn_id = None;
         icon.selected = false;
+        icon.announced = false;
+        icon.oid = None;
         icon.priority = MapIconPriority::Normal;
         icon.tag_override = None;
     } else {
@@ -421,6 +440,7 @@ pub fn collect_map_icons_into(
             MapIconKind::Objective,
             t.owner,
         );
+        icon.oid = t.oid;
         icon.priority = t.priority;
         icon.tag_override = t.tag;
         icon.label.push_str(t.label);
@@ -666,4 +686,128 @@ pub fn collect_map_icons_into(
     );
     me.yaw = Some(live.yaw);
     out.truncate(n);
+}
+
+/// Decorate after normal guidance selection. A completed site gets only a temporary
+/// position marker, never a resurrected action, spawn selection or mission caption.
+pub(in crate::ui) fn highlight_announcements(
+    icons: &mut Vec<MapIcon>,
+    state: &CGameState,
+    live: &LiveMapView,
+    radio: Option<&crate::audio::runtime::ObjectiveRadio>,
+) {
+    let Some(focus) = radio.and_then(|r| r.on_air()) else {
+        return;
+    };
+    focus.markers(state, |marker| highlight_marker(icons, live, marker));
+}
+
+fn highlight_marker(
+    icons: &mut Vec<MapIcon>,
+    live: &LiveMapView,
+    marker: crate::audio::hq::Marker,
+) {
+    let world = if marker.tracks_train {
+        live.train_origin.map_or(marker.world, |pos| pos.truncate())
+    } else {
+        marker.world
+    };
+    if !world.is_finite() {
+        return;
+    }
+    let existing = icons.iter_mut().find(|icon| {
+        if let Some(index) = marker.oid {
+            icon.oid == Some(index)
+        } else {
+            matches!(icon.kind, MapIconKind::Objective | MapIconKind::SpawnFlag)
+                && icon.world == world
+        }
+    });
+    if let Some(icon) = existing {
+        icon.announced = true;
+    } else {
+        let mut ping = MapIcon::new(world, MapIconKind::Objective, CgTeam::Free);
+        ping.announced = true;
+        ping.oid = marker.oid;
+        icons.push(ping);
+    }
+}
+
+#[cfg(test)]
+mod announcement_tests {
+    use super::*;
+    use crate::audio::hq::Marker;
+
+    #[test]
+    fn focus_uses_the_exact_site_and_clears_on_pool_reuse() {
+        let mut icons = Vec::new();
+        let mut n = 0;
+        for index in [1, 2] {
+            let icon = next_icon(
+                &mut icons,
+                &mut n,
+                Vec2::X,
+                MapIconKind::Objective,
+                CgTeam::Axis,
+            );
+            icon.oid = Some(index);
+        }
+        icons[1].world = Vec2::Y;
+        icons[1].tag_override = Some("GUARD");
+        icons[1].priority = MapIconPriority::Urgent;
+        let live = LiveMapView::default();
+        highlight_marker(
+            &mut icons,
+            &live,
+            Marker {
+                oid: Some(2),
+                world: Vec2::X,
+                tracks_train: false,
+            },
+        );
+        assert_eq!(icons.len(), 2);
+        assert!(!icons[0].announced);
+        assert!(icons[1].announced && icons[1].is_armed_site());
+        assert_eq!(icons[1].priority, MapIconPriority::Urgent);
+        n = 1;
+        let reused = next_icon(
+            &mut icons,
+            &mut n,
+            Vec2::Y,
+            MapIconKind::Teammate,
+            CgTeam::Allies,
+        );
+        assert!(!reused.highlighted());
+        assert_eq!(reused.oid, None);
+    }
+
+    #[test]
+    fn moving_ping_follows_the_interpolated_icon_and_never_becomes_a_directive() {
+        let mut live = LiveMapView::default();
+        live.train_origin = Some(Vec3::Y);
+        let mut icons = vec![MapIcon::new(Vec2::Y, MapIconKind::Objective, CgTeam::Axis)];
+        highlight_marker(
+            &mut icons,
+            &live,
+            Marker {
+                oid: None,
+                world: Vec2::X,
+                tracks_train: true,
+            },
+        );
+        assert_eq!(icons.len(), 1);
+        assert!(icons[0].announced);
+        highlight_marker(
+            &mut icons,
+            &live,
+            Marker {
+                oid: None,
+                world: Vec2::X,
+                tracks_train: false,
+            },
+        );
+        assert_eq!(icons.len(), 2);
+        assert!(icons[1].announced);
+        assert!(crate::ui::command_map::primary_objective_summary(&icons, Vec2::ZERO).is_none());
+    }
 }

@@ -49,7 +49,9 @@ impl Plugin for CompassPlugin {
         app.add_systems(Startup, spawn_compass_hud_system)
             .add_systems(
                 Update,
-                update_compass_hud_system.after(crate::ui::hud::layout_hud_system),
+                update_compass_hud_system
+                    .after(crate::ui::hud::layout_hud_system)
+                    .after(crate::audio::runtime::run_announcer),
             )
             .add_systems(
                 EguiPrimaryContextPass,

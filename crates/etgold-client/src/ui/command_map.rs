@@ -41,6 +41,7 @@ mod projection;
 mod symbols;
 pub(in crate::ui) use symbols::{action_art, action_label};
 
+pub(in crate::ui) use icons::highlight_announcements;
 pub use icons::{LiveMapView, MapIcon, MapIconKind, MapIconPriority, collect_map_icons_into};
 pub use objectives::{
     PrimaryObjectiveSummary, TerritoryDirective, TerritoryObjectiveTarget, format_map_distance,

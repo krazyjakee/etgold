@@ -4,9 +4,9 @@ use etgold_cgame::{
     objectives::{ObjectiveHint as Hint, OidInfo},
 };
 
-use super::{Listener, Priority::*, Radio, sites::owner};
+use super::{Focus, Listener, Priority::*, Radio, sites::owner};
 
-const TARGETS: [&str; 8] = [
+pub(super) const TARGETS: [&str; 8] = [
     "oil_tank_inferno",
     "seawall_breach",
     "aa_battery_sabotage",
@@ -33,7 +33,7 @@ pub(super) struct Island {
     books: [Book; 2],
     carrier: bool,
     near_books: bool,
-    flag: Option<(&'static str, Team)>,
+    flag: Option<(&'static str, Team, glam::Vec3)>,
     near: bool,
     last: Option<&'static str>,
 }
@@ -63,28 +63,37 @@ impl Island {
                     continue;
                 }
                 radio.cancel("site");
-                let local = entry(st, id).is_some_and(|o| p.near(o.origin, 1650.));
+                let Some(o) = entry(st, id) else { continue };
+                let focus = Focus::Point(o.origin);
+                let local = p.near(o.origin, 1650.);
                 let warn = |radio: &mut Radio, key| {
                     if local {
-                        radio.say("danger", key, Urgent);
+                        radio.say_at(focus, "danger", key, Urgent);
                     }
                 };
                 match i {
                     0 => {
                         warn(radio, "d_oil_warn");
-                        radio.after("oil", "d_oil_down", Report, 2500);
+                        radio.after_at(focus, "oil", "d_oil_down", Report, 2500);
                     }
                     1 => {
-                        radio.say("gate", "d_gate_down", Report);
-                        radio.after("bay", "d_bay_open", Report, 5000);
+                        radio.say_at(focus, "gate", "d_gate_down", Report);
+                        radio.after_at(focus, "bay", "d_bay_open", Report, 5000);
                     }
                     2 => {
-                        radio.say("battery", "d_battery_down", Report);
+                        radio.say_at(focus, "battery", "d_battery_down", Report);
                         if local || p.near(glam::Vec3::new(13800., 400., 1040.), 1000.) {
-                            radio.after("slide", "d_slide", Urgent, 800);
+                            radio.after_at(
+                                Focus::Point(glam::Vec3::new(13800., 400., 1040.)),
+                                "slide",
+                                "d_slide",
+                                Urgent,
+                                800,
+                            );
                         }
                     }
-                    3 => radio.say(
+                    3 => radio.say_at(
+                        focus,
                         "gatehouse",
                         if roro {
                             "d_gatehouse_last"
@@ -95,7 +104,8 @@ impl Island {
                     ),
                     4 => {
                         warn(radio, "d_roro_warn");
-                        radio.after(
+                        radio.after_at(
+                            focus,
                             "roro",
                             if gatehouse {
                                 "d_roro_last"
@@ -108,15 +118,15 @@ impl Island {
                     }
                     5 if local => {
                         warn(radio, "d_sluice_warn");
-                        radio.after("flood", "d_flood", Report, 7556);
+                        radio.after_at(focus, "flood", "d_flood", Report, 7556);
                     }
                     6 => {
                         warn(radio, "d_bunker_warn");
-                        radio.after("mast", "d_mast", Report, 5000);
+                        radio.after_at(focus, "mast", "d_mast", Report, 5000);
                     }
                     7 => {
                         warn(radio, "d_depot_warn");
-                        radio.after("depot", "d_breach", Report, 1500);
+                        radio.after_at(focus, "depot", "d_breach", Report, 1500);
                     }
                     _ => {}
                 }
@@ -156,8 +166,10 @@ impl Island {
                         && !call.clip.key.ends_with("_roro_down")
                 });
             }
-            radio.say("stage", order, Major);
-            radio.after(
+            radio.say_at(Focus::Stage(stage), "stage", order, Major);
+            radio.after_at(
+                self.flag
+                    .map_or(Focus::Auto, |(_, _, pos)| Focus::Point(pos)),
                 "flag",
                 if stage == 2 {
                     "d_town_lock"
@@ -197,14 +209,24 @@ impl Island {
             } else {
                 order
             };
-            radio.after("order", task, Order, 1500);
+            let focus = match task {
+                "d_carrier" => Focus::Delivery,
+                "d_books_order" => Focus::Items,
+                "d_oil_order" => Focus::Objective(TARGETS[0]),
+                "d_harbor_order" => Focus::Objective(TARGETS[1]),
+                "d_battery_order" => Focus::Objective(TARGETS[2]),
+                "d_bunker_order" => Focus::Objective(TARGETS[6]),
+                "d_depot_order" => Focus::Objective(TARGETS[7]),
+                _ => Focus::Stage(stage),
+            };
+            radio.after_at(focus, "order", task, Order, 1500);
         } else if last != self.last && self.stage != 0 {
             radio.cancel("last");
             radio.cancel("order");
             if stage != 2
                 && let Some(key) = last
             {
-                radio.after("last", key, Order, 3600);
+                radio.after_at(Focus::Stage(stage), "last", key, Order, 3600);
             }
         }
         self.last = last;
@@ -217,7 +239,7 @@ impl Island {
         if let Some(o) = entry(st, id).filter(|o| !o.is_destroyed()) {
             let team = owner(o);
             let near = p.near(o.origin, 1050.);
-            if let Some((prev, side)) = self.flag
+            if let Some((prev, side, _)) = self.flag
                 && prev == name
                 && side != team
             {
@@ -226,11 +248,21 @@ impl Island {
                 } else {
                     "axis"
                 };
-                radio.say("flag", &format!("d_{name}_{event}"), Report);
+                radio.say_at(
+                    Focus::Point(o.origin),
+                    "flag",
+                    &format!("d_{name}_{event}"),
+                    Report,
+                );
             } else if near && !self.near && team == Team::Axis && !advance && !p.spawn {
-                radio.say("flag", &format!("d_{name}_order"), Local);
+                radio.say_at(
+                    Focus::Point(o.origin),
+                    "flag",
+                    &format!("d_{name}_order"),
+                    Local,
+                );
             }
-            self.flag = Some((name, team));
+            self.flag = Some((name, team, o.origin));
             self.near = near;
         }
     }
@@ -262,10 +294,20 @@ impl Island {
                     continue;
                 }
             };
-            radio.say(topic, &format!("d_{topic}_{event}"), Major);
+            radio.say_at(
+                if state == Book::Carried {
+                    Focus::Delivery
+                } else {
+                    Focus::Point(o.origin)
+                },
+                topic,
+                &format!("d_{topic}_{event}"),
+                Major,
+            );
         }
         if self.stage == 3 && count > old_count {
-            radio.say(
+            radio.say_at(
+                Focus::Delivery,
                 "delivery",
                 if count == 1 { "d_first" } else { "d_second" },
                 Major,
@@ -274,7 +316,7 @@ impl Island {
         let carrying =
             entry(st, "cipher_extraction").is_some_and(|o| o.couriers.contains(&p.client));
         if carrying && !self.carrier {
-            radio.after("carrier", "d_carrier", Order, 10_000);
+            radio.after_at(Focus::Delivery, "carrier", "d_carrier", Order, 10_000);
         } else if !carrying {
             radio.cancel("carrier");
         }
@@ -287,7 +329,7 @@ impl Island {
                         && entry(st, id).is_some_and(|o| p.near(o.origin, 1300.))
                 });
         if near_books && !self.near_books && self.stage == 3 {
-            radio.say("search", "d_books_order", Local);
+            radio.say_at(Focus::Items, "search", "d_books_order", Local);
         } else if !near_books {
             radio.cancel("search");
         }

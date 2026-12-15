@@ -38,6 +38,8 @@ pub const ACCENT_GOLD: Color = Color::srgb_u8(0xd8, 0xae, 0x48);
 pub const ACCENT_ALLIES: Color = Color::srgb_u8(0x3d, 0x7e, 0xc7);
 /// Urgent objective / cut-off supply warning orange-red (`#e85c3f`).
 pub const ACCENT_URGENT: Color = Color::srgb_u8(0xe8, 0x5c, 0x3f);
+/// Live HQ call on the minimap.
+pub const ACCENT_RADIO: Color = Color::srgb_u8(0x55, 0xf5, 0xff);
 /// Primary warm parchment text (`#e3dfd3`).
 pub const TEXT_PARCHMENT: Color = Color::srgb_u8(0xe3, 0xdf, 0xd3);
 /// Secondary muted olive-grey text (`#9aa395`).
@@ -74,6 +76,8 @@ pub mod egui_colors {
     pub const ACCENT_COMPATIBLE: Color32 = Color32::from_rgb(0x4e, 0xa6, 0x4e);
     /// Urgent objective / cut-off supply warning orange-red (`#e85c3f`).
     pub const ACCENT_URGENT: Color32 = Color32::from_rgb(0xe8, 0x5c, 0x3f);
+    /// Live HQ call on the expanded map.
+    pub const ACCENT_RADIO: Color32 = Color32::from_rgb(0x55, 0xf5, 0xff);
     /// `#e3dfd3`
     pub const TEXT_PARCHMENT: Color32 = Color32::from_rgb(0xe3, 0xdf, 0xd3);
     /// `#9aa395`

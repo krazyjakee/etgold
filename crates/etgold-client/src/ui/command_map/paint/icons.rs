@@ -51,6 +51,17 @@ pub fn priority_accent_color(priority: MapIconPriority) -> egui::Color32 {
     }
 }
 
+fn highlight_style(icon: &MapIcon) -> (bool, egui::Color32) {
+    if icon.announced {
+        (true, egui_colors::ACCENT_RADIO)
+    } else {
+        (
+            icon.priority == MapIconPriority::Urgent,
+            priority_accent_color(icon.priority),
+        )
+    }
+}
+
 pub(super) fn color_with_alpha(c: egui::Color32, alpha: f32) -> egui::Color32 {
     let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
     egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
@@ -85,15 +96,12 @@ pub fn paint_map_icons(
         let icon = &icons[i as usize];
         let raw_p = pos(proj.world_to_screen(icon.world));
         let mut p = raw_p;
-        let highlighted = icon.priority >= MapIconPriority::Primary;
+        let highlighted = icon.highlighted();
         let mut size = icon.display_size(icon_px);
-        if highlighted {
-            size *= 1.15;
-        }
         let mut clamped = false;
         if !shape.contains(p) {
             match edge_scale {
-                Some(s) if icon.kind.clamps_to_edge() && s > 0.0 => {
+                Some(s) if (icon.announced || icon.kind.clamps_to_edge()) && s > 0.0 => {
                     let eff_scale = if highlighted { s.max(0.88) } else { s };
                     size *= eff_scale;
                     p = shape.clamp(p, size * 0.5);
@@ -113,19 +121,11 @@ pub fn paint_map_icons(
             // radar ring never sweeps far past the bezel.
             let rim_tight = edge_scale.is_some() && !shape.contains_disc(p, size * PULSE_RING_MAX);
             let compact = clamped || rim_tight;
-            paint_objective_highlight(painter, p, size, icon.priority, options.now_secs, compact);
+            paint_objective_highlight(painter, p, size, icon, options.now_secs, compact);
         }
         paint_icon(painter, proj, textures, p, icon, size);
         if clamped && highlighted {
-            paint_rim_beacon(
-                painter,
-                shape,
-                raw_p,
-                p,
-                size,
-                icon.priority,
-                options.now_secs,
-            );
+            paint_rim_beacon(painter, shape, raw_p, p, size, icon, options.now_secs);
         }
         if let (Some(id), MapIconKind::SpawnFlag) = (icon.spawn_id, icon.kind) {
             scratch.flags.push((id, vec(p)));
@@ -214,12 +214,11 @@ fn paint_objective_highlight(
     painter: &egui::Painter,
     p: egui::Pos2,
     size: f32,
-    priority: MapIconPriority,
+    icon: &MapIcon,
     now_secs: f64,
     clamped: bool,
 ) {
-    let urgent = priority == MapIconPriority::Urgent;
-    let accent = priority_accent_color(priority);
+    let (urgent, accent) = highlight_style(icon);
     let breathe = objective_breathe_alpha(now_secs, urgent);
 
     // Crisp dark disc ensures objective art stays legible over light terrain.
@@ -263,7 +262,7 @@ fn paint_rim_beacon(
     raw_p: egui::Pos2,
     clamped_p: egui::Pos2,
     size: f32,
-    priority: MapIconPriority,
+    icon: &MapIcon,
     now_secs: f64,
 ) {
     let delta = raw_p - shape.center();
@@ -272,8 +271,7 @@ fn paint_rim_beacon(
     }
     let dir = delta.normalized();
     let side = egui::vec2(-dir.y, dir.x);
-    let urgent = priority == MapIconPriority::Urgent;
-    let accent = priority_accent_color(priority);
+    let (urgent, accent) = highlight_style(icon);
     let alpha = 0.72 + 0.28 * objective_breathe_alpha(now_secs, urgent);
     let base = clamped_p + dir * (size * 0.62);
     let tip = base + dir * 5.0;
