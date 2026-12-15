@@ -83,6 +83,10 @@ pub struct VisualLabRuntimeAssets {
     pub ceiling_bounds: Vec4,
     /// Whether `ceiling_texture` contains valid shelter heights for the loaded map.
     pub ceiling_valid: bool,
+    /// [`SkyCeilingMap::revision`] last uploaded into [`Self::ceiling_texture`] (`0` before first
+    /// upload), shared with `vfx::weather::tick_weather_particles` so each revision is built and
+    /// uploaded once instead of twice.
+    pub ceiling_revision: u64,
     /// Fallback 1x1 white height texture (`r = 0.5`) so POM/ceiling bindings stay valid.
     pub neutral_fallback: Option<Handle<Image>>,
     /// Active volumetric `FogVolume` entity.
@@ -134,6 +138,7 @@ impl Default for VisualLabRuntimeAssets {
             ceiling_texture: None,
             ceiling_bounds: Vec4::ZERO,
             ceiling_valid: false,
+            ceiling_revision: 0,
             neutral_fallback: None,
             volumetric_volume: None,
             sidecar_dir: None,
@@ -338,6 +343,7 @@ pub fn derive_interior_probe_radiance(bsp: &BspMap, ceiling: Option<&SkyCeilingM
 pub struct MapAssetsRefreshState {
     last_bsp: Option<usize>,
     last_ceiling_dims: (usize, usize),
+    last_ceiling_rev: Option<u64>,
     ibl_bsp: Option<usize>,
     last_raw_map_name: Option<String>,
     cached_map_stem: String,
@@ -435,52 +441,72 @@ pub fn refresh_visual_lab_map_assets_system(
     }
 
     let ceiling_dims = ceiling.as_ref().map_or((0, 0), |c| c.dimensions());
+    let ceiling_rev = ceiling.as_deref().map(SkyCeilingMap::revision);
     let bsp_ptr = loaded_map.bsp.as_ref().map(|b| Arc::as_ptr(b) as usize);
     let bsp_changed = bsp_ptr != state.last_bsp;
-    // The ceiling map is inserted once per map load: re-upload on insert (a new map whose grid
-    // happens to have the same dimensions) or removal.
-    let ceiling_changed =
-        ceiling_dims != state.last_ceiling_dims || ceiling.as_ref().is_some_and(|c| c.is_changed());
+    // The ceiling map is inserted once per map load (or recentered on `.egw` worlds): re-upload
+    // on insert, revision change, or removal, skipping duplicate texture builds when
+    // `tick_weather_particles` already uploaded this exact revision.
+    let ceiling_changed = ceiling_dims != state.last_ceiling_dims
+        || ceiling_rev != state.last_ceiling_rev
+        || ceiling.as_ref().is_some_and(|c| c.is_changed());
 
-    // Share a single persistent fixed-size 256x256 `Rg16Float` GPU ceiling texture
-    // (256 KiB VRAM, `ImageFilterMode::Nearest`, `RenderAssetUsages::RENDER_WORLD`) with GPU
-    // weather precipitation, updating pixels in-place via `images.get_mut` so `bevy_hanabi`'s
-    // cached `@group(2)` bind group never dangles across map loads.
+    // Share a single persistent fixed-size `Rg16Float` GPU ceiling texture (`ImageFilterMode::Nearest`,
+    // `RenderAssetUsages::RENDER_WORLD`) with GPU weather precipitation, updating pixels in-place
+    // via `images.get_mut` so `bevy_hanabi`'s cached `@group(2)` bind group never dangles across
+    // map loads or `.egw` sky-ceiling recenters.
     if ceiling_changed {
         state.last_ceiling_dims = ceiling_dims;
-        let (img, bounds) = match ceiling.as_deref() {
-            Some(c) => build_weather_ceiling_texture(c),
-            None => build_weather_ceiling_texture(&SkyCeilingMap::empty()),
-        };
-        let valid = bounds.z > 0.0 && bounds.w > 0.0;
-        if valid {
-            if let Some(handle) = runtime.ceiling_texture.as_ref()
-                && let Some(mut slot) = images.get_mut(handle)
-            {
-                *slot = img;
-            } else {
-                runtime.ceiling_texture = Some(images.add(img));
-            }
-            runtime.ceiling_bounds = bounds;
-            runtime.ceiling_valid = true;
-            if let Some(bind_gen) = bind_gen.as_deref_mut() {
-                bind_gen.bump();
-            }
-        } else {
-            if let Some(handle) = runtime.ceiling_texture.as_ref()
-                && let Some(mut slot) = images.get_mut(handle)
-            {
-                *slot = img;
+        state.last_ceiling_rev = ceiling_rev;
+        let already_uploaded = ceiling_rev.is_some_and(|r| r != 0 && runtime.ceiling_revision == r)
+            && runtime
+                .ceiling_texture
+                .as_ref()
+                .is_some_and(|h| images.contains(h));
+        if !already_uploaded {
+            let (img, bounds) = match ceiling.as_deref() {
+                Some(c) => build_weather_ceiling_texture(c),
+                None => build_weather_ceiling_texture(&SkyCeilingMap::empty()),
+            };
+            let valid = bounds.z > 0.0 && bounds.w > 0.0;
+            if valid {
+                if let Some(handle) = runtime.ceiling_texture.as_ref()
+                    && let Some(mut slot) = images.get_mut(handle)
+                {
+                    *slot = img;
+                } else {
+                    runtime.ceiling_texture = Some(images.add(img));
+                }
+                runtime.ceiling_bounds = bounds;
+                runtime.ceiling_valid = true;
+                runtime.ceiling_revision = ceiling_rev.unwrap_or(0);
+                crate::render::material::write_q3_global_scene_ceiling_bounds(&mut images, bounds);
                 if let Some(bind_gen) = bind_gen.as_deref_mut() {
                     bind_gen.bump();
                 }
+            } else {
+                if let Some(handle) = runtime.ceiling_texture.as_ref()
+                    && let Some(mut slot) = images.get_mut(handle)
+                {
+                    *slot = img;
+                    if let Some(bind_gen) = bind_gen.as_deref_mut() {
+                        bind_gen.bump();
+                    }
+                }
+                runtime.ceiling_bounds = Vec4::ZERO;
+                runtime.ceiling_valid = false;
+                runtime.ceiling_revision = ceiling_rev.unwrap_or(0);
+                crate::render::material::write_q3_global_scene_ceiling_bounds(
+                    &mut images,
+                    Vec4::ZERO,
+                );
             }
-            runtime.ceiling_bounds = Vec4::ZERO;
-            runtime.ceiling_valid = false;
         }
         if let Some(bsp) = loaded_map.bsp.as_deref() {
-            runtime.interior_probe_radiance =
-                derive_interior_probe_radiance(bsp, ceiling.as_deref());
+            let next_probe = derive_interior_probe_radiance(bsp, ceiling.as_deref());
+            if runtime.interior_probe_radiance != next_probe {
+                runtime.interior_probe_radiance = next_probe;
+            }
         }
     }
 

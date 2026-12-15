@@ -25,10 +25,10 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::bsp_loader::MapVfsResource;
 use crate::render::coords::et_to_bevy_pos;
-use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
+use crate::render::material::ModelMaterialCache;
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, evaluated_mesh_to_bevy_mesh_with_options,
-    md3_parts_q3_custom, update_bevy_mesh_positions_normals_in_place,
+    md3_parts_q3_custom,
 };
 
 /// Original W:ET capture-and-hold flagpole model (`pak0.pk3`).
@@ -46,8 +46,13 @@ const ALLIES_WAVE_FIRST: usize = 255;
 const ALLIES_WAVE_COUNT: usize = 211;
 /// Stock `multi_flagpoleAnims` playback rate (15 fps).
 const FLAG_WAVE_FPS: f32 = 15.0;
-/// Quantization buckets for `backlerp` vertex re-uploads (matches `VertexModelInstance`).
-const FLAG_BACKLERP_STEPS: f32 = 6.0;
+/// Pre-baked shared wave-ring frame count for standard stock `flagpole.md3` cloth (~6.8 Hz across
+/// the 211-frame loop; smooth without visible stepping and zero per-frame CPU mesh uploads).
+const FLAG_WAVE_RING_FRAMES: usize = 96;
+/// Capped wave-ring frame count for high-vertex custom `flagpole.md3` replacements to bound VRAM.
+const FLAG_WAVE_RING_FRAMES_HIGH_POLY: usize = 32;
+/// Vertex threshold above which a custom flagpole cloth uses [`FLAG_WAVE_RING_FRAMES_HIGH_POLY`].
+const FLAG_HIGH_POLY_VERT_THRESHOLD: usize = 512;
 /// Capture percentage threshold below which the flagpole displays bare metal (no flag raised).
 const FLAG_VISIBLE_MIN_PCT: f32 = 0.5;
 /// Distance (Quake units) the stock waving flag is lowered at `0%` progress. The raised cloth
@@ -143,6 +148,34 @@ pub fn flagpole_wave_frame(team: CgTeam, now_secs: f32, phase: f32) -> (usize, u
     let next = (idx + 1) % wave_count;
     let backlerp = (1.0 - t.fract()).clamp(0.0, 1.0);
     (wave_first + idx, wave_first + next, backlerp)
+}
+
+/// Resolves the pre-baked wave-ring slot index in `0..ring_len` for `team` at `now_secs` with
+/// per-flag integer `phase_offset` (`(frame + phase_offset) % ring_len`).
+#[must_use]
+pub fn flagpole_wave_ring_index(
+    team: CgTeam,
+    now_secs: f32,
+    phase_offset: usize,
+    ring_len: usize,
+) -> usize {
+    let wave_count = match team {
+        CgTeam::Axis => AXIS_WAVE_COUNT,
+        CgTeam::Allies => ALLIES_WAVE_COUNT,
+        _ => return 0,
+    };
+    if ring_len <= 1 {
+        return 0;
+    }
+    let clock = if now_secs.is_finite() {
+        now_secs.max(0.0)
+    } else {
+        0.0
+    };
+    let loop_secs = wave_count as f32 / FLAG_WAVE_FPS;
+    let frac = (clock / loop_secs).rem_euclid(1.0);
+    let frame = ((frac * ring_len as f32).floor() as usize) % ring_len;
+    (frame + phase_offset) % ring_len
 }
 
 /// Local Bevy `+Y` offset applied to the stock waving flag so it is hoisted linearly from the
@@ -303,18 +336,62 @@ fn grounded_perimeter_stake_offsets(
     })
 }
 
-/// Cached stock W:ET `flagpole.md3` surfaces and resolved Q3 materials.
+/// Pre-baked waving cloth mesh ring + shared material for one team variant of `flagpole.md3`.
+struct StockFlagWaveRing {
+    frames: Vec<Handle<Mesh>>,
+    material: ModelMaterial,
+}
+
+/// Cached stock W:ET `flagpole.md3` surfaces, pre-baked wave mesh rings, and resolved Q3 materials.
 struct StockFlagpoleAssets {
-    model: Arc<Md3Model>,
     /// Static metal pole surfaces shared across all capture points.
     pole_parts: Vec<(Handle<Mesh>, ModelMaterial)>,
-    /// Axis flag surface index and shared Q3 material template.
-    axis_flag: Option<(usize, ModelMaterial)>,
-    /// Allies flag surface index and shared Q3 material template.
-    allies_flag: Option<(usize, ModelMaterial)>,
+    /// Axis flag shared wave ring and Q3 material template.
+    axis_flag: Option<StockFlagWaveRing>,
+    /// Allies flag shared wave ring and Q3 material template.
+    allies_flag: Option<StockFlagWaveRing>,
 }
 
 impl StockFlagpoleAssets {
+    fn bake_flag_ring(
+        model: &Md3Model,
+        surf_idx: usize,
+        wave_first: usize,
+        wave_count: usize,
+        material: ModelMaterial,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+    ) -> Option<StockFlagWaveRing> {
+        let surface = model.surfaces.get(surf_idx)?;
+        if surface.num_frames == 0 {
+            return None;
+        }
+        let ring_len = if surface.num_verts > FLAG_HIGH_POLY_VERT_THRESHOLD {
+            FLAG_WAVE_RING_FRAMES_HIGH_POLY
+        } else {
+            FLAG_WAVE_RING_FRAMES
+        };
+        let needs_tangents = material.needs_tangents(ctx.materials, ctx.q3_materials);
+        let max_f = surface.num_frames.saturating_sub(1);
+        let mut frames = Vec::with_capacity(ring_len);
+        for slot in 0..ring_len {
+            let t = (slot as f32 / ring_len as f32) * (wave_count as f32);
+            let idx = (t.floor() as usize) % wave_count;
+            let next = (idx + 1) % wave_count;
+            let backlerp = (1.0 - t.fract()).clamp(0.0, 1.0);
+            let f0 = (wave_first + idx).min(max_f);
+            let f1 = (wave_first + next).min(max_f);
+            let eval = model.evaluate_surface(surf_idx, f0, f1, backlerp).ok()?;
+            let mesh = evaluated_mesh_to_bevy_mesh_with_options(
+                &eval,
+                RenderAssetUsages::RENDER_WORLD,
+                true,
+                needs_tangents,
+            );
+            frames.push(ctx.meshes.add(mesh));
+        }
+        (!frames.is_empty()).then_some(StockFlagWaveRing { frames, material })
+    }
+
     fn try_load(vfs: &MapVfsResource, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<Self> {
         let model = Md3Model::load_from_vfs(&vfs.vfs, STOCK_FLAGPOLE_MODEL).ok()?;
         let parts = md3_parts_q3_custom(&model, 0, None, None, ctx);
@@ -322,8 +399,8 @@ impl StockFlagpoleAssets {
             return None;
         }
         let mut pole_parts = Vec::new();
-        let mut axis_flag = None;
-        let mut allies_flag = None;
+        let mut axis_raw = None;
+        let mut allies_raw = None;
 
         for (surf_idx, mesh, material) in parts {
             let sname = model
@@ -336,48 +413,39 @@ impl StockFlagpoleAssets {
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if sname.contains("american") || shader.contains("american") {
-                allies_flag = Some((surf_idx, material));
+                allies_raw = Some((surf_idx, material));
             } else if sname.contains("nazi")
                 || sname.contains("german")
                 || shader.contains("german")
             {
-                axis_flag = Some((surf_idx, material));
+                axis_raw = Some((surf_idx, material));
             } else {
                 pole_parts.push((mesh, material));
             }
         }
 
+        let axis_flag = axis_raw.and_then(|(surf_idx, mat)| {
+            Self::bake_flag_ring(&model, surf_idx, AXIS_WAVE_FIRST, AXIS_WAVE_COUNT, mat, ctx)
+        });
+        let allies_flag = allies_raw.and_then(|(surf_idx, mat)| {
+            Self::bake_flag_ring(
+                &model,
+                surf_idx,
+                ALLIES_WAVE_FIRST,
+                ALLIES_WAVE_COUNT,
+                mat,
+                ctx,
+            )
+        });
+
         if pole_parts.is_empty() && axis_flag.is_none() && allies_flag.is_none() {
             return None;
         }
         Some(Self {
-            model: Arc::new(model),
             pole_parts,
             axis_flag,
             allies_flag,
         })
-    }
-
-    fn build_flag_mesh(
-        &self,
-        surf_idx: usize,
-        initial_frame: usize,
-        material: &ModelMaterial,
-        meshes: &mut Assets<Mesh>,
-        std_mats: &Assets<StandardMaterial>,
-        q3_mats: &Assets<Q3EnhancedMaterial>,
-    ) -> Option<Handle<Mesh>> {
-        let surface = self.model.surfaces.get(surf_idx)?;
-        let f = initial_frame.min(surface.num_frames.saturating_sub(1));
-        let eval = self.model.evaluate_surface(surf_idx, f, f, 0.0).ok()?;
-        let needs_tangents = material.needs_tangents(std_mats, q3_mats);
-        let mesh = evaluated_mesh_to_bevy_mesh_with_options(
-            &eval,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-            true,
-            needs_tangents,
-        );
-        Some(meshes.add(mesh))
     }
 }
 
@@ -452,15 +520,13 @@ pub struct CapturePointAssetCache {
     fallback: Option<CapturePointFallbackAssets>,
     stock_vfs_key: Option<usize>,
     stock: Option<StockFlagpoleAssets>,
-    positions_scratch: Vec<glam::Vec3>,
-    normals_scratch: Vec<glam::Vec3>,
 }
 
 enum SpawnedFlagVisual {
     Stock {
-        axis_entity: Option<(Entity, usize, Handle<Mesh>)>,
-        allies_entity: Option<(Entity, usize, Handle<Mesh>)>,
-        last_key: Option<(CgTeam, usize, usize, u16)>,
+        axis_entity: Option<Entity>,
+        allies_entity: Option<Entity>,
+        last_slot: Option<(CgTeam, usize)>,
     },
     Fallback {
         banner: Entity,
@@ -500,6 +566,7 @@ pub fn sync_capture_point_flags_system(
     mut point_lookup: Local<HashMap<(usize, usize), (glam::Vec3, f32)>>,
     mut transforms: Query<&mut Transform>,
     mut visibilities: Query<&mut Visibility>,
+    mut mesh_handles: Query<&mut Mesh3d>,
     mut mat_handles: Query<&mut MeshMaterial3d<StandardMaterial>>,
 ) {
     let active_frame = frame.as_deref().filter(|f| f.active);
@@ -578,6 +645,10 @@ pub fn sync_capture_point_flags_system(
         let pct = pt.predicted_progress_pct(live_frame.cg_time_ms);
         let banner_team = capture_point_banner_team(pt.owner, pt.capturing_team, pct);
         let phase = (pt.region_index as f32 * 1.37) + (pt.point_index as f32 * 0.83);
+        let phase_offset = pt
+            .region_index
+            .wrapping_mul(13)
+            .wrapping_add(pt.point_index.wrapping_mul(7));
 
         if let Some(entry) = spawned.get_mut(&key) {
             entry.display.step(banner_team, pct, dt);
@@ -586,20 +657,20 @@ pub fn sync_capture_point_flags_system(
                 SpawnedFlagVisual::Stock {
                     axis_entity,
                     allies_entity,
-                    last_key,
+                    last_slot,
                 } => {
                     if let Some(stock) = cache.stock.as_ref() {
                         let visible = display.flag_visible();
                         let show_axis = visible && display.team == CgTeam::Axis;
                         let show_allies = visible && display.team == CgTeam::Allies;
                         let hoist_y = stock_flag_hoist_offset(display.pct);
-                        for (flag, show) in
-                            [(&*axis_entity, show_axis), (&*allies_entity, show_allies)]
+                        for (flag_ent, show) in
+                            [(*axis_entity, show_axis), (*allies_entity, show_allies)]
                         {
-                            let Some((ent, _, _)) = flag else {
+                            let Some(ent) = flag_ent else {
                                 continue;
                             };
-                            if let Ok(mut vis) = visibilities.get_mut(*ent) {
+                            if let Ok(mut vis) = visibilities.get_mut(ent) {
                                 vis.set_if_neq(if show {
                                     Visibility::Inherited
                                 } else {
@@ -607,58 +678,42 @@ pub fn sync_capture_point_flags_system(
                                 });
                             }
                             if show
-                                && let Ok(mut tf) = transforms.get_mut(*ent)
+                                && let Ok(mut tf) = transforms.get_mut(ent)
                                 && (tf.translation.y - hoist_y).abs() > 1e-4
                             {
                                 tf.translation.y = hoist_y;
                             }
                         }
 
-                        let active_surf = if show_axis {
-                            axis_entity.as_ref().map(|(_, idx, h)| (*idx, h))
+                        let active_ring = if show_axis {
+                            axis_entity
+                                .zip(stock.axis_flag.as_ref())
+                                .map(|(ent, ring)| (ent, ring))
                         } else if show_allies {
-                            allies_entity.as_ref().map(|(_, idx, h)| (*idx, h))
+                            allies_entity
+                                .zip(stock.allies_flag.as_ref())
+                                .map(|(ent, ring)| (ent, ring))
                         } else {
                             None
                         };
-                        if let Some((surf_idx, mesh_handle)) = active_surf {
-                            let (f0, f1, backlerp) =
-                                flagpole_wave_frame(display.team, now_secs, phase);
-                            let q = (backlerp * FLAG_BACKLERP_STEPS).round() as u16;
-                            let anim_key = if f0 == f1 || q == 0 {
-                                (display.team, f1, f1, 0)
-                            } else {
-                                (display.team, f0, f1, q)
-                            };
-                            if *last_key != Some(anim_key) {
-                                *last_key = Some(anim_key);
-                                let back = f32::from(anim_key.3) / FLAG_BACKLERP_STEPS;
-                                if let Some(surface) = stock.model.surfaces.get(surf_idx) {
-                                    let max_f = surface.num_frames.saturating_sub(1);
-                                    if stock
-                                        .model
-                                        .evaluate_surface_into(
-                                            surf_idx,
-                                            anim_key.1.min(max_f),
-                                            anim_key.2.min(max_f),
-                                            back,
-                                            &mut cache.positions_scratch,
-                                            &mut cache.normals_scratch,
-                                        )
-                                        .is_ok()
-                                        && let Some(mut mesh) =
-                                            model_assets.meshes.get_mut(mesh_handle)
-                                    {
-                                        update_bevy_mesh_positions_normals_in_place(
-                                            &mut mesh,
-                                            &cache.positions_scratch,
-                                            &cache.normals_scratch,
-                                        );
-                                    }
+                        if let Some((ent, ring)) = active_ring {
+                            let slot = flagpole_wave_ring_index(
+                                display.team,
+                                now_secs,
+                                phase_offset,
+                                ring.frames.len(),
+                            );
+                            if *last_slot != Some((display.team, slot)) {
+                                *last_slot = Some((display.team, slot));
+                                if let Some(handle) = ring.frames.get(slot)
+                                    && let Ok(mut mesh3d) = mesh_handles.get_mut(ent)
+                                    && mesh3d.0 != *handle
+                                {
+                                    mesh3d.0 = handle.clone();
                                 }
                             }
                         } else {
-                            *last_key = None;
+                            *last_slot = None;
                         }
                     }
                 }
@@ -717,23 +772,24 @@ pub fn sync_capture_point_flags_system(
 
             let show_axis = display.flag_visible() && display.team == CgTeam::Axis;
             let show_allies = display.flag_visible() && display.team == CgTeam::Allies;
-            let (_, init_frame, _) = flagpole_wave_frame(display.team, now_secs, phase);
             let hoist = Transform::from_xyz(0.0, stock_flag_hoist_offset(display.pct), 0.0);
 
-            let axis_entity = stock.axis_flag.as_ref().and_then(|(surf_idx, mat)| {
-                let mesh = stock.build_flag_mesh(
-                    *surf_idx,
-                    if show_axis {
-                        init_frame
-                    } else {
-                        AXIS_WAVE_FIRST
-                    },
-                    mat,
-                    &mut model_assets.meshes,
-                    &model_assets.materials,
-                    &model_assets.q3_materials,
-                )?;
-                let mut ec = mat.spawn_mesh(&mut commands, mesh.clone(), hoist, root);
+            let mut init_slot = None;
+            let axis_entity = stock.axis_flag.as_ref().and_then(|ring| {
+                let slot = if show_axis {
+                    let s = flagpole_wave_ring_index(
+                        CgTeam::Axis,
+                        now_secs,
+                        phase_offset,
+                        ring.frames.len(),
+                    );
+                    init_slot = Some((CgTeam::Axis, s));
+                    s
+                } else {
+                    0
+                };
+                let mesh = ring.frames.get(slot)?.clone();
+                let mut ec = ring.material.spawn_mesh(&mut commands, mesh, hoist, root);
                 ec.insert((
                     CapturePointBanner {
                         region_index: pt.region_index,
@@ -747,23 +803,24 @@ pub fn sync_capture_point_flags_system(
                         Visibility::Hidden
                     },
                 ));
-                Some((ec.id(), *surf_idx, mesh))
+                Some(ec.id())
             });
 
-            let allies_entity = stock.allies_flag.as_ref().and_then(|(surf_idx, mat)| {
-                let mesh = stock.build_flag_mesh(
-                    *surf_idx,
-                    if show_allies {
-                        init_frame
-                    } else {
-                        ALLIES_WAVE_FIRST
-                    },
-                    mat,
-                    &mut model_assets.meshes,
-                    &model_assets.materials,
-                    &model_assets.q3_materials,
-                )?;
-                let mut ec = mat.spawn_mesh(&mut commands, mesh.clone(), hoist, root);
+            let allies_entity = stock.allies_flag.as_ref().and_then(|ring| {
+                let slot = if show_allies {
+                    let s = flagpole_wave_ring_index(
+                        CgTeam::Allies,
+                        now_secs,
+                        phase_offset,
+                        ring.frames.len(),
+                    );
+                    init_slot = Some((CgTeam::Allies, s));
+                    s
+                } else {
+                    0
+                };
+                let mesh = ring.frames.get(slot)?.clone();
+                let mut ec = ring.material.spawn_mesh(&mut commands, mesh, hoist, root);
                 ec.insert((
                     CapturePointBanner {
                         region_index: pt.region_index,
@@ -777,13 +834,13 @@ pub fn sync_capture_point_flags_system(
                         Visibility::Hidden
                     },
                 ));
-                Some((ec.id(), *surf_idx, mesh))
+                Some(ec.id())
             });
 
             SpawnedFlagVisual::Stock {
                 axis_entity,
                 allies_entity,
-                last_key: None,
+                last_slot: init_slot,
             }
         } else {
             // Graceful procedural fallback when stock `pak0.pk3` is absent.
@@ -885,6 +942,12 @@ mod tests {
         let (lw0, lw1, _) = flagpole_wave_frame(CgTeam::Allies, 3.25, 0.5);
         assert!((ALLIES_WAVE_FIRST..(ALLIES_WAVE_FIRST + ALLIES_WAVE_COUNT)).contains(&lw0));
         assert!((ALLIES_WAVE_FIRST..(ALLIES_WAVE_FIRST + ALLIES_WAVE_COUNT)).contains(&lw1));
+
+        assert_eq!(flagpole_wave_ring_index(CgTeam::Free, 1.5, 7, 32), 0);
+        let r0 = flagpole_wave_ring_index(CgTeam::Axis, 1.5, 0, 32);
+        let r1 = flagpole_wave_ring_index(CgTeam::Axis, 1.5, 5, 32);
+        assert!(r0 < 32 && r1 < 32);
+        assert_eq!(r1, (r0 + 5) % 32);
 
         assert!(stock_flag_hoist_offset(100.0).abs() < 1e-4);
         assert!((stock_flag_hoist_offset(0.0) + STOCK_FLAG_HOIST_DROP).abs() < 1e-4);

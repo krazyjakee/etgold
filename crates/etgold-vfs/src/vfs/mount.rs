@@ -170,12 +170,18 @@ impl MountCollector {
             .map(|(vfs_path, disk_path)| (vfs_path.clone(), disk_path.clone()))
             .collect();
         shader_files.sort_by(|a, b| a.0.cmp(&b.0));
+        let existing_top_dirs: HashSet<String> = loose_index
+            .subdirs
+            .get("")
+            .map(|dirs| dirs.iter().cloned().collect())
+            .unwrap_or_default();
         self.dir_layers.push(Arc::new(DirLayer {
             tier: dir_tier,
             root: game_path.clone(),
             files: loose_index.files,
             subdirs: loose_index.subdirs,
             shader_files,
+            existing_top_dirs,
         }));
 
         self.index_pk3_paths(loose_index.pk3_paths, game_name, pk3_tier, false);
@@ -343,22 +349,15 @@ impl Vfs {
             pure: RwLock::new(PureState::new()),
             disk_pak_fingerprint: fingerprint,
             client_managed_paks,
+            active_layer_sig: 0,
         };
         vfs.sort_layers();
         Ok(vfs)
     }
 
-    /// Creates a lightweight unscoped view sharing every indexed loose-directory layer, `.pk3`
-    /// central-directory index, interned path set, and open-handle pool via `Arc` without opening
-    /// any archive or scanning the filesystem.
-    ///
-    /// The returned [`Vfs`] starts unscoped (`sv_pure 0`, no server/map scope, fresh per-instance
-    /// `referenced_paks` and feed-0 `pure_checksum` state) and is ready for
-    /// [`Self::set_local_map_scope`], [`Self::set_unpure_server_scope`], or
-    /// [`Self::set_pure_server_with_referenced`]. Mutating scope or pure state on the returned
-    /// instance never affects `self` or concurrent readers holding an older `Arc<Vfs>`.
-    #[must_use]
-    pub fn rescoped(&self) -> Self {
+    /// Creates an unscoped [`Vfs`] shell sharing indexed layers via `Arc` without building
+    /// `pk3_index` yet (`pk3_index_dirty = true`).
+    fn rescoped_shell(&self) -> Self {
         let pk3_pure_checksums = self
             .pk3_layers
             .iter()
@@ -367,7 +366,7 @@ impl Vfs {
         let pk3_referenced = (0..self.pk3_layers.len())
             .map(|_| AtomicBool::new(false))
             .collect();
-        let mut vfs = Self {
+        Self {
             config: self.config.clone(),
             dir_layers: self.dir_layers.clone(),
             pk3_layers: self.pk3_layers.clone(),
@@ -393,9 +392,81 @@ impl Vfs {
             pure: RwLock::new(PureState::new()),
             disk_pak_fingerprint: self.disk_pak_fingerprint,
             client_managed_paks: Arc::clone(&self.client_managed_paks),
-        };
+            active_layer_sig: 0,
+        }
+    }
+
+    /// Creates a lightweight unscoped view sharing every indexed loose-directory layer, `.pk3`
+    /// central-directory index, interned path set, and open-handle pool via `Arc` without opening
+    /// any archive or scanning the filesystem.
+    ///
+    /// The returned [`Vfs`] starts unscoped (`sv_pure 0`, no server/map scope, fresh per-instance
+    /// `referenced_paks` and feed-0 `pure_checksum` state) and is ready for
+    /// [`Self::set_local_map_scope`], [`Self::set_unpure_server_scope`], or
+    /// [`Self::set_pure_server_with_referenced`]. Mutating scope or pure state on the returned
+    /// instance never affects `self` or concurrent readers holding an older `Arc<Vfs>`.
+    #[must_use]
+    pub fn rescoped(&self) -> Self {
+        let mut vfs = self.rescoped_shell();
         vfs.rebuild_active_pk3_indices();
+        vfs.refresh_active_layer_signature();
         vfs
+    }
+
+    /// Creates a lightweight rescoped view sharing every indexed layer via `Arc` and runs
+    /// `configure` before building the active overlay index once, skipping any wasted intermediate
+    /// unpure index build.
+    #[must_use]
+    pub fn rescoped_with(&self, configure: impl FnOnce(&mut Self)) -> Self {
+        let mut vfs = self.rescoped_shell();
+        configure(&mut vfs);
+        if !vfs.is_pure && vfs.pk3_index_dirty {
+            vfs.rebuild_active_pk3_indices();
+        }
+        if vfs.active_layer_sig == 0 {
+            vfs.refresh_active_layer_signature();
+        }
+        vfs
+    }
+
+    /// Creates a lightweight rescoped view directly configured for a local offline map scope
+    /// without building an intermediate unscoped `pk3_index`.
+    #[must_use]
+    pub fn rescoped_for_local_map(&self, map_name: Option<&str>) -> Self {
+        self.rescoped_with(|vfs| vfs.set_local_map_scope(map_name))
+    }
+
+    /// Creates a lightweight rescoped view directly configured for an unpure server or demo scope
+    /// without building an intermediate unscoped `pk3_index`.
+    #[must_use]
+    pub fn rescoped_for_unpure_server(
+        &self,
+        sv_referenced_paks: &[i32],
+        active_map: Option<&str>,
+    ) -> Self {
+        self.rescoped_with(|vfs| vfs.set_unpure_server_scope(sv_referenced_paks, active_map))
+    }
+
+    /// Creates a lightweight rescoped view directly configured for `sv_pure 1` without building an
+    /// intermediate unscoped `pk3_index`.
+    #[must_use]
+    pub fn rescoped_for_pure_server_with_referenced(
+        &self,
+        checksum_feed: u32,
+        sv_paks: &[i32],
+        sv_pak_names: &[String],
+        sv_referenced_paks: &[i32],
+        active_map: Option<&str>,
+    ) -> Self {
+        self.rescoped_with(|vfs| {
+            vfs.set_pure_server_with_referenced(
+                checksum_feed,
+                sv_paks,
+                sv_pak_names,
+                sv_referenced_paks,
+                active_map,
+            );
+        })
     }
 
     /// Hot-mount a `.pk3` archive (e.g. immediately after autodownload) into the VFS.
@@ -460,6 +531,7 @@ impl Vfs {
         }
         self.sort_layers();
         self.rebuild_pure_pk3_indices();
+        self.refresh_active_layer_signature();
         self.evict_inactive_quarantined_handles();
         self.disk_pak_fingerprint = disk_pak_fingerprint(&self.config, &self.client_managed_paks);
 
@@ -528,6 +600,9 @@ impl Vfs {
 
         self.pk3_index_dirty = true;
         self.rebuild_active_pk3_indices();
+        if !self.is_pure {
+            self.refresh_active_layer_signature();
+        }
     }
 
     fn classify_pk3_path(&self, path: &Path) -> (String, LayerTier, bool) {

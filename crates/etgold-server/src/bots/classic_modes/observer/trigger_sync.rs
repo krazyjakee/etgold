@@ -398,7 +398,7 @@ fn find_emplacement_gunner(
     };
     players
         .iter()
-        .filter(|p| p.alive && (p.ps.e_flags & required_flag) != 0)
+        .filter(|p| p.alive && (p.e_flags & required_flag) != 0)
         .min_by(|a, b| {
             a.origin
                 .distance_squared(gun_origin)

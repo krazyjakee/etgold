@@ -132,11 +132,34 @@ pub fn native_oriented_box_collider(ent: &InterpolatedEntity) -> Option<DynamicE
 pub const ENTITYNUM_MAX_NORMAL: i32 = 1022;
 
 /// Look up an entity by `number` using `binary_search_by_key` on snapshot-sorted slices, with a
+/// linear fallback only when `sorted` is `false`.
+#[inline]
+pub(crate) fn find_entity_by_num_sorted(
+    entities: &[EntityState],
+    number: i32,
+    sorted: bool,
+) -> Option<&EntityState> {
+    find_entity_sorted(entities, number, sorted)
+}
+
+/// Look up an entity by `number` using `binary_search_by_key` on snapshot-sorted slices, with a
 /// linear fallback if a synthetic caller passed an unsorted slice.
 #[inline]
 pub(crate) fn find_entity_by_num(entities: &[EntityState], number: i32) -> Option<&EntityState> {
+    find_entity_sorted(entities, number, false)
+}
+
+/// Look up an interpolated entity by `number` using `binary_search_by_key` on snapshot-sorted
+/// slices, skipping the linear fallback on miss when `sorted` is `true`.
+#[inline]
+pub(crate) fn find_interpolated_by_num_sorted(
+    entities: &[InterpolatedEntity],
+    number: i32,
+    sorted: bool,
+) -> Option<&InterpolatedEntity> {
     match entities.binary_search_by_key(&number, |e| e.number) {
         Ok(idx) => Some(&entities[idx]),
+        Err(_) if sorted => None,
         Err(_) => entities.iter().find(|e| e.number == number),
     }
 }
@@ -148,10 +171,7 @@ pub(crate) fn find_interpolated_by_num(
     entities: &[InterpolatedEntity],
     number: i32,
 ) -> Option<&InterpolatedEntity> {
-    match entities.binary_search_by_key(&number, |e| e.number) {
-        Ok(idx) => Some(&entities[idx]),
-        Err(_) => entities.iter().find(|e| e.number == number),
-    }
+    find_interpolated_by_num_sorted(entities, number, false)
 }
 
 /// Classic client entity slots (`MAX_CLIENTS`): get `TR_LINEAR_STOP` snapshot lerp.
@@ -266,13 +286,28 @@ pub struct InterpolatedEntity {
     pub state: EntityState,
 }
 
+/// Snapshot paired with a one-time `entities` sortedness check computed on ingestion.
+#[derive(Debug, Clone)]
+struct BufferedSnapshot {
+    snap: Arc<Snapshot>,
+    sorted: bool,
+}
+
+impl BufferedSnapshot {
+    #[inline]
+    fn new(snap: Arc<Snapshot>) -> Self {
+        let sorted = snap.entities.windows(2).all(|w| w[0].number < w[1].number);
+        Self { snap, sorted }
+    }
+}
+
 /// Manages the active `(snap, next_snap)` interpolation window, computes `cg_time` and
 /// `frame_interpolation` (`0.0..=1.0`), and evaluates all entity & inline brush mover poses.
 #[derive(Debug, Clone)]
 pub struct SnapshotInterpolator {
-    snap: Option<Arc<Snapshot>>,
-    next_snap: Option<Arc<Snapshot>>,
-    queue: VecDeque<Arc<Snapshot>>,
+    snap: Option<BufferedSnapshot>,
+    next_snap: Option<BufferedSnapshot>,
+    queue: VecDeque<BufferedSnapshot>,
     cg_time: i32,
     cg_time_sub_ms: f32,
     frame_interpolation: f32,
@@ -349,19 +384,33 @@ impl SnapshotInterpolator {
     /// Borrow the active base snapshot (`cg.snap`).
     #[must_use]
     pub fn snap(&self) -> Option<&Snapshot> {
-        self.snap.as_deref()
+        self.snap.as_ref().map(|b| &*b.snap)
     }
 
     /// Borrow the active base snapshot as a shared [`Arc`] (`cg.snap`).
     #[must_use]
     pub fn snap_arc(&self) -> Option<&Arc<Snapshot>> {
-        self.snap.as_ref()
+        self.snap.as_ref().map(|b| &b.snap)
     }
 
     /// Borrow the active target snapshot (`cg.nextSnap`), if buffered.
     #[must_use]
     pub fn next_snap(&self) -> Option<&Snapshot> {
-        self.next_snap.as_deref()
+        self.next_snap.as_ref().map(|b| &*b.snap)
+    }
+
+    /// Whether the active base snapshot's `entities` slice (and therefore the latest
+    /// [`Self::interpolate_entities_into`] output) is strictly sorted by ascending entity number.
+    #[must_use]
+    pub(crate) fn snap_entities_sorted(&self) -> bool {
+        self.snap.as_ref().is_none_or(|b| b.sorted)
+    }
+
+    /// Whether the active target snapshot's `entities` slice is strictly sorted by ascending
+    /// entity number.
+    #[must_use]
+    pub(crate) fn next_snap_entities_sorted(&self) -> bool {
+        self.next_snap.as_ref().is_none_or(|b| b.sorted)
     }
 
     /// `cg.thisFrameTeleport`: the snapshot promoted into `snap` on this frame teleported
@@ -383,7 +432,7 @@ impl SnapshotInterpolator {
     #[must_use]
     pub fn next_frame_teleport(&self) -> bool {
         match (&self.snap, &self.next_snap) {
-            (Some(a), Some(b)) => is_snapshot_teleport(a, b),
+            (Some(a), Some(b)) => is_snapshot_teleport(&a.snap, &b.snap),
             _ => false,
         }
     }
@@ -394,18 +443,19 @@ impl SnapshotInterpolator {
     #[cfg(test)]
     #[must_use]
     pub fn interpolated_player_state(&self, grab_angles: bool) -> Option<PlayerState> {
-        let prev = self.snap.as_ref()?;
+        let prev = &self.snap.as_ref()?.snap;
         match &self.next_snap {
             Some(next)
-                if next.server_time > prev.server_time && !is_snapshot_teleport(prev, next) =>
+                if next.snap.server_time > prev.server_time
+                    && !is_snapshot_teleport(prev, &next.snap) =>
             {
                 let frac = (((i64::from(self.cg_time) - i64::from(prev.server_time)) as f32
                     + self.cg_time_sub_ms)
-                    / (i64::from(next.server_time) - i64::from(prev.server_time)) as f32)
+                    / (i64::from(next.snap.server_time) - i64::from(prev.server_time)) as f32)
                     .clamp(0.0, 1.0);
                 Some(interpolate_player_state(
                     &prev.player_state,
-                    &next.player_state,
+                    &next.snap.player_state,
                     frac,
                     grab_angles,
                 ))
@@ -431,11 +481,11 @@ impl SnapshotInterpolator {
             .back()
             .or(self.next_snap.as_ref())
             .or(self.snap.as_ref())
-            && server_count_changed(latest, &snap)
+            && server_count_changed(&latest.snap, &snap)
         {
             // A server restart invalidates every entity's received-state history.
             self.remote.restart();
-            if snap.server_time <= latest.server_time {
+            if snap.server_time <= latest.snap.server_time {
                 self.snap = None;
                 self.next_snap = None;
                 self.queue.clear();
@@ -448,17 +498,17 @@ impl SnapshotInterpolator {
 
         if self.snap.is_none() {
             self.cg_time = snap.server_time;
-            self.snap = Some(snap);
+            self.snap = Some(BufferedSnapshot::new(snap));
             self.frame_interpolation = 0.0;
             return;
         }
 
         if self.next_snap.is_none() {
-            let cur_time = self.snap.as_ref().map_or(i32::MIN, |s| s.server_time);
+            let cur_time = self.snap.as_ref().map_or(i32::MIN, |s| s.snap.server_time);
             if snap.server_time > cur_time {
-                self.next_snap = Some(snap);
+                self.next_snap = Some(BufferedSnapshot::new(snap));
             } else if snap.server_time == cur_time {
-                self.snap = Some(snap);
+                self.snap = Some(BufferedSnapshot::new(snap));
             }
             return;
         }
@@ -467,7 +517,7 @@ impl SnapshotInterpolator {
             .queue
             .back()
             .or(self.next_snap.as_ref())
-            .map_or(i32::MIN, |s| s.server_time);
+            .map_or(i32::MIN, |s| s.snap.server_time);
 
         if snap.server_time <= latest_time {
             return;
@@ -476,7 +526,7 @@ impl SnapshotInterpolator {
         if self.queue.len() >= MAX_BUFFERED_SNAPSHOTS {
             self.queue.pop_front();
         }
-        self.queue.push_back(snap);
+        self.queue.push_back(BufferedSnapshot::new(snap));
     }
 
     /// Advance `cg_time` to `target_cg_time`, rolling `(snap, next_snap)` forward through queued
@@ -494,17 +544,17 @@ impl SnapshotInterpolator {
 
         // Roll forward while `cg_time` has passed `next_snap.server_time`.
         let mut promoted_any = false;
-        while let Some(next_time) = self.next_snap.as_ref().map(|s| s.server_time) {
+        while let Some(next_time) = self.next_snap.as_ref().map(|s| s.snap.server_time) {
             if self.cg_time >= next_time {
                 if let Some(promoted) = self.next_snap.take() {
                     if let Some(prev) = self.snap.replace(promoted) {
                         if let Some(cur) = self.snap.as_ref()
-                            && is_snapshot_teleport(&prev, cur)
+                            && is_snapshot_teleport(&prev.snap, &cur.snap)
                         {
                             self.this_frame_teleport = true;
                         }
                         if promoted_any {
-                            self.skipped_snaps.push(prev);
+                            self.skipped_snaps.push(prev.snap);
                         }
                     }
                     promoted_any = true;
@@ -523,9 +573,10 @@ impl SnapshotInterpolator {
         self.cg_time_sub_ms = sub;
         match (&self.snap, &self.next_snap) {
             (Some(s0), Some(s1)) => {
-                let span = i64::from(s1.server_time) - i64::from(s0.server_time);
+                let span = i64::from(s1.snap.server_time) - i64::from(s0.snap.server_time);
                 if span > 0 {
-                    let frac = ((i64::from(self.cg_time) - i64::from(s0.server_time)) as f32 + sub)
+                    let frac = ((i64::from(self.cg_time) - i64::from(s0.snap.server_time)) as f32
+                        + sub)
                         / span as f32;
                     self.frame_interpolation = frac.clamp(0.0, 1.0);
                 } else {
@@ -556,20 +607,22 @@ impl SnapshotInterpolator {
     /// existing allocation across frames.
     pub fn interpolate_entities_into(&self, out: &mut Vec<InterpolatedEntity>) {
         out.clear();
-        let Some(snap) = &self.snap else {
+        let Some(snap_buf) = &self.snap else {
             return;
         };
+        let snap = &snap_buf.snap;
+        let snap_sorted = snap_buf.sorted;
 
-        let next_entities = self
+        let (next_entities, next_sorted) = self
             .next_snap
             .as_ref()
-            .map_or(&[][..], |ns| ns.entities.as_slice());
+            .map_or((&[][..], true), |ns| (ns.snap.entities.as_slice(), ns.sorted));
 
         let snap_dt_sec = self
             .next_snap
             .as_ref()
             .map(|ns| {
-                ((i64::from(ns.server_time) - i64::from(snap.server_time)) as f32 * 0.001)
+                ((i64::from(ns.snap.server_time) - i64::from(snap.server_time)) as f32 * 0.001)
                     .max(0.001)
             })
             .unwrap_or(0.05);
@@ -580,26 +633,23 @@ impl SnapshotInterpolator {
         let next_time = self
             .next_snap
             .as_ref()
-            .map_or(snap.server_time, |ns| ns.server_time);
+            .map_or(snap.server_time, |ns| ns.snap.server_time);
         // A server restart invalidates every entity's history: hard-cut everything.
         let restarted = self
             .next_snap
             .as_ref()
-            .is_some_and(|ns| server_count_changed(snap, ns));
+            .is_some_and(|ns| server_count_changed(snap, &ns.snap));
         // Native servers update distant players and vehicles at a reduced, irregular rate and
         // carry them forward unchanged in between: their per-entity received-state tracks replace
         // the snapshot-pair lerp (#184). Inactive on stock servers.
         let remote_tracks = self.remote.enabled() && !restarted;
         let render_ms = f64::from(cg_time) + f64::from(cg_sub_ms);
 
-        // Network snapshots are always sorted by ascending `number`, enabling an O(N)
-        // zero-allocation two-pointer merge and O(log N) miss-fast `find_entity_sorted` lookups;
-        // fall back to linear lookup only if a synthetic caller supplied unsorted entities.
-        let snap_sorted = snap.entities.windows(2).all(|w| w[0].number < w[1].number);
-        let use_two_pointer = !restarted
-            && !next_entities.is_empty()
-            && snap_sorted
-            && next_entities.windows(2).all(|w| w[0].number < w[1].number);
+        // Network snapshots are always sorted by ascending `number` (checked once on
+        // `push_snapshot`), enabling an O(N) zero-allocation two-pointer merge and O(log N)
+        // miss-fast `find_entity_sorted` lookups; fall back to linear lookup only if a synthetic
+        // caller supplied unsorted entities.
+        let use_two_pointer = !restarted && !next_entities.is_empty() && snap_sorted && next_sorted;
         let mut next_idx = 0usize;
 
         out.reserve(snap.entities.len());

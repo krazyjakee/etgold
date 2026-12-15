@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use etgold_net::protocol::ENTITY_RAW_FIELDS;
 use etgold_net::{EntityState, MsgWriter};
 use etgold_physics::CollisionWorld;
 
@@ -347,6 +348,7 @@ struct BatchPrecomputeJob<'a> {
     entities: &'a [TrackedEntity],
     observers: &'a [ObserverView],
     target_samples_ptr: *mut PrecomputedTargetSamples,
+    entity_raw_fields_ptr: *mut [u32; ENTITY_RAW_FIELDS],
     observer_peeks_ptr: *mut PrecomputedObserverPeeks,
     observer_chase_peeks_ptr: *mut Option<PrecomputedObserverPeeks>,
 }
@@ -367,6 +369,7 @@ unsafe fn run_batch_precompute_job(ctx_ptr: *const (), _scratch: &mut WorkerScra
         for item in start..end {
             if item < job.entity_count {
                 let entity = &job.entities[item];
+                let raw = entity.state.raw_fields();
                 let sample = if entity.is_player || entity.is_vehicle {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         PrecomputedTargetSamples::compute(job.world, entity)
@@ -376,9 +379,11 @@ unsafe fn run_batch_precompute_job(ctx_ptr: *const (), _scratch: &mut WorkerScra
                     PrecomputedTargetSamples::default()
                 };
                 // SAFETY: `fetch_add` partitions `0..job.total_items` into strictly disjoint
-                // ranges and `item < job.entity_count == target_samples.len()`.
+                // ranges and `item < job.entity_count == target_samples.len()`, which matches
+                // `entity_raw_fields.len()`.
                 unsafe {
                     *job.target_samples_ptr.add(item) = sample;
+                    *job.entity_raw_fields_ptr.add(item) = raw;
                 }
             } else {
                 let obs_idx = item - job.entity_count;
@@ -445,6 +450,7 @@ struct BatchMtuEvalJob<'a> {
     world: &'a dyn CollisionWorld,
     grid: &'a SpatialGrid,
     entities: &'a [TrackedEntity],
+    entity_raw_fields: &'a [[u32; ENTITY_RAW_FIELDS]],
     observers: &'a [ObserverView],
     budgets: &'a [DynamicMtuBudget<'a>],
     flat_baselines: Option<&'a [EntityState]>,
@@ -476,11 +482,14 @@ unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch
                         &mut *job.results_ptr.add(idx),
                     )
                 };
-                let recycled = std::mem::take(&mut result_slot.entities);
+                let recycled_entities = std::mem::take(&mut result_slot.entities);
+                let recycled_enemies = std::mem::take(&mut result_slot.visible_enemies);
+                let recycled_relevant = std::mem::take(&mut result_slot.relevant_entity_nums);
                 *result_slot = evaluate_observer_with_dynamic_mtu_inner(
                     job.world,
                     job.grid,
                     job.entities,
+                    Some(job.entity_raw_fields),
                     &job.observers[idx],
                     Some(idx),
                     state,
@@ -488,7 +497,9 @@ unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch
                     job.flat_baselines,
                     Some(job.tick_ctx),
                     scratch,
-                    recycled,
+                    recycled_entities,
+                    recycled_enemies,
+                    recycled_relevant,
                 );
             }))
             .is_err();
@@ -512,6 +523,7 @@ unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch
 #[derive(Debug, Default)]
 struct TickPrecomputeBuffers {
     target_samples: Vec<PrecomputedTargetSamples>,
+    entity_raw_fields: Vec<[u32; ENTITY_RAW_FIELDS]>,
     observer_peeks: Vec<PrecomputedObserverPeeks>,
     observer_chase_peeks: Vec<Option<PrecomputedObserverPeeks>>,
     entity_to_observer: Vec<u32>,
@@ -529,6 +541,8 @@ impl TickPrecomputeBuffers {
     ) {
         self.target_samples
             .resize(entities.len(), PrecomputedTargetSamples::default());
+        self.entity_raw_fields
+            .resize(entities.len(), [0u32; ENTITY_RAW_FIELDS]);
         self.observer_peeks
             .resize(observers.len(), PrecomputedObserverPeeks::default());
         self.observer_chase_peeks.resize(observers.len(), None);
@@ -543,6 +557,7 @@ impl TickPrecomputeBuffers {
                 entities,
                 observers,
                 target_samples_ptr: self.target_samples.as_mut_ptr(),
+                entity_raw_fields_ptr: self.entity_raw_fields.as_mut_ptr(),
                 observer_peeks_ptr: self.observer_peeks.as_mut_ptr(),
                 observer_chase_peeks_ptr: self.observer_chase_peeks.as_mut_ptr(),
             };
@@ -553,7 +568,13 @@ impl TickPrecomputeBuffers {
                 pool.dispatch((&raw const job).cast::<()>(), run_batch_precompute_job);
             }
         } else {
-            for (slot, entity) in self.target_samples.iter_mut().zip(entities.iter()) {
+            for ((slot, raw_slot), entity) in self
+                .target_samples
+                .iter_mut()
+                .zip(self.entity_raw_fields.iter_mut())
+                .zip(entities.iter())
+            {
+                entity.state.raw_fields_into(raw_slot);
                 *slot = if entity.is_player || entity.is_vehicle {
                     PrecomputedTargetSamples::compute(world, entity)
                 } else {
@@ -856,15 +877,19 @@ fn evaluate_batch_with_mtu_into_inner(
 
     precompute.prepare(pool, world, grid, entities, &observers[..count]);
     let tick_ctx = precompute.as_context();
+    let entity_raw_fields = precompute.entity_raw_fields.as_slice();
 
     if count <= PARALLEL_OBSERVER_THRESHOLD || pool.background_worker_count() == 0 {
         for idx in 0..count {
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let recycled = std::mem::take(&mut results[idx].entities);
+                let recycled_entities = std::mem::take(&mut results[idx].entities);
+                let recycled_enemies = std::mem::take(&mut results[idx].visible_enemies);
+                let recycled_relevant = std::mem::take(&mut results[idx].relevant_entity_nums);
                 results[idx] = evaluate_observer_with_dynamic_mtu_inner(
                     world,
                     grid,
                     entities,
+                    Some(entity_raw_fields),
                     &observers[idx],
                     Some(idx),
                     &mut states[idx],
@@ -872,7 +897,9 @@ fn evaluate_batch_with_mtu_into_inner(
                     flat_baselines,
                     Some(&tick_ctx),
                     &mut pool.caller_scratch,
-                    recycled,
+                    recycled_entities,
+                    recycled_enemies,
+                    recycled_relevant,
                 );
             }))
             .is_err();
@@ -895,6 +922,7 @@ fn evaluate_batch_with_mtu_into_inner(
         world,
         grid,
         entities,
+        entity_raw_fields,
         observers: &observers[..count],
         budgets: &budgets[..count],
         flat_baselines,

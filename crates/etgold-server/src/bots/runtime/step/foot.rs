@@ -4,8 +4,6 @@ mod progress;
 mod tank_mount;
 mod world_probes;
 
-use std::collections::HashMap;
-
 use etgold_bsp::NAV_AREA_LADDER;
 use etgold_physics::SeatRole;
 use etgold_physics::bg_classes::{WP_AMMO, WP_MEDIC_ADRENALINE};
@@ -25,12 +23,15 @@ use crate::bots::perception::{BotPosture, evaluate_task_hazards};
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
 use crate::bots::runtime::{
-    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, HUMAN_VEHICLE_BOARD_DIST,
+    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, HUMAN_VEHICLE_BOARD_DIST, SlotIndexMap,
 };
-use crate::bots::scheduler::{GoalReservationPhase, PathQueryRequest, blackboard_goal_id_i_u};
-use crate::bots::squad::{SustainNeed, select_sustain_pickup};
+use crate::bots::scheduler::{
+    GoalReservationPhase, PathQueryRequest, blackboard_goal_id_i_u, spatial_flags,
+};
+use crate::bots::squad::{CABINET_DETOUR_RADIUS, SustainNeed, select_sustain_pickup};
 use crate::bots::vehicles::{
-    find_vehicle_repair_directive, select_vehicle_to_board, select_waiting_ride,
+    WAITING_RIDE_SEARCH_DIST, find_vehicle_repair_directive, select_vehicle_to_board,
+    select_waiting_ride,
 };
 use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 
@@ -40,7 +41,7 @@ impl BotRuntime {
         slot: usize,
         obs: &BotPlayerObservation,
         ctx: &BotWorldContext<'_>,
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
         _territory_engine: Option<&TerritoryEngine>,
         fireteams: Option<&ExpandedFireteamManager>,
     ) -> Option<BotStepAction> {
@@ -87,15 +88,39 @@ impl BotRuntime {
         } else {
             None
         };
-        let hazard_avoid =
-            evaluate_task_hazards(obs.origin, ctx.hazards, BotMoveSkill::Agile, defuse_target);
+        let hazard_avoid = if !ctx.hazards.is_empty() && self.max_hazard_radius > 0.0 {
+            self.spatial_grid.query_radius(
+                obs.origin,
+                self.max_hazard_radius * 1.25 + 16.0,
+                spatial_flags::HAZARD,
+                &mut self.spatial_scratch,
+            );
+            if self.spatial_scratch.is_empty() {
+                None
+            } else {
+                self.foot_hazards_scratch.clear();
+                for entry in &self.spatial_scratch {
+                    if let Some(&h) = ctx.hazards.get(entry.id) {
+                        self.foot_hazards_scratch.push(h);
+                    }
+                }
+                evaluate_task_hazards(
+                    obs.origin,
+                    &self.foot_hazards_scratch,
+                    BotMoveSkill::Agile,
+                    defuse_target,
+                )
+            }
+        } else {
+            None
+        };
 
         let fireteam_dir = if obs.alive
             && let Some(fireteams) = fireteams
             && let Some(brain) = self.brains.get(&slot)
             && let Some(leader_cid) = brain.fireteam.human_leader_client_num
             && let Ok(leader_slot) = usize::try_from(leader_cid)
-            && let Some(&l_idx) = player_by_slot.get(&leader_slot)
+            && let Some(l_idx) = player_by_slot.get(leader_slot)
         {
             let leader = &ctx.players[l_idx];
             brain.fireteam.evaluate_order(
@@ -109,16 +134,40 @@ impl BotRuntime {
             None
         };
 
-        let pickup_sel = if obs.alive {
-            let need = SustainNeed {
-                origin: obs.origin,
-                health: obs.health,
-                max_health: obs.max_health,
-                ammo_low: obs.ammo_fraction < 0.25,
-                wants_better_weapon: false,
-                in_combat: best_target.is_some_and(|t| t.currently_visible),
-            };
-            select_sustain_pickup(&need, ctx.pickups)
+        let pickup_sel = if obs.alive && !ctx.pickups.is_empty() {
+            let max_hp = obs.max_health.max(1);
+            let wants_health =
+                obs.health < max_hp && (obs.health as f32 / max_hp as f32) < 0.85;
+            let ammo_low = obs.ammo_fraction < 0.25;
+            if wants_health || ammo_low {
+                self.spatial_grid.query_radius(
+                    obs.origin,
+                    CABINET_DETOUR_RADIUS + 16.0,
+                    spatial_flags::PICKUP,
+                    &mut self.spatial_scratch,
+                );
+                if self.spatial_scratch.is_empty() {
+                    None
+                } else {
+                    self.foot_pickups_scratch.clear();
+                    for entry in &self.spatial_scratch {
+                        if let Some(&pk) = ctx.pickups.get(entry.id) {
+                            self.foot_pickups_scratch.push(pk);
+                        }
+                    }
+                    let need = SustainNeed {
+                        origin: obs.origin,
+                        health: obs.health,
+                        max_health: obs.max_health,
+                        ammo_low,
+                        wants_better_weapon: false,
+                        in_combat: best_target.is_some_and(|t| t.currently_visible),
+                    };
+                    select_sustain_pickup(&need, &self.foot_pickups_scratch)
+                }
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -141,15 +190,31 @@ impl BotRuntime {
                 .filter(|&(_, until)| ctx.level_time_ms < until)
                 .map(|(ent, _)| ent)
         });
-        let board_decision = if obs.alive
-            && !ctx.vehicles.is_empty()
-            && self.mg42.job_gun(slot).is_none()
-        {
+        let check_nearby_vehicles =
+            obs.alive && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none();
+        self.foot_vehicles_scratch.clear();
+        if check_nearby_vehicles {
+            let veh_search_r = HUMAN_VEHICLE_BOARD_DIST.max(WAITING_RIDE_SEARCH_DIST)
+                + self.max_vehicle_hull_radius
+                + 16.0;
+            self.spatial_grid.query_radius(
+                obs.origin,
+                veh_search_r,
+                spatial_flags::VEHICLE,
+                &mut self.spatial_scratch,
+            );
+            for entry in &self.spatial_scratch {
+                if let Some(v) = ctx.vehicles.get(entry.id) {
+                    self.foot_vehicles_scratch.push(v.clone());
+                }
+            }
+        }
+        let board_decision = if !self.foot_vehicles_scratch.is_empty() {
             select_vehicle_to_board(
                 obs.origin,
                 agent_team,
                 agent_class,
-                ctx.vehicles,
+                &self.foot_vehicles_scratch,
                 HUMAN_VEHICLE_BOARD_DIST,
             )
             .filter(|b| {
@@ -170,15 +235,18 @@ impl BotRuntime {
         };
         // A crewed vehicle stopped right here with free seats is waiting for riders: take it only
         // when it is conveniently close and heading roughly toward our objective.
-        let waiting_ride = if obs.alive
-            && board_decision.is_none()
-            && !ctx.vehicles.is_empty()
-            && self.mg42.job_gun(slot).is_none()
+        let waiting_ride = if board_decision.is_none()
+            && !self.foot_vehicles_scratch.is_empty()
             && let Some(goal) = travel_goal
         {
-            select_waiting_ride(obs.origin, agent_team, goal, ctx.vehicles, bailed_vehicle).filter(
-                |b| self.is_convenient_vehicle_board(obs.origin, travel_goal, b, ctx.vehicles),
+            select_waiting_ride(
+                obs.origin,
+                agent_team,
+                goal,
+                &self.foot_vehicles_scratch,
+                bailed_vehicle,
             )
+            .filter(|b| self.is_convenient_vehicle_board(obs.origin, travel_goal, b, ctx.vehicles))
         } else {
             None
         };
@@ -516,15 +584,30 @@ impl BotRuntime {
         }
 
         let ignore_vehicle = target_vehicle_ent.or_else(|| {
-            if agent_class != BotClass::Engineer {
+            if agent_class != BotClass::Engineer || ctx.vehicles.is_empty() {
                 return None;
+            }
+            self.spatial_grid.query_radius(
+                obs.origin,
+                1_200.0 + self.max_vehicle_hull_radius + 16.0,
+                spatial_flags::VEHICLE,
+                &mut self.spatial_scratch,
+            );
+            if self.spatial_scratch.is_empty() {
+                return None;
+            }
+            self.foot_vehicles_scratch.clear();
+            for entry in &self.spatial_scratch {
+                if let Some(v) = ctx.vehicles.get(entry.id) {
+                    self.foot_vehicles_scratch.push(v.clone());
+                }
             }
             find_vehicle_repair_directive(
                 obs.origin,
                 agent_team,
                 agent_class,
                 best_target.map(|t| t.last_known_pos),
-                ctx.vehicles,
+                &self.foot_vehicles_scratch,
                 1_200.0,
             )
             .map(|rep| rep.vehicle_entity)

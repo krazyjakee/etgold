@@ -285,7 +285,9 @@ fn egw_hex_lattice(uv: vec2<f32>) -> EgwHexLattice {
     }
     // Sharpen weights so hex interiors stay razor-sharp (zero ghosting / contrast washout) while
     // cell borders cross-fade smoothly.
-    let wp = pow(max(out.w, vec3<f32>(1e-4)), vec3<f32>(6.0));
+    let w = max(out.w, vec3<f32>(1e-4));
+    let w2 = w * w;
+    let wp = w2 * w2 * w2;
     out.w = wp / max(wp.x + wp.y + wp.z, 1e-5);
     return out;
 }
@@ -349,6 +351,7 @@ fn egw_sample_layer_grad(
     dy_xy: vec2<f32>,
     scale: f32,
     anti_tile: bool,
+    single_tap_hex: bool,
     sample_normal: bool,
     sample_orm: bool,
     base_roughness: f32,
@@ -378,6 +381,39 @@ fn egw_sample_layer_grad(
     }
 
     let hex = egw_hex_lattice(uv);
+    if single_tap_hex {
+        var v_dom = hex.v1;
+        if hex.w.y >= hex.w.x && hex.w.y >= hex.w.z {
+            v_dom = hex.v2;
+        } else if hex.w.z >= hex.w.x && hex.w.z >= hex.w.y {
+            v_dom = hex.v3;
+        }
+        let h = egw_hex_hash(v_dom);
+        let ang = h.z * 6.2831853;
+        let cs = vec2<f32>(cos(ang), sin(ang));
+        let u = egw_hex_vertex_uv(uv, v_dom, h, cs);
+        let gdx = egw_rot_grad(duv_dx, cs);
+        let gdy = egw_rot_grad(duv_dy, cs);
+        out.albedo = textureSampleGrad(albedo_tex, egw_layer_sampler, u, gdx, gdy).rgb;
+        if sample_normal {
+            let tn = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, u, gdx, gdy).rg,
+            );
+            out.normal = vec3<f32>(
+                tn.x * cs.x + tn.y * cs.y,
+                -tn.x * cs.y + tn.y * cs.x,
+                tn.z,
+            );
+        } else {
+            out.normal = vec3<f32>(0.0, 0.0, 1.0);
+        }
+        if sample_orm {
+            out.orm = textureSampleGrad(orm_tex, egw_layer_sampler, u, gdx, gdy).rg;
+        } else {
+            out.orm = vec2<f32>(1.0, base_roughness);
+        }
+        return out;
+    }
     var acc_col = vec3<f32>(0.0);
     var acc_n = vec3<f32>(0.0);
     var acc_orm = vec2<f32>(0.0);
@@ -480,12 +516,19 @@ fn sample_terrain_layer(
     proj: TerrainProjection,
     scale: f32,
     anti_tile: bool,
+    single_tap_hex: bool,
     sample_normal: bool,
     sample_orm: bool,
     base_roughness: f32,
     hex_min_w: f32,
 ) -> EgwLayerSample {
     var result: EgwLayerSample;
+    var primary_axis = 2u;
+    if proj.weights.x >= proj.weights.y && proj.weights.x >= proj.weights.z {
+        primary_axis = 0u;
+    } else if proj.weights.y >= proj.weights.x && proj.weights.y >= proj.weights.z {
+        primary_axis = 1u;
+    }
     // Accumulate the surface gradient in world space. The unperturbed normal
     // contributes zero gradient on all three axes, even on diagonal slopes.
     for (var axis = 0u; axis < 3u; axis++) {
@@ -507,6 +550,7 @@ fn sample_terrain_layer(
         }
         let layer = egw_sample_layer_grad(
             albedo_tex, normal_tex, orm_tex, uv, gx, gy, scale, anti_tile,
+            single_tap_hex || (axis != primary_axis),
             sample_normal, sample_orm, base_roughness, hex_min_w,
         );
         result.albedo += layer.albedo * weight;
@@ -547,18 +591,15 @@ fn fragment(
     // Bevy Y-up world -> id Tech 3 XY (`(x, y, z) -> (x, -z)` on the ground plane).
     let et_xy = vec2<f32>(in.world_position.x, -in.world_position.z);
     let et_pos = vec3<f32>(et_xy, in.world_position.y);
+    // Compute screen-space position derivatives unconditionally in uniform control flow.
+    let et_dx = dpdx(et_pos);
+    let et_dy = dpdy(et_pos);
     let ng_len_sq = dot(pbr_input.world_normal, pbr_input.world_normal);
     let ng = select(
         vec3<f32>(0.0, 1.0, 0.0),
         pbr_input.world_normal * inverseSqrt(max(ng_len_sq, 1e-6)),
         ng_len_sq > 1e-6,
     );
-    let n = abs(vec3<f32>(ng.x, -ng.z, ng.y));
-    let n2 = n * n;
-    let sharp = max(n2 * n2 - vec3<f32>(0.015), vec3<f32>(0.0));
-    let blend = smoothstep(0.09, 0.38, 1.0 - n.z);
-    let weights = mix(vec3<f32>(0.0, 0.0, 1.0), sharp / dot(sharp, vec3<f32>(1.0)), blend);
-    let proj = TerrainProjection(et_pos, dpdx(et_pos), dpdy(et_pos), weights);
 
     // Enable stochastic Hex-Tiling at all distances when `info.y > 0` (ETGold preset), and ramp
     // subtle macro soil/pasture variation in across `EGW_COARSE_RAMP_START..END`.
@@ -575,13 +616,35 @@ fn fragment(
     horizon_factor = clamp(in.uv_b.x, 0.25, 1.0);
     cam_dist = max(in.uv_b.y, 0.0);
 }
+    let pbr_fade = 1.0 - smoothstep(EGW_PBR_FADE_START, EGW_PBR_FADE_END, cam_dist);
+    // Fade triplanar blending back to planar `(0, 0, 1)` past `EGW_PBR_FADE_END` and drop
+    // negligible triplanar axes (`< 0.04`), renormalizing the remaining weights.
+    let n = abs(vec3<f32>(ng.x, -ng.z, ng.y));
+    let n2 = n * n;
+    let sharp = max(n2 * n2 - vec3<f32>(0.015), vec3<f32>(0.0));
+    let blend = smoothstep(0.09, 0.38, 1.0 - n.z) * pbr_fade;
+    let raw_weights = mix(
+        vec3<f32>(0.0, 0.0, 1.0),
+        sharp / max(dot(sharp, vec3<f32>(1.0)), 1e-5),
+        blend,
+    );
+    let pruned_weights = select(vec3<f32>(0.0), raw_weights, raw_weights >= vec3<f32>(0.04));
+    let pruned_sum = pruned_weights.x + pruned_weights.y + pruned_weights.z;
+    let weights = select(
+        vec3<f32>(0.0, 0.0, 1.0),
+        pruned_weights / max(pruned_sum, 1e-5),
+        pruned_sum > 1e-4,
+    );
+    let proj = TerrainProjection(et_pos, et_dx, et_dy, weights);
+
     let dp = egw_terrain.detail_params;
     var detail_fade = 1.0;
     if dp.y > dp.x {
         detail_fade = 1.0 - clamp((cam_dist - dp.x) / max(dp.y - dp.x, 1.0), 0.0, 1.0);
     }
 
-    // Channels beyond the tile's declared layers carry no weight.
+    // Channels beyond the tile's declared layers carry no weight; prune minor splat weights
+    // (`<= 0.01`) and renormalize remaining channels so terrain never darkens.
     let count = egw_terrain.info.x;
     let mask = vec4<f32>(
         1.0,
@@ -591,13 +654,19 @@ fn fragment(
     );
     let w = max(splat, vec4<f32>(0.0)) * mask;
     let sum = w.x + w.y + w.z + w.w;
-    let nw = select(vec4<f32>(1.0, 0.0, 0.0, 0.0), w / max(sum, 1e-4), sum > 1e-4);
+    let nw_raw = select(vec4<f32>(1.0, 0.0, 0.0, 0.0), w / max(sum, 1e-4), sum > 1e-4);
+    let nw_pruned = select(vec4<f32>(0.0), nw_raw, nw_raw > vec4<f32>(0.01));
+    let nw_sum = nw_pruned.x + nw_pruned.y + nw_pruned.z + nw_pruned.w;
+    let nw = select(
+        vec4<f32>(1.0, 0.0, 0.0, 0.0),
+        nw_pruned / max(nw_sum, 1e-4),
+        nw_sum > 1e-4,
+    );
 
-    // Splat-gated layer sampling: skip inactive layers (`nw <= 0.001`) to cut texture bandwidth.
+    // Splat-gated layer sampling: skip inactive layers (`nw <= 0.01`) to cut texture bandwidth.
     // Distance-gate per-layer normal/ORM micro-detail past `EGW_PBR_FADE_END` so distant hills
     // skip normal & ORM fetches completely while fading smoothly across `EGW_PBR_FADE_START..END`.
     let pbr_bits = u32(max(egw_terrain.info.w, 0.0) + 0.5);
-    let pbr_fade = 1.0 - smoothstep(EGW_PBR_FADE_START, EGW_PBR_FADE_END, cam_dist);
     let pbr_active = pbr_fade > 0.001;
     let hex_min_w = mix(0.005, 0.14, 1.0 - detail_fade);
     let base_roughness = pbr_input.material.perceptual_roughness;
@@ -606,7 +675,7 @@ fn fragment(
     var blended_ao = 0.0;
     var blended_roughness = 0.0;
 
-    if nw.x > 0.001 {
+    if nw.x > 0.01 {
         let want_n = pbr_active && nw.x > 0.04 && (pbr_bits & 1u) != 0u;
         let want_o = pbr_active && nw.x > 0.04 && (pbr_bits & 16u) != 0u;
         let s0 = sample_terrain_layer(
@@ -616,6 +685,7 @@ fn fragment(
             proj,
             egw_terrain.layer_scale.x,
             anti_tile,
+            nw.x < 0.12,
             want_n,
             want_o,
             base_roughness,
@@ -626,7 +696,7 @@ fn fragment(
         blended_ao += s0.orm.x * nw.x;
         blended_roughness += s0.orm.y * nw.x;
     }
-    if nw.y > 0.001 {
+    if nw.y > 0.01 {
         let want_n = pbr_active && nw.y > 0.04 && (pbr_bits & 2u) != 0u;
         let want_o = pbr_active && nw.y > 0.04 && (pbr_bits & 32u) != 0u;
         let s1 = sample_terrain_layer(
@@ -636,6 +706,7 @@ fn fragment(
             proj,
             egw_terrain.layer_scale.y,
             anti_tile,
+            nw.y < 0.12,
             want_n,
             want_o,
             base_roughness,
@@ -646,7 +717,7 @@ fn fragment(
         blended_ao += s1.orm.x * nw.y;
         blended_roughness += s1.orm.y * nw.y;
     }
-    if nw.z > 0.001 {
+    if nw.z > 0.01 {
         let want_n = pbr_active && nw.z > 0.04 && (pbr_bits & 4u) != 0u;
         let want_o = pbr_active && nw.z > 0.04 && (pbr_bits & 64u) != 0u;
         let s2 = sample_terrain_layer(
@@ -656,6 +727,7 @@ fn fragment(
             proj,
             egw_terrain.layer_scale.z,
             anti_tile,
+            nw.z < 0.12,
             want_n,
             want_o,
             base_roughness,
@@ -666,7 +738,7 @@ fn fragment(
         blended_ao += s2.orm.x * nw.z;
         blended_roughness += s2.orm.y * nw.z;
     }
-    if nw.w > 0.001 {
+    if nw.w > 0.01 {
         let want_n = pbr_active && nw.w > 0.04 && (pbr_bits & 8u) != 0u;
         let want_o = pbr_active && nw.w > 0.04 && (pbr_bits & 128u) != 0u;
         let s3 = sample_terrain_layer(
@@ -676,6 +748,7 @@ fn fragment(
             proj,
             egw_terrain.layer_scale.w,
             anti_tile,
+            nw.w < 0.12,
             want_n,
             want_o,
             base_roughness,

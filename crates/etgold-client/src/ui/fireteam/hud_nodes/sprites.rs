@@ -41,7 +41,10 @@ pub(in crate::ui::fireteam) fn update_fireteam_sprites_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut slot_q: Query<(&mut Node, &mut ImageNode, &mut Visibility), Without<FireteamSpritesRoot>>,
+    mut slot_q: Query<
+        (&mut Node, &mut UiTransform, &mut ImageNode, &mut Visibility),
+        Without<FireteamSpritesRoot>,
+    >,
     mut root_vis_q: Query<&mut Visibility, With<FireteamSpritesRoot>>,
     mut cached_colors: Local<Option<(u64, Color, Color)>>,
 ) {
@@ -143,22 +146,25 @@ pub(in crate::ui::fireteam) fn update_fireteam_sprites_system(
         };
         let slot = entities.slots[used];
         used += 1;
-        if let Ok((mut node, mut img, mut vis)) = slot_q.get_mut(slot) {
-            let l = Val::Px(p.x * inv - size * 0.5);
-            let t = Val::Px(p.y * inv - size * 0.5);
+        if let Ok((mut node, mut tf, mut img, mut vis)) = slot_q.get_mut(slot) {
+            let zero = Val::Px(0.0);
             let sz = Val::Px(size);
             if node.display != Display::Flex
-                || node.left != l
-                || node.top != t
+                || node.left != zero
+                || node.top != zero
                 || node.width != sz
                 || node.height != sz
             {
                 node.display = Display::Flex;
-                node.left = l;
-                node.top = t;
+                node.left = zero;
+                node.top = zero;
                 node.width = sz;
                 node.height = sz;
             }
+            tf.set_if_neq(UiTransform::from_translation(Val2::new(
+                Val::Px(p.x * inv - size * 0.5),
+                Val::Px(p.y * inv - size * 0.5),
+            )));
             if img.image != sprite_handle {
                 img.image = sprite_handle.clone();
             }
@@ -170,10 +176,7 @@ pub(in crate::ui::fireteam) fn update_fireteam_sprites_system(
     }
 
     for &slot in entities.slots.iter().skip(used) {
-        if let Ok((mut node, _, mut vis)) = slot_q.get_mut(slot) {
-            if node.display != Display::None {
-                node.display = Display::None;
-            }
+        if let Ok((_, _, _, mut vis)) = slot_q.get_mut(slot) {
             vis.set_if_neq(Visibility::Hidden);
         }
     }

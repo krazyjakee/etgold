@@ -288,7 +288,12 @@ pub enum SpeakerCue {
 pub struct ScriptSpeakers {
     /// Speakers in file order.
     pub speakers: Vec<SpeakerRuntime>,
-    /// Reusable per-frame scratch buffers for [`Self::tick_for_listener`].
+    /// Monotonic generation bumped whenever [`Self::load`] or [`Self::clear`] mutates the speaker
+    /// set so callers can detect map/script reloads without deref-mutting this resource.
+    generation: u64,
+    /// Earliest scheduled `next_activate_ms` among timed one-shot speakers, if any.
+    next_due_oneshot_ms: Option<f64>,
+    /// Reusable per-frame scratch buffers for [`Self::tick_for_listener_into`].
     play_once_scratch: Vec<bool>,
     loop_candidates_scratch: Vec<(usize, bool, f32)>,
     want_loop_scratch: Vec<bool>,
@@ -307,6 +312,16 @@ impl ScriptSpeakers {
                 pvs_cluster: None,
             })
             .collect();
+        self.generation = self.generation.wrapping_add(1);
+        self.next_due_oneshot_ms = self
+            .speakers
+            .iter()
+            .any(|s| {
+                !s.def.noise.is_empty()
+                    && s.def.looped == SpeakerLoop::No
+                    && (s.def.wait > 0 || s.def.random > 0)
+            })
+            .then_some(0.0);
     }
 
     /// Stops and despawns all active speaker emitters and clears the speaker list
@@ -318,6 +333,20 @@ impl ScriptSpeakers {
             }
         }
         self.speakers.clear();
+        self.generation = self.generation.wrapping_add(1);
+        self.next_due_oneshot_ms = None;
+    }
+
+    /// Monotonic generation bumped on [`Self::load`] and [`Self::clear`].
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Earliest due activation timestamp (ms) among timed one-shot speakers, if any.
+    #[must_use]
+    pub fn next_due_oneshot_ms(&self) -> Option<f64> {
+        self.next_due_oneshot_ms
     }
 
     /// Number of looping emitters active right after load.
@@ -347,25 +376,83 @@ impl ScriptSpeakers {
         &mut self,
         now_ms: f64,
         listener: Option<SpeakerListener<'_>>,
-        mut crandom: impl FnMut() -> f32,
+        crandom: impl FnMut() -> f32,
     ) -> Vec<SpeakerCue> {
+        let mut cues = Vec::new();
+        self.tick_for_listener_into(now_ms, listener, crandom, &mut cues);
+        cues
+    }
+
+    /// Like [`Self::tick_for_listener`], writing resulting cues into a caller-owned scratch
+    /// buffer to avoid per-tick allocations.
+    pub fn tick_for_listener_into(
+        &mut self,
+        now_ms: f64,
+        listener: Option<SpeakerListener<'_>>,
+        mut crandom: impl FnMut() -> f32,
+        out: &mut Vec<SpeakerCue>,
+    ) {
+        out.clear();
         let len = self.speakers.len();
         self.play_once_scratch.clear();
         self.play_once_scratch.resize(len, false);
         // `(speaker_index, is_global, effective_loudness)` for active & audible looping speakers.
         self.loop_candidates_scratch.clear();
+        let mut next_due: Option<f64> = None;
 
         for (i, s) in self.speakers.iter_mut().enumerate() {
             if s.def.noise.is_empty() {
                 continue;
             }
 
+            if s.def.looped == SpeakerLoop::No {
+                let has_timer = s.def.wait > 0 || s.def.random > 0;
+                if has_timer {
+                    if now_ms >= s.next_activate_ms {
+                        s.active = true;
+                        let delay = (f64::from(s.def.wait)
+                            + f64::from(s.def.random) * f64::from(crandom()))
+                        .max(50.0);
+                        s.next_activate_ms = now_ms + delay;
+                    }
+                    next_due = Some(
+                        next_due.map_or(s.next_activate_ms, |prev| prev.min(s.next_activate_ms)),
+                    );
+                }
+                if !s.active {
+                    continue;
+                }
+                s.active = false;
+                let audible = match listener {
+                    None => true,
+                    Some(_) if s.def.is_global() => true,
+                    Some(l) => {
+                        let range = s.def.playback_range();
+                        let cutoff = range * (1.0 + FULL_VOLUME_RANGE_FRACTION);
+                        let dist_sq = l.origin_et.distance_squared(s.def.origin);
+                        if cutoff <= 0.0 || !dist_sq.is_finite() || dist_sq > cutoff * cutoff {
+                            false
+                        } else {
+                            speaker_pvs_visible(s, l)
+                        }
+                    }
+                };
+                if audible {
+                    self.play_once_scratch[i] = true;
+                }
+                continue;
+            }
+
+            if !s.active {
+                continue;
+            }
+
             let is_global = s.def.is_global();
-            let (audible, loudness) = match listener {
-                None => (true, s.def.gain()),
-                Some(_) if is_global => (true, s.def.gain()),
+            let loudness = match listener {
+                None => Some(s.def.gain()),
+                Some(_) if is_global => Some(s.def.gain()),
                 Some(l) => {
-                    // Cull with the range the speaker is actually heard over.
+                    // Cull with squared distance before taking `sqrt` or checking BSP PVS.
                     let range = s.def.playback_range();
                     let max_dist = range * (1.0 + FULL_VOLUME_RANGE_FRACTION);
                     let cutoff = if s.emitter.is_some() {
@@ -373,53 +460,25 @@ impl ScriptSpeakers {
                     } else {
                         max_dist
                     };
-                    let dist = l.origin_et.distance(s.def.origin);
-                    if dist > cutoff {
-                        (false, 0.0)
+                    let dist_sq = l.origin_et.distance_squared(s.def.origin);
+                    if cutoff <= 0.0
+                        || !dist_sq.is_finite()
+                        || dist_sq > cutoff * cutoff
+                        || !speaker_pvs_visible(s, l)
+                    {
+                        None
                     } else {
-                        let pvs_ok = if s.def.broadcast == SpeakerBroadcast::Local {
-                            if let Some(bsp) = l.bsp {
-                                let spk_cluster = *s
-                                    .pvs_cluster
-                                    .get_or_insert_with(|| bsp.point_cluster(s.def.origin));
-                                l.cluster < 0
-                                    || spk_cluster < 0
-                                    || bsp.is_cluster_visible(l.cluster, spk_cluster)
-                            } else {
-                                true
-                            }
-                        } else {
-                            true
-                        };
-                        if pvs_ok {
-                            let atten = et_distance_gain(dist, range);
-                            let score = s.def.gain() * atten.max(1e-4);
-                            (true, score)
-                        } else {
-                            (false, 0.0)
-                        }
+                        let atten = et_distance_gain(dist_sq.sqrt(), range);
+                        Some(s.def.gain() * atten.max(1e-4))
                     }
                 }
             };
-
-            if s.def.looped == SpeakerLoop::No {
-                if now_ms >= s.next_activate_ms && (s.def.wait > 0 || s.def.random > 0) {
-                    s.active = true;
-                    let delay = (f64::from(s.def.wait)
-                        + f64::from(s.def.random) * f64::from(crandom()))
-                    .max(50.0);
-                    s.next_activate_ms = now_ms + delay;
-                }
-                if s.active {
-                    if audible {
-                        self.play_once_scratch[i] = true;
-                    }
-                    s.active = false;
-                }
-            } else if s.active && audible {
+            if let Some(loudness) = loudness {
                 self.loop_candidates_scratch.push((i, is_global, loudness));
             }
         }
+
+        self.next_due_oneshot_ms = next_due;
 
         if self.loop_candidates_scratch.len() > MAX_ACTIVE_AMBIENT_LOOPS {
             self.loop_candidates_scratch.sort_by(|a, b| {
@@ -437,26 +496,37 @@ impl ScriptSpeakers {
             self.want_loop_scratch[i] = true;
         }
 
-        let mut cues = Vec::new();
         // Emit StopLoop before StartLoop so freed pool slots are released before starting new ones.
         for (i, s) in self.speakers.iter().enumerate() {
             if s.def.looped != SpeakerLoop::No && !self.want_loop_scratch[i] && s.emitter.is_some()
             {
-                cues.push(SpeakerCue::StopLoop(i));
+                out.push(SpeakerCue::StopLoop(i));
             }
         }
         for (i, s) in self.speakers.iter().enumerate() {
             if self.play_once_scratch[i] {
-                cues.push(SpeakerCue::PlayOnce(i));
+                out.push(SpeakerCue::PlayOnce(i));
             } else if s.def.looped != SpeakerLoop::No
                 && self.want_loop_scratch[i]
                 && s.emitter.is_none()
             {
-                cues.push(SpeakerCue::StartLoop(i));
+                out.push(SpeakerCue::StartLoop(i));
             }
         }
-        cues
     }
+}
+
+fn speaker_pvs_visible(s: &mut SpeakerRuntime, l: SpeakerListener<'_>) -> bool {
+    if s.def.broadcast != SpeakerBroadcast::Local {
+        return true;
+    }
+    let Some(bsp) = l.bsp else {
+        return true;
+    };
+    let spk_cluster = *s
+        .pvs_cluster
+        .get_or_insert_with(|| bsp.point_cluster(s.def.origin));
+    l.cluster < 0 || spk_cluster < 0 || bsp.is_cluster_visible(l.cluster, spk_cluster)
 }
 
 #[cfg(test)]

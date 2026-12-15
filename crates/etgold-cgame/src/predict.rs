@@ -180,6 +180,23 @@ struct BackupState {
     pm: PmovePlayerState,
 }
 
+/// Cached non-mover prediction result reused on intermediate render frames when the authoritative
+/// snapshot, `UserCmd` stream, physics configuration, and dynamic colliders have not changed.
+#[derive(Debug, Clone)]
+struct PredictIdleCache {
+    physics_time: i32,
+    auth_ps: PlayerState,
+    cmd_number: i32,
+    latest_cmd: UserCmd,
+    pmove_config: PmoveConfig,
+    local_tag_parent: Option<i32>,
+    local_tag_mover: Option<i32>,
+    has_entities: bool,
+    dynamic_colliders: Vec<DynamicEntityCollider>,
+    base_pm: PmovePlayerState,
+    played_back_count: usize,
+}
+
 /// World-space `(origin, angles_deg)` pose of a moving brush entity (id Tech 3 Z-up).
 pub type MoverPose = (Vec3, Vec3);
 
@@ -273,6 +290,8 @@ pub struct PredictionState {
     vehicle_predictor: crate::vehicles::ClientVehiclePredictor,
     /// The vehicle seat the local player occupied on the latest prediction pass.
     seated_vehicle: Option<crate::vehicles::LocalSeatedVehicle>,
+    /// Idle-frame cache skipping redundant `pmove` replay & collider sync between physics ticks.
+    idle_cache: Option<PredictIdleCache>,
 }
 
 impl Default for PredictionState {
@@ -332,6 +351,7 @@ impl PredictionState {
             etjump_ws_keys_sets_njd: false,
             vehicle_predictor: crate::vehicles::ClientVehiclePredictor::new(),
             seated_vehicle: None,
+            idle_cache: None,
         }
     }
 
@@ -363,6 +383,7 @@ impl PredictionState {
     /// or map splines are replaced).
     pub fn invalidate_mover_cache(&mut self) {
         self.cached_movers_key = None;
+        self.idle_cache = None;
     }
 
     /// Apply the `CS_MODINFO` configstring (`CG_ParseModInfo`): `fp` (`g_fixedphysics`),
@@ -420,12 +441,14 @@ impl PredictionState {
             } else {
                 PM_JUMP_DELAY
             };
+        self.idle_cache = None;
     }
 
     /// Clear ETJump worldspawn jump-delay state before applying a new gamestate.
     pub fn reset_etjump_worldspawn(&mut self) {
         self.pmove_config.worldspawn_no_jump_delay = false;
         self.etjump_ws_keys_sets_njd = false;
+        self.idle_cache = None;
     }
 
     /// Apply ETJump 3.7+ `CS_ETJUMP_WS_KEYS` (wire configstring `41`): parses `njd`
@@ -438,6 +461,7 @@ impl PredictionState {
             self.etjump_ws_keys_sets_njd = false;
             self.pmove_config.worldspawn_no_jump_delay = false;
         }
+        self.idle_cache = None;
     }
 
     /// Apply pre-3.5 ETJump `CS_SYSTEMINFO` `shared` bitmask (`BG_LEVEL_NO_JUMPDELAY = 1 << 1`)
@@ -449,6 +473,7 @@ impl PredictionState {
         {
             self.pmove_config.worldspawn_no_jump_delay =
                 (atoi(shared) & BG_LEVEL_NO_JUMPDELAY) != 0;
+            self.idle_cache = None;
         }
     }
 
@@ -466,6 +491,7 @@ impl PredictionState {
         self.cmd_number += 1;
         let idx = (self.cmd_number as usize) & CMD_MASK;
         self.cmd_buffer[idx] = cmd;
+        self.idle_cache = None;
         self.cmd_number
     }
 

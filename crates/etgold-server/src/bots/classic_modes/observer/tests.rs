@@ -1,4 +1,6 @@
-use etgold_bsp::{ENAV_FORMAT_VERSION, NAV_AREA_WALKABLE, NavPoly, NavTile, parse_entities};
+use etgold_bsp::{
+    ENAV_FORMAT_VERSION, NAV_AREA_WALKABLE, NavPoly, NavPolyVerts, NavTile, parse_entities,
+};
 use etgold_net::PlayerState;
 use etgold_physics::{IbspCollisionWorld, PERS_TEAM, PmType, STAT_HEALTH};
 
@@ -32,7 +34,7 @@ fn make_single_poly_navmesh(mins: Vec3, maxs: Vec3) -> EgwNavMesh {
                 Vec3::new(mins.x, maxs.y, mins.z),
             ],
             polys: vec![NavPoly {
-                verts: vec![0, 1, 2, 3],
+                verts: NavPolyVerts::from([0, 1, 2, 3]),
                 mins,
                 maxs,
                 center: (mins + maxs) * 0.5,

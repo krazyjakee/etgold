@@ -143,6 +143,31 @@ pub fn reset_unset_server_game(cvars: &mut CvarRegistry, change: &SystemInfoChan
     cvars.force_set("fs_game", BASE_GAME).is_ok()
 }
 
+/// Reuses `current` via [`Vfs::rescoped_with`] whenever `fs_game` and the on-disk `.pk3` metadata
+/// fingerprint are unchanged and `force_rebuild` is `false`, applying `configure` before building
+/// the active overlay index once; otherwise performs a full [`crate::config::build_vfs`] mount
+/// (#108). Returns `(vfs, was_full_rebuild)`.
+fn rescope_or_build_vfs_with(
+    current: &Vfs,
+    fs_game: &str,
+    force_rebuild: bool,
+    configure: impl FnOnce(&mut Vfs),
+) -> Result<(Vfs, bool), String> {
+    let mut config = current.config().clone();
+    fs_game.clone_into(&mut config.fs_game);
+    let managed_paks = crate::config::enabled_managed_paks(&config.home_path);
+    if !force_rebuild && current.can_rescope_for(&config, &managed_paks) {
+        Ok((current.rescoped_with(configure), false))
+    } else {
+        crate::config::build_vfs(config)
+            .map(|mut vfs| {
+                configure(&mut vfs);
+                (vfs, true)
+            })
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Reuses `current` via [`Vfs::rescoped`] whenever `fs_game` and the on-disk `.pk3` metadata
 /// fingerprint are unchanged and `force_rebuild` is `false`; otherwise performs a full
 /// [`crate::config::build_vfs`] mount (#108). Returns `(vfs, was_full_rebuild)`.
@@ -151,16 +176,7 @@ fn rescope_or_build_vfs(
     fs_game: &str,
     force_rebuild: bool,
 ) -> Result<(Vfs, bool), String> {
-    let mut config = current.config().clone();
-    fs_game.clone_into(&mut config.fs_game);
-    let managed_paks = crate::config::enabled_managed_paks(&config.home_path);
-    if !force_rebuild && current.can_rescope_for(&config, &managed_paks) {
-        Ok((current.rescoped(), false))
-    } else {
-        crate::config::build_vfs(config)
-            .map(|vfs| (vfs, true))
-            .map_err(|e| e.to_string())
-    }
+    rescope_or_build_vfs_with(current, fs_game, force_rebuild, |_| {})
 }
 
 fn needs_full_vfs_rebuild(current: &Vfs, fs_game: &str, force_rebuild: bool) -> bool {
@@ -202,8 +218,10 @@ fn remount_vfs_slot(
     let Some(current) = vfs_slot.as_deref() else {
         return Ok(false);
     };
-    let (mut vfs, rebuilt) = rescope_or_build_vfs(current, fs_game, force_rebuild)?;
-    gamestate.apply_to_vfs(&mut vfs);
+    let (vfs, rebuilt) =
+        rescope_or_build_vfs_with(current, fs_game, force_rebuild, |vfs| {
+            gamestate.apply_to_vfs(vfs);
+        })?;
     let resource = MapVfsResource::new(vfs);
     *vfs_slot = Some(Arc::clone(&resource.vfs));
     commands.insert_resource(AudioVfs(Arc::clone(&resource.vfs)));
@@ -249,9 +267,10 @@ pub(crate) fn mount_for_demo_gamestate(
         .filter(|g| !g.is_empty() && !etgold_net::invalid_game_dir(g))
         .map(str::to_owned)
         .unwrap_or_else(|| current.config().fs_game.clone());
-    match rescope_or_build_vfs(current, &game, false) {
-        Ok((mut vfs, rebuilt)) => {
-            gamestate.apply_demo_to_vfs(&mut vfs);
+    match rescope_or_build_vfs_with(current, &game, false, |vfs| {
+        gamestate.apply_demo_to_vfs(vfs);
+    }) {
+        Ok((vfs, rebuilt)) => {
             publish_vfs(
                 commands,
                 vfs_slot,

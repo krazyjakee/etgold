@@ -60,7 +60,7 @@ const EN_RIGHT: usize = 1;
 const EN_BOTTOM: usize = 2;
 const EN_LEFT: usize = 3;
 
-const _: () = assert!(MAX_PATCH_PLANES <= u16::MAX as usize);
+const _: () = assert!(MAX_PATCH_PLANES < u16::MAX as usize);
 const _: () = assert!(MAX_FACET_BORDERS <= 32 && MAX_FACET_BORDERS <= u8::MAX as usize);
 
 /// Stack-backed winding capacity matching id Tech 3 `MAX_POINTS_ON_WINDING` (64) + 4 guard slots.
@@ -198,6 +198,8 @@ pub struct PatchCollide {
     pub planes: Vec<PatchPlane>,
     /// Collision facets.
     pub facets: Vec<PatchFacet>,
+    /// Conservative per-facet AABBs `(mins, maxs)` parallel to [`Self::facets`].
+    pub facet_bounds: Vec<(Vec3, Vec3)>,
 }
 
 impl PatchCollide {
@@ -243,7 +245,10 @@ impl PatchCollide {
             return false;
         }
 
-        'facets: for facet in &self.facets {
+        'facets: for (facet, &(fmins, fmaxs)) in self.facets.iter().zip(&self.facet_bounds) {
+            if !aabb_overlaps(tw.bounds_mins, tw.bounds_maxs, fmins, fmaxs) {
+                continue;
+            }
             let sp = &self.planes[usize::from(facet.surface_plane)];
             let (dist, startp, _) = tw.plane_clip(sp.normal(), sp.plane[3], sp.signbits);
             if plane_side(sp.normal(), dist, startp) > 0.0 {
@@ -268,7 +273,10 @@ impl PatchCollide {
 
     /// `CM_TraceThroughPatchCollide` (non-point branch, `ADDBEVELS` defined).
     fn trace_volume(&self, tw: &TraceWork, trace: &mut TraceResult) {
-        'facets: for facet in &self.facets {
+        'facets: for (facet, &(fmins, fmaxs)) in self.facets.iter().zip(&self.facet_bounds) {
+            if !aabb_overlaps(tw.bounds_mins, tw.bounds_maxs, fmins, fmaxs) {
+                continue;
+            }
             let mut enter_frac = -1.0_f32;
             let mut leave_frac = 1.0_f32;
             let mut hitnum: i32 = -1;
@@ -350,7 +358,10 @@ impl PatchCollide {
         PATCH_POINT_PLANE_CACHE.with_borrow_mut(|cache| {
             let stamp = cache.begin(self.planes.len());
 
-            for facet in &self.facets {
+            for (facet, &(fmins, fmaxs)) in self.facets.iter().zip(&self.facet_bounds) {
+                if !aabb_overlaps(tw.bounds_mins, tw.bounds_maxs, fmins, fmaxs) {
+                    continue;
+                }
                 let sp_idx = usize::from(facet.surface_plane);
                 let (front, intersect) = cache.eval(&self.planes, sp_idx, stamp, start, end);
                 if !front {

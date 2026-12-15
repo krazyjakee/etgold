@@ -58,13 +58,13 @@ pub(super) fn resolve_default_weapon(
 ) -> u8 {
     if let Some(wp) = class_weapon_override {
         wp
-    } else if (obs.ps.weaponstate == WeaponState::Dropping as i32
-        || obs.ps.weaponstate == WeaponState::DroppingToReload as i32)
-        && obs.ps.next_weapon > 0
-        && weapon_combat_spec(obs.ps.next_weapon.clamp(0, 255) as u8).category
+    } else if (obs.weaponstate == WeaponState::Dropping as i32
+        || obs.weaponstate == WeaponState::DroppingToReload as i32)
+        && obs.next_weapon > 0
+        && weapon_combat_spec(obs.next_weapon.clamp(0, 255) as u8).category
             != WeaponCategory::Utility
     {
-        obs.ps.next_weapon.clamp(0, 255) as u8
+        obs.next_weapon.clamp(0, 255) as u8
     } else if weapon_combat_spec(obs.weapon).category == WeaponCategory::Utility {
         let inventory = obs.owned_weapons_ammo();
         let idle_ctx = WeaponSelectContext {
@@ -96,7 +96,7 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
         tick_out: &mut BotTickOutput,
     ) -> Option<BotStepAction> {
-        let mg42_mounted = EntityFlags::from_bits_truncate(obs.ps.e_flags as u32)
+        let mg42_mounted = EntityFlags::from_bits_truncate(obs.e_flags as u32)
             .contains(EntityFlags::MG42_ACTIVE);
 
         // Native MG42 gunner job: straight final approach to the mount spot, then aim at the gun
@@ -359,11 +359,11 @@ impl BotRuntime {
                                 != WeaponCategory::ScopedRifle
                         });
                     }
-                    let in_flight_weapon = if (obs.ps.weaponstate == WeaponState::Dropping as i32
-                        || obs.ps.weaponstate == WeaponState::DroppingToReload as i32)
-                        && obs.ps.next_weapon > 0
+                    let in_flight_weapon = if (obs.weaponstate == WeaponState::Dropping as i32
+                        || obs.weaponstate == WeaponState::DroppingToReload as i32)
+                        && obs.next_weapon > 0
                     {
-                        obs.ps.next_weapon.clamp(0, 255) as u8
+                        obs.next_weapon.clamp(0, 255) as u8
                     } else {
                         tick_out.cmd.weapon
                     };
@@ -453,9 +453,9 @@ impl BotRuntime {
 
         // PM_CheckGrenade pauses the pending action on every held tick. Release only
         // after pmove has accepted the press, and keep it released through the delay.
-        if obs.ps.weapon == WP_DYNAMITE
-            && obs.ps.weaponstate == WeaponState::Firing as i32
-            && obs.ps.weapon_delay > 0
+        if i32::from(obs.weapon) == WP_DYNAMITE
+            && obs.weaponstate == WeaponState::Firing as i32
+            && obs.weapon_delay > 0
         {
             tick_out.cmd.buttons &= !buttons::BUTTON_ATTACK;
         }

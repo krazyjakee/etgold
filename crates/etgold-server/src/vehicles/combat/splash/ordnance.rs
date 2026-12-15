@@ -10,7 +10,7 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::custom_weapons::CUSTOM_PROJECTILE_GRAVITY;
-use crate::interest::EntityTeam;
+use crate::interest::{EntityTeam, TrackedEntity};
 use crate::vehicles::combat::GIB_HEALTH;
 use crate::vehicles::host::xp_stats::SK_MILITARY_INTELLIGENCE;
 use crate::vehicles::ordnance::{
@@ -129,26 +129,24 @@ impl NativeVehicleGameHost {
         self.ordnance.live.push(o);
     }
 
-    fn player_bodies(&self) -> Vec<ProjectileHitBody> {
-        let mut bodies: Vec<ProjectileHitBody> = self
-            .players
-            .iter()
-            .filter(|(_, p)| !p.spectator && p.health > 0 && p.seat.is_none())
-            .map(|(&client, p)| {
-                let (mins, maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
-                    (p.pm_ps.mins, p.pm_ps.maxs)
-                } else {
-                    (STAND_MINS, STAND_MAXS)
-                };
-                ProjectileHitBody {
-                    client,
-                    mins: p.wire_ps.origin + mins,
-                    maxs: p.wire_ps.origin + maxs,
-                }
-            })
-            .collect();
+    fn fill_player_bodies(&self, bodies: &mut Vec<ProjectileHitBody>) {
+        bodies.clear();
+        for (&client, p) in &self.players {
+            if p.spectator || p.health <= 0 || p.seat.is_some() {
+                continue;
+            }
+            let (mins, maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
+                (p.pm_ps.mins, p.pm_ps.maxs)
+            } else {
+                (STAND_MINS, STAND_MAXS)
+            };
+            bodies.push(ProjectileHitBody {
+                client,
+                mins: p.wire_ps.origin + mins,
+                maxs: p.wire_ps.origin + maxs,
+            });
+        }
         bodies.sort_unstable_by_key(|b| b.client);
-        bodies
     }
 
     /// g_missile.c:sEntWillTriggerMine: a player body (alive or wounded, not in limbo or gibbed)
@@ -182,10 +180,18 @@ impl NativeVehicleGameHost {
             return true;
         }
         self.vehicles.iter().enumerate().any(|(idx, v)| {
-            !v.is_destroyed()
-                && (!arming || !self.is_friendly_vehicle(idx, team))
-                && v.has_any_occupant()
-                && hull_closest_point(v, mine).is_some_and(|c| c.distance(mine) <= 16.0)
+            if v.is_destroyed()
+                || (arming && self.is_friendly_vehicle(idx, team))
+                || !v.has_any_occupant()
+            {
+                return false;
+            }
+            let hull_radius = v.spec.hull_mins.abs().max(v.spec.hull_maxs.abs()).length();
+            let max_dist = hull_radius + 16.0;
+            if v.move_state.origin.distance_squared(mine) > max_dist * max_dist {
+                return false;
+            }
+            hull_closest_point(v, mine).is_some_and(|c| c.distance_squared(mine) <= 16.0 * 16.0)
         })
     }
 
@@ -342,283 +348,297 @@ impl NativeVehicleGameHost {
         }
 
         self.spot_landmines(level_time, world);
-        let bodies = self.player_bodies();
-        let mut detonations: Vec<(OrdnanceSpec, i32, EntityTeam, Vec3, Vec3, i32)> = Vec::new();
-        let mut spotter_impacts: Vec<(i32, EntityTeam, Vec3, Vec3, i32, i32)> = Vec::new();
-        let mut markers: Vec<(i32, i32, EntityTeam, Vec3, Vec3)> = Vec::new();
-        let mut lost_satchels: Vec<i32> = Vec::new();
-        let live = std::mem::take(&mut self.ordnance.live);
-        let mut kept = Vec::with_capacity(live.len());
-        for mut o in live {
-            let kind = o.spec.kind;
-            let mut remove = false;
-            let custom_gravity = self.custom_projectile_gravity_for(o.entity_num);
-            let step_dt = (level_time.saturating_sub(o.last_step_ms) as f32 * 0.001).max(0.0);
-            let mut custom_vel_start = None;
-            if let Some(g_scale) = custom_gravity
-                && o.path.tr_type == TrajectoryType::Linear
-                && step_dt > 0.0
-            {
-                let v0 = o.path.delta;
-                custom_vel_start = Some((v0, g_scale));
-                o.path.base = o.origin;
-                o.path.time = o.last_step_ms;
-                o.path.delta = v0
-                    - Vec3::new(
-                        0.0,
-                        0.0,
-                        0.5 * CUSTOM_PROJECTILE_GRAVITY * g_scale * step_dt,
-                    );
-            }
-            let motion = ordnance::step_missile(&mut o, level_time, world, &bodies, |id, pos| {
-                self.world_ents.train_velocity(id, pos)
-            });
-            if let Some((v0, g_scale)) = custom_vel_start
-                && matches!(motion, Motion::Moving)
-            {
-                o.path.base = o.origin;
-                o.path.time = level_time;
-                o.path.delta =
-                    v0 - Vec3::new(0.0, 0.0, CUSTOM_PROJECTILE_GRAVITY * g_scale * step_dt);
-            }
-            match motion {
-                Motion::Impact {
-                    pos,
-                    normal,
-                    hit_entity,
-                } => {
-                    if kind == OrdnanceKind::SpotterShell {
-                        spotter_impacts.push((
-                            o.owner,
-                            o.team,
-                            pos,
-                            normal,
-                            hit_entity,
-                            o.spotter_expire_at_ms,
-                        ));
-                    } else {
-                        detonations.push((o.spec, o.owner, o.team, pos, normal, hit_entity));
-                    }
-                    remove = true;
+        if !self.ordnance.live.is_empty() {
+            let mut bodies = std::mem::take(&mut self.player_bodies_scratch);
+            self.fill_player_bodies(&mut bodies);
+            let mut detonations: Vec<(OrdnanceSpec, i32, EntityTeam, Vec3, Vec3, i32)> = Vec::new();
+            let mut spotter_impacts: Vec<(i32, EntityTeam, Vec3, Vec3, i32, i32)> = Vec::new();
+            let mut markers: Vec<(i32, i32, EntityTeam, Vec3, Vec3)> = Vec::new();
+            let mut lost_satchels: Vec<i32> = Vec::new();
+            let live = std::mem::take(&mut self.ordnance.live);
+            let mut kept = Vec::with_capacity(live.len());
+            for mut o in live {
+                let kind = o.spec.kind;
+                let mut remove = false;
+                let custom_gravity = self.custom_projectile_gravity_for(o.entity_num);
+                let step_dt = (level_time.saturating_sub(o.last_step_ms) as f32 * 0.001).max(0.0);
+                let mut custom_vel_start = None;
+                if let Some(g_scale) = custom_gravity
+                    && o.path.tr_type == TrajectoryType::Linear
+                    && step_dt > 0.0
+                {
+                    let v0 = o.path.delta;
+                    custom_vel_start = Some((v0, g_scale));
+                    o.path.base = o.origin;
+                    o.path.time = o.last_step_ms;
+                    o.path.delta = v0
+                        - Vec3::new(
+                            0.0,
+                            0.0,
+                            0.5 * CUSTOM_PROJECTILE_GRAVITY * g_scale * step_dt,
+                        );
                 }
-                Motion::Lost => remove = true,
-                Motion::Bounced { surface_flags, .. } | Motion::Stopped { surface_flags, .. } => {
-                    // G_MissileImpact: `EV_GRENADE_BOUNCE` on every bounce (rate-limited so a
-                    // body wedged in geometry cannot flood the event slots).
-                    if level_time.saturating_sub(o.last_bounce_event_ms) >= BOUNCE_SOUND_COOLDOWN_MS
-                    {
-                        o.push_event(EV_GRENADE_BOUNCE, footstep_for_surface(surface_flags));
-                        o.last_bounce_event_ms = level_time;
-                    }
+                let motion = ordnance::step_missile(&mut o, level_time, world, &bodies, |id, pos| {
+                    self.world_ents.train_velocity(id, pos)
+                });
+                if let Some((v0, g_scale)) = custom_vel_start
+                    && matches!(motion, Motion::Moving)
+                {
+                    o.path.base = o.origin;
+                    o.path.time = level_time;
+                    o.path.delta =
+                        v0 - Vec3::new(0.0, 0.0, CUSTOM_PROJECTILE_GRAVITY * g_scale * step_dt);
                 }
-                Motion::Moving => {}
-            }
-            if !remove && !o.path.is_moving() && kind.bounces() {
-                if let Some(id) = ordnance::support_entity(world, o.origin, kind.bounds()) {
-                    // The last bounce can report a wall, body or stale ground contact.
-                    o.ground_entity = id;
-                } else {
-                    o.ground_entity = etgold_physics::ENTITYNUM_NONE;
-                    o.path = Path::gravity(o.origin, Vec3::ZERO, level_time);
-                }
-            }
-            if !remove && o.in_sky && o.fuse_at_ms.is_some_and(|t| level_time >= t) {
-                // A fuse running out above the skybox hurts nobody: drop it quietly.
-                remove = true;
-            }
-            if !remove {
-                let fuse_due = o.fuse_at_ms.is_some_and(|t| level_time >= t);
-                match kind {
-                    OrdnanceKind::SmokeMarker => {
-                        if fuse_due && !o.strike_called {
-                            o.strike_called = true;
-                            markers.push((
-                                o.entity_num,
-                                o.owner,
-                                o.team,
-                                o.origin,
-                                o.thrower_origin,
-                            ));
-                        } else if fuse_due {
-                            // G_ExplodeMissile: the canister goes off once the strike is called
-                            // or refused (140 / 140, MOD_SMOKEGRENADE).
-                            detonations.push((
-                                o.spec,
-                                o.owner,
-                                o.team,
-                                o.origin,
-                                Vec3::Z,
-                                ENTITYNUM_WORLD,
-                            ));
-                            remove = true;
-                        }
-                    }
-                    OrdnanceKind::SmokeBomb => {
-                        if o.smoke_since_ms.is_none() && fuse_due {
-                            o.smoke_since_ms = Some(level_time);
-                            o.expire_at_ms = level_time.saturating_add(18_000);
-                        }
-                    }
-                    OrdnanceKind::Landmine => {
-                        // Unarmed mines are inert (no fuse) until they expire.
-                        if o.armed && !o.triggered {
-                            // G_LandminePrime: live 2 s after arming, then G_LandmineThink
-                            // -> LandMineTrigger (`effect1Time = 2`, `s.time` = trigger time).
-                            let primed =
-                                level_time >= o.armed_at_ms.saturating_add(LANDMINE_PRIME_DELAY_MS);
-                            if primed && self.landmine_occupied(o.origin, o.team, o.owner, true) {
-                                o.triggered = true;
-                                o.triggered_at_ms = level_time;
-                                o.fuse_at_ms = None;
-                            }
-                        } else if o.triggered && o.fuse_at_ms.is_none() {
-                            // LandminePostThink -> LandMinePostTrigger: blows 300 ms after
-                            // nobody is left on it (an engineer may still defuse it meanwhile).
-                            if !self.landmine_occupied(o.origin, o.team, o.owner, false) {
-                                o.fuse_at_ms =
-                                    Some(level_time.saturating_add(LANDMINE_TRIGGER_DELAY_MS));
-                            }
-                        } else if fuse_due {
-                            detonations.push((
-                                o.spec,
-                                o.owner,
-                                o.team,
-                                o.origin,
-                                Vec3::Z,
-                                ENTITYNUM_WORLD,
-                            ));
-                            remove = true;
-                        }
-                    }
-                    OrdnanceKind::Spotter | OrdnanceKind::Satchel => {}
-                    OrdnanceKind::SpotterShell => {
-                        if fuse_due {
+                match motion {
+                    Motion::Impact {
+                        pos,
+                        normal,
+                        hit_entity,
+                    } => {
+                        if kind == OrdnanceKind::SpotterShell {
                             spotter_impacts.push((
                                 o.owner,
                                 o.team,
-                                o.origin,
-                                Vec3::Z,
-                                ENTITYNUM_WORLD,
+                                pos,
+                                normal,
+                                hit_entity,
                                 o.spotter_expire_at_ms,
                             ));
-                            remove = true;
+                        } else {
+                            detonations.push((o.spec, o.owner, o.team, pos, normal, hit_entity));
+                        }
+                        remove = true;
+                    }
+                    Motion::Lost => remove = true,
+                    Motion::Bounced { surface_flags, .. }
+                    | Motion::Stopped { surface_flags, .. } => {
+                        // G_MissileImpact: `EV_GRENADE_BOUNCE` on every bounce (rate-limited so a
+                        // body wedged in geometry cannot flood the event slots).
+                        if level_time.saturating_sub(o.last_bounce_event_ms)
+                            >= BOUNCE_SOUND_COOLDOWN_MS
+                        {
+                            o.push_event(EV_GRENADE_BOUNCE, footstep_for_surface(surface_flags));
+                            o.last_bounce_event_ms = level_time;
                         }
                     }
-                    _ => {
-                        if fuse_due {
-                            detonations.push((
-                                o.spec,
-                                o.owner,
-                                o.team,
-                                o.origin,
-                                Vec3::Z,
-                                ENTITYNUM_WORLD,
-                            ));
-                            remove = true;
+                    Motion::Moving => {}
+                }
+                if !remove && !o.path.is_moving() && kind.bounces() {
+                    if let Some(id) = ordnance::support_entity(world, o.origin, kind.bounds()) {
+                        // The last bounce can report a wall, body or stale ground contact.
+                        o.ground_entity = id;
+                    } else {
+                        o.ground_entity = etgold_physics::ENTITYNUM_NONE;
+                        o.path = Path::gravity(o.origin, Vec3::ZERO, level_time);
+                    }
+                }
+                if !remove && o.in_sky && o.fuse_at_ms.is_some_and(|t| level_time >= t) {
+                    // A fuse running out above the skybox hurts nobody: drop it quietly.
+                    remove = true;
+                }
+                if !remove {
+                    let fuse_due = o.fuse_at_ms.is_some_and(|t| level_time >= t);
+                    match kind {
+                        OrdnanceKind::SmokeMarker => {
+                            if fuse_due && !o.strike_called {
+                                o.strike_called = true;
+                                markers.push((
+                                    o.entity_num,
+                                    o.owner,
+                                    o.team,
+                                    o.origin,
+                                    o.thrower_origin,
+                                ));
+                            } else if fuse_due {
+                                // G_ExplodeMissile: the canister goes off once the strike is called
+                                // or refused (140 / 140, MOD_SMOKEGRENADE).
+                                detonations.push((
+                                    o.spec,
+                                    o.owner,
+                                    o.team,
+                                    o.origin,
+                                    Vec3::Z,
+                                    ENTITYNUM_WORLD,
+                                ));
+                                remove = true;
+                            }
+                        }
+                        OrdnanceKind::SmokeBomb => {
+                            if o.smoke_since_ms.is_none() && fuse_due {
+                                o.smoke_since_ms = Some(level_time);
+                                o.expire_at_ms = level_time.saturating_add(18_000);
+                            }
+                        }
+                        OrdnanceKind::Landmine => {
+                            // Unarmed mines are inert (no fuse) until they expire.
+                            if o.armed && !o.triggered {
+                                // G_LandminePrime: live 2 s after arming, then G_LandmineThink
+                                // -> LandMineTrigger (`effect1Time = 2`, `s.time` = trigger time).
+                                let primed = level_time
+                                    >= o.armed_at_ms.saturating_add(LANDMINE_PRIME_DELAY_MS);
+                                if primed && self.landmine_occupied(o.origin, o.team, o.owner, true)
+                                {
+                                    o.triggered = true;
+                                    o.triggered_at_ms = level_time;
+                                    o.fuse_at_ms = None;
+                                }
+                            } else if o.triggered && o.fuse_at_ms.is_none() {
+                                // LandminePostThink -> LandMinePostTrigger: blows 300 ms after
+                                // nobody is left on it (an engineer may still defuse it meanwhile).
+                                if !self.landmine_occupied(o.origin, o.team, o.owner, false) {
+                                    o.fuse_at_ms =
+                                        Some(level_time.saturating_add(LANDMINE_TRIGGER_DELAY_MS));
+                                }
+                            } else if fuse_due {
+                                detonations.push((
+                                    o.spec,
+                                    o.owner,
+                                    o.team,
+                                    o.origin,
+                                    Vec3::Z,
+                                    ENTITYNUM_WORLD,
+                                ));
+                                remove = true;
+                            }
+                        }
+                        OrdnanceKind::Spotter | OrdnanceKind::Satchel => {}
+                        OrdnanceKind::SpotterShell => {
+                            if fuse_due {
+                                spotter_impacts.push((
+                                    o.owner,
+                                    o.team,
+                                    o.origin,
+                                    Vec3::Z,
+                                    ENTITYNUM_WORLD,
+                                    o.spotter_expire_at_ms,
+                                ));
+                                remove = true;
+                            }
+                        }
+                        _ => {
+                            if fuse_due {
+                                detonations.push((
+                                    o.spec,
+                                    o.owner,
+                                    o.team,
+                                    o.origin,
+                                    Vec3::Z,
+                                    ENTITYNUM_WORLD,
+                                ));
+                                remove = true;
+                            }
                         }
                     }
                 }
-            }
-            if !remove && level_time >= o.expire_at_ms {
-                remove = true;
-            }
-            if remove {
-                if kind == OrdnanceKind::Satchel {
-                    lost_satchels.push(o.owner);
+                if !remove && level_time >= o.expire_at_ms {
+                    remove = true;
                 }
-                self.remove_custom_projectile_gravity(o.entity_num);
-                self.ordnance.pool.free(o.entity_num, level_time);
-            } else {
-                kept.push(o);
+                if remove {
+                    if kind == OrdnanceKind::Satchel {
+                        lost_satchels.push(o.owner);
+                    }
+                    self.remove_custom_projectile_gravity(o.entity_num);
+                    self.ordnance.pool.free(o.entity_num, level_time);
+                } else {
+                    kept.push(o);
+                }
             }
-        }
-        kept.append(&mut self.ordnance.live);
-        self.ordnance.live = kept;
+            self.player_bodies_scratch = bodies;
+            kept.append(&mut self.ordnance.live);
+            self.ordnance.live = kept;
 
-        for (spec, owner, team, pos, normal, hit_entity) in detonations {
-            self.detonate_with_hit(
-                spec, owner, team, pos, normal, hit_entity, level_time, world,
-            );
-        }
-        for (owner, team, pos, normal, hit_entity, spotter_expire_at_ms) in spotter_impacts {
-            self.artillery_spotter_impact(
-                owner,
-                team,
-                pos,
-                normal,
-                hit_entity,
-                spotter_expire_at_ms,
-                level_time,
-                world,
-            );
-        }
-        for owner in lost_satchels {
-            self.reset_satchel_detonator(owner);
-        }
-        for (marker_ent, owner, team, marker, thrower) in markers {
-            // weapon_checkAirStrike: with friendly fire off, the marker of a thrower who left for
-            // the spectators fizzles harmlessly within 50 ms.
-            let fizzles = self.players.get(&owner).is_none_or(|p| p.spectator);
-            let explode_at_ms = if fizzles {
-                level_time.saturating_add((self.crandom() * 50.0) as i32)
-            } else {
-                self.call_airstrike(owner, team, marker, thrower, level_time, world)
-            };
-            if let Some(m) = self
-                .ordnance
-                .live
-                .iter_mut()
-                .find(|o| o.entity_num == marker_ent)
-            {
-                if fizzles {
-                    m.spec.splash_damage = 0;
+            for (spec, owner, team, pos, normal, hit_entity) in detonations {
+                self.detonate_with_hit(
+                    spec, owner, team, pos, normal, hit_entity, level_time, world,
+                );
+            }
+            for (owner, team, pos, normal, hit_entity, spotter_expire_at_ms) in spotter_impacts {
+                self.artillery_spotter_impact(
+                    owner,
+                    team,
+                    pos,
+                    normal,
+                    hit_entity,
+                    spotter_expire_at_ms,
+                    level_time,
+                    world,
+                );
+            }
+            for owner in lost_satchels {
+                self.reset_satchel_detonator(owner);
+            }
+            for (marker_ent, owner, team, marker, thrower) in markers {
+                // weapon_checkAirStrike: with friendly fire off, the marker of a thrower who left
+                // for the spectators fizzles harmlessly within 50 ms.
+                let fizzles = self.players.get(&owner).is_none_or(|p| p.spectator);
+                let explode_at_ms = if fizzles {
+                    level_time.saturating_add((self.crandom() * 50.0) as i32)
+                } else {
+                    self.call_airstrike(owner, team, marker, thrower, level_time, world)
+                };
+                if let Some(m) = self
+                    .ordnance
+                    .live
+                    .iter_mut()
+                    .find(|o| o.entity_num == marker_ent)
+                {
+                    if fizzles {
+                        m.spec.splash_damage = 0;
+                    }
+                    m.fuse_at_ms = Some(explode_at_ms.max(level_time));
+                    m.expire_at_ms = explode_at_ms.max(level_time).saturating_add(1_000);
                 }
-                m.fuse_at_ms = Some(explode_at_ms.max(level_time));
-                m.expire_at_ms = explode_at_ms.max(level_time).saturating_add(1_000);
             }
         }
         self.run_packs(level_time, world);
 
-        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ordnance.strikes)
-            .into_iter()
-            .partition(|s| level_time >= s.at_ms);
-        self.ordnance.strikes = waiting;
-        for strike in due {
-            match strike.kind {
-                StrikeKind::AirstrikeBomb => {
-                    self.detonate(
-                        strike.spec,
-                        strike.owner,
-                        strike.team,
-                        strike.origin,
-                        Vec3::Z,
-                        level_time,
-                        world,
-                    );
+        if self.ordnance.strikes.iter().any(|s| level_time >= s.at_ms) {
+            let mut due = Vec::new();
+            let mut i = 0usize;
+            while i < self.ordnance.strikes.len() {
+                if level_time >= self.ordnance.strikes[i].at_ms {
+                    due.push(self.ordnance.strikes.remove(i));
+                } else {
+                    i += 1;
                 }
-                StrikeKind::ArtillerySpotter {
-                    spotter_expire_at_ms,
-                } => {
-                    self.spawn_falling_arty_shell(
-                        strike.spec,
-                        strike.owner,
-                        strike.team,
-                        strike.origin,
+            }
+            for strike in due {
+                match strike.kind {
+                    StrikeKind::AirstrikeBomb => {
+                        self.detonate(
+                            strike.spec,
+                            strike.owner,
+                            strike.team,
+                            strike.origin,
+                            Vec3::Z,
+                            level_time,
+                            world,
+                        );
+                    }
+                    StrikeKind::ArtillerySpotter {
                         spotter_expire_at_ms,
-                        level_time,
-                        world,
-                    );
-                }
-                StrikeKind::ArtilleryShell => {
-                    self.spawn_falling_arty_shell(
-                        strike.spec,
-                        strike.owner,
-                        strike.team,
-                        strike.origin,
-                        0,
-                        level_time,
-                        world,
-                    );
+                    } => {
+                        self.spawn_falling_arty_shell(
+                            strike.spec,
+                            strike.owner,
+                            strike.team,
+                            strike.origin,
+                            spotter_expire_at_ms,
+                            level_time,
+                            world,
+                        );
+                    }
+                    StrikeKind::ArtilleryShell => {
+                        self.spawn_falling_arty_shell(
+                            strike.spec,
+                            strike.owner,
+                            strike.team,
+                            strike.origin,
+                            0,
+                            level_time,
+                            world,
+                        );
+                    }
                 }
             }
         }
@@ -781,5 +801,99 @@ impl NativeVehicleGameHost {
             ));
         }
         out
+    }
+
+    /// Append ordnance, packs, weapon drops, planes, and temp events directly into `out` as
+    /// [`TrackedEntity`] records without allocating an intermediate tuple `Vec`.
+    pub(in crate::vehicles) fn append_ordnance_tracked_entities(
+        &self,
+        out: &mut Vec<TrackedEntity>,
+    ) {
+        let now = self.last_frame_time;
+        let attach = |state: &mut EntityState, ground| {
+            if self.world_ents.on_train(ground) {
+                state.ground_entity_num = ground;
+                state.pos.tr_type = TrajectoryType::Interpolate;
+                state.pos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
+            }
+        };
+        let mut zoomed_covertops: Option<(Vec<i32>, Vec<i32>)> = None;
+        for o in &self.ordnance.live {
+            let mut state = o.entity_state(i32::from(o.team.wire_id()), now);
+            if !o.path.is_moving() {
+                attach(&mut state, o.ground_entity);
+            }
+            let mut tracked = TrackedEntity::new(
+                state,
+                o.team,
+                false,
+                ordnance::GRENADE_MINS,
+                ordnance::GRENADE_MAXS,
+            );
+            if o.landmine_hidden_from_enemies() {
+                let (axis_zoomed, allies_zoomed) =
+                    zoomed_covertops.get_or_insert_with(|| self.zoomed_covertops_by_team());
+                let reveal = match o.team {
+                    EntityTeam::Axis => allies_zoomed.clone(),
+                    EntityTeam::Allies => axis_zoomed.clone(),
+                    EntityTeam::Neutral => Vec::new(),
+                };
+                tracked = tracked.with_enemy_secret(reveal);
+            }
+            out.push(tracked);
+        }
+        for pack in &self.ordnance.packs {
+            let team = self
+                .players
+                .get(&pack.owner)
+                .map_or(EntityTeam::Neutral, |p| p.team);
+            let mut state = pack.entity_state();
+            if !pack.path.is_moving() {
+                attach(&mut state, pack.ground_entity);
+            }
+            out.push(TrackedEntity::new(
+                state,
+                team,
+                false,
+                ordnance::GRENADE_MINS,
+                ordnance::GRENADE_MAXS,
+            ));
+        }
+        for drop in &self.ordnance.weapon_drops {
+            out.push(TrackedEntity::new(
+                drop.entity_state(),
+                EntityTeam::Neutral,
+                false,
+                ordnance::GRENADE_MINS,
+                ordnance::GRENADE_MAXS,
+            ));
+        }
+        for plane in &self.ordnance.planes {
+            if now >= plane.spawn_ms {
+                out.push(TrackedEntity::new(
+                    plane.entity_state(i32::from(plane.team.wire_id()), now),
+                    plane.team,
+                    false,
+                    ordnance::GRENADE_MINS,
+                    ordnance::GRENADE_MAXS,
+                ));
+            }
+        }
+        for t in &self.ordnance.temp_events {
+            let mut tracked = TrackedEntity::new(
+                t.state,
+                EntityTeam::Neutral,
+                false,
+                ordnance::GRENADE_MINS,
+                ordnance::GRENADE_MAXS,
+            );
+            if let Some(recipient) = t.single_client {
+                tracked = tracked.with_single_client(recipient);
+            }
+            if t.broadcast {
+                tracked = tracked.with_broadcast();
+            }
+            out.push(tracked);
+        }
     }
 }

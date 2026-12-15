@@ -9,7 +9,7 @@ use glam::Vec3;
 
 use super::observation::{BotPlayerObservation, BotWorldContext};
 use super::vfs_load::{build_enemy_clusters, directive_target_pos};
-use super::{BotRuntime, HUMAN_ASSIST_DURATION_MS};
+use super::{BotRuntime, HUMAN_ASSIST_DURATION_MS, SlotIndexMap};
 use crate::bots::locomotion::LocalObstacle;
 use crate::bots::objectives::{
     BotStrategicProfile, EgwObjectiveAssignment, EgwObjectiveDirective, ObjectiveDirectiveKind,
@@ -56,6 +56,8 @@ impl LosChecker for BudgetedLos<'_> {
 impl BotRuntime {
     pub(super) fn rebuild_spatial_grid(&mut self, ctx: &BotWorldContext<'_>) {
         self.spatial_grid.clear();
+        self.max_hazard_radius = 0.0;
+        self.max_vehicle_hull_radius = 0.0;
         for p in ctx.players {
             let mut flags = 0u32;
             if p.alive {
@@ -74,6 +76,10 @@ impl BotRuntime {
         }
         for (idx, v) in ctx.vehicles.iter().enumerate() {
             if !v.move_state.destroyed && v.health > 0 {
+                let hull_r = v.spec.hull_mins.abs().max(v.spec.hull_maxs.abs()).length();
+                if hull_r.is_finite() && hull_r > self.max_vehicle_hull_radius {
+                    self.max_vehicle_hull_radius = hull_r;
+                }
                 self.spatial_grid.insert(SpatialEntry {
                     id: idx,
                     team: BotTeam::from_entity_team(v.team),
@@ -83,6 +89,10 @@ impl BotRuntime {
             }
         }
         for (idx, h) in ctx.hazards.iter().enumerate() {
+            let r = h.effective_radius();
+            if r.is_finite() && r > self.max_hazard_radius {
+                self.max_hazard_radius = r;
+            }
             self.spatial_grid.insert(SpatialEntry {
                 id: idx,
                 team: BotTeam::Spectator,
@@ -106,11 +116,11 @@ impl BotRuntime {
         &mut self,
         ctx: &BotWorldContext<'_>,
         engine: &TerritoryEngine,
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
     ) {
         let mut profiles = Vec::with_capacity(self.manager.bot_count());
         for agent in self.manager.agents() {
-            let Some(&p_idx) = player_by_slot.get(&agent.client_num) else {
+            let Some(p_idx) = player_by_slot.get(agent.client_num) else {
                 continue;
             };
             let obs = &ctx.players[p_idx];
@@ -160,7 +170,7 @@ impl BotRuntime {
             let entity_team = team.to_entity_team();
             for assignment in assignments {
                 if let Ok(slot) = usize::try_from(assignment.client_num) {
-                    let driver_origin = player_by_slot.get(&slot).and_then(|&p_idx| {
+                    let driver_origin = player_by_slot.get(slot).and_then(|p_idx| {
                         let obs = &ctx.players[p_idx];
                         (obs.alive && obs.seat.is_some_and(|s| s.seat_index == 0))
                             .then_some(obs.origin)
@@ -204,7 +214,7 @@ impl BotRuntime {
     pub(super) fn run_egw_objective_strategic_pass(
         &mut self,
         ctx: &BotWorldContext<'_>,
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
     ) {
         let Some(obj_map) = self.egw_objective_map.as_ref() else {
             return;
@@ -212,7 +222,7 @@ impl BotRuntime {
 
         let mut profiles = Vec::with_capacity(self.manager.bot_count());
         for agent in self.manager.agents() {
-            let Some(&p_idx) = player_by_slot.get(&agent.client_num) else {
+            let Some(p_idx) = player_by_slot.get(agent.client_num) else {
                 continue;
             };
             let obs = &ctx.players[p_idx];
@@ -233,7 +243,7 @@ impl BotRuntime {
 
         let mut prev_driver_assigns: HashMap<usize, EgwObjectiveAssignment> = HashMap::new();
         for (&slot, brain) in &mut self.brains {
-            let is_driver = player_by_slot.get(&slot).is_some_and(|&p_idx| {
+            let is_driver = player_by_slot.get(slot).is_some_and(|p_idx| {
                 let obs = &ctx.players[p_idx];
                 obs.alive && obs.seat.is_some_and(|s| s.seat_index == 0)
             });
@@ -281,7 +291,7 @@ impl BotRuntime {
             for assignment in assignments {
                 if let Ok(slot) = usize::try_from(assignment.client_num) {
                     let chosen = if let Some(prev) = prev_driver_assigns.remove(&slot)
-                        && let Some(&p_idx) = player_by_slot.get(&slot)
+                        && let Some(p_idx) = player_by_slot.get(slot)
                         && assignment.priority <= prev.priority + 35.0
                         && prev
                             .directive
@@ -334,7 +344,7 @@ impl BotRuntime {
     pub(super) fn process_human_requests(
         &mut self,
         ctx: &BotWorldContext<'_>,
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
         extra_commands: &mut HashMap<usize, Vec<String>>,
     ) {
         let requests = std::mem::take(&mut self.pending_human_requests);
@@ -350,7 +360,7 @@ impl BotRuntime {
                 if agent.team != team {
                     continue;
                 }
-                let Some(&p_idx) = player_by_slot.get(&agent.client_num) else {
+                let Some(p_idx) = player_by_slot.get(agent.client_num) else {
                     continue;
                 };
                 let obs = &ctx.players[p_idx];
@@ -429,7 +439,7 @@ impl BotRuntime {
         &mut self,
         ctx: &BotWorldContext<'_>,
         perception_bots: &[usize],
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
         extra_commands: &mut HashMap<usize, Vec<String>>,
     ) {
         if perception_bots.is_empty() {
@@ -444,10 +454,11 @@ impl BotRuntime {
         // fairly across scheduled bots.
         let mut candidate_lists: Vec<(usize, Vec<VisibleCandidate>)> =
             Vec::with_capacity(perception_bots.len());
-        let mut los_requests: Vec<(usize, usize)> = Vec::with_capacity(perception_bots.len());
+        let mut los_requests = std::mem::take(&mut self.los_requests_scratch);
+        los_requests.clear();
 
         for &slot in perception_bots {
-            let Some(&p_idx) = player_by_slot.get(&slot) else {
+            let Some(p_idx) = player_by_slot.get(slot) else {
                 continue;
             };
             let obs = &ctx.players[p_idx];
@@ -472,7 +483,7 @@ impl BotRuntime {
                     if entry.id == slot {
                         continue;
                     }
-                    let Some(&other_idx) = player_by_slot.get(&entry.id) else {
+                    let Some(other_idx) = player_by_slot.get(entry.id) else {
                         continue;
                     };
                     let other = &ctx.players[other_idx];
@@ -503,7 +514,7 @@ impl BotRuntime {
                         posture: other.posture,
                         is_vehicle: false,
                         disguised_as_friendly: other.disguised_covert,
-                        suspicious_action: other.ps.weaponstate == WeaponState::Firing as i32,
+                        suspicious_action: other.weaponstate == WeaponState::Firing as i32,
                         carrying_objective: false,
                         near_primary_objective: false,
                         invulnerable: other.invulnerable,
@@ -538,14 +549,28 @@ impl BotRuntime {
         }
 
         let granted = self.scheduler.allocate_los_budgets(&los_requests);
-        let budget_by_slot: HashMap<usize, usize> = granted.into_iter().collect();
+        self.los_requests_scratch = los_requests;
+        let mut budget_dense = [0usize; crate::config::NATIVE_MAX_CLIENTS];
+        for &(slot, budget) in &granted {
+            if let Some(entry) = budget_dense.get_mut(slot) {
+                *entry = budget;
+            }
+        }
+        // Hoist `make_contiguous` above the per-bot perception loop so `sensory_events` is
+        // linearized at most once per tick.
+        let _ = self.sensory_events.make_contiguous();
 
         for (slot, cands) in candidate_lists {
-            let Some(&p_idx) = player_by_slot.get(&slot) else {
+            let Some(p_idx) = player_by_slot.get(slot) else {
                 continue;
             };
             let obs = &ctx.players[p_idx];
-            let los_budget = budget_by_slot.get(&slot).copied().unwrap_or(0);
+            let los_budget = budget_dense.get(slot).copied().unwrap_or_else(|| {
+                granted
+                    .iter()
+                    .find_map(|&(s, b)| (s == slot).then_some(b))
+                    .unwrap_or(0)
+            });
             let los = BudgetedLos::new(ctx.world, slot as i32, los_budget);
             let perc_obs = PerceptionObserver {
                 server_time_ms: ctx.level_time_ms,
@@ -567,15 +592,16 @@ impl BotRuntime {
                 .brains
                 .get(&slot)
                 .map_or(0, |b| b.perception.targets().len());
+            let (sensory_slice, _) = self.sensory_events.as_slices();
             let brain = self.brains.entry(slot).or_default();
             let unread = self.sensory_sequence.wrapping_sub(brain.sensory_cursor);
-            let start = self.sensory_events.len().saturating_sub(unread as usize);
+            let start = sensory_slice.len().saturating_sub(unread as usize);
             brain.sensory_cursor = self.sensory_sequence;
             let best = brain.perception.update(
                 &perc_obs,
                 &cands,
                 ctx.smoke_clouds,
-                &self.sensory_events.make_contiguous()[start..],
+                &sensory_slice[start..],
                 &los,
                 disguise_roll,
             );
@@ -601,7 +627,7 @@ impl BotRuntime {
         &mut self,
         slot: usize,
         obs: &BotPlayerObservation,
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
         players: &[BotPlayerObservation],
     ) -> Vec<LocalObstacle> {
         self.spatial_grid.query_radius(
@@ -615,7 +641,7 @@ impl BotRuntime {
             if entry.id == slot {
                 continue;
             }
-            let Some(&other_idx) = player_by_slot.get(&entry.id) else {
+            let Some(other_idx) = player_by_slot.get(entry.id) else {
                 continue;
             };
             let other = &players[other_idx];

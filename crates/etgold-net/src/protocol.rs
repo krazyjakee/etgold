@@ -12,10 +12,17 @@ mod netfields;
 
 pub(crate) use delta::read_delta_entity_opt;
 pub use delta::{
-    delta_entity_bit_len, read_delta_entity, read_delta_playerstate, read_delta_usercmd_key,
-    write_delta_entity, write_delta_playerstate, write_delta_usercmd_key,
+    delta_entity_bit_len, delta_entity_bit_len_raw, read_delta_entity, read_delta_playerstate,
+    read_delta_usercmd_key, write_delta_entity, write_delta_entity_raw, write_delta_playerstate,
+    write_delta_usercmd_key,
 };
 pub use netfields::{ENTITY_STATE_FIELDS, NetFieldSpec, PLAYER_STATE_FIELDS};
+
+/// Number of wire-marshaled 32-bit fields in [`EntityState`] (`entityStateFields[]` length).
+pub const ENTITY_RAW_FIELDS: usize = ENTITY_STATE_FIELDS.len();
+
+/// Wire-marshaled raw fields of `EntityState::default()` (all zeroes).
+pub const ZERO_ENTITY_RAW_FIELDS: [u32; ENTITY_RAW_FIELDS] = [0u32; ENTITY_RAW_FIELDS];
 
 /// Wolfenstein: Enemy Territory / ET:Legacy wire protocol version (`PROTOCOL_VERSION`).
 pub const PROTOCOL_VERSION: u32 = 84;
@@ -504,8 +511,11 @@ pub struct EntityState {
 }
 
 impl EntityState {
+    /// Marshal all 71 wire netfields into a flat `[u32; ENTITY_RAW_FIELDS]` array matching
+    /// `ENTITY_STATE_FIELDS` / `NATIVE_ENTITY_STATE_FIELDS` order.
     #[inline]
-    fn raw_fields(&self) -> [u32; 71] {
+    #[must_use]
+    pub fn raw_fields(&self) -> [u32; ENTITY_RAW_FIELDS] {
         [
             self.e_type as u32,
             self.e_flags as u32,
@@ -579,6 +589,12 @@ impl EntityState {
             self.anim_movetype as u32,
             self.ai_state as u32,
         ]
+    }
+
+    /// Marshal all 71 wire netfields into a caller-supplied scratch array.
+    #[inline]
+    pub fn raw_fields_into(&self, out: &mut [u32; ENTITY_RAW_FIELDS]) {
+        *out = self.raw_fields();
     }
 
     fn set_field_raw(&mut self, index: usize, raw: u32) {

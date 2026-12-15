@@ -6,6 +6,7 @@ mod state;
 use std::collections::BTreeMap;
 
 use etgold_net::far_noise::{is_far_noise_entity, profile_accepts_far_noise};
+use etgold_net::protocol::ENTITY_RAW_FIELDS;
 use etgold_net::{EntityState, MAX_MSGLEN, MsgWriter, ProtocolProfile};
 use etgold_physics::CollisionWorld;
 use glam::Vec3;
@@ -18,7 +19,8 @@ use super::los::{
 };
 use super::mtu::{
     AssembledSnapshotEntities, DELTA_MEASURE_BUFFER_BYTES, DynamicMtuBudget,
-    extrapolated_carry_state, measure_delta_entity_bits, merge_carry_forward_entities,
+    extrapolated_carry_state, measure_delta_entity_bits, measure_delta_entity_bits_with_to_raw,
+    merge_carry_forward_entities_into,
 };
 
 /// Distance (Quake units) within which relevant entities accumulate priority to emit every tick
@@ -618,6 +620,7 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     world: &dyn CollisionWorld,
     grid: &SpatialGrid,
     entities: &[TrackedEntity],
+    entity_raw_fields: Option<&[[u32; ENTITY_RAW_FIELDS]]>,
     observer: &ObserverView,
     observer_idx: Option<usize>,
     interest_state: &mut ClientInterestState,
@@ -626,6 +629,8 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     tick_ctx: Option<&TickContext<'_>>,
     scratch: &mut WorkerScratch,
     recycled_entities: Vec<EntityState>,
+    recycled_visible_enemies: Vec<i32>,
+    mut recycled_relevant_nums: Vec<i32>,
 ) -> AssembledSnapshotEntities {
     evaluate_relevancy_and_priority(
         world,
@@ -640,12 +645,28 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
 
     let remove_bits_each = (budget.profile.entity_num_bits() as usize) + 1;
     let old_ents_opt = budget.old_snap.map(|s| s.entities.as_slice());
+    let old_is_sorted =
+        old_ents_opt.is_some_and(|ents| ents.windows(2).all(|w| w[0].number < w[1].number));
 
     let mut pending_removals = 0usize;
     if let Some(old_ents) = old_ents_opt {
-        for old_e in old_ents {
-            if scratch.relevant_nums.binary_search(&old_e.number).is_err() {
-                pending_removals += 1;
+        if old_is_sorted {
+            let rel = &scratch.relevant_nums;
+            let mut rel_idx = 0usize;
+            for old_e in old_ents {
+                let num = old_e.number;
+                while rel_idx < rel.len() && rel[rel_idx] < num {
+                    rel_idx += 1;
+                }
+                if rel_idx >= rel.len() || rel[rel_idx] != num {
+                    pending_removals += 1;
+                }
+            }
+        } else {
+            for old_e in old_ents {
+                if scratch.relevant_nums.binary_search(&old_e.number).is_err() {
+                    pending_removals += 1;
+                }
             }
         }
     }
@@ -655,8 +676,6 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     let mut used_delta_bits = 0usize;
 
     let default_baseline = EntityState::default();
-    let old_is_sorted =
-        old_ents_opt.is_some_and(|ents| ents.windows(2).all(|w| w[0].number < w[1].number));
 
     let track_sparse_cadence = budget.profile == ProtocolProfile::EtGoldNative;
     let WorkerScratch {
@@ -687,15 +706,7 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             continue;
         }
 
-        let old_state = old_ents_opt.and_then(|ents| {
-            if old_is_sorted {
-                ents.binary_search_by_key(&num, |e| e.number)
-                    .ok()
-                    .map(|pos| &ents[pos])
-            } else {
-                ents.iter().find(|e| e.number == num)
-            }
-        });
+        let old_state = old_ents_opt.and_then(|ents| find_entity_state(ents, num, old_is_sorted));
 
         let (from_state, force) = if let Some(old) = old_state {
             (old, false)
@@ -704,13 +715,24 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             (base, true)
         };
 
-        let Some(delta_bits) = measure_delta_entity_bits(
-            delta_writer,
-            from_state,
-            &entity.state,
-            force,
-            budget.profile,
-        ) else {
+        let Some(delta_bits) = (if let Some(raws) = entity_raw_fields {
+            measure_delta_entity_bits_with_to_raw(
+                from_state,
+                &entity.state,
+                &raws[idx],
+                &default_baseline,
+                force,
+                budget.profile,
+            )
+        } else {
+            measure_delta_entity_bits(
+                delta_writer,
+                from_state,
+                &entity.state,
+                force,
+                budget.profile,
+            )
+        }) else {
             continue;
         };
 
@@ -748,19 +770,30 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         let fresh_count = updated_entities.len();
         let last_sent = std::mem::take(&mut interest_state.last_sent_entities);
         let last_sent_sorted = last_sent.windows(2).all(|w| w[0].number < w[1].number);
+        let mut fresh_cursor = 0usize;
+        let mut old_cursor = 0usize;
+        let mut last_cursor = 0usize;
         for &num in relevant_nums.iter() {
             if updated_entities.len() >= budget.max_entities {
                 break;
             }
-            if updated_entities[..fresh_count]
-                .binary_search_by_key(&num, |e| e.number)
-                .is_ok()
-            {
+            while fresh_cursor < fresh_count && updated_entities[fresh_cursor].number < num {
+                fresh_cursor += 1;
+            }
+            if fresh_cursor < fresh_count && updated_entities[fresh_cursor].number == num {
                 continue;
             }
-            let old_state = find_entity_state(old_ents, num, old_is_sorted);
-            let Some(base) = find_entity_state(&last_sent, num, last_sent_sorted).or(old_state)
-            else {
+            let old_state = if old_is_sorted {
+                advance_entity_state(old_ents, &mut old_cursor, num)
+            } else {
+                old_ents.iter().find(|e| e.number == num)
+            };
+            let last_state = if last_sent_sorted {
+                advance_entity_state(&last_sent, &mut last_cursor, num)
+            } else {
+                last_sent.iter().find(|e| e.number == num)
+            };
+            let Some(base) = last_state.or(old_state) else {
                 continue;
             };
             let acked = old_state == Some(base);
@@ -815,7 +848,7 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     deferred_enemies.dedup();
 
     let wire_bytes_used = (used_delta_bits + removal_overhead_bits).div_ceil(8);
-    let mut assembled = merge_carry_forward_entities(
+    let mut assembled = merge_carry_forward_entities_into(
         updated_entities,
         relevant_nums,
         emitted_enemies,
@@ -824,8 +857,11 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         budget.max_entities,
         wire_bytes_used,
         recycled_entities,
+        recycled_visible_enemies,
     );
-    assembled.relevant_entity_nums = relevant_nums.clone();
+    recycled_relevant_nums.clear();
+    recycled_relevant_nums.extend_from_slice(relevant_nums);
+    assembled.relevant_entity_nums = recycled_relevant_nums;
     interest_state.set_visible_enemies(&assembled.visible_enemies);
     if track_sparse_cadence {
         interest_state.retain_cadence_tracks_by_entities(&assembled.entities);
@@ -837,6 +873,19 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         .last_sent_entities
         .extend_from_slice(&assembled.entities);
     assembled
+}
+
+/// Advance monotonic `cursor` through `states` (sorted ascending by `number`) to find `num`.
+#[inline]
+fn advance_entity_state<'a>(
+    states: &'a [EntityState],
+    cursor: &mut usize,
+    num: i32,
+) -> Option<&'a EntityState> {
+    while *cursor < states.len() && states[*cursor].number < num {
+        *cursor += 1;
+    }
+    states.get(*cursor).filter(|e| e.number == num)
 }
 
 /// Look up `num` in `states`, by binary search when they are sorted by `number`.
@@ -913,6 +962,7 @@ pub fn select_entities_with_dynamic_mtu(
         world,
         grid,
         entities,
+        None,
         observer,
         None,
         interest_state,
@@ -920,6 +970,8 @@ pub fn select_entities_with_dynamic_mtu(
         None,
         None,
         &mut scratch,
+        Vec::new(),
+        Vec::new(),
         Vec::new(),
     )
 }

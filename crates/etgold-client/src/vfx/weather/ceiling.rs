@@ -1,6 +1,8 @@
 //! [`SkyCeilingMap`]: per-column roof / ground heights rasterized from the BSP, its GPU
 //! heightfield texture, and the viewer-centred precipitation clip volume built from it.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
@@ -40,6 +42,78 @@ pub(super) const CONTENTS_DETAIL_OR_TRANS: i32 = (CONTENTS_DETAIL | CONTENTS_TRA
 /// caps such as lamppost tops or thin fence posts smaller than this on both XZ axes are skipped.
 const MIN_CEILING_FACE_SPAN: f32 = 24.0;
 
+/// Monotonic revision generator for [`SkyCeilingMap`] instances so GPU uploaders can deduplicate
+/// texture builds across systems (`refresh_visual_lab_map_assets_system` and `tick_weather_particles`).
+static NEXT_CEILING_REVISION: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_ceiling_revision() -> u64 {
+    NEXT_CEILING_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Pre-filtered roof-eligible `.egw` collision brush entry with cached Bevy XZ bounds.
+#[derive(Debug, Clone, Copy)]
+struct EgwCeilingBrushBounds {
+    brush_index: usize,
+    b_min_x: f32,
+    b_max_x: f32,
+    b_min_z: f32,
+    b_max_z: f32,
+    et_z0: f32,
+    et_z1: f32,
+}
+
+/// Pre-filtered index of roof-eligible `.egw` solid collision brushes with cached Bevy XZ bounds
+/// so camera-local [`SkyCeilingMap`] recenter passes skip non-roof brushes and reject out-of-window
+/// brushes cheaply without rescanning the full manifest brush list.
+#[derive(Debug, Clone, Default)]
+pub struct EgwCeilingBrushIndex {
+    entries: Vec<EgwCeilingBrushBounds>,
+}
+
+impl EgwCeilingBrushIndex {
+    /// Filters `brushes` down to finite solid roof-eligible brushes whose horizontal footprint
+    /// meets [`MIN_CEILING_FACE_SPAN`] and caches their Bevy XZ / ET Z bounds.
+    #[must_use]
+    pub fn from_brushes(brushes: &[etgold_bsp::EgwCollisionBrush]) -> Self {
+        let non_roof_mask = CONTENTS_NON_ROOF_VOLUME as u32;
+        let mut entries = Vec::with_capacity(brushes.len() / 2);
+        for (brush_index, brush) in brushes.iter().enumerate() {
+            if (brush.contents & CONTENTS_SOLID) == 0 || (brush.contents & non_roof_mask) != 0 {
+                continue;
+            }
+            let [mx0, my0, mz0] = brush.mins;
+            let [mx1, my1, mz1] = brush.maxs;
+            if !mx0.is_finite()
+                || !my0.is_finite()
+                || !mz0.is_finite()
+                || !mx1.is_finite()
+                || !my1.is_finite()
+                || !mz1.is_finite()
+            {
+                continue;
+            }
+            let (et_x0, et_x1) = (mx0.min(mx1), mx0.max(mx1));
+            let (et_y0, et_y1) = (my0.min(my1), my0.max(my1));
+            let (et_z0, et_z1) = (mz0.min(mz1), mz0.max(mz1));
+            if (et_x1 - et_x0) < MIN_CEILING_FACE_SPAN && (et_y1 - et_y0) < MIN_CEILING_FACE_SPAN {
+                continue;
+            }
+            // Convert ET Z-up XY bounds to Bevy Y-up XZ (`bevy_x = et_x`, `bevy_z = -et_y`).
+            entries.push(EgwCeilingBrushBounds {
+                brush_index,
+                b_min_x: et_x0,
+                b_max_x: et_x1,
+                b_min_z: -et_y1,
+                b_max_z: -et_y0,
+                et_z0,
+                et_z1,
+            });
+        }
+        Self { entries }
+    }
+}
+
 /// 2D horizontal ceiling-height map in Bevy **Y-up** `(X, Z)` coordinates computed from
 /// BSP solid surface heights so falling rain/snow clips cleanly under roofs, bunkers, and bridges.
 #[derive(Resource, Debug, Clone)]
@@ -49,6 +123,8 @@ pub struct SkyCeilingMap {
     cell_size: f32,
     width: usize,
     depth: usize,
+    /// Monotonic non-zero revision identifying this ceiling map's contents.
+    revision: u64,
     /// Highest non-sky solid surface Y (Bevy Y-up) per `(gx, gz)` column, or `f32::NEG_INFINITY`.
     heights: Vec<f32>,
     /// Highest downward-facing solid surface Y (ceiling / roof underside) per column, or
@@ -74,6 +150,7 @@ impl SkyCeilingMap {
             cell_size: DEFAULT_SKY_CELL_SIZE,
             width: 0,
             depth: 0,
+            revision: next_ceiling_revision(),
             heights: Vec::new(),
             undersides: Vec::new(),
         }
@@ -100,6 +177,7 @@ impl SkyCeilingMap {
             cell_size,
             width,
             depth,
+            revision: next_ceiling_revision(),
             heights: normalized,
             undersides: vec![f32::NEG_INFINITY; expected],
         }
@@ -118,6 +196,20 @@ impl SkyCeilingMap {
         half_extent: f32,
         cell_size: f32,
     ) -> Self {
+        let index = EgwCeilingBrushIndex::from_brushes(brushes);
+        Self::from_egw_brush_index_window(brushes, &index, center_bevy_xz, half_extent, cell_size)
+    }
+
+    /// Like [`Self::from_egw_brushes_window`], reusing a pre-filtered [`EgwCeilingBrushIndex`]
+    /// so repeated camera-local recenters skip non-roof brushes and out-of-window bounds checks.
+    #[must_use]
+    pub fn from_egw_brush_index_window(
+        brushes: &[etgold_bsp::EgwCollisionBrush],
+        index: &EgwCeilingBrushIndex,
+        center_bevy_xz: Vec2,
+        half_extent: f32,
+        cell_size: f32,
+    ) -> Self {
         let cell_size = cell_size.max(4.0);
         let half_extent = half_extent.max(cell_size * 8.0);
         let side = (((half_extent * 2.0) / cell_size).round().max(16.0) as usize).min(512);
@@ -131,66 +223,47 @@ impl SkyCeilingMap {
 
         let mut heights = vec![f32::NEG_INFINITY; side * side];
         let mut undersides = vec![f32::NEG_INFINITY; side * side];
-        let non_roof_mask = CONTENTS_NON_ROOF_VOLUME as u32;
         let min_cell = 2usize;
         let max_cell = side.saturating_sub(3);
 
-        for brush in brushes {
-            if (brush.contents & CONTENTS_SOLID) == 0 || (brush.contents & non_roof_mask) != 0 {
-                continue;
-            }
-            let [mx0, my0, mz0] = brush.mins;
-            let [mx1, my1, mz1] = brush.maxs;
-            if !mx0.is_finite()
-                || !my0.is_finite()
-                || !mz0.is_finite()
-                || !mx1.is_finite()
-                || !my1.is_finite()
-                || !mz1.is_finite()
+        for entry in &index.entries {
+            if entry.b_max_x < origin_x
+                || entry.b_min_x > max_x
+                || entry.b_max_z < origin_z
+                || entry.b_min_z > max_z
             {
                 continue;
             }
-            let (et_x0, et_x1) = (mx0.min(mx1), mx0.max(mx1));
-            let (et_y0, et_y1) = (my0.min(my1), my0.max(my1));
-            let (et_z0, et_z1) = (mz0.min(mz1), mz0.max(mz1));
-            if (et_x1 - et_x0) < MIN_CEILING_FACE_SPAN && (et_y1 - et_y0) < MIN_CEILING_FACE_SPAN {
+            let Some(brush) = brushes.get(entry.brush_index) else {
                 continue;
-            }
-            // Convert ET Z-up XY bounds to Bevy Y-up XZ (`bevy_x = et_x`, `bevy_z = -et_y`).
-            let b_min_x = et_x0;
-            let b_max_x = et_x1;
-            let b_min_z = -et_y1;
-            let b_max_z = -et_y0;
-            if b_max_x < origin_x || b_min_x > max_x || b_max_z < origin_z || b_min_z > max_z {
-                continue;
-            }
-            let gx0 = (((b_min_x - origin_x) / cell_size).floor() as isize)
+            };
+            let gx0 = (((entry.b_min_x - origin_x) / cell_size).floor() as isize)
                 .clamp(min_cell as isize, max_cell as isize) as usize;
-            let gx1 = (((b_max_x - origin_x) / cell_size).ceil() as isize)
+            let gx1 = (((entry.b_max_x - origin_x) / cell_size).ceil() as isize)
                 .clamp(min_cell as isize, max_cell as isize) as usize;
-            let gz0 = (((b_min_z - origin_z) / cell_size).floor() as isize)
+            let gz0 = (((entry.b_min_z - origin_z) / cell_size).floor() as isize)
                 .clamp(min_cell as isize, max_cell as isize) as usize;
-            let gz1 = (((b_max_z - origin_z) / cell_size).ceil() as isize)
+            let gz1 = (((entry.b_max_z - origin_z) / cell_size).ceil() as isize)
                 .clamp(min_cell as isize, max_cell as isize) as usize;
 
             let axial = brush.planes.is_empty();
             for gz in gz0..=gz1 {
                 let bevy_z = origin_z + (gz as f32 + 0.5) * cell_size;
-                if bevy_z < b_min_z || bevy_z > b_max_z {
+                if bevy_z < entry.b_min_z || bevy_z > entry.b_max_z {
                     continue;
                 }
                 let et_y = -bevy_z;
                 let row = gz * side;
                 for gx in gx0..=gx1 {
                     let et_x = origin_x + (gx as f32 + 0.5) * cell_size;
-                    if et_x < b_min_x || et_x > b_max_x {
+                    if et_x < entry.b_min_x || et_x > entry.b_max_x {
                         continue;
                     }
                     let (z_lo, z_hi) = if axial {
-                        (et_z0, et_z1)
+                        (entry.et_z0, entry.et_z1)
                     } else {
-                        let mut lo = et_z0;
-                        let mut hi = et_z1;
+                        let mut lo = entry.et_z0;
+                        let mut hi = entry.et_z1;
                         let mut inside = true;
                         for plane in &brush.planes {
                             let [nx, ny, nz] = plane.normal;
@@ -232,6 +305,7 @@ impl SkyCeilingMap {
             cell_size,
             width: side,
             depth: side,
+            revision: next_ceiling_revision(),
             heights,
             undersides,
         }
@@ -277,6 +351,7 @@ impl SkyCeilingMap {
             cell_size,
             width,
             depth,
+            revision: next_ceiling_revision(),
             heights: vec![f32::NEG_INFINITY; width * depth],
             undersides: vec![f32::NEG_INFINITY; width * depth],
         };
@@ -470,6 +545,13 @@ impl SkyCeilingMap {
         (self.width, self.depth)
     }
 
+    /// Monotonic non-zero revision identifying this [`SkyCeilingMap`]'s contents so shared GPU
+    /// ceiling texture uploaders build and upload each revision at most once.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Exposes the raw ceiling grid `(width, depth, origin_x, origin_z, cell_size, heights)` for
     /// GPU upload in Visual Lab surface wetness.
     #[must_use]
@@ -544,6 +626,7 @@ impl SkyCeilingMap {
         {
             self.undersides[idx] = y;
         }
+        self.revision = next_ceiling_revision();
     }
 
     /// Returns the highest roof underside / ceiling elevation `Y` over Bevy `(x, z)`, if any

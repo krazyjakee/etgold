@@ -41,6 +41,14 @@ pub struct OrientedBox {
     pub axes: [Vec3; 3],
     /// Non-negative half extents along [`Self::axes`].
     pub half_extents: Vec3,
+    /// Precomputed unique SAT separating axes between this box and an axis-aligned mover.
+    sat_axes: [Vec3; MAX_SAT_AXES],
+    /// Number of valid entries in [`Self::sat_axes`].
+    sat_axis_count: u8,
+    /// Precomputed [`Self::projection_radius`] along each axis in [`Self::sat_axes`].
+    sat_hull_radii: [f32; MAX_SAT_AXES],
+    /// Precomputed `sat_axes[i].dot(self.center)` for each axis in [`Self::sat_axes`].
+    sat_center_dots: [f32; MAX_SAT_AXES],
 }
 
 impl OrientedBox {
@@ -58,10 +66,25 @@ impl OrientedBox {
         let local_center = (lo + hi) * 0.5;
         let center =
             origin + axes[0] * local_center.x + axes[1] * local_center.y + axes[2] * local_center.z;
+        let half_extents = (hi - lo) * 0.5;
+        let (sat_axes, sat_axis_count) = compute_separating_axes(axes);
+        let mut sat_hull_radii = [0.0_f32; MAX_SAT_AXES];
+        let mut sat_center_dots = [0.0_f32; MAX_SAT_AXES];
+        for i in 0..sat_axis_count {
+            let n = sat_axes[i];
+            sat_hull_radii[i] = half_extents.x * n.dot(axes[0]).abs()
+                + half_extents.y * n.dot(axes[1]).abs()
+                + half_extents.z * n.dot(axes[2]).abs();
+            sat_center_dots[i] = n.dot(center);
+        }
         Some(Self {
             center,
             axes,
-            half_extents: (hi - lo) * 0.5,
+            half_extents,
+            sat_axes,
+            sat_axis_count: sat_axis_count as u8,
+            sat_hull_radii,
+            sat_center_dots,
         })
     }
 
@@ -101,38 +124,12 @@ impl OrientedBox {
             && rel.dot(self.axes[2]).abs() <= self.half_extents.z
     }
 
-    /// Unique separating axes between this box and an axis-aligned mover, in a fixed
+    /// Precomputed unique separating axes between this box and an axis-aligned mover, in a fixed
     /// deterministic order: box axes, world axes, then `world × box` edge crosses.
-    fn separating_axes(&self) -> ([Vec3; MAX_SAT_AXES], usize) {
-        fn push(axis: Vec3, out: &mut [Vec3; MAX_SAT_AXES], count: &mut usize) {
-            if *count >= MAX_SAT_AXES
-                || out[..*count]
-                    .iter()
-                    .any(|existing| existing.dot(axis).abs() >= 1.0 - AXIS_DUPLICATE_EPSILON)
-            {
-                return;
-            }
-            out[*count] = axis;
-            *count += 1;
-        }
-        let mut out = [Vec3::ZERO; MAX_SAT_AXES];
-        let mut count = 0usize;
-        for axis in self.axes {
-            push(axis, &mut out, &mut count);
-        }
-        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            push(axis, &mut out, &mut count);
-        }
-        for world_axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            for box_axis in self.axes {
-                let cross = world_axis.cross(box_axis);
-                let len = cross.length();
-                if len > MIN_CROSS_AXIS_LENGTH {
-                    push(cross / len, &mut out, &mut count);
-                }
-            }
-        }
-        (out, count)
+    #[inline]
+    #[must_use]
+    pub fn separating_axes(&self) -> &[Vec3] {
+        &self.sat_axes[..usize::from(self.sat_axis_count)]
     }
 
     /// Sweep the axial box `[mins, maxs]` (or upright capsule when `capsule` is `true`) from
@@ -169,7 +166,7 @@ impl OrientedBox {
         let start_c = start + offset;
         let end_c = end + offset;
 
-        let (axes, axis_count) = self.separating_axes();
+        let axis_count = usize::from(self.sat_axis_count);
         let mut enter_frac = -1.0_f32;
         let mut leave_frac = 1.0_f32;
         let mut clip: Option<(Vec3, f32)> = None;
@@ -179,12 +176,29 @@ impl OrientedBox {
         let mut start_depth = f32::NEG_INFINITY;
         let mut end_depth = f32::NEG_INFINITY;
 
-        for &axis in &axes[..axis_count] {
-            for normal in [axis, -axis] {
-                let hull_dist = self.support(normal);
-                let dist = hull_dist + mover_radius(normal);
-                let d1 = start_c.dot(normal) - dist;
-                let d2 = end_c.dot(normal) - dist;
+        for i in 0..axis_count {
+            let axis = self.sat_axes[i];
+            let hull_rad = self.sat_hull_radii[i];
+            let center_dot = self.sat_center_dots[i];
+            let mover_rad = mover_radius(axis);
+            let start_dot = start_c.dot(axis);
+            let end_dot = end_c.dot(axis);
+
+            // Evaluate `+axis` then `-axis` in one pass, reusing the symmetric projections.
+            for (normal, hull_dist, d1, d2) in [
+                (
+                    axis,
+                    center_dot + hull_rad,
+                    start_dot - (center_dot + hull_rad + mover_rad),
+                    end_dot - (center_dot + hull_rad + mover_rad),
+                ),
+                (
+                    -axis,
+                    -center_dot + hull_rad,
+                    -start_dot - (-center_dot + hull_rad + mover_rad),
+                    -end_dot - (-center_dot + hull_rad + mover_rad),
+                ),
+            ] {
                 start_depth = start_depth.max(d1);
                 end_depth = end_depth.max(d2);
 
@@ -241,6 +255,40 @@ impl OrientedBox {
         }
         trace
     }
+}
+
+/// Compute unique separating axes between a box with orthonormal `axes` and an axis-aligned mover,
+/// in a fixed deterministic order: box axes, world axes, then `world × box` edge crosses.
+fn compute_separating_axes(axes: [Vec3; 3]) -> ([Vec3; MAX_SAT_AXES], usize) {
+    fn push(axis: Vec3, out: &mut [Vec3; MAX_SAT_AXES], count: &mut usize) {
+        if *count >= MAX_SAT_AXES
+            || out[..*count]
+                .iter()
+                .any(|existing| existing.dot(axis).abs() >= 1.0 - AXIS_DUPLICATE_EPSILON)
+        {
+            return;
+        }
+        out[*count] = axis;
+        *count += 1;
+    }
+    let mut out = [Vec3::ZERO; MAX_SAT_AXES];
+    let mut count = 0usize;
+    for axis in axes {
+        push(axis, &mut out, &mut count);
+    }
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        push(axis, &mut out, &mut count);
+    }
+    for world_axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        for box_axis in axes {
+            let cross = world_axis.cross(box_axis);
+            let len = cross.length();
+            if len > MIN_CROSS_AXIS_LENGTH {
+                push(cross / len, &mut out, &mut count);
+            }
+        }
+    }
+    (out, count)
 }
 
 /// `true` when `point` lies inside local bounds `[mins, maxs]` placed at `origin` and rotated by

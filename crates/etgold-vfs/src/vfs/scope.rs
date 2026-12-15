@@ -54,6 +54,7 @@ impl Vfs {
         self.active_map_bsp = active_map.and_then(normalize_map_bsp_path);
         self.rebuild_active_pk3_indices();
         self.rebuild_pure_pk3_indices();
+        self.refresh_active_layer_signature();
         self.evict_inactive_quarantined_handles();
     }
 
@@ -73,6 +74,7 @@ impl Vfs {
         self.active_map_bsp = active_map.and_then(normalize_map_bsp_path);
         self.server_scoped = true;
         self.rebuild_active_pk3_indices();
+        self.refresh_active_layer_signature();
         self.evict_inactive_quarantined_handles();
     }
 
@@ -90,6 +92,7 @@ impl Vfs {
         self.server_scoped = false;
         self.active_map_bsp = map_name.and_then(normalize_map_bsp_path);
         self.rebuild_active_pk3_indices();
+        self.refresh_active_layer_signature();
         self.evict_inactive_quarantined_handles();
     }
 
@@ -100,6 +103,7 @@ impl Vfs {
         self.server_referenced_paks.clear();
         self.active_map_bsp = None;
         self.rebuild_active_pk3_indices();
+        self.refresh_active_layer_signature();
         self.evict_inactive_quarantined_handles();
     }
 
@@ -134,6 +138,7 @@ impl Vfs {
         self.active_map_bsp = None;
         self.rebuild_active_pk3_indices();
         self.rebuild_pure_pk3_indices();
+        self.refresh_active_layer_signature();
         self.evict_inactive_quarantined_handles();
     }
 
@@ -325,7 +330,14 @@ impl Vfs {
 
     /// Drops `sv_pure 1` enforcement state (checksums keyed with feed `0`, empty pure indices).
     fn leave_pure_mode(&mut self) {
-        self.rekey_paks(0);
+        let needs_rekey = self.pure.read().map_or(true, |p| p.checksum_feed() != 0);
+        if needs_rekey {
+            self.rekey_paks(0);
+        } else {
+            for referenced in &mut self.pk3_referenced {
+                *referenced.get_mut() = false;
+            }
+        }
         if let Ok(mut pure) = self.pure.write() {
             pure.clear_pure_server();
         }

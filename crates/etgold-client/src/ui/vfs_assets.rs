@@ -676,6 +676,16 @@ pub fn load_ui_vfs_assets_system(
     mut fonts: ResMut<EtVfsFonts>,
     user_textures: Option<Res<EguiUserTextures>>,
 ) {
+    let vfs_changed = vfs.as_ref().is_some_and(|v| v.is_changed());
+    let user_changed = user_textures.as_ref().is_some_and(|u| u.is_changed());
+    if !vfs_changed
+        && !user_changed
+        && ui_images.hud_loaded
+        && vfs.is_some() == ui_images.source.is_some()
+    {
+        return;
+    }
+
     let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
     let need_hud_stage = screen.as_deref().is_none_or(|s| {
         !matches!(

@@ -598,7 +598,8 @@ fn world_observer_trigger_bus_and_player_transitions_sync_goals_in_one_tick() {
 #[test]
 fn world_observer_team_door_toggles_covert_and_open_passability() {
     use etgold_bsp::{
-        ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_WALKABLE, NavPoly, NavTile, parse_entities,
+        ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_WALKABLE, NavPoly, NavPolyVerts, NavTile,
+        parse_entities,
     };
     use etgold_net::EntityState;
     use etgold_physics::CONTENTS_SOLID;
@@ -637,7 +638,7 @@ fn world_observer_team_door_toggles_covert_and_open_passability() {
                 Vec3::new(-32.0, 32.0, 0.0),
             ],
             polys: vec![NavPoly {
-                verts: vec![0, 1, 2, 3],
+                verts: NavPolyVerts::from([0, 1, 2, 3]),
                 mins,
                 maxs,
                 center: Vec3::ZERO,

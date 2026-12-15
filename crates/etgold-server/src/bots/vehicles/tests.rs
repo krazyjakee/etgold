@@ -1344,7 +1344,7 @@ fn vehicle_lookahead_and_corner_detects_sharp_turn_and_anchors_corner() {
 
 #[test]
 fn vehicle_path_filter_enforces_climb_slope_limit() {
-    use etgold_bsp::{NAV_AREA_WALKABLE, NavPoly, NavPolyRef};
+    use etgold_bsp::{NAV_AREA_WALKABLE, NavPoly, NavPolyRef, NavPolyVerts};
 
     use super::super::path::DynamicNavState;
 
@@ -1361,7 +1361,7 @@ fn vehicle_path_filter_enforces_climb_slope_limit() {
     let poly_ref = NavPolyRef::new(0, 0);
 
     let gentle = NavPoly {
-        verts: Vec::new(),
+        verts: NavPolyVerts::new(),
         mins: Vec3::ZERO,
         maxs: Vec3::ZERO,
         center: Vec3::ZERO,

@@ -9,7 +9,7 @@ use super::types::{
     ENAV_FORMAT_VERSION, ENAV_HEADER_BYTES, ENAV_MAGIC, EgwNavMesh, LINK_BYTES, MAX_NAV_BYTES,
     MAX_NAV_LINKS_PER_TILE, MAX_NAV_OFFMESH_LINKS, MAX_NAV_POLYS_PER_TILE, MAX_NAV_TILES,
     MAX_NAV_VERTS_PER_POLY, MAX_NAV_VERTS_PER_TILE, MIN_POLY_BYTES, NavLink, NavMeshError,
-    NavOffMeshLink, NavPoly, NavPolyRef, NavTile, OFFMESH_BYTES, SENTINEL_POLY_REF,
+    NavOffMeshLink, NavPoly, NavPolyRef, NavPolyVerts, NavTile, OFFMESH_BYTES, SENTINEL_POLY_REF,
     TILE_HEADER_BYTES, VERT_BYTES,
 };
 
@@ -572,7 +572,7 @@ fn decode_tile(reader: &mut ByteReader<'_>) -> Result<NavTile, NavMeshError> {
                 "poly vertex count {vert_len} must be in 3..={MAX_NAV_VERTS_PER_POLY}"
             )));
         }
-        let mut poly_verts = Vec::with_capacity(vert_len);
+        let mut poly_verts = NavPolyVerts::new();
         for _ in 0..vert_len {
             poly_verts.push(reader.read_u16("poly.vert_idx")?);
         }

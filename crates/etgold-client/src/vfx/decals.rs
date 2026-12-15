@@ -20,7 +20,8 @@ use crate::render::coords::et_to_bevy_pos;
 use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster, bevy_to_et_pos};
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::mark_fragments::{
-    MarkFragments, MarkProjector, PatchCache, flat_mark, project_egw_mark, project_mark,
+    DecalProjectScratch, MarkFragments, MarkProjector, PatchCache, flat_mark_into,
+    project_egw_mark_into, project_mark_into,
 };
 
 /// Default ring-buffer capacity for persistent world decals.
@@ -386,6 +387,14 @@ pub fn clear_decal_pool(commands: &mut Commands, pool: &mut DecalPool) {
     }
 }
 
+/// Reusable local scratch buffers owned by [`handle_spawn_decal_events`] so burst gunfire avoids
+/// allocating temporary projection/clipping containers per bullet impact.
+#[derive(Debug, Default)]
+pub struct DecalSpawnScratch {
+    project: DecalProjectScratch,
+    spawned_this_run: Vec<Entity>,
+}
+
 /// Spawns oriented, surface-offset decal quads and reuses pooled entities in place when
 /// [`DecalPool`] wraps or recycles expired slots.
 ///
@@ -406,7 +415,7 @@ pub fn handle_spawn_decal_events(
     (gore, modfx): (Option<Res<GoreSettings>>, Option<Res<super::modfx::ModFx>>),
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
-    mut patches: Local<PatchCache>,
+    (mut patches, mut scratch): (Local<PatchCache>, Local<DecalSpawnScratch>),
     mut decals: Query<(
         &mut Transform,
         &mut Visibility,
@@ -437,9 +446,10 @@ pub fn handle_spawn_decal_events(
     let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
     let clip = loaded_map.as_deref().and_then(|m| m.clip.as_deref());
+    let scratch = &mut *scratch;
     // Decals spawned during this run: their spawn commands are still deferred, so the query
     // cannot see them yet; same-frame reuse overwrites their (identical) components instead.
-    let mut spawned_this_run: Vec<Entity> = Vec::new();
+    scratch.spawned_this_run.clear();
 
     for event in events.read() {
         if !event.pos.is_finite()
@@ -466,8 +476,16 @@ pub fn handle_spawn_decal_events(
         // unit quad when no mesh storage exists (headless tests without `Assets<Mesh>`).
         let (transform, mesh, aabb) = match meshes.as_deref_mut() {
             Some(meshes) => {
-                let fragments = project_decal(bsp, clip, &mut patches, event, slot_index);
-                let (decal_mesh, aabb) = build_decal_mesh_with_aabb(&fragments, slot_index);
+                project_decal_into(
+                    bsp,
+                    clip,
+                    &mut patches,
+                    &mut scratch.project,
+                    event,
+                    slot_index,
+                );
+                let (decal_mesh, aabb) =
+                    build_decal_mesh_with_aabb(&scratch.project.fragments, slot_index);
                 (
                     Transform::IDENTITY,
                     MeshSlot::Fresh(meshes, Box::new(decal_mesh)),
@@ -522,7 +540,7 @@ pub fn handle_spawn_decal_events(
                     *existing_pvs = pvs;
                     state.set_if_neq(PooledDecal { active: true });
                     reused
-                } else if spawned_this_run.contains(&reused) {
+                } else if scratch.spawned_this_run.contains(&reused) {
                     commands.entity(reused).insert((
                         Mesh3d(mesh.into_handle()),
                         MeshMaterial3d(mat),
@@ -543,7 +561,7 @@ pub fn handle_spawn_decal_events(
                         pvs,
                         aabb,
                     );
-                    spawned_this_run.push(fresh);
+                    scratch.spawned_this_run.push(fresh);
                     fresh
                 }
             }
@@ -556,7 +574,7 @@ pub fn handle_spawn_decal_events(
                     pvs,
                     aabb,
                 );
-                spawned_this_run.push(fresh);
+                scratch.spawned_this_run.push(fresh);
                 fresh
             }
         };
@@ -581,7 +599,7 @@ pub fn handle_spawn_decal_events(
                 vis.set_if_neq(Visibility::Hidden);
                 state.set_if_neq(PooledDecal { active: false });
                 pool.push_free_entity(old_entity);
-            } else if spawned_this_run.contains(&old_entity) {
+            } else if scratch.spawned_this_run.contains(&old_entity) {
                 commands
                     .entity(old_entity)
                     .insert((Visibility::Hidden, PooledDecal { active: false }));
@@ -686,15 +704,17 @@ fn refine_decal_surface(
     (origin, n)
 }
 
-/// Projects `event` onto `.egw` terrain or `.bsp` world faces (`R_ProjectDecal`), falling back to
-/// a surface-aligned flat quad when no triangles are hit.
-fn project_decal(
+/// Projects `event` onto `.egw` terrain or `.bsp` world faces (`R_ProjectDecal`) into
+/// `scratch.fragments`, falling back to a surface-aligned flat quad when no triangles are hit.
+fn project_decal_into(
     bsp: Option<&etgold_bsp::BspMap>,
     clip: Option<&etgold_physics::ClipMap>,
     patches: &mut PatchCache,
+    scratch: &mut DecalProjectScratch,
     event: &SpawnDecalEvent,
     slot_index: usize,
-) -> MarkFragments {
+) {
+    scratch.fragments.clear();
     // `CG_ImpactMark` spins marks randomly; footprints keep the player's heading.
     let rotation = event
         .rotation
@@ -705,17 +725,21 @@ fn project_decal(
         bevy_to_et_pos(event.normal),
     );
     let Some(projector) = MarkProjector::new(origin, normal, event.radius, rotation) else {
-        return MarkFragments::default();
+        return;
     };
     if let Some(egw) = clip.and_then(|c| c.egw_world()) {
-        let fragments = project_egw_mark(egw, &projector);
-        if !fragments.is_empty() {
-            return fragments;
+        project_egw_mark_into(egw, &projector, scratch);
+        if !scratch.fragments.is_empty() {
+            return;
         }
     }
-    bsp.map(|map| project_mark(map, patches, &projector))
-        .filter(|f| !f.is_empty())
-        .unwrap_or_else(|| flat_mark(&projector))
+    if let Some(map) = bsp {
+        project_mark_into(map, patches, &projector, scratch);
+        if !scratch.fragments.is_empty() {
+            return;
+        }
+    }
+    flat_mark_into(&projector, &mut scratch.fragments);
 }
 
 /// Bevy mesh and exact world-space [`bevy::camera::primitives::Aabb`] for a projected mark:

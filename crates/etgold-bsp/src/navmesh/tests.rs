@@ -17,7 +17,7 @@ fn sample_two_tile_navmesh() -> EgwNavMesh {
             Vec3::new(0.0, 256.0, 0.0),
         ],
         polys: vec![NavPoly {
-            verts: vec![0, 1, 2, 3],
+            verts: NavPolyVerts::from([0, 1, 2, 3]),
             mins: Vec3::new(0.0, 0.0, 0.0),
             maxs: Vec3::new(256.0, 256.0, 0.0),
             center: Vec3::new(128.0, 128.0, 0.0),
@@ -48,7 +48,7 @@ fn sample_two_tile_navmesh() -> EgwNavMesh {
             Vec3::new(256.0, 256.0, 0.0),
         ],
         polys: vec![NavPoly {
-            verts: vec![0, 1, 2, 3],
+            verts: NavPolyVerts::from([0, 1, 2, 3]),
             mins: Vec3::new(256.0, 0.0, 0.0),
             maxs: Vec3::new(512.0, 256.0, 32.0),
             center: Vec3::new(384.0, 128.0, 16.0),

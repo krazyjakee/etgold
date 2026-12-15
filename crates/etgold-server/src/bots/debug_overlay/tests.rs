@@ -1,6 +1,6 @@
 use etgold_bsp::{
     ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_LADDER, NAV_AREA_OUTDOOR, NAV_AREA_WALKABLE,
-    NavOffMeshLink, NavPoly, NavPolyRef, NavTile, nav_area_with_gate_id,
+    NavOffMeshLink, NavPoly, NavPolyRef, NavPolyVerts, NavTile, nav_area_with_gate_id,
 };
 use etgold_net::bot_debug::{BotDebugChunkAssembler, BotDebugLayers, DebugGateState, DebugLosRay};
 use glam::Vec3;
@@ -32,7 +32,7 @@ fn sample_navmesh() -> EgwNavMesh {
         ],
         polys: vec![
             NavPoly {
-                verts: vec![0, 1, 2, 3],
+                verts: NavPolyVerts::from([0, 1, 2, 3]),
                 mins: Vec3::new(0.0, 0.0, 0.0),
                 maxs: Vec3::new(128.0, 128.0, 0.0),
                 center: Vec3::new(64.0, 64.0, 0.0),
@@ -43,7 +43,7 @@ fn sample_navmesh() -> EgwNavMesh {
                 link_count: 0,
             },
             NavPoly {
-                verts: vec![1, 4, 5, 2],
+                verts: NavPolyVerts::from([1, 4, 5, 2]),
                 mins: Vec3::new(128.0, 0.0, 0.0),
                 maxs: Vec3::new(256.0, 128.0, 0.0),
                 center: Vec3::new(192.0, 64.0, 0.0),

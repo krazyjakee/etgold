@@ -2,8 +2,8 @@ use std::net::SocketAddr;
 use std::time::Instant;
 
 use etgold_net::{
-    DownloadMessage, EtGoldServerMode, InlineAreaMask, MAX_BATCH_SIZE, NetError, PlayerState,
-    ProtocolProfile, SNAPFLAG_NOT_ACTIVE, Snapshot,
+    DownloadMessage, EntityState, EtGoldServerMode, InlineAreaMask, MAX_BATCH_SIZE, NetError,
+    PlayerState, ProtocolProfile, SNAPFLAG_NOT_ACTIVE, Snapshot,
 };
 use etgold_physics::{CollisionWorld, MAX_MAP_AREA_BYTES, PERS_TEAM};
 use glam::Vec3;
@@ -159,7 +159,8 @@ impl super::DedicatedServer {
         }
 
         let mut ready_clients: Vec<ReadyClient> = Vec::with_capacity(client_slots);
-        let mut snap_ready_indices: Vec<usize> = Vec::new();
+        let mut snap_ready_indices = std::mem::take(&mut self.snap_ready_indices_scratch);
+        snap_ready_indices.clear();
         for slot_idx in 0..client_slots {
             let Some((client_state, profile, outgoing_seq, reliable_seq, dl_msg, streaming)) =
                 self.state.clients[slot_idx].as_mut().and_then(|client| {
@@ -273,11 +274,15 @@ impl super::DedicatedServer {
                 let sound_events = self.hosts.active().last_sound_events();
                 self.interest_engine.rebuild_grid(tracked);
 
-                let mut observer_views = Vec::with_capacity(snap_ready_indices.len());
-                let mut observer_states = Vec::with_capacity(snap_ready_indices.len());
-                let mut assembled_list = Vec::with_capacity(snap_ready_indices.len());
-                let mut valid_indices = Vec::with_capacity(snap_ready_indices.len());
+                let mut observer_views = std::mem::take(&mut self.observer_views_scratch);
+                let mut observer_states = std::mem::take(&mut self.observer_states_scratch);
+                let mut assembled_list = std::mem::take(&mut self.assembled_list_scratch);
+                let mut valid_indices = std::mem::take(&mut self.valid_indices_scratch);
+                observer_views.clear();
+                observer_states.clear();
+                valid_indices.clear();
 
+                let mut valid_count = 0usize;
                 for &rc_idx in &snap_ready_indices {
                     let rc = &ready_clients[rc_idx];
                     let Some(ps) = rc.ps.as_ref() else {
@@ -311,11 +316,16 @@ impl super::DedicatedServer {
                             },
                         );
                     observer_states.push(interest_state);
-                    assembled_list.push(AssembledSnapshotEntities {
-                        entities: recycled_ents,
-                        ..AssembledSnapshotEntities::default()
-                    });
+                    if valid_count < assembled_list.len() {
+                        assembled_list[valid_count].entities = recycled_ents;
+                    } else {
+                        assembled_list.push(AssembledSnapshotEntities {
+                            entities: recycled_ents,
+                            ..AssembledSnapshotEntities::default()
+                        });
+                    }
                     valid_indices.push(rc_idx);
+                    valid_count += 1;
                 }
 
                 {
@@ -354,17 +364,15 @@ impl super::DedicatedServer {
                             &budgets,
                             &self.state.flat_baselines,
                             &mut observer_states,
-                            &mut assembled_list,
+                            &mut assembled_list[..valid_count],
                         );
                 }
 
-                let mut sparse_delays_scratch = Vec::new();
-                for (((rc_idx, obs_view), assembled), state) in valid_indices
-                    .into_iter()
-                    .zip(observer_views)
-                    .zip(assembled_list)
-                    .zip(observer_states)
-                {
+                let mut sparse_delays_scratch = std::mem::take(&mut self.sparse_delays_scratch);
+                for (i, state) in observer_states.drain(..).enumerate() {
+                    let rc_idx = valid_indices[i];
+                    let obs_view = observer_views[i];
+                    let assembled = &mut assembled_list[i];
                     let rc = &mut ready_clients[rc_idx];
                     self.suspicion.update_visible_enemies(
                         rc.slot_idx as i32,
@@ -413,11 +421,16 @@ impl super::DedicatedServer {
                         snap_flags,
                         area_mask,
                         player_state: ps,
-                        entities: assembled.entities,
+                        entities: std::mem::take(&mut assembled.entities),
                         server_command_num: rc.reliable_seq,
                         valid: true,
                     });
                 }
+                self.sparse_delays_scratch = sparse_delays_scratch;
+                self.observer_views_scratch = observer_views;
+                self.observer_states_scratch = observer_states;
+                self.assembled_list_scratch = assembled_list;
+                self.valid_indices_scratch = valid_indices;
             } else {
                 let mut player_teams = [EntityTeam::Neutral; NATIVE_MAX_CLIENTS];
                 for slot_idx in 0..client_slots.min(NATIVE_MAX_CLIENTS) {
@@ -481,131 +494,302 @@ impl super::DedicatedServer {
                     }
                 }
 
-                for &rc_idx in &snap_ready_indices {
-                    let rc = &mut ready_clients[rc_idx];
-                    let Some(ps) = rc.ps.take() else {
-                        continue;
-                    };
-                    let view_client_num = ps.client_num;
-                    let obs_team = team_from_player_state(&ps);
-                    let (mut visible_entities, _) =
-                        self.state.clients[rc.slot_idx].as_mut().map_or_else(
-                            || (Vec::new(), InlineAreaMask::new()),
-                            ServerClient::take_reusable_snapshot_buffers,
-                        );
-                    let (view_cluster, view_area, area_mask) = {
-                        let world = self.state.world.collision();
-                        let leaf = world.point_leafnum(ps.origin);
-                        let cluster = world.leaf_cluster(leaf);
-                        let area = world.leaf_area(leaf);
-                        let area_mask = InlineAreaMask::from_writer(|buf| {
-                            world.write_area_bits(area, buf).max(1)
-                        });
-                        (cluster, area, area_mask)
-                    };
-
-                    let classic_cap = matches!(
-                        rc.profile,
-                        ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
-                    );
-                    let max_snap_entities = if classic_cap {
-                        MAX_SNAPSHOT_ENTITIES
-                    } else {
-                        usize::MAX
-                    };
-                    let desired_cap = snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES);
-                    if visible_entities.capacity() < desired_cap {
-                        visible_entities.reserve(desired_cap - visible_entities.len());
+                let has_snapshot_callbacks = snapshot_entries.iter().any(|e| e.snapshot_callback);
+                if !has_snapshot_callbacks {
+                    struct ClassicPvsJob {
+                        rc_idx: usize,
+                        slot_idx: usize,
+                        client_state: ClientSlotState,
+                        profile: ProtocolProfile,
+                        outgoing_seq: i32,
+                        reliable_seq: i32,
+                        ps: Option<PlayerState>,
+                        visible_entities: Vec<EntityState>,
+                        visible_enemies: Vec<i32>,
+                        snapshot: Option<Snapshot>,
                     }
-                    self.visible_enemies_scratch.clear();
-                    for (entry_idx, entry) in snapshot_entries.iter().enumerate() {
-                        if (entry.sv_flags & SVF_NOCLIENT) != 0 {
+
+                    let mut pvs_jobs: Vec<ClassicPvsJob> =
+                        Vec::with_capacity(snap_ready_indices.len());
+                    for &rc_idx in &snap_ready_indices {
+                        let rc = &mut ready_clients[rc_idx];
+                        let Some(ps) = rc.ps.take() else {
                             continue;
+                        };
+                        let (visible_entities, _) =
+                            self.state.clients[rc.slot_idx].as_mut().map_or_else(
+                                || (Vec::new(), InlineAreaMask::new()),
+                                ServerClient::take_reusable_snapshot_buffers,
+                            );
+                        pvs_jobs.push(ClassicPvsJob {
+                            rc_idx,
+                            slot_idx: rc.slot_idx,
+                            client_state: rc.client_state,
+                            profile: rc.profile,
+                            outgoing_seq: rc.outgoing_seq,
+                            reliable_seq: rc.reliable_seq,
+                            ps: Some(ps),
+                            visible_entities,
+                            visible_enemies: Vec::new(),
+                            snapshot: None,
+                        });
+                    }
+
+                    if !pvs_jobs.is_empty() {
+                        let jobs_ptr = SyncMutPtr(pvs_jobs.as_mut_ptr());
+                        let world = self.state.world.collision();
+                        let pvs_entries = self.pvs_entries_scratch.as_slice();
+                        let pvs_leaves = self.pvs_leaves_scratch.as_slice();
+                        let level_time_ms = self.state.level_time_ms;
+                        let snap_flag_server_bit = self.state.snap_flag_server_bit;
+
+                        self.interest_engine.par_for_each_with_writer(
+                            pvs_jobs.len(),
+                            8,
+                            |job_idx, _writer| {
+                                // SAFETY: `par_for_each_with_writer` partitions `0..pvs_jobs.len()`
+                                // into strictly disjoint indices, so each worker gets exclusive
+                                // mutable access to its own `ClassicPvsJob`.
+                                let job = unsafe { &mut *jobs_ptr.add(job_idx) };
+                                let Some(ps) = job.ps.take() else {
+                                    return;
+                                };
+                                let view_client_num = ps.client_num;
+                                let obs_team = team_from_player_state(&ps);
+                                let leaf = world.point_leafnum(ps.origin);
+                                let view_cluster = world.leaf_cluster(leaf);
+                                let view_area = world.leaf_area(leaf);
+                                let area_mask = InlineAreaMask::from_writer(|buf| {
+                                    world.write_area_bits(view_area, buf).max(1)
+                                });
+
+                                let classic_cap = matches!(
+                                    job.profile,
+                                    ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
+                                );
+                                let max_snap_entities = if classic_cap {
+                                    MAX_SNAPSHOT_ENTITIES
+                                } else {
+                                    usize::MAX
+                                };
+                                let desired_cap =
+                                    snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES);
+                                if job.visible_entities.capacity() < desired_cap {
+                                    job.visible_entities
+                                        .reserve(desired_cap - job.visible_entities.len());
+                                }
+                                job.visible_enemies.clear();
+
+                                for (entry_idx, entry) in snapshot_entries.iter().enumerate() {
+                                    if (entry.sv_flags & SVF_NOCLIENT) != 0 {
+                                        continue;
+                                    }
+                                    if entry.entity.number == view_client_num {
+                                        continue;
+                                    }
+                                    if (entry.sv_flags & SVF_SINGLECLIENT) != 0
+                                        && entry.single_client != view_client_num
+                                    {
+                                        continue;
+                                    }
+                                    if (entry.sv_flags & SVF_NOTSINGLECLIENT) != 0
+                                        && entry.single_client == view_client_num
+                                    {
+                                        continue;
+                                    }
+                                    if (entry.sv_flags & SVF_CLIENTMASK) != 0 {
+                                        let mask = if entry.client_mask != 0 {
+                                            entry.client_mask
+                                        } else {
+                                            u64::from(entry.single_client as u32)
+                                        };
+                                        if !(0..64).contains(&view_client_num)
+                                            || (mask & (1u64 << view_client_num)) == 0
+                                        {
+                                            continue;
+                                        }
+                                    }
+                                    if (entry.sv_flags & SVF_BROADCAST) == 0
+                                        && !entry_visible_in_pvs(
+                                            world,
+                                            ps.origin,
+                                            view_cluster,
+                                            view_area,
+                                            entry,
+                                            pvs_entries[entry_idx],
+                                            pvs_leaves,
+                                        )
+                                    {
+                                        continue;
+                                    }
+                                    if let Ok(ent_slot) = usize::try_from(entry.entity.number)
+                                        && ent_slot < NATIVE_MAX_CLIENTS
+                                        && obs_team.is_enemy_of(player_teams[ent_slot])
+                                    {
+                                        job.visible_enemies.push(entry.entity.number);
+                                    }
+                                    job.visible_entities.push(entry.entity);
+                                    if job.visible_entities.len() >= max_snap_entities {
+                                        break;
+                                    }
+                                }
+
+                                let mut snap_flags = snap_flag_server_bit;
+                                if job.client_state == ClientSlotState::Primed {
+                                    snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                                }
+                                job.snapshot = Some(Snapshot {
+                                    server_time: level_time_ms,
+                                    message_num: job.outgoing_seq,
+                                    delta_num: -1,
+                                    snap_flags,
+                                    area_mask,
+                                    player_state: ps,
+                                    entities: std::mem::take(&mut job.visible_entities),
+                                    server_command_num: job.reliable_seq,
+                                    valid: true,
+                                });
+                            },
+                        );
+
+                        // Apply suspicion updates sequentially in ascending `slot_idx` order.
+                        for job in pvs_jobs {
+                            self.suspicion.update_visible_enemies(
+                                job.slot_idx as i32,
+                                &job.visible_enemies,
+                                self.state.level_time_ms,
+                            );
+                            snapshots[job.rc_idx] = job.snapshot;
                         }
-                        if entry.entity.number == view_client_num {
+                    }
+                } else {
+                    for &rc_idx in &snap_ready_indices {
+                        let rc = &mut ready_clients[rc_idx];
+                        let Some(ps) = rc.ps.take() else {
                             continue;
+                        };
+                        let view_client_num = ps.client_num;
+                        let obs_team = team_from_player_state(&ps);
+                        let (mut visible_entities, _) =
+                            self.state.clients[rc.slot_idx].as_mut().map_or_else(
+                                || (Vec::new(), InlineAreaMask::new()),
+                                ServerClient::take_reusable_snapshot_buffers,
+                            );
+                        let (view_cluster, view_area, area_mask) = {
+                            let world = self.state.world.collision();
+                            let leaf = world.point_leafnum(ps.origin);
+                            let cluster = world.leaf_cluster(leaf);
+                            let area = world.leaf_area(leaf);
+                            let area_mask = InlineAreaMask::from_writer(|buf| {
+                                world.write_area_bits(area, buf).max(1)
+                            });
+                            (cluster, area, area_mask)
+                        };
+
+                        let classic_cap = matches!(
+                            rc.profile,
+                            ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
+                        );
+                        let max_snap_entities = if classic_cap {
+                            MAX_SNAPSHOT_ENTITIES
+                        } else {
+                            usize::MAX
+                        };
+                        let desired_cap = snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES);
+                        if visible_entities.capacity() < desired_cap {
+                            visible_entities.reserve(desired_cap - visible_entities.len());
                         }
-                        if (entry.sv_flags & SVF_SINGLECLIENT) != 0
-                            && entry.single_client != view_client_num
-                        {
-                            continue;
-                        }
-                        if (entry.sv_flags & SVF_NOTSINGLECLIENT) != 0
-                            && entry.single_client == view_client_num
-                        {
-                            continue;
-                        }
-                        if (entry.sv_flags & SVF_CLIENTMASK) != 0 {
-                            let mask = if entry.client_mask != 0 {
-                                entry.client_mask
-                            } else {
-                                u64::from(entry.single_client as u32)
-                            };
-                            if !(0..64).contains(&view_client_num)
-                                || (mask & (1u64 << view_client_num)) == 0
+                        self.visible_enemies_scratch.clear();
+                        for (entry_idx, entry) in snapshot_entries.iter().enumerate() {
+                            if (entry.sv_flags & SVF_NOCLIENT) != 0 {
+                                continue;
+                            }
+                            if entry.entity.number == view_client_num {
+                                continue;
+                            }
+                            if (entry.sv_flags & SVF_SINGLECLIENT) != 0
+                                && entry.single_client != view_client_num
                             {
                                 continue;
                             }
+                            if (entry.sv_flags & SVF_NOTSINGLECLIENT) != 0
+                                && entry.single_client == view_client_num
+                            {
+                                continue;
+                            }
+                            if (entry.sv_flags & SVF_CLIENTMASK) != 0 {
+                                let mask = if entry.client_mask != 0 {
+                                    entry.client_mask
+                                } else {
+                                    u64::from(entry.single_client as u32)
+                                };
+                                if !(0..64).contains(&view_client_num)
+                                    || (mask & (1u64 << view_client_num)) == 0
+                                {
+                                    continue;
+                                }
+                            }
+                            if (entry.sv_flags & SVF_BROADCAST) == 0
+                                && !entry_visible_in_pvs(
+                                    self.state.world.collision(),
+                                    ps.origin,
+                                    view_cluster,
+                                    view_area,
+                                    entry,
+                                    self.pvs_entries_scratch[entry_idx],
+                                    &self.pvs_leaves_scratch,
+                                )
+                            {
+                                continue;
+                            }
+                            if entry.snapshot_callback
+                                && !self.hosts.active_mut().snapshot_callback_ext(
+                                    entry.entity.number,
+                                    view_client_num,
+                                    rc.slot_idx as i32,
+                                    &mut self.state,
+                                )
+                            {
+                                continue;
+                            }
+                            if let Ok(ent_slot) = usize::try_from(entry.entity.number)
+                                && ent_slot < NATIVE_MAX_CLIENTS
+                                && obs_team.is_enemy_of(player_teams[ent_slot])
+                            {
+                                self.visible_enemies_scratch.push(entry.entity.number);
+                            }
+                            visible_entities.push(entry.entity);
+                            if visible_entities.len() >= max_snap_entities {
+                                break;
+                            }
                         }
-                        if (entry.sv_flags & SVF_BROADCAST) == 0
-                            && !entry_visible_in_pvs(
-                                self.state.world.collision(),
-                                ps.origin,
-                                view_cluster,
-                                view_area,
-                                entry,
-                                self.pvs_entries_scratch[entry_idx],
-                                &self.pvs_leaves_scratch,
-                            )
-                        {
-                            continue;
-                        }
-                        if entry.snapshot_callback
-                            && !self.hosts.active_mut().snapshot_callback_ext(
-                                entry.entity.number,
-                                view_client_num,
-                                rc.slot_idx as i32,
-                                &mut self.state,
-                            )
-                        {
-                            continue;
-                        }
-                        if let Ok(ent_slot) = usize::try_from(entry.entity.number)
-                            && ent_slot < NATIVE_MAX_CLIENTS
-                            && obs_team.is_enemy_of(player_teams[ent_slot])
-                        {
-                            self.visible_enemies_scratch.push(entry.entity.number);
-                        }
-                        visible_entities.push(entry.entity);
-                        if visible_entities.len() >= max_snap_entities {
-                            break;
-                        }
-                    }
 
-                    self.suspicion.update_visible_enemies(
-                        rc.slot_idx as i32,
-                        &self.visible_enemies_scratch,
-                        self.state.level_time_ms,
-                    );
+                        self.suspicion.update_visible_enemies(
+                            rc.slot_idx as i32,
+                            &self.visible_enemies_scratch,
+                            self.state.level_time_ms,
+                        );
 
-                    let mut snap_flags = self.state.snap_flag_server_bit;
-                    if rc.client_state == ClientSlotState::Primed {
-                        snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                        let mut snap_flags = self.state.snap_flag_server_bit;
+                        if rc.client_state == ClientSlotState::Primed {
+                            snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                        }
+                        snapshots[rc_idx] = Some(Snapshot {
+                            server_time: self.state.level_time_ms,
+                            message_num: rc.outgoing_seq,
+                            delta_num: -1,
+                            snap_flags,
+                            area_mask,
+                            player_state: ps,
+                            entities: visible_entities,
+                            server_command_num: rc.reliable_seq,
+                            valid: true,
+                        });
                     }
-                    snapshots[rc_idx] = Some(Snapshot {
-                        server_time: self.state.level_time_ms,
-                        message_num: rc.outgoing_seq,
-                        delta_num: -1,
-                        snap_flags,
-                        area_mask,
-                        player_state: ps,
-                        entities: visible_entities,
-                        server_command_num: rc.reliable_seq,
-                        valid: true,
-                    });
                 }
             }
         }
+        self.snap_ready_indices_scratch = snap_ready_indices;
 
         // Encode outbound messages in parallel across the persistent worker pool (each worker
         // reuses its own `MAX_MSGLEN` `MsgWriter` and reads `self.state.flat_baselines`), then

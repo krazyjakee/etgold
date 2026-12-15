@@ -39,7 +39,7 @@ use crate::render::vehicles::ClientVehicleDefs;
 /// `entityType_t` of a player.
 const ET_PLAYER: i32 = 1;
 /// Far engine loops kept playing at once (the loudest win).
-const MAX_FAR_ENGINES: usize = 6;
+pub(crate) const MAX_FAR_ENGINES: usize = 6;
 /// A far engine with no refresh cue for this long fades out (server refresh is 0.9 s).
 const ENGINE_TIMEOUT_SECS: f64 = 2.4;
 /// Far engines tracked at most (stale and quiet ones are dropped first).
@@ -546,6 +546,23 @@ fn engine_loop_path(
         .unwrap_or_else(|| SOUND_TANK_MOVE.to_owned())
 }
 
+/// Inserts `(num, gain)` into `top`, keeping the stack array sorted descending by gain and
+/// bounded to [`MAX_FAR_ENGINES`] entries without heap allocation.
+pub(crate) fn insert_top_far_engine(
+    top: &mut [Option<(i32, f32)>; MAX_FAR_ENGINES],
+    num: i32,
+    gain: f32,
+) {
+    let Some(pos) = top.iter().position(|slot| match *slot {
+        None => true,
+        Some((_, g)) => gain.total_cmp(&g).is_gt(),
+    }) else {
+        return;
+    };
+    top[pos..].rotate_right(1);
+    top[pos] = Some((num, gain));
+}
+
 /// What our snapshot shows of entity `num`.
 fn source_view(entities: &[EntityState], num: Option<i32>) -> SourceView {
     let Some(num) = num else {
@@ -711,49 +728,55 @@ pub fn update_distant_audio(
     if state.engines.is_empty() {
         return;
     }
-    let interpolated = session.cgame.interpolated_entities();
-    for (&num, engine) in &mut state.engines {
-        let live = interpolated
-            .iter()
-            .find(|e| e.number == num && e.e_type == ET_VEHICLE)
-            .map(|e| e.origin)
-            .filter(|o| o.is_finite());
-        engine.in_snapshot = live.is_some();
-        engine.pos_et = match live {
-            Some(origin) => origin,
-            None => glide_toward(engine.pos_et, engine.target_et, dt, ENGINE_GLIDE_RATE),
-        };
-        let timed_out = now - engine.last_cue_secs > ENGINE_TIMEOUT_SECS;
-        let target = match listener_et {
-            Some(l) if !timed_out => {
-                far_engine_gain(l.distance(engine.pos_et), engine.load, live.is_some())
-            }
-            _ => 0.0,
-        };
-        engine.gain += (target - engine.gain) * (1.0 - (-ENGINE_GAIN_RATE * dt).exp());
-        if !engine.gain.is_finite() {
-            engine.gain = 0.0;
+    for engine in state.engines.values_mut() {
+        engine.in_snapshot = false;
+    }
+    for e in session.cgame.interpolated_entities() {
+        if e.e_type == ET_VEHICLE
+            && e.origin.is_finite()
+            && let Some(engine) = state.engines.get_mut(&e.number)
+            && !engine.in_snapshot
+        {
+            engine.in_snapshot = true;
+            engine.pos_et = e.origin;
         }
     }
 
-    // Loudest engines get voices; the rest are silenced.
-    let mut ranked: Vec<(i32, f32)> = state.engines.iter().map(|(&n, e)| (n, e.gain)).collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let voiced: Vec<i32> = ranked
-        .iter()
-        .take(MAX_FAR_ENGINES)
-        .filter(|&&(_, g)| g >= MIN_AUDIBLE_GAIN * 0.5)
-        .map(|&(n, _)| n)
-        .collect();
+    // Loudest engines get voices; the rest are silenced (stack-ranked, zero heap allocs).
+    let min_voice_gain = MIN_AUDIBLE_GAIN * 0.5;
+    let gain_alpha = 1.0 - (-ENGINE_GAIN_RATE * dt).exp();
+    let mut top: [Option<(i32, f32)>; MAX_FAR_ENGINES] = [None; MAX_FAR_ENGINES];
+    for (&num, engine) in &mut state.engines {
+        if !engine.in_snapshot {
+            engine.pos_et = glide_toward(engine.pos_et, engine.target_et, dt, ENGINE_GLIDE_RATE);
+        }
+        let timed_out = now - engine.last_cue_secs > ENGINE_TIMEOUT_SECS;
+        let target = match listener_et {
+            Some(l) if !timed_out => {
+                far_engine_gain(l.distance(engine.pos_et), engine.load, engine.in_snapshot)
+            }
+            _ => 0.0,
+        };
+        engine.gain += (target - engine.gain) * gain_alpha;
+        if !engine.gain.is_finite() {
+            engine.gain = 0.0;
+        }
+        if engine.gain >= min_voice_gain {
+            insert_top_far_engine(&mut top, num, engine.gain);
+        }
+    }
 
     state.engines.retain(|num, engine| {
         let timed_out = now - engine.last_cue_secs > ENGINE_TIMEOUT_SECS;
-        if !voiced.contains(num) {
+        let is_voiced = top
+            .iter()
+            .any(|slot| matches!(slot, Some((n, _)) if n == num));
+        if !is_voiced {
             if let Some(e) = engine.emitter.take() {
                 despawn_sound(&mut commands, e);
             }
             // Forget a vehicle once it has gone quiet for good.
-            return !(timed_out && engine.gain < MIN_AUDIBLE_GAIN * 0.5);
+            return !(timed_out && engine.gain < min_voice_gain);
         }
         let distance = listener_et.map_or(f32::INFINITY, |l| l.distance(engine.pos_et));
         let cutoff_hz = far_engine_cutoff_hz(distance, !engine.in_snapshot);

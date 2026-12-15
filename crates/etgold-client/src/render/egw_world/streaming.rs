@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use etgold_bsp::EgwManifest;
 use etgold_cvar::InfoString;
 use etgold_net::ConnectionState;
@@ -763,13 +764,29 @@ const EGW_SKY_CEILING_HALF_EXTENT: f32 = 4_096.0;
 /// `.egw` [`SkyCeilingMap`] window.
 const EGW_SKY_CEILING_RECENTER_DIST: f32 = 1_024.0;
 
+/// Persistent local state of [`update_egw_sky_ceiling_system`]: caches the pre-filtered roof
+/// brush index per world and tracks an off-thread recenter task on [`AsyncComputeTaskPool`].
+#[derive(Default)]
+pub struct EgwSkyCeilingState {
+    world_key: Option<usize>,
+    brush_index: Option<Arc<crate::vfx::weather::EgwCeilingBrushIndex>>,
+    last_center: Option<Vec2>,
+    pending_center: Option<Vec2>,
+    in_flight: Option<(usize, Vec2, Task<crate::vfx::SkyCeilingMap>)>,
+}
+
 /// Maintains a camera-centered 16-unit [`SkyCeilingMap`] rasterized from the loaded `.egw`
 /// world's solid collision brushes so indoor building interiors (garages, bunkers, barns, houses)
 /// shelter Sky IBL reflections, diffuse sky fill, and rain/snow precipitation cleanly across huge
 /// multi-kilometer worlds.
+///
+/// The initial map-load window rasterizes synchronously so frame 0 has valid shelter; subsequent
+/// 1,024u recenters run asynchronously on [`AsyncComputeTaskPool`] (except in deterministic
+/// capture mode) over a cached pre-filtered roof-brush index to eliminate recenter frame hitches.
 #[allow(clippy::type_complexity)]
 pub fn update_egw_sky_ceiling_system(
     loaded: Option<Res<crate::render::LoadedMapAssets>>,
+    clock: Option<Res<crate::render::PresentationClock>>,
     cameras: Query<
         &Transform,
         (
@@ -779,33 +796,87 @@ pub fn update_egw_sky_ceiling_system(
         ),
     >,
     ceiling: Option<ResMut<crate::vfx::SkyCeilingMap>>,
-    mut state: Local<(Option<usize>, Option<Vec2>)>,
+    mut state: Local<EgwSkyCeilingState>,
 ) {
     let Some(egw) = loaded.as_deref().and_then(|m| m.egw.as_ref()) else {
-        if state.0.is_some() {
-            *state = (None, None);
+        if state.world_key.is_some() || state.in_flight.is_some() {
+            *state = EgwSkyCeilingState::default();
         }
         return;
     };
     let Some(mut ceiling) = ceiling else {
         return;
     };
+    let key = Arc::as_ptr(egw) as usize;
+    if state.world_key != Some(key) {
+        state.world_key = Some(key);
+        state.brush_index = Some(Arc::new(
+            crate::vfx::weather::EgwCeilingBrushIndex::from_brushes(
+                &egw.manifest.collision_brushes,
+            ),
+        ));
+        state.last_center = None;
+        state.pending_center = None;
+        state.in_flight = None;
+    }
+
+    if let Some((task_key, task_center, task)) = state.in_flight.as_mut() {
+        if *task_key != key {
+            state.in_flight = None;
+            state.pending_center = None;
+        } else if let Some(computed) = bevy::tasks::futures::check_ready(task) {
+            let center = *task_center;
+            *ceiling = computed;
+            state.last_center = Some(center);
+            state.pending_center = None;
+            state.in_flight = None;
+        }
+    }
+
     let cam_xz = cameras.iter().next().map_or(Vec2::ZERO, |tf| {
         Vec2::new(tf.translation.x, tf.translation.z)
     });
-    let key = Arc::as_ptr(egw) as usize;
-    let moved_far = state.1.is_none_or(|prev| {
+    let reference_center = state.pending_center.or(state.last_center);
+    let moved_far = reference_center.is_none_or(|prev| {
         prev.distance_squared(cam_xz)
             >= EGW_SKY_CEILING_RECENTER_DIST * EGW_SKY_CEILING_RECENTER_DIST
     });
-    if state.0 == Some(key) && !moved_far {
+    if !moved_far {
         return;
     }
-    *ceiling = crate::vfx::SkyCeilingMap::from_egw_brushes_window(
+
+    let Some(index) = state.brush_index.as_ref() else {
+        return;
+    };
+    let deterministic = clock
+        .as_deref()
+        .is_some_and(crate::render::PresentationClock::is_deterministic);
+    let run_sync = deterministic || state.last_center.is_none();
+    if !run_sync && let Some(pool) = AsyncComputeTaskPool::try_get() {
+        let egw_arc = Arc::clone(egw);
+        let index_arc = Arc::clone(index);
+        let task = pool.spawn(async move {
+            crate::vfx::SkyCeilingMap::from_egw_brush_index_window(
+                &egw_arc.manifest.collision_brushes,
+                &index_arc,
+                cam_xz,
+                EGW_SKY_CEILING_HALF_EXTENT,
+                crate::vfx::DEFAULT_SKY_CELL_SIZE,
+            )
+        });
+        state.pending_center = Some(cam_xz);
+        state.in_flight = Some((key, cam_xz, task));
+        return;
+    }
+
+    *ceiling = crate::vfx::SkyCeilingMap::from_egw_brush_index_window(
         &egw.manifest.collision_brushes,
+        index,
         cam_xz,
         EGW_SKY_CEILING_HALF_EXTENT,
         crate::vfx::DEFAULT_SKY_CELL_SIZE,
     );
-    *state = (Some(key), Some(cam_xz));
+    state.last_center = Some(cam_xz);
+    state.pending_center = None;
+    state.in_flight = None;
 }

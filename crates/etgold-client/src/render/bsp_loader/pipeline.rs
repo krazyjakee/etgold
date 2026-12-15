@@ -210,13 +210,15 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         let config = vfs_ref.vfs.config().clone();
         let managed_paks = crate::config::enabled_managed_paks(&config.home_path);
         let scoped = if vfs_ref.vfs.can_rescope_for(&config, &managed_paks) {
-            Ok(vfs_ref.vfs.rescoped())
+            Ok(vfs_ref.vfs.rescoped_for_local_map(Some(map_name)))
         } else {
-            crate::config::build_vfs(config)
+            crate::config::build_vfs(config).map(|mut built| {
+                built.set_local_map_scope(Some(map_name));
+                built
+            })
         };
         match scoped {
-            Ok(mut scoped) => {
-                scoped.set_local_map_scope(Some(map_name));
+            Ok(scoped) => {
                 let next = MapVfsResource::new(scoped);
                 if let Some(audio) = params.audio_vfs.as_deref_mut() {
                     audio.0 = Arc::clone(&next.vfs);

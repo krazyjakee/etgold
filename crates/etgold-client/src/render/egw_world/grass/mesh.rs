@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -6,11 +8,12 @@ use etgold_bsp::egw::{EgwHeightfieldCutoutMask, sample_heightfield_surface};
 use etgold_bsp::{EgwGrassLayer, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest};
 
 use super::super::EgwWorldAssets;
-use super::super::terrain_normals::sample_world_height;
+use super::super::terrain_normals::WorldTileGrid;
 use super::material::EgwGrassMaterial;
 use super::{GRASS_CHUNK_SIZE, GRASS_SUBCELL_SIZE};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos, smoothstep};
 
+#[derive(Clone)]
 pub(super) struct PreparedGrassLayer {
     pub(super) spec: EgwGrassLayer,
     pub(super) material: Handle<EgwGrassMaterial>,
@@ -110,7 +113,7 @@ pub(super) fn splat_edge_signal(splat: [f32; 4], weights: [f32; 4]) -> f32 {
 /// punched `ECM1` heightfield cutout cell so grass never floats in mid-air inside tunnels.
 fn is_cutout_near_xy(
     tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
-    tile_cutouts: &[(usize, EgwHeightfieldCutoutMask)],
+    tile_cutouts: &[(usize, Arc<EgwHeightfieldCutoutMask>)],
     x: f32,
     y: f32,
     margin: f32,
@@ -156,43 +159,42 @@ fn is_cutout_near_xy(
 /// Loaded-tile index and normalized splat weights at world `(x, y)`; `None` off the terrain.
 fn sample_splat_at_xy(
     tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
-    tile_splats: &[Option<image::RgbaImage>],
+    tile_grid: &WorldTileGrid,
+    hint_tile: Option<usize>,
+    tile_splats: &[Option<Arc<image::RgbaImage>>],
     tile_channels: &[usize],
     x: f32,
     y: f32,
 ) -> Option<(usize, [f32; 4])> {
-    for (idx, (tile, _)) in tiles.iter().enumerate() {
-        let size = tile.tile_size;
-        if !size.is_finite() || size <= 0.0 {
-            continue;
-        }
-        let u = (x - tile.origin_xy[0]) / size;
-        let v = (y - tile.origin_xy[1]) / size;
-        if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
-            let raw = match tile_splats.get(idx) {
-                Some(Some(splat)) => sample_rgba_bilinear(splat, u, v),
-                _ => [1.0, 0.0, 0.0, 0.0],
-            };
-            let channels = tile_channels.get(idx).copied().unwrap_or(1);
-            return Some((idx, normalize_splat(raw, channels)));
-        }
-    }
-    None
+    let idx = tile_grid.find_tile_at(tiles, x, y, hint_tile)?;
+    let (tile, _) = tiles.get(idx)?;
+    let size = tile.tile_size;
+    let u = (x - tile.origin_xy[0]) / size;
+    let v = (y - tile.origin_xy[1]) / size;
+    let raw = match tile_splats.get(idx) {
+        Some(Some(splat)) => sample_rgba_bilinear(splat, u, v),
+        _ => [1.0, 0.0, 0.0, 0.0],
+    };
+    let channels = tile_channels.get(idx).copied().unwrap_or(1);
+    Some((idx, normalize_splat(raw, channels)))
 }
 
 fn sample_normal_fast(
     tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    tile_grid: &WorldTileGrid,
+    hint_tile: Option<usize>,
     x: f32,
     y: f32,
-) -> Option<(f32, Vec3)> {
-    let h = sample_world_height(tiles, x, y)?;
+) -> Option<(usize, f32, Vec3)> {
+    let (hit_tile, h) = tile_grid.sample_height_with_tile(tiles, x, y, hint_tile)?;
     let d = 32.0;
-    let hx0 = sample_world_height(tiles, x - d, y).unwrap_or(h);
-    let hx1 = sample_world_height(tiles, x + d, y).unwrap_or(h);
-    let hy0 = sample_world_height(tiles, x, y - d).unwrap_or(h);
-    let hy1 = sample_world_height(tiles, x, y + d).unwrap_or(h);
+    let hit = Some(hit_tile);
+    let hx0 = tile_grid.sample_height(tiles, x - d, y, hit).unwrap_or(h);
+    let hx1 = tile_grid.sample_height(tiles, x + d, y, hit).unwrap_or(h);
+    let hy0 = tile_grid.sample_height(tiles, x, y - d, hit).unwrap_or(h);
+    let hy1 = tile_grid.sample_height(tiles, x, y + d, hit).unwrap_or(h);
     let n = Vec3::new(-(hx1 - hx0) / (2.0 * d), -(hy1 - hy0) / (2.0 * d), 1.0).normalize();
-    Some((h, n))
+    Some((hit_tile, h, n))
 }
 
 struct ChunkMeshAccum {
@@ -325,10 +327,11 @@ pub(super) fn sample_chunk_subcells(
     cy: i32,
     manifest: &EgwManifest,
     egw: &EgwWorldAssets,
+    tile_grid: &WorldTileGrid,
     grass_mask: Option<&image::RgbaImage>,
-    tile_splats: &[Option<image::RgbaImage>],
+    tile_splats: &[Option<Arc<image::RgbaImage>>],
     tile_channels: &[usize],
-    tile_cutouts: &[(usize, EgwHeightfieldCutoutMask)],
+    tile_cutouts: &[(usize, Arc<EgwHeightfieldCutoutMask>)],
     samples: &mut Vec<Option<SubcellSample>>,
 ) {
     let chunk_origin_et = Vec2::new(cx as f32 * GRASS_CHUNK_SIZE, cy as f32 * GRASS_CHUNK_SIZE);
@@ -337,6 +340,7 @@ pub(super) fn sample_chunk_subcells(
     let sub_per_axis = (GRASS_CHUNK_SIZE / GRASS_SUBCELL_SIZE).round() as i32;
     samples.clear();
     samples.reserve((sub_per_axis * sub_per_axis) as usize);
+    let mut last_tile: Option<usize> = None;
 
     for sy in 0..sub_per_axis {
         for sx in 0..sub_per_axis {
@@ -349,10 +353,13 @@ pub(super) fn sample_chunk_subcells(
             let y = chunk_origin_et.y
                 + (sy as f32 + 0.15 + 0.7 * u64_to_unit(rng)) * GRASS_SUBCELL_SIZE;
 
-            let Some((z, n)) = sample_normal_fast(&egw.tiles, x, y) else {
+            let Some((hit_tile, z, n)) =
+                sample_normal_fast(&egw.tiles, tile_grid, last_tile, x, y)
+            else {
                 samples.push(None);
                 continue;
             };
+            last_tile = Some(hit_tile);
             if is_cutout_near_xy(&egw.tiles, tile_cutouts, x, y, 24.0) {
                 samples.push(None);
                 continue;
@@ -373,12 +380,19 @@ pub(super) fn sample_chunk_subcells(
                 samples.push(None);
                 continue;
             }
-            let Some((tile_idx, splat)) =
-                sample_splat_at_xy(&egw.tiles, tile_splats, tile_channels, x, y)
-            else {
+            let Some((tile_idx, splat)) = sample_splat_at_xy(
+                &egw.tiles,
+                tile_grid,
+                last_tile,
+                tile_splats,
+                tile_channels,
+                x,
+                y,
+            ) else {
                 samples.push(None);
                 continue;
             };
+            last_tile = Some(tile_idx);
             let base_normal_bevy = et_to_bevy_normal(n);
             let soft_normal = base_normal_bevy.lerp(Vec3::Y, 0.18).normalize_or(Vec3::Y);
             samples.push(Some(SubcellSample {
@@ -406,8 +420,9 @@ pub(super) fn build_chunk_layer_mesh(
     subcells: &[Option<SubcellSample>],
     manifest: &EgwManifest,
     egw: &EgwWorldAssets,
+    tile_grid: &WorldTileGrid,
     grass_mask: Option<&image::RgbaImage>,
-    tile_cutouts: &[(usize, EgwHeightfieldCutoutMask)],
+    tile_cutouts: &[(usize, Arc<EgwHeightfieldCutoutMask>)],
 ) -> Option<(Mesh, Aabb)> {
     let chunk_origin_et = Vec2::new(cx as f32 * GRASS_CHUNK_SIZE, cy as f32 * GRASS_CHUNK_SIZE);
     let chunk_origin_bevy = et_to_bevy_pos(chunk_origin_et.extend(0.0));
@@ -496,17 +511,32 @@ pub(super) fn build_chunk_layer_mesh(
                 let px = sub.x + ang.cos() * rad;
                 let py = sub.y + ang.sin() * rad;
 
-                // Jitter can carry a tuft into a different triangle or tile from its subcell.
-                let Some((pz, normal)) = egw.tiles.iter().find_map(|(tile, data)| {
+                // Jitter can carry a tuft into a different triangle or tile from its subcell; test
+                // the subcell's tile first, then fall back to O(1) tile grid lookup.
+                let sample_tile = |(tile, data): &(EgwHeightfieldTile, EgwHeightfieldTileData)| {
+                    let size = tile.tile_size;
+                    if !size.is_finite() || size <= 0.0 {
+                        return None;
+                    }
                     sample_heightfield_surface(
                         data.width,
                         data.height,
-                        tile.tile_size,
-                        (px - tile.origin_xy[0]) / tile.tile_size,
-                        (py - tile.origin_xy[1]) / tile.tile_size,
+                        size,
+                        (px - tile.origin_xy[0]) / size,
+                        (py - tile.origin_xy[1]) / size,
                         |x, y| data.grid_height(x, y),
                     )
-                }) else {
+                };
+                let Some((pz, normal)) = egw
+                    .tiles
+                    .get(sub.tile_idx)
+                    .and_then(sample_tile)
+                    .or_else(|| {
+                        tile_grid
+                            .find_tile_at(&egw.tiles, px, py, None)
+                            .and_then(|idx| egw.tiles.get(idx).and_then(sample_tile))
+                    })
+                else {
                     continue;
                 };
                 if pz < layer.min_z

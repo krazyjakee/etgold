@@ -136,6 +136,33 @@ pub trait CollisionWorld: Send + Sync {
         angles_deg: Vec3,
     ) -> TraceResult;
 
+    /// Sweep an axial bounding box `[mins, maxs]` against a translated and rotated model,
+    /// optionally reusing a precomputed `[forward, left, up]` basis (`left = -right`).
+    #[allow(clippy::too_many_arguments)]
+    fn transformed_box_trace_with_basis(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        _basis: Option<[Vec3; 3]>,
+    ) -> TraceResult {
+        self.transformed_box_trace(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            angles_deg,
+        )
+    }
+
     /// Sweep the capsule fitted to `[mins, maxs]` against a translated and rotated model.
     #[allow(clippy::too_many_arguments)]
     fn transformed_capsule_trace(
@@ -150,6 +177,33 @@ pub trait CollisionWorld: Send + Sync {
         angles_deg: Vec3,
     ) -> TraceResult;
 
+    /// Sweep the capsule fitted to `[mins, maxs]` against a translated and rotated model,
+    /// optionally reusing a precomputed `[forward, left, up]` basis (`left = -right`).
+    #[allow(clippy::too_many_arguments)]
+    fn transformed_capsule_trace_with_basis(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        _basis: Option<[Vec3; 3]>,
+    ) -> TraceResult {
+        self.transformed_capsule_trace(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            angles_deg,
+        )
+    }
+
     /// Return the combined `CONTENTS_*` flags at `point` inside `model_idx`.
     fn point_contents(&self, point: Vec3, model_idx: usize) -> u32;
 
@@ -161,6 +215,19 @@ pub trait CollisionWorld: Send + Sync {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> u32;
+
+    /// Return the combined `CONTENTS_*` flags at `point` inside a translated & rotated model,
+    /// optionally reusing a precomputed `[forward, left, up]` basis (`left = -right`).
+    fn transformed_point_contents_with_basis(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+        _basis: Option<[Vec3; 3]>,
+    ) -> u32 {
+        self.transformed_point_contents(point, model_idx, origin, angles_deg)
+    }
 
     /// Total number of BSP models (`*0` worldspawn plus `*1`, `*2`, ... inline submodels).
     fn num_inline_models(&self) -> usize;

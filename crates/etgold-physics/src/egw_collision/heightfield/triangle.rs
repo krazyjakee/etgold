@@ -95,6 +95,13 @@ pub(super) fn position_test_heightfield_triangle(
     tw: &EgwTraceWork,
     trace: &mut TraceResult,
 ) {
+    for edge_plane in xy_planes {
+        let (e_dist, e_start, _) = tw.clip_plane(edge_plane);
+        if e_start.dot(edge_plane.normal) - e_dist > 0.0 {
+            return;
+        }
+    }
+
     let raw_normal = (b - a).cross(c - a);
     let n_top = raw_normal.normalize_or_zero();
     if n_top.z <= 1e-6 {
@@ -139,13 +146,6 @@ pub(super) fn position_test_heightfield_triangle(
         return;
     }
 
-    for edge_plane in xy_planes {
-        let (e_dist, e_start, _) = tw.clip_plane(edge_plane);
-        if e_start.dot(edge_plane.normal) - e_dist > 0.0 {
-            return;
-        }
-    }
-
     trace.start_solid = true;
     trace.all_solid = true;
     trace.fraction = 0.0;
@@ -171,6 +171,19 @@ pub(super) fn trace_through_heightfield_triangle(
     tw: &EgwTraceWork,
     trace: &mut TraceResult,
 ) {
+    // Pre-evaluate the 5 precomputed vertical XY planes so sweeps strictly outside this
+    // triangle's XY prism reject before computing `raw_normal` or `triangle_edge_bevels`.
+    let mut xy_dists = [(0.0_f32, 0.0_f32); 5];
+    for (slot, edge_plane) in xy_dists.iter_mut().zip(xy_planes.iter()) {
+        let (e_dist, e_start, e_end) = tw.clip_plane(edge_plane);
+        let d1 = e_start.dot(edge_plane.normal) - e_dist;
+        let d2 = e_end.dot(edge_plane.normal) - e_dist;
+        if d1 > 0.0 && (d2 > 0.0 || d2 >= d1) {
+            return;
+        }
+        *slot = (d1, d2);
+    }
+
     let raw_normal = (b - a).cross(c - a);
     let n_top = raw_normal.normalize_or_zero();
     if n_top.z <= 1e-6 {
@@ -327,20 +340,14 @@ pub(super) fn trace_through_heightfield_triangle(
         leave_frac = leave_frac.min(f);
     }
 
-    // Five unique vertical XY domain/bevel planes (`-X`, `+X`, `-Y`, `+Y`, and quad diagonal).
-    for edge_plane in xy_planes {
-        let (e_dist, e_start, e_end) = tw.clip_plane(edge_plane);
-        let d1 = e_start.dot(edge_plane.normal) - e_dist;
-        let d2 = e_end.dot(edge_plane.normal) - e_dist;
-
+    // Five unique vertical XY domain/bevel planes (`-X`, `+X`, `-Y`, `+Y`, and quad diagonal),
+    // reusing the signed distances pre-evaluated above.
+    for (edge_plane, &(d1, d2)) in xy_planes.iter().zip(&xy_dists) {
         if d2 > 0.0 {
             getout = true;
         }
         if d1 > 0.0 {
             startout = true;
-        }
-        if d1 > 0.0 && (d2 > 0.0 || d2 >= d1) {
-            return;
         }
         if d1 <= 0.0 && d2 <= 0.0 {
             continue;

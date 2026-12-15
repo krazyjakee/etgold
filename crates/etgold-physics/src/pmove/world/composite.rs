@@ -311,6 +311,32 @@ macro_rules! impl_composite_worlds {
                 )
             }
 
+            fn transformed_box_trace_with_basis(
+                &self,
+                start: Vec3,
+                end: Vec3,
+                mins: Vec3,
+                maxs: Vec3,
+                model_idx: usize,
+                content_mask: u32,
+                origin: Vec3,
+                angles_deg: Vec3,
+                basis: Option<[Vec3; 3]>,
+            ) -> TraceResult {
+                self.clipmap.transformed_trace_with_rotation(
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    model_idx,
+                    content_mask,
+                    origin,
+                    crate::clipmap::TransformRotation::from_angles_and_basis(angles_deg, basis),
+                    false,
+                    true,
+                )
+            }
+
             fn transformed_capsule_trace(
                 &self,
                 start: Vec3,
@@ -334,6 +360,32 @@ macro_rules! impl_composite_worlds {
                 )
             }
 
+            fn transformed_capsule_trace_with_basis(
+                &self,
+                start: Vec3,
+                end: Vec3,
+                mins: Vec3,
+                maxs: Vec3,
+                model_idx: usize,
+                content_mask: u32,
+                origin: Vec3,
+                angles_deg: Vec3,
+                basis: Option<[Vec3; 3]>,
+            ) -> TraceResult {
+                self.clipmap.transformed_trace_with_rotation(
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    model_idx,
+                    content_mask,
+                    origin,
+                    crate::clipmap::TransformRotation::from_angles_and_basis(angles_deg, basis),
+                    true,
+                    true,
+                )
+            }
+
             fn point_contents(&self, point: Vec3, model_idx: usize) -> u32 {
                 self.clipmap.point_contents(point, model_idx)
             }
@@ -347,6 +399,22 @@ macro_rules! impl_composite_worlds {
             ) -> u32 {
                 self.clipmap
                     .transformed_point_contents(point, model_idx, origin, angles_deg)
+            }
+
+            fn transformed_point_contents_with_basis(
+                &self,
+                point: Vec3,
+                model_idx: usize,
+                origin: Vec3,
+                angles_deg: Vec3,
+                basis: Option<[Vec3; 3]>,
+            ) -> u32 {
+                self.clipmap.transformed_point_contents_with_rotation(
+                    point,
+                    model_idx,
+                    origin,
+                    crate::clipmap::TransformRotation::from_angles_and_basis(angles_deg, basis),
+                )
             }
 
             fn num_inline_models(&self) -> usize {

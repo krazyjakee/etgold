@@ -18,7 +18,15 @@ impl Vfs {
     /// textures, characters, weapons, models, and sounds across map switches while still
     /// invalidating whenever a mod, `sv_pure` manifest, or custom map `.pk3` changes.
     #[must_use]
-    pub fn active_layer_signature(&self) -> u64 {
+    pub const fn active_layer_signature(&self) -> u64 {
+        self.active_layer_sig
+    }
+
+    pub(super) fn refresh_active_layer_signature(&mut self) {
+        self.active_layer_sig = self.compute_active_layer_signature();
+    }
+
+    pub(super) fn compute_active_layer_signature(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         self.config.base_path.hash(&mut hasher);
         self.config.home_path.hash(&mut hasher);

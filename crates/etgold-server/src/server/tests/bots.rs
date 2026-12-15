@@ -285,7 +285,7 @@ fn classic_maps_disable_native_bots_and_delegate_to_omnibot() {
 fn bots_territory_director_navmesh_loading_and_vehicle_ai_hook() {
     use etgold_bsp::{
         EGW_FORMAT_VERSION, ENAV_FORMAT_VERSION, EgwTerritoryRegion, NAV_AREA_WALKABLE, NavPoly,
-        NavTile,
+        NavPolyVerts, NavTile,
     };
 
     let root = std::env::temp_dir().join(format!(
@@ -383,7 +383,7 @@ fn bots_territory_director_navmesh_loading_and_vehicle_ai_hook() {
                 Vec3::new(-2500.0, 512.0, 0.0),
             ],
             polys: vec![NavPoly {
-                verts: vec![0, 1, 2, 3],
+                verts: NavPolyVerts::from([0, 1, 2, 3]),
                 mins: Vec3::new(-2500.0, -512.0, 0.0),
                 maxs: Vec3::new(2500.0, 512.0, 0.0),
                 center: Vec3::ZERO,

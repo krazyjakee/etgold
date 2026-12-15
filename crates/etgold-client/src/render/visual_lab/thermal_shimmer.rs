@@ -45,7 +45,7 @@ use etgold_bsp::BspMap;
 use super::{CachedEffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets};
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::PresentationClock;
-use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::fog::GlobalFogState;
 use crate::render::lighting::MapPointLight;
@@ -88,11 +88,13 @@ pub struct ThermalShimmerState {
     pub desert_horizon_active: bool,
 }
 
-/// Cached desert-detection state so `bsp.shaders` is scanned at most once per loaded map.
+/// Cached desert-detection state and reusable candidate scratch for
+/// [`sync_thermal_shimmer_system`].
 #[derive(Default)]
 pub struct DesertMapCache {
     last_bsp_ptr: Option<usize>,
     is_desert: bool,
+    candidates: Vec<HeatCandidate>,
 }
 
 /// Scans `bsp.shaders` for desert/sand material tokens so hot dry maps (*Oasis*, desert custom
@@ -292,7 +294,7 @@ pub fn sync_thermal_shimmer_system(
     mut commands: Commands,
     ctx: ThermalShimmerContext<'_>,
     mut state: ResMut<ThermalShimmerState>,
-    fire_lights: Query<(&GlobalTransform, &MapPointLight)>,
+    fire_lights: Query<(&GlobalTransform, &MapPointLight, Option<&PvsCluster>)>,
     entity_fx: Query<(&GlobalTransform, &EntityFx)>,
     mut cameras: Query<
         (
@@ -338,8 +340,10 @@ pub fn sync_thermal_shimmer_system(
                 commands.entity(entity).try_remove::<ThermalShimmerPost>();
             }
         }
-        state.active_plumes = 0;
-        state.desert_horizon_active = false;
+        if state.active_plumes != 0 || state.desert_horizon_active {
+            state.active_plumes = 0;
+            state.desert_horizon_active = false;
+        }
         return;
     }
 
@@ -356,8 +360,9 @@ pub fn sync_thermal_shimmer_system(
 
     let t = PresentationClock::resolve_elapsed_secs(ctx.clock.as_deref(), &ctx.time);
 
-    // Gather world-space heat candidates (stack-light Vec, usually 0..16 items).
-    let mut candidates: Vec<HeatCandidate> = Vec::with_capacity(16);
+    // Gather world-space heat candidates into reusable local scratch (zero per-frame allocations).
+    let candidates = &mut desert_cache.candidates;
+    candidates.clear();
 
     if let Some(pool) = ctx.combat_lights.as_deref() {
         for light in pool.active_lights() {
@@ -475,7 +480,7 @@ pub fn sync_thermal_shimmer_system(
             }
         };
 
-        for &cand in &candidates {
+        for &cand in candidates.iter() {
             if let Some(bsp) = bsp {
                 let cluster = bsp.point_cluster(bevy_to_et_pos(cand.pos));
                 if !bsp.is_cluster_visible(cam_cluster, cluster) {
@@ -486,7 +491,7 @@ pub fn sync_thermal_shimmer_system(
         }
 
         let max_d2 = MAX_THERMAL_PLUME_DIST * MAX_THERMAL_PLUME_DIST;
-        for (light_tf, light) in &fire_lights {
+        for (light_tf, light, pvs) in &fire_lights {
             if !light.is_fire {
                 continue;
             }
@@ -495,8 +500,13 @@ pub fn sync_thermal_shimmer_system(
                 continue;
             }
             if let Some(bsp) = bsp {
-                let cluster = bsp.point_cluster(bevy_to_et_pos(pos));
-                if !bsp.is_cluster_visible(cam_cluster, cluster) {
+                let visible = match pvs {
+                    Some(p) => p.is_visible_from(bsp, cam_cluster),
+                    None => {
+                        bsp.is_cluster_visible(cam_cluster, bsp.point_cluster(bevy_to_et_pos(pos)))
+                    }
+                };
+                if !visible {
                     continue;
                 }
             }
@@ -549,8 +559,10 @@ pub fn sync_thermal_shimmer_system(
         }
     }
 
-    state.active_plumes = reported_plumes;
-    state.desert_horizon_active = desert_horizon;
+    if state.active_plumes != reported_plumes || state.desert_horizon_active != desert_horizon {
+        state.active_plumes = reported_plumes;
+        state.desert_horizon_active = desert_horizon;
+    }
 }
 
 /// Registers the thermal shimmer post-process shader and render-graph pass.

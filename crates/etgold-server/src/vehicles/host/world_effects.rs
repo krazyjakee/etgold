@@ -98,11 +98,25 @@ impl NativeVehicleGameHost {
         level_time: i32,
         world: &dyn CollisionWorld,
     ) {
-        let mut clients: Vec<i32> = self.players.keys().copied().collect();
-        clients.sort_unstable();
-        for client in clients {
-            self.player_world_effects_for(client, level_time, world);
+        let mut wet_clients = std::mem::take(&mut self.world_effects_scratch);
+        wet_clients.clear();
+        for (&cid, p) in &mut self.players {
+            let active =
+                !p.spectator && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO) && p.seat.is_none();
+            if active && p.pm_ps.water_level > 0 {
+                wet_clients.push(cid);
+            } else {
+                p.air_out_ms = level_time.saturating_add(p.pm_ps.stats[STAT_AIRLEFT].max(0));
+                p.drown_damage = UNDERWATER_DAMAGE;
+            }
         }
+        if !wet_clients.is_empty() {
+            wet_clients.sort_unstable();
+            for &client in &wet_clients {
+                self.player_world_effects_for(client, level_time, world);
+            }
+        }
+        self.world_effects_scratch = wet_clients;
     }
 
     /// `P_WorldEffects`: while the head is under water (`waterlevel == 3`) and the breath has run

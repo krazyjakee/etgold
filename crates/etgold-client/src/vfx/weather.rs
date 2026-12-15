@@ -22,7 +22,9 @@ pub use atmosphere::{
     ATMOSPHERIC_EFFECTS_CVAR, AtmosphereState, SceneWeatherOverride, atmospheric_effects_scale,
     detect_map_weather, register_weather_cvars_system, update_atmosphere_system,
 };
-pub use ceiling::{DEFAULT_SKY_CELL_SIZE, SkyCeilingMap, build_weather_ceiling_texture};
+pub use ceiling::{
+    DEFAULT_SKY_CELL_SIZE, EgwCeilingBrushIndex, SkyCeilingMap, build_weather_ceiling_texture,
+};
 use ceiling::{WeatherClipVolume, compute_weather_clip_volume};
 pub use fog::{MapFogSettings, sync_map_fog_to_cameras};
 pub use modifiers::WEATHER_CEILING_SLOT;
@@ -161,6 +163,7 @@ pub struct WeatherCeilingGpuCache {
     image: Option<Handle<Image>>,
     bounds: Vec4,
     dims: (usize, usize),
+    revision: u64,
     last_viewer: Option<Vec3>,
     snow_prefill_remaining: f32,
     /// Reset epoch stamped on new flakes; bumping it reaps every older flake (teleport).
@@ -526,47 +529,75 @@ pub fn tick_weather_particles(
 
     // Keep the persistent GPU ceiling heightfield texture synchronized in-place whenever
     // SkyCeilingMap loads/changes so Hanabi's cached bind group never dangles on a replaced
-    // Handle<Image> (#352). Share the same 256x256 Rg16Float handle with VisualLabRuntimeAssets
-    // so only one GPU ceiling texture is uploaded per map (#370).
+    // Handle<Image> (#352). Share the same Rg16Float handle and revision counter with
+    // VisualLabRuntimeAssets so each ceiling update is built and uploaded once instead of twice.
     let dims = ceiling.dimensions();
-    if (ceiling_gpu.image.is_none() || ceiling_gpu.dims != dims || ceiling.is_changed())
+    let rev = ceiling.revision();
+    if (ceiling_gpu.image.is_none()
+        || ceiling_gpu.dims != dims
+        || ceiling_gpu.revision != rev
+        || ceiling.is_changed())
         && let Some(images) = images.as_deref_mut()
     {
-        if ceiling_gpu.image.is_none()
-            && let Some(shared) = runtime.as_deref().and_then(|rt| rt.ceiling_texture.clone())
+        if let Some(rt) = runtime.as_deref()
+            && rev != 0
+            && rt.ceiling_revision == rev
+            && let Some(shared) = rt.ceiling_texture.as_ref()
+            && images.contains(shared)
         {
-            ceiling_gpu.image = Some(shared);
-        }
-        let (img, bounds) = build_weather_ceiling_texture(&ceiling);
-        match ceiling_gpu.image.as_ref() {
-            Some(handle) => {
-                if let Some(mut slot) = images.get_mut(handle) {
-                    *slot = img;
-                } else {
+            ceiling_gpu.image = Some(shared.clone());
+            ceiling_gpu.bounds = if rt.ceiling_valid {
+                rt.ceiling_bounds
+            } else {
+                Vec4::ZERO
+            };
+            ceiling_gpu.dims = dims;
+            ceiling_gpu.revision = rev;
+            ceiling_gpu.cached_clip = None;
+        } else {
+            if ceiling_gpu.image.is_none()
+                && let Some(shared) = runtime.as_deref().and_then(|rt| rt.ceiling_texture.clone())
+            {
+                ceiling_gpu.image = Some(shared);
+            }
+            let (img, bounds) = build_weather_ceiling_texture(&ceiling);
+            match ceiling_gpu.image.as_ref() {
+                Some(handle) => {
+                    if let Some(mut slot) = images.get_mut(handle) {
+                        *slot = img;
+                    } else {
+                        ceiling_gpu.image = Some(images.add(img));
+                    }
+                }
+                None => {
                     ceiling_gpu.image = Some(images.add(img));
                 }
             }
-            None => {
-                ceiling_gpu.image = Some(images.add(img));
+            ceiling_gpu.bounds = bounds;
+            ceiling_gpu.dims = dims;
+            ceiling_gpu.revision = rev;
+            let valid = bounds.z > 0.0 && bounds.w > 0.0;
+            crate::render::material::write_q3_global_scene_ceiling_bounds(
+                images,
+                if valid { bounds } else { Vec4::ZERO },
+            );
+            let runtime_needs_sync = runtime.as_deref().is_some_and(|rt| {
+                rt.ceiling_texture != ceiling_gpu.image
+                    || rt.ceiling_bounds != bounds
+                    || rt.ceiling_valid != valid
+                    || rt.ceiling_revision != rev
+            });
+            if runtime_needs_sync && let Some(rt) = runtime.as_deref_mut() {
+                rt.ceiling_texture = ceiling_gpu.image.clone();
+                rt.ceiling_bounds = bounds;
+                rt.ceiling_valid = valid;
+                rt.ceiling_revision = rev;
             }
+            if let Some(bind_gen) = bind_gen.as_deref_mut() {
+                bind_gen.bump();
+            }
+            ceiling_gpu.cached_clip = None;
         }
-        ceiling_gpu.bounds = bounds;
-        ceiling_gpu.dims = dims;
-        let valid = bounds.z > 0.0 && bounds.w > 0.0;
-        let runtime_needs_sync = runtime.as_deref().is_some_and(|rt| {
-            rt.ceiling_texture != ceiling_gpu.image
-                || rt.ceiling_bounds != bounds
-                || rt.ceiling_valid != valid
-        });
-        if runtime_needs_sync && let Some(rt) = runtime.as_deref_mut() {
-            rt.ceiling_texture = ceiling_gpu.image.clone();
-            rt.ceiling_bounds = bounds;
-            rt.ceiling_valid = valid;
-        }
-        if let Some(bind_gen) = bind_gen.as_deref_mut() {
-            bind_gen.bump();
-        }
-        ceiling_gpu.cached_clip = None;
     }
 
     let viewer = cameras

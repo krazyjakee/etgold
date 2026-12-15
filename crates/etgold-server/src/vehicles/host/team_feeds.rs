@@ -51,6 +51,9 @@ const SPOT_MAX_RANGE: f32 = 8_192.0;
 const SPOT_DURATION_MS: i32 = 8_000;
 /// Minimum interval between active spot callouts per player (ms).
 const SPOT_COOLDOWN_MS: i32 = 1_000;
+/// Minimum interval between forced full `entnfo` sweeps triggered by active `spot` callouts
+/// (coalesces simultaneous spots so spamming `spot` cannot trigger 20 Hz full-map LOS storms).
+const FORCE_ENTNFO_MIN_INTERVAL_MS: i32 = 150;
 /// `level.ccLayers`: native maps have no command map layers (no `z` per entity).
 const CC_LAYERS: bool = false;
 
@@ -86,8 +89,10 @@ pub(in crate::vehicles) struct TeamFeedsState {
     radar: [RadarSweep; 2],
     /// Last successful active spot time per spotter client (anti-spam cooldown).
     last_spot_ms: HashMap<i32, i32>,
-    /// Set when a fresh active spot lands so `entnfo` pushes immediately next frame.
+    /// Set when a fresh active spot lands so `entnfo` pushes once the coalesce interval elapses.
     force_entnfo_update: bool,
+    /// `true` once at least one `entnfo` sweep has run on this level.
+    has_sent_entnfo: bool,
 }
 
 /// Sightings of one enemy target by members of a viewing team.
@@ -258,6 +263,7 @@ struct VehicleLosTarget {
     enemy_for: [bool; 2],
     center: Vec3,
     roof: Vec3,
+    radius: f32,
 }
 
 /// Precomputed four-plane view frustum (`g_teammapdata.c:G_SetupFrustum`).
@@ -286,6 +292,15 @@ impl ViewFrustum {
     fn contains_point(&self, point: Vec3) -> bool {
         let d = point - self.eye;
         self.planes.iter().all(|n| n.dot(d) > 0.0)
+    }
+
+    /// Conservative sphere-frustum intersection test (all plane normals are unit-length): if
+    /// `false`, no point within `radius` of `center` can pass [`Self::contains_point`].
+    #[inline]
+    fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
+        let d = center - self.eye;
+        let neg_r = -radius;
+        self.planes.iter().all(|n| n.dot(d) > neg_r)
     }
 }
 
@@ -327,9 +342,9 @@ fn visible_point(
     tr.fraction >= 1.0 || tr.entity_num == target
 }
 
-/// Fast-reject variant of [`visible_point`] for living player targets (which are never linked as
-/// dynamic colliders in [`CollisionWorld`]): aborts immediately on any static world occlusion via
-/// [`CollisionWorld::los_ray_clear`] before checking dynamic entities.
+/// Visibility test for living player targets: checks `in_pvs` first, then performs a single
+/// `MASK_SHOT` `trace_world_and_entities` (avoiding a duplicate static world ray trace).
+#[inline]
 fn visible_point_player(
     world: &dyn CollisionWorld,
     viewer: i32,
@@ -337,22 +352,7 @@ fn visible_point_player(
     eye: Vec3,
     point: Vec3,
 ) -> bool {
-    if !world.in_pvs(eye, point) {
-        return false;
-    }
-    if world.los_ray_clear(eye, point, MASK_SHOT, 0, 0, 1.0) == Some(false) {
-        return false;
-    }
-    let tr = world.trace_world_and_entities(
-        eye,
-        point,
-        Vec3::ZERO,
-        Vec3::ZERO,
-        viewer,
-        MASK_SHOT,
-        false,
-    );
-    tr.fraction >= 1.0 || tr.entity_num == target
+    visible_point(world, viewer, target, eye, point)
 }
 
 /// g_teammapdata.c:G_UpdateTeamMapData_Player: a player's entry (`ps.origin`,
@@ -438,7 +438,16 @@ impl NativeVehicleGameHost {
             self.team_feeds = TeamFeedsState::default();
         }
         self.team_feeds.last_frame_ms = level_time;
-        {
+
+        let tinfo_due =
+            level_time.saturating_sub(self.team_feeds.last_team_location_ms) > TEAM_INFO_UPDATE_MS;
+        let elapsed_since_map = level_time.saturating_sub(self.team_feeds.last_map_update_ms);
+        let entnfo_due = elapsed_since_map >= MAP_ENTITY_UPDATE_MS
+            || (self.team_feeds.force_entnfo_update
+                && (!self.team_feeds.has_sent_entnfo
+                    || elapsed_since_map >= FORCE_ENTNFO_MIN_INTERVAL_MS));
+
+        if tinfo_due || entnfo_due {
             let players = &self.players;
             let feeds = &mut self.team_feeds;
             feeds.enter_ms.retain(|cid, _| players.contains_key(cid));
@@ -453,15 +462,14 @@ impl NativeVehicleGameHost {
                 team_spots.retain(|_, spot| level_time < spot.expires_at_ms);
             }
         }
-        if level_time.saturating_sub(self.team_feeds.last_team_location_ms) > TEAM_INFO_UPDATE_MS {
+        if tinfo_due {
             self.team_feeds.last_team_location_ms = level_time;
             self.send_team_info(EntityTeam::Axis, engine);
             self.send_team_info(EntityTeam::Allies, engine);
         }
-        if self.team_feeds.force_entnfo_update
-            || level_time.saturating_sub(self.team_feeds.last_map_update_ms) >= MAP_ENTITY_UPDATE_MS
-        {
+        if entnfo_due {
             self.team_feeds.force_entnfo_update = false;
+            self.team_feeds.has_sent_entnfo = true;
             self.team_feeds.last_map_update_ms = level_time;
             self.send_map_entity_info(engine);
         }
@@ -776,11 +784,13 @@ impl NativeVehicleGameHost {
             let (vmin, vmax) = vehicle_world_bounds_with_spec(&v.move_state, &v.spec);
             let center = (vmin + vmax) * 0.5;
             let roof = Vec3::new(center.x, center.y, vmax.z);
+            let radius = center.distance(roof) + 1.0;
             vehicle_targets.push(VehicleLosTarget {
                 entity_num: v.entity_num,
                 enemy_for: [enemy_axis, enemy_allies],
                 center,
                 roof,
+                radius,
             });
         }
 
@@ -849,8 +859,16 @@ impl NativeVehicleGameHost {
                 let frustum = ViewFrustum::new(viewer.eye, viewer.angles, TEAM_LOS_FRUSTUM_DEG);
 
                 if remaining_players[slot] > 0 {
+                    const PLAYER_BOUND_RADIUS: f32 = 64.0;
+                    const PLAYER_MAX_DIST: f32 = SPOT_MAX_RANGE + PLAYER_BOUND_RADIUS;
+                    const PLAYER_MAX_DIST_SQ: f32 = PLAYER_MAX_DIST * PLAYER_MAX_DIST;
                     for (t_idx, target) in enemies.iter().enumerate() {
-                        if player_saturated[slot][t_idx] {
+                        if player_saturated[slot][t_idx] || !target.origin.is_finite() {
+                            continue;
+                        }
+                        if viewer.eye.distance_squared(target.origin) > PLAYER_MAX_DIST_SQ
+                            || !frustum.intersects_sphere(target.origin, PLAYER_BOUND_RADIUS)
+                        {
                             continue;
                         }
                         // Check center and head before feet so enemies behind waist-high cover
@@ -880,7 +898,13 @@ impl NativeVehicleGameHost {
 
                 if remaining_vehicles[slot] > 0 {
                     for (v_idx, vt) in vehicle_targets.iter().enumerate() {
-                        if vehicle_saturated[slot][v_idx] {
+                        if vehicle_saturated[slot][v_idx] || !vt.center.is_finite() {
+                            continue;
+                        }
+                        let max_dist = SPOT_MAX_RANGE + vt.radius;
+                        if viewer.eye.distance_squared(vt.center) > max_dist * max_dist
+                            || !frustum.intersects_sphere(vt.center, vt.radius)
+                        {
                             continue;
                         }
                         let seen = [vt.center, vt.roof].into_iter().any(|pt| {

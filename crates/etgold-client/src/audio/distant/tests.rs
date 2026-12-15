@@ -13,8 +13,8 @@ use etgold_physics::{CONTENTS_SOLID, ClipMap};
 
 use super::model::*;
 use super::system::{
-    DistantAudio, EXPLOSION_PRIORITY_BOOST, LocalDistantRequest, MAX_QUEUED_SHOTS,
-    MAX_SHOT_SPAWNS_PER_FRAME, update_distant_audio,
+    DistantAudio, EXPLOSION_PRIORITY_BOOST, LocalDistantRequest, MAX_FAR_ENGINES, MAX_QUEUED_SHOTS,
+    MAX_SHOT_SPAWNS_PER_FRAME, insert_top_far_engine, update_distant_audio,
 };
 use crate::audio::buses::DistantSpatialPool;
 use crate::audio::cache::SoundCache;
@@ -840,4 +840,24 @@ fn queue_and_per_frame_spawn_budgets_remain_bounded_and_fallback_works() {
         0,
         "optional far-clip fallback must not pollute missing tombstones"
     );
+}
+
+#[test]
+fn top_far_engine_stack_ranking_keeps_loudest_entries() {
+    let mut top: [Option<(i32, f32)>; MAX_FAR_ENGINES] = [None; MAX_FAR_ENGINES];
+    for &(ent, gain) in &[
+        (1, 0.2),
+        (2, 0.9),
+        (3, 0.5),
+        (4, 0.1),
+        (5, 0.8),
+        (6, 0.6),
+        (7, 0.7),
+        (8, 0.4),
+        (9, 0.3),
+    ] {
+        insert_top_far_engine(&mut top, ent, gain);
+    }
+    let ids: Vec<i32> = top.iter().flatten().map(|&(n, _)| n).collect();
+    assert_eq!(ids, vec![2, 5, 7, 6, 3, 8]);
 }

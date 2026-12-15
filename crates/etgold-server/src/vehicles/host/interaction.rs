@@ -98,6 +98,19 @@ impl NativeVehicleGameHost {
             if !self.can_team_enter_vehicle(vehicle, team) {
                 continue;
             }
+            let Some(seat_idx) = vehicle.first_free_seat() else {
+                continue;
+            };
+            let hull_radius = vehicle
+                .spec
+                .hull_mins
+                .abs()
+                .max(vehicle.spec.hull_maxs.abs())
+                .length();
+            let max_center = VEHICLE_ENTER_RADIUS.max(VEHICLE_ENTER_REACH + hull_radius);
+            if vehicle.move_state.origin.distance_squared(origin) > max_center * max_center {
+                continue;
+            }
             let Some(surface) = hull_closest_point(vehicle, origin) else {
                 continue;
             };
@@ -106,9 +119,6 @@ impl NativeVehicleGameHost {
             if dist > VEHICLE_ENTER_REACH && centre_dist > VEHICLE_ENTER_RADIUS {
                 continue;
             }
-            let Some(seat_idx) = vehicle.first_free_seat() else {
-                continue;
-            };
             let eye_surface = hull_closest_point(vehicle, player_eye).unwrap_or(surface);
             if !hull_point_visible(world, player_eye, eye_surface, vehicle.entity_num) {
                 continue;
@@ -517,38 +527,53 @@ impl NativeVehicleGameHost {
         let mut hint = HINT_NONE;
         let mut hint_val = 0;
         if eligible && eye.is_finite() && angles.is_finite() {
-            let (forward, _, _) = angle_vectors(angles);
-            let end = eye + forward * VEHICLE_ENTER_RADIUS;
-            let tr = world.trace_world_and_entities(
-                eye,
-                end,
-                Vec3::ZERO,
-                Vec3::ZERO,
-                client_num,
-                MASK_PLAYERSOLID,
-                false,
-            );
-            if tr.fraction < 1.0
-                && let Some(v_idx) = self.vehicle_index(tr.entity_num)
-            {
-                let v = &self.vehicles[v_idx];
-                let hull_dist =
-                    hull_closest_point(v, origin).map_or(f32::INFINITY, |p| p.distance(origin));
-                let center_dist = origin.distance(v.move_state.origin);
-                let within_repair =
-                    hull_dist <= VEHICLE_REPAIR_REACH || center_dist <= VEHICLE_REPAIR_RADIUS;
-
-                if player_class == PC_ENGINEER
-                    && weapon == WP_PLIERS
-                    && !v.is_destroyed()
-                    && v.health < v.spec.max_health
-                    && self.can_team_enter_vehicle(v, team)
-                    && within_repair
+            let can_repair_any = player_class == PC_ENGINEER
+                && weapon == WP_PLIERS
+                && self.vehicles.iter().any(|v| {
+                    if v.is_destroyed()
+                        || v.health >= v.spec.max_health
+                        || !self.can_team_enter_vehicle(v, team)
+                    {
+                        return false;
+                    }
+                    let hull_radius = v.spec.hull_mins.abs().max(v.spec.hull_maxs.abs()).length();
+                    let max_center = VEHICLE_REPAIR_RADIUS
+                        .max(VEHICLE_REPAIR_REACH + hull_radius)
+                        .max(VEHICLE_ENTER_RADIUS + hull_radius);
+                    origin.distance_squared(v.move_state.origin) <= max_center * max_center
+                });
+            if can_repair_any {
+                let (forward, _, _) = angle_vectors(angles);
+                let end = eye + forward * VEHICLE_ENTER_RADIUS;
+                let tr = world.trace_world_and_entities(
+                    eye,
+                    end,
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    client_num,
+                    MASK_PLAYERSOLID,
+                    false,
+                );
+                if tr.fraction < 1.0
+                    && let Some(v_idx) = self.vehicle_index(tr.entity_num)
                 {
-                    hint = HINT_BUILD;
-                    hint_val = ((v.health as f32 / v.spec.max_health.max(1) as f32) * 255.0)
-                        .round()
-                        .clamp(1.0, 255.0) as i32;
+                    let v = &self.vehicles[v_idx];
+                    let hull_dist = hull_closest_point(v, origin)
+                        .map_or(f32::INFINITY, |p| p.distance(origin));
+                    let center_dist = origin.distance(v.move_state.origin);
+                    let within_repair =
+                        hull_dist <= VEHICLE_REPAIR_REACH || center_dist <= VEHICLE_REPAIR_RADIUS;
+
+                    if !v.is_destroyed()
+                        && v.health < v.spec.max_health
+                        && self.can_team_enter_vehicle(v, team)
+                        && within_repair
+                    {
+                        hint = HINT_BUILD;
+                        hint_val = ((v.health as f32 / v.spec.max_health.max(1) as f32) * 255.0)
+                            .round()
+                            .clamp(1.0, 255.0) as i32;
+                    }
                 }
             }
             if hint == HINT_NONE

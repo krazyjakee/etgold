@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use glam::Vec3;
 
 use super::super::DynamicEntityCollider;
-use crate::clipmap::{ClipMap, ModelWorldBounds, TraceResult};
+use crate::clipmap::{ClipMap, ModelWorldBounds, TraceResult, rotation_basis_for_angles};
 use crate::collision_world::dda_traverse_2d;
 use crate::contents::ENTITYNUM_NONE;
 use crate::spatial_util::{QueryMarks, grid_cell_range, sweep_center_and_extents};
@@ -92,7 +92,7 @@ enum PreparedColliderKind {
         entity_num: i32,
         model_idx: usize,
         origin: Vec3,
-        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
     },
     OrientedBox {
         entity_num: i32,
@@ -267,6 +267,7 @@ impl CompositeColliderIndex {
                     angles_deg,
                 } => match clipmap.model_conservative_world_bounds(model_idx, origin, angles_deg) {
                     ModelWorldBounds::Bounds(wmin, wmax) => {
+                        let basis = rotation_basis_for_angles(angles_deg);
                         self.prepared.push(PreparedCollider {
                             wmin,
                             wmax,
@@ -275,12 +276,13 @@ impl CompositeColliderIndex {
                                 entity_num,
                                 model_idx,
                                 origin,
-                                angles_deg,
+                                basis,
                             },
                         });
                     }
                     ModelWorldBounds::Missing => continue,
                     ModelWorldBounds::Unbounded => {
+                        let basis = rotation_basis_for_angles(angles_deg);
                         self.prepared.push(PreparedCollider {
                             wmin: Vec3::ZERO,
                             wmax: Vec3::ZERO,
@@ -289,7 +291,7 @@ impl CompositeColliderIndex {
                                 entity_num,
                                 model_idx,
                                 origin,
-                                angles_deg,
+                                basis,
                             },
                         });
                     }
@@ -740,7 +742,7 @@ fn test_prepared_collider(
             entity_num,
             model_idx,
             origin,
-            angles_deg,
+            basis,
         } => {
             if item.has_bounds
                 && (bounds.model_trace_maxs.x < item.wmin.x
@@ -752,7 +754,7 @@ fn test_prepared_collider(
             {
                 return false;
             }
-            let mut tr = clipmap.transformed_trace_unchecked_bounds(
+            let mut tr = clipmap.transformed_trace_unchecked_bounds_with_basis(
                 start,
                 end,
                 mins,
@@ -760,7 +762,7 @@ fn test_prepared_collider(
                 model_idx,
                 content_mask,
                 origin,
-                angles_deg,
+                basis,
                 capsule,
             );
             if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
@@ -845,7 +847,7 @@ fn point_contents_prepared_collider(
         PreparedColliderKind::InlineModel {
             model_idx,
             origin,
-            angles_deg,
+            basis,
             ..
         } => {
             if item.has_bounds
@@ -858,8 +860,9 @@ fn point_contents_prepared_collider(
             {
                 return 0;
             }
-            clipmap
-                .transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg)
+            clipmap.transformed_point_contents_unchecked_bounds_with_basis(
+                point, model_idx, origin, basis,
+            )
         }
         PreparedColliderKind::OrientedBox { obb, contents, .. } => {
             if item.has_bounds

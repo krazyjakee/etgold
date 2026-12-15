@@ -1,4 +1,6 @@
-use etgold_bsp::{ENAV_FORMAT_VERSION, NAV_AREA_WALKABLE, NavLink, NavPoly, NavPolyRef, NavTile};
+use etgold_bsp::{
+    ENAV_FORMAT_VERSION, NAV_AREA_WALKABLE, NavLink, NavPoly, NavPolyRef, NavPolyVerts, NavTile,
+};
 use glam::Vec3;
 
 use super::*;
@@ -80,7 +82,7 @@ fn build_two_lane_navmesh() -> EgwNavMesh {
         },
     ];
     let make_poly = |vs: [u16; 4], mins: Vec3, maxs: Vec3, first_link: u32| NavPoly {
-        verts: vs.to_vec(),
+        verts: NavPolyVerts::from(vs),
         mins,
         maxs,
         center: (mins + maxs) * 0.5,

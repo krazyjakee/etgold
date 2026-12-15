@@ -159,57 +159,57 @@ impl MsgWriter {
         Ok(())
     }
 
-    /// Write `bits` bits of `value` (`MSG_WriteBits`).
+    /// Write a single Huffman-coded byte in bitstream mode (`MSG_WriteBits(msg, byte, 8)`).
     ///
-    /// - `bits == 0` writes all 32 IEEE-754 float bits.
-    /// - Negative `bits` (`-31..=-1`) writes `|bits|` two's-complement bits.
-    /// - Non-byte-aligned low bits (`bits & 7`) are written raw LSB-first, followed by any
-    ///   remaining whole bytes Huffman-coded via [`msg_huffman_codec`].
-    pub fn write_bits(&mut self, value: i32, bits: i32) -> Result<(), NetError> {
+    /// Bit-identical to `write_byte(byte)` in bitstream mode without width validation, OOB
+    /// dispatch, or low-bit packing overhead on hot delta-compression paths.
+    #[inline]
+    pub fn write_byte_huff(&mut self, byte: u8) -> Result<(), NetError> {
         if self.overflowed {
             return Err(NetError::BufferOverflow { max: self.maxsize });
         }
-        if !(-31..=32).contains(&bits) {
+        if self.oob {
+            return Err(NetError::InvalidBitCount(8));
+        }
+        let max_bits = self.maxsize << 3;
+        if self
+            .huff
+            .offset_transmit(byte, &mut self.data, &mut self.bit, max_bits)
+            .is_err()
+            || self.bit >= max_bits
+        {
+            self.overflowed = true;
+            return Err(NetError::BufferOverflow { max: self.maxsize });
+        }
+        if (self.bit & 7) == 0 && (self.bit >> 3) < self.data.len() {
+            self.data[self.bit >> 3] = 0;
+        }
+        self.cursize = (self.bit >> 3) + 1;
+        Ok(())
+    }
+
+    /// Bitstream-only `write_bits` fast path for statically validated netfield widths (`-31..=32`).
+    #[inline]
+    pub(crate) fn write_bits_bitstream(&mut self, value: i32, bits: i32) -> Result<(), NetError> {
+        debug_assert!((-31..=32).contains(&bits));
+        if self.overflowed {
+            return Err(NetError::BufferOverflow { max: self.maxsize });
+        }
+        if self.oob {
             return Err(NetError::InvalidBitCount(bits));
         }
-
-        let mut width: usize = if bits == 0 {
+        let width: usize = if bits == 0 {
             32
         } else if bits < 0 {
             (-bits) as usize
         } else {
             bits as usize
         };
+        self.write_bits_bitstream_width(value, width)
+    }
 
-        if self.oob {
-            let byte_len = width >> 3;
-            if self.cursize + byte_len > self.maxsize {
-                self.overflowed = true;
-                return Err(NetError::BufferOverflow { max: self.maxsize });
-            }
-            match width {
-                8 => {
-                    self.data[self.cursize] = (value & 0xff) as u8;
-                    self.cursize += 1;
-                    self.bit += 8;
-                }
-                16 => {
-                    let bytes = (value as i16).to_le_bytes();
-                    self.data[self.cursize..self.cursize + 2].copy_from_slice(&bytes);
-                    self.cursize += 2;
-                    self.bit += 16;
-                }
-                32 => {
-                    let bytes = value.to_le_bytes();
-                    self.data[self.cursize..self.cursize + 4].copy_from_slice(&bytes);
-                    self.cursize += 4;
-                    self.bit += 32;
-                }
-                _ => return Err(NetError::InvalidBitCount(bits)),
-            }
-            return Ok(());
-        }
-
+    #[inline]
+    fn write_bits_bitstream_width(&mut self, value: i32, mut width: usize) -> Result<(), NetError> {
         let mask: u32 = if width == 32 {
             u32::MAX
         } else {
@@ -267,9 +267,68 @@ impl MsgWriter {
         Ok(())
     }
 
+    /// Write `bits` bits of `value` (`MSG_WriteBits`).
+    ///
+    /// - `bits == 0` writes all 32 IEEE-754 float bits.
+    /// - Negative `bits` (`-31..=-1`) writes `|bits|` two's-complement bits.
+    /// - Non-byte-aligned low bits (`bits & 7`) are written raw LSB-first, followed by any
+    ///   remaining whole bytes Huffman-coded via [`msg_huffman_codec`].
+    pub fn write_bits(&mut self, value: i32, bits: i32) -> Result<(), NetError> {
+        if self.overflowed {
+            return Err(NetError::BufferOverflow { max: self.maxsize });
+        }
+        if !(-31..=32).contains(&bits) {
+            return Err(NetError::InvalidBitCount(bits));
+        }
+
+        let width: usize = if bits == 0 {
+            32
+        } else if bits < 0 {
+            (-bits) as usize
+        } else {
+            bits as usize
+        };
+
+        if self.oob {
+            let byte_len = width >> 3;
+            if self.cursize + byte_len > self.maxsize {
+                self.overflowed = true;
+                return Err(NetError::BufferOverflow { max: self.maxsize });
+            }
+            match width {
+                8 => {
+                    self.data[self.cursize] = (value & 0xff) as u8;
+                    self.cursize += 1;
+                    self.bit += 8;
+                }
+                16 => {
+                    let bytes = (value as i16).to_le_bytes();
+                    self.data[self.cursize..self.cursize + 2].copy_from_slice(&bytes);
+                    self.cursize += 2;
+                    self.bit += 16;
+                }
+                32 => {
+                    let bytes = value.to_le_bytes();
+                    self.data[self.cursize..self.cursize + 4].copy_from_slice(&bytes);
+                    self.cursize += 4;
+                    self.bit += 32;
+                }
+                _ => return Err(NetError::InvalidBitCount(bits)),
+            }
+            return Ok(());
+        }
+
+        self.write_bits_bitstream_width(value, width)
+    }
+
     /// Write an unsigned 8-bit byte (`MSG_WriteByte`).
+    #[inline]
     pub fn write_byte(&mut self, b: u8) -> Result<(), NetError> {
-        self.write_bits(i32::from(b), 8)
+        if !self.oob {
+            self.write_byte_huff(b)
+        } else {
+            self.write_bits(i32::from(b), 8)
+        }
     }
 
     /// Write a 16-bit signed short (`MSG_WriteShort`).
@@ -456,6 +515,113 @@ impl<'a> MsgReader<'a> {
         Ok(bit)
     }
 
+    /// Read a single Huffman-coded byte in bitstream mode (`MSG_ReadBits(msg, 8)`).
+    ///
+    /// Bit- and error-identical to `read_byte()` in bitstream mode without width validation, OOB
+    /// dispatch, signedness checks, or raw-bit loop overhead.
+    #[inline]
+    pub fn read_byte_huff(&mut self) -> Result<u8, NetError> {
+        if self.readcount > self.data.len() {
+            return Err(NetError::UnexpectedEof("read past end of message"));
+        }
+        if self.oob {
+            return Err(NetError::InvalidBitCount(8));
+        }
+        let max_bits = self.data.len() << 3;
+        let Some(sym) = self.huff.offset_receive(self.data, &mut self.bit, max_bits)? else {
+            self.readcount = self.data.len() + 1;
+            return Err(NetError::UnexpectedEof("Huffman symbol past EOF"));
+        };
+        if self.bit > max_bits {
+            self.readcount = self.data.len() + 1;
+            return Err(NetError::UnexpectedEof("Huffman cursor past EOF"));
+        }
+        self.readcount = (self.bit >> 3) + 1;
+        Ok(sym)
+    }
+
+    /// Bitstream-only `read_bits` fast path for statically validated netfield widths (`-31..=32`).
+    #[inline]
+    pub(crate) fn read_bits_bitstream(&mut self, bits: i32) -> Result<i32, NetError> {
+        debug_assert!((-31..=32).contains(&bits));
+        if self.readcount > self.data.len() {
+            return Err(NetError::UnexpectedEof("read past end of message"));
+        }
+        if self.oob {
+            return Err(NetError::InvalidBitCount(bits));
+        }
+        let (orig_width, signed) = if bits == 0 {
+            (32usize, false)
+        } else if bits < 0 {
+            ((-bits) as usize, true)
+        } else {
+            (bits as usize, false)
+        };
+        self.read_bits_bitstream_width(orig_width, signed)
+    }
+
+    #[inline]
+    fn read_bits_bitstream_width(
+        &mut self,
+        orig_width: usize,
+        signed: bool,
+    ) -> Result<i32, NetError> {
+        let mut value: u32 = 0;
+        let max_bits = self.data.len() << 3;
+        let mut rem_bits = orig_width;
+        let mut nbits = 0usize;
+
+        if (rem_bits & 7) != 0 {
+            nbits = rem_bits & 7;
+            let pos = self.bit;
+            let end = pos.saturating_add(nbits);
+            if end > max_bits {
+                self.readcount = self.data.len() + 1;
+                return Err(NetError::UnexpectedEof("bitstream raw bits past EOF"));
+            }
+            // Read all `nbits` (1..=7) LSB-first in one 2-byte little-endian peek + shift +
+            // mask instead of looping bit-by-bit.
+            let byte_idx = pos >> 3;
+            let bit_idx = pos & 7;
+            let lo = u16::from(self.data[byte_idx]);
+            let hi = if bit_idx + nbits > 8 {
+                u16::from(self.data[byte_idx + 1])
+            } else {
+                0
+            };
+            let raw = (lo | (hi << 8)) >> bit_idx;
+            value = u32::from(raw) & ((1u32 << nbits) - 1);
+            self.bit = end;
+            rem_bits -= nbits;
+        }
+
+        if rem_bits > 0 {
+            for i in (0..rem_bits).step_by(8) {
+                let Some(sym) = self.huff.offset_receive(self.data, &mut self.bit, max_bits)?
+                else {
+                    self.readcount = self.data.len() + 1;
+                    return Err(NetError::UnexpectedEof("Huffman symbol past EOF"));
+                };
+                if self.bit > max_bits {
+                    self.readcount = self.data.len() + 1;
+                    return Err(NetError::UnexpectedEof("Huffman cursor past EOF"));
+                }
+                value |= u32::from(sym) << (i + nbits);
+            }
+        }
+
+        self.readcount = (self.bit >> 3) + 1;
+
+        if signed && orig_width > 0 && orig_width < 32 {
+            let sign_bit = 1u32 << (orig_width - 1);
+            if (value & sign_bit) != 0 {
+                value |= !((1u32 << orig_width) - 1);
+            }
+        }
+
+        Ok(value as i32)
+    }
+
     /// Read `bits` bits (`MSG_ReadBits`).
     ///
     /// - `bits == 0` reads 32 bits (IEEE 754 float bit pattern).
@@ -478,89 +644,44 @@ impl<'a> MsgReader<'a> {
             (bits as usize, false)
         };
 
-        let mut value: u32 = 0;
-
-        if self.oob {
-            let byte_len = orig_width >> 3;
-            if self.readcount + byte_len > self.data.len() {
-                self.readcount = self.data.len() + 1;
-                return Err(NetError::UnexpectedEof("OOB read past end of buffer"));
-            }
-            match orig_width {
-                8 => {
-                    value = u32::from(self.data[self.readcount]);
-                    self.readcount += 1;
-                    self.bit += 8;
-                }
-                16 => {
-                    let v = u16::from_le_bytes([
-                        self.data[self.readcount],
-                        self.data[self.readcount + 1],
-                    ]);
-                    value = u32::from(v);
-                    self.readcount += 2;
-                    self.bit += 16;
-                }
-                32 => {
-                    value = u32::from_le_bytes([
-                        self.data[self.readcount],
-                        self.data[self.readcount + 1],
-                        self.data[self.readcount + 2],
-                        self.data[self.readcount + 3],
-                    ]);
-                    self.readcount += 4;
-                    self.bit += 32;
-                }
-                _ => return Err(NetError::InvalidBitCount(bits)),
-            }
-        } else {
-            let max_bits = self.data.len() << 3;
-            let mut rem_bits = orig_width;
-            let mut nbits = 0usize;
-
-            if (rem_bits & 7) != 0 {
-                nbits = rem_bits & 7;
-                let pos = self.bit;
-                let end = pos.saturating_add(nbits);
-                if end > max_bits {
-                    self.readcount = self.data.len() + 1;
-                    return Err(NetError::UnexpectedEof("bitstream raw bits past EOF"));
-                }
-                // Read all `nbits` (1..=7) LSB-first in one 2-byte little-endian peek + shift +
-                // mask instead of looping bit-by-bit.
-                let byte_idx = pos >> 3;
-                let bit_idx = pos & 7;
-                let lo = u16::from(self.data[byte_idx]);
-                let hi = if bit_idx + nbits > 8 {
-                    u16::from(self.data[byte_idx + 1])
-                } else {
-                    0
-                };
-                let raw = (lo | (hi << 8)) >> bit_idx;
-                value = u32::from(raw) & ((1u32 << nbits) - 1);
-                self.bit = end;
-                rem_bits -= nbits;
-            }
-
-            if rem_bits > 0 {
-                for i in (0..rem_bits).step_by(8) {
-                    let Some(sym) = self
-                        .huff
-                        .offset_receive(self.data, &mut self.bit, max_bits)?
-                    else {
-                        self.readcount = self.data.len() + 1;
-                        return Err(NetError::UnexpectedEof("Huffman symbol past EOF"));
-                    };
-                    if self.bit > max_bits {
-                        self.readcount = self.data.len() + 1;
-                        return Err(NetError::UnexpectedEof("Huffman cursor past EOF"));
-                    }
-                    value |= u32::from(sym) << (i + nbits);
-                }
-            }
-
-            self.readcount = (self.bit >> 3) + 1;
+        if !self.oob {
+            return self.read_bits_bitstream_width(orig_width, signed);
         }
+
+        let byte_len = orig_width >> 3;
+        if self.readcount + byte_len > self.data.len() {
+            self.readcount = self.data.len() + 1;
+            return Err(NetError::UnexpectedEof("OOB read past end of buffer"));
+        }
+        let mut value: u32 = match orig_width {
+            8 => {
+                let v = u32::from(self.data[self.readcount]);
+                self.readcount += 1;
+                self.bit += 8;
+                v
+            }
+            16 => {
+                let v = u16::from_le_bytes([
+                    self.data[self.readcount],
+                    self.data[self.readcount + 1],
+                ]);
+                self.readcount += 2;
+                self.bit += 16;
+                u32::from(v)
+            }
+            32 => {
+                let v = u32::from_le_bytes([
+                    self.data[self.readcount],
+                    self.data[self.readcount + 1],
+                    self.data[self.readcount + 2],
+                    self.data[self.readcount + 3],
+                ]);
+                self.readcount += 4;
+                self.bit += 32;
+                v
+            }
+            _ => return Err(NetError::InvalidBitCount(bits)),
+        };
 
         if signed && orig_width > 0 && orig_width < 32 {
             let sign_bit = 1u32 << (orig_width - 1);
@@ -573,8 +694,13 @@ impl<'a> MsgReader<'a> {
     }
 
     /// Read an unsigned 8-bit byte (`MSG_ReadByte`).
+    #[inline]
     pub fn read_byte(&mut self) -> Result<u8, NetError> {
-        Ok(self.read_bits(8)? as u8)
+        if !self.oob {
+            self.read_byte_huff()
+        } else {
+            Ok(self.read_bits(8)? as u8)
+        }
     }
 
     /// Read a signed 16-bit short (`MSG_ReadShort`).

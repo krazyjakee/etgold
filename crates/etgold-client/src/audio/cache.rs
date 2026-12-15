@@ -23,7 +23,7 @@ mod probe;
 
 pub use prefetch::{
     PrefetchedSoundPayload, PrefetchedSounds, collect_map_precache_sound_paths,
-    prefetch_sounds_from_vfs,
+    collect_weapon_script_sound_paths, prefetch_sounds_from_vfs,
 };
 pub(crate) use probe::check_encoded_sound_decode_budget;
 pub use probe::{parse_wav_header_duration_ms, probe_wav_duration_ms_from_reader};
@@ -187,22 +187,6 @@ pub(crate) fn read_sound_bytes(vfs: &Vfs, path: &str) -> Result<Vec<u8>, VfsErro
     })
 }
 
-/// [`read_sound_bytes`] for on-demand loads: rejects (with a warning) files larger than
-/// [`MAX_SOUND_FILE_BYTES`].
-fn read_sound_bytes_capped(vfs: &Vfs, path: &str) -> Option<Vec<u8>> {
-    let bytes = read_sound_bytes(vfs, path).ok()?;
-    if bytes.len() > MAX_SOUND_FILE_BYTES {
-        tracing::warn!(
-            path = %path,
-            bytes = bytes.len(),
-            max = MAX_SOUND_FILE_BYTES,
-            "sound file exceeds size cap; ignoring"
-        );
-        return None;
-    }
-    Some(bytes)
-}
-
 /// Candidate VFS paths to probe for a requested sound path: `.wav` / `.ogg` names first as
 /// written, then with the alternate extension (common with custom ET sound packs); other names
 /// with `.wav` then `.ogg` appended.
@@ -304,6 +288,12 @@ pub struct SoundCache {
     /// Monotonic generation bumped on clear so temporary embedded URIs never collide across VFS
     /// remounts / mod switches.
     embedded_generation: u64,
+    /// Cached [`read_installed_cue`] lookup results keyed by normalized cue path (`Some(bytes)`
+    /// when a verified `legacy_v*.pk3` supplied it, `None` when absent), paired with the VFS
+    /// active-layer signature they were probed under so main-thread combat loads never rescan
+    /// `legacy/` / `legacy/dlcache/` or re-hash ZIP archives.
+    installed_cues: HashMap<String, Option<Arc<[u8]>>>,
+    installed_cues_vfs_sig: Option<u64>,
 }
 
 impl SoundCache {
@@ -359,6 +349,87 @@ impl SoundCache {
     pub fn is_missing(&self, raw_path: &str) -> bool {
         self.missing
             .contains(normalize_sound_path_cow(raw_path).as_ref())
+    }
+
+    /// Number of cached [`read_installed_cue`] lookup results (both present and absent).
+    #[cfg(test)]
+    #[must_use]
+    pub fn installed_cues_cached_count(&self) -> usize {
+        self.installed_cues.len()
+    }
+
+    /// Returns `true` when `normalized_key` already has a loaded handle, cached PCM WAV bytes, or
+    /// a prefetched encoded payload so background prefetch can skip duplicate VFS work.
+    #[must_use]
+    pub(crate) fn is_warm(&self, normalized_key: &str) -> bool {
+        self.loaded.contains_key(normalized_key)
+            || self.prefetched_encoded.contains_key(normalized_key)
+            || wav_vfs_path(normalized_key)
+                .is_some_and(|wav| self.wav_bytes.contains_key(wav.as_ref()))
+    }
+
+    /// Cached lookup of verified local ET:Legacy hit cues (`LEGACY_HITS`), invalidated whenever
+    /// `vfs.active_layer_signature()` changes.
+    fn lookup_installed_hit_sound(&mut self, vfs: &Vfs, path: &str) -> Option<Vec<u8>> {
+        let norm = normalize_sound_path_cow(path);
+        let &(entry, digest) = LEGACY_HITS
+            .iter()
+            .find(|(name, _)| *name == norm.as_ref())?;
+        let sig = vfs.active_layer_signature();
+        if self.installed_cues_vfs_sig != Some(sig) {
+            self.installed_cues.clear();
+            self.installed_cues_vfs_sig = Some(sig);
+        }
+        if let Some(cached) = self.installed_cues.get(entry) {
+            return cached.as_deref().map(<[u8]>::to_vec);
+        }
+        let probed = read_installed_cue(vfs, entry, digest).map(Arc::<[u8]>::from);
+        let out = probed.as_deref().map(<[u8]>::to_vec);
+        self.installed_cues.insert(entry.to_owned(), probed);
+        out
+    }
+
+    fn read_sound_bytes_cached(&mut self, vfs: &Vfs, path: &str) -> Result<Vec<u8>, VfsError> {
+        let read = if is_menu_sound_path(path) {
+            vfs.read_base_bytes(path)
+        } else {
+            vfs.read_bytes(path)
+        };
+        read.or_else(|err| {
+            self.lookup_installed_hit_sound(vfs, path)
+                .or_else(|| bundled_sound_bytes(path).map(<[u8]>::to_vec))
+                .ok_or(err)
+        })
+    }
+
+    fn read_sound_bytes_capped_cached(&mut self, vfs: &Vfs, path: &str) -> Option<Vec<u8>> {
+        let bytes = self.read_sound_bytes_cached(vfs, path).ok()?;
+        if bytes.len() > MAX_SOUND_FILE_BYTES {
+            tracing::warn!(
+                path = %path,
+                bytes = bytes.len(),
+                max = MAX_SOUND_FILE_BYTES,
+                "sound file exceeds size cap; ignoring"
+            );
+            return None;
+        }
+        Some(bytes)
+    }
+
+    fn read_sound_candidate_cached(
+        &mut self,
+        vfs: &Vfs,
+        key: &str,
+    ) -> Result<(String, Vec<u8>), &'static str> {
+        for candidate in candidate_vfs_paths(key) {
+            if let Ok(bytes) = self.read_sound_bytes_cached(vfs, &candidate) {
+                if bytes.is_empty() {
+                    return Err("audio file in VFS is empty");
+                }
+                return Ok((candidate, bytes));
+            }
+        }
+        Err("not found in VFS")
     }
 
     /// Returns the cached PCM WAV duration in milliseconds for `raw_path`, if known.
@@ -514,7 +585,7 @@ impl SoundCache {
             self.insert_duration_ms(wav_path.as_ref(), dur);
             return Some(dur);
         }
-        let bytes = read_sound_bytes_capped(vfs?, &wav_path)?;
+        let bytes = self.read_sound_bytes_capped_cached(vfs?, &wav_path)?;
         let dur = parse_wav_header(&bytes)?.duration_ms();
         let arc_bytes: Arc<[u8]> = Arc::from(bytes);
         self.insert_duration_ms(wav_path.as_ref(), dur);
@@ -579,6 +650,8 @@ impl SoundCache {
         self.prefetched_encoded.clear();
         self.synced_vfs_ptr = None;
         self.synced_vfs_sig = 0;
+        self.installed_cues.clear();
+        self.installed_cues_vfs_sig = None;
         self.embedded_generation = self.embedded_generation.wrapping_add(1);
         if let Some(embedded) = embedded {
             for (rel_path, _) in self.pending_embedded.drain(..) {
@@ -614,7 +687,7 @@ impl SoundCache {
             if let Some((cached, dur)) = self.wav_bytes.get(wav_path.as_ref()) {
                 (Arc::clone(cached), Some(*dur))
             } else {
-                let bytes = read_sound_bytes_capped(vfs?, &wav_path)?;
+                let bytes = self.read_sound_bytes_capped_cached(vfs?, &wav_path)?;
                 let dur = parse_wav_header(&bytes).map(|info| info.duration_ms());
                 let arc: Arc<[u8]> = Arc::from(bytes);
                 if let Some(dur) = dur {
@@ -735,7 +808,7 @@ impl SoundCache {
                     }
                     return None;
                 };
-                let (path, bytes) = match read_sound_candidate(vfs, key) {
+                let (path, bytes) = match self.read_sound_candidate_cached(vfs, key) {
                     Ok(sound) => sound,
                     Err(reason) => {
                         self.record_missing_with_level(key, reason, warn_if_missing);

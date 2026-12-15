@@ -1,5 +1,10 @@
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::ops::{Deref, DerefMut, Index, IndexMut};
+
 use glam::Vec3;
-use serde::{Deserialize, Serialize};
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Magic header bytes for binary ETGold Tiled Navigation Mesh (`ENAV1`) files.
 pub const ENAV_MAGIC: [u8; 4] = *b"ENAV";
@@ -208,11 +213,255 @@ pub struct NavLink {
     pub portal_right: Vec3,
 }
 
+/// Inline fixed-capacity vertex index list for a convex [`NavPoly`] (at most
+/// [`MAX_NAV_VERTS_PER_POLY`] vertices, stored inline with zero heap allocation).
+#[derive(Clone, Copy, Eq)]
+pub struct NavPolyVerts {
+    data: [u16; MAX_NAV_VERTS_PER_POLY],
+    len: u8,
+}
+
+impl NavPolyVerts {
+    /// Construct an empty inline vertex list.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            data: [0; MAX_NAV_VERTS_PER_POLY],
+            len: 0,
+        }
+    }
+
+    /// Construct from a slice, returning `None` if `slice.len() > MAX_NAV_VERTS_PER_POLY`.
+    #[inline]
+    #[must_use]
+    pub fn try_from_slice(slice: &[u16]) -> Option<Self> {
+        if slice.len() > MAX_NAV_VERTS_PER_POLY {
+            return None;
+        }
+        let mut data = [0_u16; MAX_NAV_VERTS_PER_POLY];
+        data[..slice.len()].copy_from_slice(slice);
+        Some(Self {
+            data,
+            len: slice.len() as u8,
+        })
+    }
+
+    /// Number of stored vertex indices (`<= MAX_NAV_VERTS_PER_POLY`).
+    #[inline]
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Returns `true` when no vertex indices are stored.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Borrow the active vertex indices as a contiguous slice.
+    #[inline]
+    #[must_use]
+    pub fn as_slice(&self) -> &[u16] {
+        &self.data[..usize::from(self.len)]
+    }
+
+    /// Mutably borrow the active vertex indices as a contiguous slice.
+    #[inline]
+    #[must_use]
+    pub fn as_mut_slice(&mut self) -> &mut [u16] {
+        &mut self.data[..usize::from(self.len)]
+    }
+
+    /// Append `vert_idx` if below [`MAX_NAV_VERTS_PER_POLY`], returning `true` on success.
+    #[inline]
+    pub fn push(&mut self, vert_idx: u16) -> bool {
+        let idx = usize::from(self.len);
+        if idx >= MAX_NAV_VERTS_PER_POLY {
+            return false;
+        }
+        self.data[idx] = vert_idx;
+        self.len += 1;
+        true
+    }
+}
+
+impl Default for NavPolyVerts {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for NavPolyVerts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+impl PartialEq for NavPolyVerts {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Hash for NavPolyVerts {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
+impl Deref for NavPolyVerts {
+    type Target = [u16];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl DerefMut for NavPolyVerts {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.as_mut_slice()
+    }
+}
+
+impl AsRef<[u16]> for NavPolyVerts {
+    #[inline]
+    fn as_ref(&self) -> &[u16] {
+        self.as_slice()
+    }
+}
+
+impl AsMut<[u16]> for NavPolyVerts {
+    #[inline]
+    fn as_mut(&mut self) -> &mut [u16] {
+        self.as_mut_slice()
+    }
+}
+
+impl Index<usize> for NavPolyVerts {
+    type Output = u16;
+
+    #[inline]
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.as_slice()[index]
+    }
+}
+
+impl IndexMut<usize> for NavPolyVerts {
+    #[inline]
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        &mut self.as_mut_slice()[index]
+    }
+}
+
+impl<'a> IntoIterator for &'a NavPolyVerts {
+    type Item = &'a u16;
+    type IntoIter = std::slice::Iter<'a, u16>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut NavPolyVerts {
+    type Item = &'a mut u16;
+    type IntoIter = std::slice::IterMut<'a, u16>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_mut_slice().iter_mut()
+    }
+}
+
+impl IntoIterator for NavPolyVerts {
+    type Item = u16;
+    type IntoIter = std::iter::Take<std::array::IntoIter<u16, MAX_NAV_VERTS_PER_POLY>>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.data.into_iter().take(usize::from(self.len))
+    }
+}
+
+impl From<&[u16]> for NavPolyVerts {
+    #[inline]
+    fn from(slice: &[u16]) -> Self {
+        debug_assert!(slice.len() <= MAX_NAV_VERTS_PER_POLY);
+        let count = slice.len().min(MAX_NAV_VERTS_PER_POLY);
+        let mut data = [0_u16; MAX_NAV_VERTS_PER_POLY];
+        data[..count].copy_from_slice(&slice[..count]);
+        Self {
+            data,
+            len: count as u8,
+        }
+    }
+}
+
+impl From<Vec<u16>> for NavPolyVerts {
+    #[inline]
+    fn from(vec: Vec<u16>) -> Self {
+        Self::from(vec.as_slice())
+    }
+}
+
+impl<const N: usize> From<[u16; N]> for NavPolyVerts {
+    #[inline]
+    fn from(arr: [u16; N]) -> Self {
+        Self::from(arr.as_slice())
+    }
+}
+
+impl Serialize for NavPolyVerts {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for NavPolyVerts {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NavPolyVertsVisitor;
+
+        impl<'de> Visitor<'de> for NavPolyVertsVisitor {
+            type Value = NavPolyVerts;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(
+                    formatter,
+                    "a sequence of at most {MAX_NAV_VERTS_PER_POLY} vertex indices"
+                )
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut verts = NavPolyVerts::new();
+                while let Some(v) = seq.next_element::<u16>()? {
+                    if !verts.push(v) {
+                        return Err(serde::de::Error::invalid_length(
+                            MAX_NAV_VERTS_PER_POLY + 1,
+                            &self,
+                        ));
+                    }
+                }
+                Ok(verts)
+            }
+        }
+
+        deserializer.deserialize_seq(NavPolyVertsVisitor)
+    }
+}
+
 /// Convex walkable polygon inside a [`NavTile`] (CCW vertex winding viewed from `+Z`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NavPoly {
     /// Indices into [`NavTile::verts`] (`3..=MAX_NAV_VERTS_PER_POLY`).
-    pub verts: Vec<u16>,
+    pub verts: NavPolyVerts,
     /// Conservative axial AABB minimum in Z-up world coordinates.
     pub mins: Vec3,
     /// Conservative axial AABB maximum in Z-up world coordinates.

@@ -4,7 +4,10 @@ use crate::error::NetError;
 use crate::huffman::{StaticHuffCodec, msg_huffman_codec};
 use crate::msg::{MsgReader, MsgWriter};
 
-use super::{EntityState, FLOAT_INT_BIAS, FLOAT_INT_BITS, PlayerState, ProtocolProfile, UserCmd};
+use super::{
+    ENTITY_RAW_FIELDS, EntityState, FLOAT_INT_BIAS, FLOAT_INT_BITS, PlayerState, ProtocolProfile,
+    UserCmd,
+};
 
 /// Write a keyed delta `usercmd_t` (`MSG_WriteDeltaUsercmdKey`).
 pub fn write_delta_usercmd_key(
@@ -112,45 +115,28 @@ pub fn read_delta_usercmd_key(
     Ok(to)
 }
 
-/// Write a delta-compressed `entityState_t` (`MSG_WriteDeltaEntity`).
+/// Write a delta-compressed `entityState_t` (`MSG_WriteDeltaEntity`) from pre-marshaled raw
+/// 32-bit netfield arrays (`from_raw` -> `to_raw`).
 ///
-/// Passing `to = None` emits a remove record for `from.number`.
-pub fn write_delta_entity(
+/// Callers encoding the same `EntityState` across many clients can marshal `to.raw_fields()` once
+/// per tick and pass it here to avoid repeated 71-field marshaling.
+pub fn write_delta_entity_raw(
     writer: &mut MsgWriter,
-    from: &EntityState,
-    to: Option<&EntityState>,
+    from_raw: &[u32; ENTITY_RAW_FIELDS],
+    to_raw: &[u32; ENTITY_RAW_FIELDS],
+    to_number: i32,
     force: bool,
     profile: ProtocolProfile,
 ) -> Result<(), NetError> {
     let fields = profile.entity_state_fields();
     let entity_num_bits = profile.entity_num_bits();
     let max_gentities = profile.max_gentities() as i32;
-    let Some(to) = to else {
-        writer.write_bits(from.number, entity_num_bits)?;
-        writer.write_bit(true)?; // remove
-        return Ok(());
-    };
-
-    if to.number < 0 || to.number >= max_gentities {
+    if to_number < 0 || to_number >= max_gentities {
         return Err(NetError::Protocol(format!(
-            "write_delta_entity: bad entity number {}",
-            to.number
+            "write_delta_entity: bad entity number {to_number}"
         )));
     }
 
-    // Fast path for unchanged entities: avoid copying/scanning 71 fields.
-    if from == to {
-        if !force {
-            return Ok(());
-        }
-        writer.write_bits(to.number, entity_num_bits)?;
-        writer.write_bit(false)?; // not removed
-        writer.write_bit(false)?; // no delta
-        return Ok(());
-    }
-
-    let from_raw = from.raw_fields();
-    let to_raw = to.raw_fields();
     let mut lc = 0usize;
     for i in (0..fields.len()).rev() {
         if from_raw[i] != to_raw[i] {
@@ -163,16 +149,16 @@ pub fn write_delta_entity(
         if !force {
             return Ok(());
         }
-        writer.write_bits(to.number, entity_num_bits)?;
+        writer.write_bits_bitstream(to_number, entity_num_bits)?;
         writer.write_bit(false)?; // not removed
         writer.write_bit(false)?; // no delta
         return Ok(());
     }
 
-    writer.write_bits(to.number, entity_num_bits)?;
+    writer.write_bits_bitstream(to_number, entity_num_bits)?;
     writer.write_bit(false)?; // not removed
     writer.write_bit(true)?; // has delta
-    writer.write_byte(lc as u8)?;
+    writer.write_byte_huff(lc as u8)?;
 
     for (i, field) in fields[..lc].iter().enumerate() {
         let fv = from_raw[i];
@@ -190,52 +176,85 @@ pub fn write_delta_entity(
                 writer.write_bit(true)?;
                 if let Some(biased) = quantize_small_float(full) {
                     writer.write_bit(false)?;
-                    writer.write_bits(biased, FLOAT_INT_BITS)?;
+                    writer.write_bits_bitstream(biased, FLOAT_INT_BITS)?;
                 } else {
                     writer.write_bit(true)?;
-                    writer.write_bits(tv as i32, 32)?;
+                    writer.write_bits_bitstream(tv as i32, 32)?;
                 }
             }
         } else if tv == 0 {
             writer.write_bit(false)?;
         } else {
             writer.write_bit(true)?;
-            writer.write_bits(tv as i32, field.bits)?;
+            writer.write_bits_bitstream(tv as i32, field.bits)?;
         }
     }
 
     Ok(())
 }
 
-/// Exact Protocol 84 bitstream cost (in bits) of [`write_delta_entity`] for `from -> Some(to)`
-/// computed directly from static Huffman code lengths with zero buffer writes.
+/// Write a delta-compressed `entityState_t` (`MSG_WriteDeltaEntity`).
 ///
-/// Returns `None` if `to.number` is outside `0..profile.max_gentities()`.
-#[must_use]
-pub fn delta_entity_bit_len(
+/// Passing `to = None` emits a remove record for `from.number`.
+pub fn write_delta_entity(
+    writer: &mut MsgWriter,
     from: &EntityState,
-    to: &EntityState,
+    to: Option<&EntityState>,
+    force: bool,
+    profile: ProtocolProfile,
+) -> Result<(), NetError> {
+    let entity_num_bits = profile.entity_num_bits();
+    let max_gentities = profile.max_gentities() as i32;
+    let Some(to) = to else {
+        writer.write_bits_bitstream(from.number, entity_num_bits)?;
+        writer.write_bit(true)?; // remove
+        return Ok(());
+    };
+
+    if to.number < 0 || to.number >= max_gentities {
+        return Err(NetError::Protocol(format!(
+            "write_delta_entity: bad entity number {}",
+            to.number
+        )));
+    }
+
+    // Fast path for unchanged entities: avoid copying/scanning 71 fields.
+    if from == to {
+        if !force {
+            return Ok(());
+        }
+        writer.write_bits_bitstream(to.number, entity_num_bits)?;
+        writer.write_bit(false)?; // not removed
+        writer.write_bit(false)?; // no delta
+        return Ok(());
+    }
+
+    let from_raw = from.raw_fields();
+    let to_raw = to.raw_fields();
+    write_delta_entity_raw(writer, &from_raw, &to_raw, to.number, force, profile)
+}
+
+/// Exact Protocol 84 bitstream cost (in bits) of [`write_delta_entity_raw`] for `from_raw ->
+/// to_raw` computed directly from static Huffman code lengths with zero buffer writes.
+///
+/// Returns `None` if `to_number` is outside `0..profile.max_gentities()`.
+#[must_use]
+pub fn delta_entity_bit_len_raw(
+    from_raw: &[u32; ENTITY_RAW_FIELDS],
+    to_raw: &[u32; ENTITY_RAW_FIELDS],
+    to_number: i32,
     force: bool,
     profile: ProtocolProfile,
 ) -> Option<usize> {
     let fields = profile.entity_state_fields();
     let entity_num_bits = profile.entity_num_bits();
     let max_gentities = profile.max_gentities() as i32;
-    if to.number < 0 || to.number >= max_gentities {
+    if to_number < 0 || to_number >= max_gentities {
         return None;
     }
 
     let huff = msg_huffman_codec();
 
-    if from == to {
-        if !force {
-            return Some(0);
-        }
-        return Some(huff_bits_len(huff, to.number, entity_num_bits) + 2);
-    }
-
-    let from_raw = from.raw_fields();
-    let to_raw = to.raw_fields();
     let mut lc = 0usize;
     for i in (0..fields.len()).rev() {
         if from_raw[i] != to_raw[i] {
@@ -248,10 +267,10 @@ pub fn delta_entity_bit_len(
         if !force {
             return Some(0);
         }
-        return Some(huff_bits_len(huff, to.number, entity_num_bits) + 2);
+        return Some(huff_bits_len(huff, to_number, entity_num_bits) + 2);
     }
 
-    let mut bits = huff_bits_len(huff, to.number, entity_num_bits) + 2 + huff.bit_len(lc as u8);
+    let mut bits = huff_bits_len(huff, to_number, entity_num_bits) + 2 + huff.bit_len(lc as u8);
     for (i, field) in fields[..lc].iter().enumerate() {
         let fv = from_raw[i];
         let tv = to_raw[i];
@@ -280,6 +299,36 @@ pub fn delta_entity_bit_len(
     }
 
     Some(bits)
+}
+
+/// Exact Protocol 84 bitstream cost (in bits) of [`write_delta_entity`] for `from -> Some(to)`
+/// computed directly from static Huffman code lengths with zero buffer writes.
+///
+/// Returns `None` if `to.number` is outside `0..profile.max_gentities()`.
+#[must_use]
+pub fn delta_entity_bit_len(
+    from: &EntityState,
+    to: &EntityState,
+    force: bool,
+    profile: ProtocolProfile,
+) -> Option<usize> {
+    let entity_num_bits = profile.entity_num_bits();
+    let max_gentities = profile.max_gentities() as i32;
+    if to.number < 0 || to.number >= max_gentities {
+        return None;
+    }
+
+    if from == to {
+        if !force {
+            return Some(0);
+        }
+        let huff = msg_huffman_codec();
+        return Some(huff_bits_len(huff, to.number, entity_num_bits) + 2);
+    }
+
+    let from_raw = from.raw_fields();
+    let to_raw = to.raw_fields();
+    delta_entity_bit_len_raw(&from_raw, &to_raw, to.number, force, profile)
 }
 
 #[inline]
@@ -341,7 +390,7 @@ pub(crate) fn read_delta_entity_opt(
     }
 
     let fields = profile.entity_state_fields();
-    let lc = usize::from(reader.read_byte()?);
+    let lc = usize::from(reader.read_byte_huff()?);
     if lc > fields.len() {
         return Err(NetError::Protocol(format!(
             "invalid entityState field count {lc} (max {})",
@@ -360,16 +409,16 @@ pub(crate) fn read_delta_entity_opt(
             if !reader.read_bit()? {
                 to.set_field_raw(i, 0.0f32.to_bits());
             } else if !reader.read_bit()? {
-                let trunc = reader.read_bits(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
+                let trunc = reader.read_bits_bitstream(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
                 to.set_field_raw(i, (trunc as f32).to_bits());
             } else {
-                let bits = reader.read_bits(32)? as u32;
+                let bits = reader.read_bits_bitstream(32)? as u32;
                 to.set_field_raw(i, bits);
             }
         } else if !reader.read_bit()? {
             to.set_field_raw(i, 0);
         } else {
-            let val = reader.read_bits(field.bits)? as u32;
+            let val = reader.read_bits_bitstream(field.bits)? as u32;
             to.set_field_raw(i, val);
         }
     }
@@ -417,7 +466,7 @@ pub fn write_delta_playerstate(
         }
     }
 
-    writer.write_byte(lc as u8)?;
+    writer.write_byte_huff(lc as u8)?;
 
     for (i, field) in fields[..lc].iter().enumerate() {
         let fv = from_raw[i];
@@ -431,13 +480,13 @@ pub fn write_delta_playerstate(
             let full = f32::from_bits(tv);
             if let Some(biased) = quantize_small_float(full) {
                 writer.write_bit(false)?;
-                writer.write_bits(biased, FLOAT_INT_BITS)?;
+                writer.write_bits_bitstream(biased, FLOAT_INT_BITS)?;
             } else {
                 writer.write_bit(true)?;
-                writer.write_bits(tv as i32, 32)?;
+                writer.write_bits_bitstream(tv as i32, 32)?;
             }
         } else {
-            writer.write_bits(tv as i32, field.bits)?;
+            writer.write_bits_bitstream(tv as i32, field.bits)?;
         }
     }
 
@@ -506,7 +555,7 @@ pub fn read_delta_playerstate(
     let mut to = from.cloned().unwrap_or_default();
     let fields = profile.player_state_fields();
 
-    let lc = usize::from(reader.read_byte()?);
+    let lc = usize::from(reader.read_byte_huff()?);
     if lc > fields.len() {
         return Err(NetError::Protocol(format!(
             "invalid playerState field count {lc} (max {})",
@@ -520,14 +569,14 @@ pub fn read_delta_playerstate(
         }
         if field.bits == 0 {
             if !reader.read_bit()? {
-                let trunc = reader.read_bits(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
+                let trunc = reader.read_bits_bitstream(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
                 to.set_field_raw(i, (trunc as f32).to_bits());
             } else {
-                let bits = reader.read_bits(32)? as u32;
+                let bits = reader.read_bits_bitstream(32)? as u32;
                 to.set_field_raw(i, bits);
             }
         } else {
-            let val = reader.read_bits(field.bits)? as u32;
+            let val = reader.read_bits_bitstream(field.bits)? as u32;
             to.set_field_raw(i, val);
         }
     }
@@ -868,6 +917,75 @@ mod tests {
             let mut w_diff_num = MsgWriter::new(128);
             write_delta_entity(&mut w_diff_num, &ent, Some(&diff_num), false, profile).unwrap();
             assert_eq!(w_diff_num.bit_pos(), 0);
+        }
+    }
+
+    #[test]
+    fn raw_delta_helpers_and_huff_byte_fast_paths_are_bit_exact() {
+        assert_eq!(
+            EntityState::default().raw_fields(),
+            crate::protocol::ZERO_ENTITY_RAW_FIELDS
+        );
+
+        let from = EntityState {
+            number: 12,
+            e_type: 1,
+            pos: Trajectory {
+                tr_type: TrajectoryType::Interpolate,
+                tr_type_raw: TrajectoryType::Interpolate.as_i32(),
+                tr_time: 1000,
+                tr_base: Vec3::new(10.0, -20.5, 30.0),
+                tr_delta: Vec3::new(1.0, 2.0, 0.0),
+                ..Trajectory::default()
+            },
+            weapon: 5,
+            ..EntityState::default()
+        };
+        let to = EntityState {
+            number: 12,
+            e_type: 1,
+            e_flags: 0x0001_0004,
+            pos: Trajectory {
+                tr_type: TrajectoryType::LinearStop,
+                tr_type_raw: TrajectoryType::LinearStop.as_i32(),
+                tr_time: 1050,
+                tr_duration: 250,
+                tr_base: Vec3::new(14.0, -20.5, 30.25),
+                tr_delta: Vec3::new(100.0, 0.0, -12.0),
+            },
+            weapon: 8,
+            ai_state: 1,
+            ..EntityState::default()
+        };
+        let mut from_raw = [0u32; ENTITY_RAW_FIELDS];
+        from.raw_fields_into(&mut from_raw);
+        let to_raw = to.raw_fields();
+
+        for profile in [ProtocolProfile::EtLegacy, ProtocolProfile::EtGoldNative] {
+            for force in [false, true] {
+                assert_eq!(
+                    delta_entity_bit_len_raw(&from_raw, &to_raw, to.number, force, profile),
+                    delta_entity_bit_len(&from, &to, force, profile)
+                );
+
+                let mut w_std = MsgWriter::new(512);
+                write_delta_entity(&mut w_std, &from, Some(&to), force, profile).unwrap();
+                let mut w_raw = MsgWriter::new(512);
+                write_delta_entity_raw(&mut w_raw, &from_raw, &to_raw, to.number, force, profile)
+                    .unwrap();
+                assert_eq!(w_raw.bit_pos(), w_std.bit_pos());
+                assert_eq!(w_raw.into_bytes(), w_std.into_bytes());
+            }
+        }
+
+        let mut wb = MsgWriter::new(1024);
+        for b in 0u8..=255 {
+            wb.write_byte_huff(b).unwrap();
+        }
+        let bytes = wb.into_bytes();
+        let mut rb = MsgReader::new(&bytes);
+        for b in 0u8..=255 {
+            assert_eq!(rb.read_byte_huff().unwrap(), b);
         }
     }
 }

@@ -124,6 +124,7 @@ impl PredictionState {
             clipmap,
             dynamic_colliders,
             0.0,
+            None,
         )
     }
 
@@ -131,6 +132,10 @@ impl PredictionState {
     /// `frame.cg_time + sub_ms` (`sub_ms` in `[0.0, 1.0)`), keeping followed/interpolated view
     /// angles and vehicle smoothing aligned with sub-ms entity interpolation on high-refresh
     /// displays.
+    ///
+    /// When `pre_synced_index` is `Some`, it must already be synced with `(clipmap,
+    /// dynamic_colliders)` so on-foot prediction without active brush movers can reuse it without
+    /// a second `CompositeColliderIndex::sync`.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(crate) fn predict_interpolated_with_rendered_sub_ms(
         &mut self,
@@ -141,6 +146,7 @@ impl PredictionState {
         clipmap: &ClipMap,
         dynamic_colliders: &[DynamicEntityCollider],
         sub_ms: f32,
+        pre_synced_index: Option<&CompositeColliderIndex>,
     ) -> &PlayerState {
         let sub = if sub_ms.is_finite() {
             sub_ms.clamp(0.0, 1.0)
@@ -337,6 +343,7 @@ impl PredictionState {
             self.last_mover_pose = None;
             self.last_physics_time = i32::MIN;
             self.last_auth_command_time = i32::MIN;
+            self.idle_cache = None;
             self.predicted_pmove = player_state_to_pmove(&ps);
             self.predicted_ps = ps;
             self.last_replayed_count = 0;
@@ -438,6 +445,7 @@ impl PredictionState {
                 self.last_mover_pose = None;
                 self.last_physics_time = i32::MIN;
                 self.last_auth_command_time = i32::MIN;
+                self.idle_cache = None;
                 self.predicted_pmove = player_state_to_pmove(&ps);
                 self.predicted_ps = ps;
                 self.last_replayed_count = simulated;
@@ -468,6 +476,63 @@ impl PredictionState {
                     "CG_PredictPlayerState: exceeded PACKET_BACKUP on commands".to_owned()
                 });
             }
+        }
+
+        let latest_cmd = self.cmd_buffer[(current.max(0) as usize) & CMD_MASK];
+        let has_entities = !frame.entities.is_empty();
+        let can_reuse_idle = self.valid
+            && self.config.optimize_prediction
+            && self.config.show_miss == 0
+            && !teleported
+            && !new_life
+            && !self.stats.exceeded_cmd_backup
+            && !etmain_ext_reset
+            && !sidearm_ext_changed
+            && (current <= 0 || self.ext_captured_cmd == current)
+            && self.last_physics_time == frame.physics_time
+            && self.last_auth_command_time == authoritative_ps.command_time
+            && self.last_mover_pose.is_none()
+            && self.idle_cache.as_ref().is_some_and(|c| {
+                c.physics_time == frame.physics_time
+                    && c.cmd_number == current
+                    && c.latest_cmd == latest_cmd
+                    && c.pmove_config == self.pmove_config
+                    && c.local_tag_parent == self.local_tag_parent
+                    && c.local_tag_mover == self.local_tag_mover
+                    && c.has_entities == has_entities
+                    && c.base_pm.command_time == old_command_time
+                    && c.base_pm.origin == old_origin
+                    && (c.base_pm.ground_entity_num <= 0
+                        || c.base_pm.ground_entity_num >= ENTITYNUM_MAX_NORMAL)
+                    && self
+                        .active_rider_mover(c.base_pm.eflags, c.base_pm.ground_entity_num)
+                        .is_none()
+                    && c.dynamic_colliders.as_slice() == dynamic_colliders
+                    && c.auth_ps == *authoritative_ps
+            });
+        if can_reuse_idle {
+            let (base_is_mounted, played_back) = {
+                let cache = self
+                    .idle_cache
+                    .as_ref()
+                    .expect("checked is_some in can_reuse_idle");
+                (cache.base_pm.is_mounted(), cache.played_back_count)
+            };
+
+            // Parity with `measure_error` when `cur_command_time == old_command_time` and
+            // `old_origin == cur_origin` on world/air ground (no mover carry).
+            if base_is_mounted {
+                self.predicted_error = Vec3::ZERO;
+                self.last_prediction_error = 0.0;
+            } else {
+                self.last_prediction_error = 0.0;
+                self.miss_stats.record(0.0, false, false);
+            }
+
+            self.stats.num_played_back = played_back;
+            self.last_replayed_count = 0;
+            self.frame_mover_step = None;
+            return &self.predicted_ps;
         }
 
         // Fill in the current cmd with the latest prediction from `cg.pmext`, once per
@@ -534,16 +599,26 @@ impl PredictionState {
             }
             mover_colliders.extend_from_slice(&self.cached_movers);
         }
-        let colliders: &[DynamicEntityCollider] = if spectator {
-            &[]
-        } else if use_mover_colliders {
-            &mover_colliders
+        let mut owned_collider_index: Option<CompositeColliderIndex> = None;
+        if !spectator && (use_mover_colliders || pre_synced_index.is_none()) {
+            let colliders = if use_mover_colliders {
+                &mover_colliders[..]
+            } else {
+                dynamic_colliders
+            };
+            let mut idx = std::mem::take(&mut self.collider_index);
+            idx.sync(clipmap, colliders);
+            owned_collider_index = Some(idx);
+        }
+        let active_collider_index: &CompositeColliderIndex = if spectator {
+            static EMPTY: CompositeColliderIndex = CompositeColliderIndex::new();
+            &EMPTY
+        } else if let Some(ref idx) = owned_collider_index {
+            idx
         } else {
-            dynamic_colliders
+            pre_synced_index.expect("checked is_some above")
         };
-        let mut collider_index = std::mem::take(&mut self.collider_index);
-        collider_index.sync(clipmap, colliders);
-        let world = CompositeWorld::with_collider_index(clipmap, &collider_index);
+        let world = CompositeWorld::with_collider_index(clipmap, active_collider_index);
 
         let mut cfg = self.pmove_config;
         cfg.client_prediction = true;
@@ -640,6 +715,7 @@ impl PredictionState {
         let oldest = full_predict_from.max(1);
         let mut ext_seeded = false;
         let mut pending_playback_idx: Option<usize> = None;
+        let mut hit_backup_ring_full = false;
         for cmd_num in oldest..=current.max(0) {
             let idx = (cmd_num as usize) & CMD_MASK;
             let cmd = self.cmd_buffer[idx];
@@ -705,9 +781,11 @@ impl PredictionState {
             // A missing or misaligned saved state is re-predicted from here forward rather than
             // playing back a stale saved pose (which causes local rubber-banding when `CMD_BACKUP`
             // rolls or `pmove_fixed` changes).
-            let mut run = !optimize
-                || cmd_num >= predict_cmd
-                || (state_index + 1) % MAX_BACKUP_STATES == self.backup_state_top;
+            let ring_full = (state_index + 1) % MAX_BACKUP_STATES == self.backup_state_top;
+            if ring_full {
+                hit_backup_ring_full = true;
+            }
+            let mut run = !optimize || cmd_num >= predict_cmd || ring_full;
             if !run {
                 match self.backup_states[state_index].as_ref() {
                     Some(saved)
@@ -828,7 +906,9 @@ impl PredictionState {
 
         // Release `world`'s borrow of `collider_index` and `mover_colliders` and return both
         // scratch allocations.
-        self.collider_index = collider_index;
+        if let Some(idx) = owned_collider_index {
+            self.collider_index = idx;
+        }
         self.mover_colliders_scratch = mover_colliders;
 
         // The last command may have brought the replay to the time last frame's prediction
@@ -860,6 +940,54 @@ impl PredictionState {
 
         self.last_replayed_count = replayed;
         self.valid = true;
+
+        let on_world_or_air = pm_state.ground_entity_num <= 0
+            || pm_state.ground_entity_num >= ENTITYNUM_MAX_NORMAL;
+        let cache_eligible = optimize
+            && !self.stats.exceeded_cmd_backup
+            && self.config.show_miss == 0
+            && pm_state.origin.is_finite()
+            && on_world_or_air
+            && self
+                .active_rider_mover(pm_state.eflags, pm_state.ground_entity_num)
+                .is_none()
+            && (!moved || (self.last_predicted_command == current && !hit_backup_ring_full));
+        if cache_eligible {
+            let played_back_count = self.stats.num_predicted + self.stats.num_played_back;
+            match &mut self.idle_cache {
+                Some(cache) => {
+                    cache.physics_time = physics_time;
+                    cache.auth_ps.clone_from(authoritative_ps);
+                    cache.cmd_number = current;
+                    cache.latest_cmd = latest_cmd;
+                    cache.pmove_config = self.pmove_config;
+                    cache.local_tag_parent = self.local_tag_parent;
+                    cache.local_tag_mover = self.local_tag_mover;
+                    cache.has_entities = has_entities;
+                    cache.dynamic_colliders.clear();
+                    cache.dynamic_colliders.extend_from_slice(dynamic_colliders);
+                    cache.base_pm.clone_from(&pm_state);
+                    cache.played_back_count = played_back_count;
+                }
+                None => {
+                    self.idle_cache = Some(PredictIdleCache {
+                        physics_time,
+                        auth_ps: authoritative_ps.clone(),
+                        cmd_number: current,
+                        latest_cmd,
+                        pmove_config: self.pmove_config,
+                        local_tag_parent: self.local_tag_parent,
+                        local_tag_mover: self.local_tag_mover,
+                        has_entities,
+                        dynamic_colliders: dynamic_colliders.to_vec(),
+                        base_pm: pm_state.clone(),
+                        played_back_count,
+                    });
+                }
+            }
+        } else {
+            self.idle_cache = None;
+        }
 
         if !moved {
             self.miss(SHOWMISS_ERRORS, || {

@@ -330,7 +330,7 @@ pub fn view_damage_fade(frac: f32) -> f32 {
 #[derive(Resource, Debug, Default)]
 pub struct DamageOverlayImages {
     initialized: bool,
-    source: Option<usize>,
+    source: Option<u64>,
     /// `viewBloodBlend1..5` (VFS-loaded with crimson lift, or procedural organic splat fallback).
     pub blood: [Option<Handle<Image>>; 5],
     /// `viewFlashFire1..16`.

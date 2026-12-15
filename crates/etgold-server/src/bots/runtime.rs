@@ -50,16 +50,16 @@ use super::objectives::{
     TerritoryStrategicDirector,
 };
 use super::path::BotTeam;
-use super::perception::{BotPerception, SensoryEvent};
+use super::perception::{BotPerception, SensoryEvent, WorldHazard};
 use super::scheduler::{
     BotBudgetConfig, BotScheduler, BotSpatialGrid, BotVoiceThrottle, SectorPathCache, SpatialEntry,
     TeamBlackboard,
 };
 use super::squad::{
     BotFireteamState, DEFAULT_FIRETEAM_ORDER_DURATION_MS, FireteamOrder, HumanSquadRequest,
-    VoiceChatLimiter, parse_human_chat_request, parse_human_voice_macro,
+    VoiceChatLimiter, WorldPickup, parse_human_chat_request, parse_human_voice_macro,
 };
-use super::vehicles::VehicleDriverState;
+use super::vehicles::{BotVehicleSnapshot, VehicleDriverState};
 use super::weapon_restrictions::{RestrictedHeavyCounts, WeaponRestrictions};
 use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 use vfs_load::{CachedOffMeshIndex, compute_team_roster_and_heavy, parse_fireteam_order_text};
@@ -91,6 +91,53 @@ pub(super) const HUMAN_VEHICLE_BOARD_DIST: f32 = 750.0;
 const WALL_DETOUR_INTERVAL_MS: i32 = 1_000;
 /// Cadence (ms) for proactive wall lookahead probes before a bot hits a thin wall.
 const PROACTIVE_WALL_PROBE_INTERVAL_MS: i32 = 500;
+
+/// Dense `O(1)` slot-to-player-index lookup table backed by a `[u32; NATIVE_MAX_CLIENTS]` array
+/// (512 bytes, zero hashing or heap allocation in normal 128-slot matches, with a tiny overflow
+/// fallback for synthetic out-of-range test slots).
+#[derive(Debug, Clone)]
+pub(super) struct SlotIndexMap {
+    dense: [u32; crate::config::NATIVE_MAX_CLIENTS],
+    overflow: Vec<(usize, usize)>,
+}
+
+impl Default for SlotIndexMap {
+    fn default() -> Self {
+        Self {
+            dense: [u32::MAX; crate::config::NATIVE_MAX_CLIENTS],
+            overflow: Vec::new(),
+        }
+    }
+}
+
+impl SlotIndexMap {
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.dense.fill(u32::MAX);
+        self.overflow.clear();
+    }
+
+    #[inline]
+    pub(super) fn insert(&mut self, slot: usize, idx: usize) {
+        if let Some(entry) = self.dense.get_mut(slot) {
+            *entry = idx as u32;
+        } else if let Some((_, existing)) = self.overflow.iter_mut().find(|(s, _)| *s == slot) {
+            *existing = idx;
+        } else {
+            self.overflow.push((slot, idx));
+        }
+    }
+
+    #[inline]
+    pub(super) fn get(&self, slot: usize) -> Option<usize> {
+        if let Some(&entry) = self.dense.get(slot) {
+            return (entry != u32::MAX).then_some(entry as usize);
+        }
+        self.overflow
+            .iter()
+            .find_map(|&(s, idx)| (s == slot).then_some(idx))
+    }
+}
 
 /// Precomputed per-team ally slices & reusable per-bot scratch buffers refreshed once per tick
 /// in [`BotRuntime::step_tick`] so foot combat and class brains never allocate per-bot `O(P)`
@@ -391,6 +438,14 @@ pub struct BotRuntime {
     sensory_sequence: u64,
     pending_human_requests: Vec<(BotTeam, HumanSquadRequest)>,
     spatial_scratch: Vec<SpatialEntry>,
+    active_bots_scratch: Vec<usize>,
+    player_by_slot_scratch: SlotIndexMap,
+    los_requests_scratch: Vec<(usize, usize)>,
+    max_hazard_radius: f32,
+    max_vehicle_hull_radius: f32,
+    foot_hazards_scratch: Vec<WorldHazard>,
+    foot_pickups_scratch: Vec<WorldPickup>,
+    foot_vehicles_scratch: Vec<BotVehicleSnapshot>,
     tick_scratch: TickAllyScratch,
     offmesh_index: Option<CachedOffMeshIndex>,
     bridge_gate_cache: Option<CachedBridgePolys>,
@@ -440,6 +495,14 @@ impl BotRuntime {
             sensory_sequence: 0,
             pending_human_requests: Vec::new(),
             spatial_scratch: Vec::with_capacity(64),
+            active_bots_scratch: Vec::with_capacity(crate::config::NATIVE_MAX_CLIENTS),
+            player_by_slot_scratch: SlotIndexMap::default(),
+            los_requests_scratch: Vec::with_capacity(crate::config::NATIVE_MAX_CLIENTS),
+            max_hazard_radius: 0.0,
+            max_vehicle_hull_radius: 0.0,
+            foot_hazards_scratch: Vec::with_capacity(16),
+            foot_pickups_scratch: Vec::with_capacity(16),
+            foot_vehicles_scratch: Vec::with_capacity(8),
             tick_scratch: TickAllyScratch::default(),
             offmesh_index: None,
             bridge_gate_cache: None,
@@ -829,13 +892,13 @@ impl BotRuntime {
         &mut self,
         ctx: &BotWorldContext<'_>,
         active_bots: &[usize],
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
     ) {
         // Reconcile host state before planning or scanning. A class command can be
         // latched until reinforcement, or replaced by the host under class limits.
         for &slot in active_bots {
             let brain = self.brains.entry(slot).or_default();
-            let Some(&idx) = player_by_slot.get(&slot) else {
+            let Some(idx) = player_by_slot.get(slot) else {
                 brain.sensory_cursor = self.sensory_sequence;
                 continue;
             };
@@ -890,8 +953,11 @@ impl BotRuntime {
             self.pending_human_requests.clear();
             return BotTickBatch::default();
         }
-        let active_bots: Vec<usize> = self.manager.agents().map(|a| a.client_num).collect();
+        let mut active_bots = std::mem::take(&mut self.active_bots_scratch);
+        active_bots.clear();
+        active_bots.extend(self.manager.agents().map(|a| a.client_num));
         if active_bots.is_empty() {
+            self.active_bots_scratch = active_bots;
             self.sensory_events.clear();
             self.pending_human_requests.clear();
             return BotTickBatch::default();
@@ -902,6 +968,7 @@ impl BotRuntime {
             .scheduler
             .begin_tick(ctx.tick, ctx.human_count, &active_bots);
         if plan.hibernating {
+            self.active_bots_scratch = active_bots;
             self.sensory_events.clear();
             self.pending_human_requests.clear();
             return BotTickBatch {
@@ -916,7 +983,8 @@ impl BotRuntime {
             self.blackboard.prune_expired_delays(now_u64);
         }
 
-        let mut player_by_slot: HashMap<usize, usize> = HashMap::with_capacity(ctx.players.len());
+        let mut player_by_slot = std::mem::take(&mut self.player_by_slot_scratch);
+        player_by_slot.clear();
         for (idx, p) in ctx.players.iter().enumerate() {
             player_by_slot.insert(p.slot_idx, idx);
         }
@@ -970,7 +1038,7 @@ impl BotRuntime {
         self.tick_scratch.populate(ctx.players);
         let mut actions = Vec::with_capacity(plan.steering_bots.len());
         for &slot in &plan.steering_bots {
-            let Some(&p_idx) = player_by_slot.get(&slot) else {
+            let Some(p_idx) = player_by_slot.get(slot) else {
                 continue;
             };
             let obs = &ctx.players[p_idx];
@@ -992,6 +1060,8 @@ impl BotRuntime {
             .map(|brain| self.sensory_sequence.wrapping_sub(brain.sensory_cursor))
             .max()
             .unwrap_or(0);
+        self.active_bots_scratch = active_bots;
+        self.player_by_slot_scratch = player_by_slot;
         let consumed = self.sensory_events.len().saturating_sub(unread as usize);
         self.sensory_events.drain(..consumed);
         BotTickBatch {

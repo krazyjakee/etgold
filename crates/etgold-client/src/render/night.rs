@@ -547,19 +547,25 @@ pub fn update_night_shelter_map_system(
     ceiling: Option<Res<SkyCeilingMap>>,
     mut images: ResMut<Assets<Image>>,
     mut shelter: ResMut<NightShelterMap>,
-    mut up_to_date: Local<bool>,
+    mut last_rev: Local<Option<u64>>,
 ) {
-    if ceiling.as_ref().is_some_and(|c| c.is_changed()) {
-        *up_to_date = false;
-    }
-    if *up_to_date || !night.active() {
+    let rev = ceiling.as_deref().map(SkyCeilingMap::revision);
+    let stale = *last_rev != rev || ceiling.as_ref().is_some_and(|c| c.is_changed());
+    if !stale || !night.active() {
         return;
     }
-    *up_to_date = true;
+    *last_rev = rev;
     match ceiling.as_deref().and_then(build_night_shelter_texture) {
         Some((image, bounds)) => {
-            // Replacing the handle frees the previous map's texture.
-            shelter.image = Some(images.add(image));
+            if let Some(handle) = shelter.image.as_ref()
+                && let Some(mut slot) = images.get_mut(handle)
+                && slot.texture_descriptor.size == image.texture_descriptor.size
+                && slot.texture_descriptor.format == image.texture_descriptor.format
+            {
+                *slot = image;
+            } else {
+                shelter.image = Some(images.add(image));
+            }
             shelter.bounds = bounds;
         }
         None => {

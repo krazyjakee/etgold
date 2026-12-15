@@ -843,7 +843,9 @@ impl EgwHeightfieldCollider {
                 // sharing a vertex with an already-hit neighbor.
                 let clip_z_pad = SURFACE_CLIP_EPSILON
                     * (1.0 + (quad_max_z - quad_min_z) * (self.inv_cell_dx + self.inv_cell_dy));
-                if tw.bounds_mins.z > quad_max_z + clip_z_pad {
+                if tw.bounds_mins.z > quad_max_z + clip_z_pad
+                    || tw.bounds_maxs.z < quad_min_z - TERRAIN_THICKNESS
+                {
                     return trace.fraction;
                 }
 
@@ -862,11 +864,6 @@ impl EgwHeightfieldCollider {
                     if local_min_z > quad_max_z + clip_z_pad {
                         return trace.fraction;
                     }
-                }
-
-                let quad_min_z = z00.min(z10).min(z01).min(z11);
-                if tw.bounds_maxs.z < quad_min_z - TERRAIN_THICKNESS {
-                    return trace.fraction;
                 }
 
                 let v00 = Vec3::new(x0, y0, z00);

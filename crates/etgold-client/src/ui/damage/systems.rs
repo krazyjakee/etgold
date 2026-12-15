@@ -1,8 +1,6 @@
 //! Damage feedback systems: overlay spawn, hit sounds / kicks / sector flashes, VFS image
 //! loading, view blood and flash fire.
 
-use std::sync::Arc;
-
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
@@ -408,7 +406,7 @@ pub(super) fn load_damage_overlay_images_system(
     let Some(mut images) = images else {
         return;
     };
-    let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
+    let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
     if overlay.initialized && source == overlay.source {
         return;
     }
@@ -532,8 +530,14 @@ pub(super) fn update_view_overlays_system(
                     if ps.on_fire_start <= 0 && state.no_fire_time == f.cg_time_ms {
                         0.0
                     } else {
-                        flash_fire_alpha(f.cg_time_ms, ps.on_fire_start, &mut state.no_fire_time)
-                            .max(0.0)
+                        // Update `no_fire_time` without flagging `DamageFeedbackState` changed
+                        // every gameplay frame.
+                        flash_fire_alpha(
+                            f.cg_time_ms,
+                            ps.on_fire_start,
+                            &mut state.bypass_change_detection().no_fire_time,
+                        )
+                        .max(0.0)
                     }
                 }
                 _ => 0.0,

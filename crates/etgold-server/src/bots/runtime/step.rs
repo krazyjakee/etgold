@@ -3,10 +3,8 @@ mod detour;
 mod foot;
 mod vehicle;
 
-use std::collections::HashMap;
-
-use super::BotRuntime;
 use super::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
+use super::{BotRuntime, SlotIndexMap};
 use crate::bots::squad::VoiceMacro;
 use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 
@@ -66,7 +64,7 @@ impl BotRuntime {
         slot: usize,
         obs: &BotPlayerObservation,
         ctx: &BotWorldContext<'_>,
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
         territory_engine: Option<&TerritoryEngine>,
         fireteams: Option<&ExpandedFireteamManager>,
     ) -> Option<BotStepAction> {

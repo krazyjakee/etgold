@@ -197,6 +197,9 @@ impl LosChecker for CollisionWorldLos<'_> {
         if !start.is_finite() || !end.is_finite() {
             return false;
         }
+        if !self.world.in_pvs(start, end) {
+            return false;
+        }
         let trace = self.world.trace_world_and_entities(
             start,
             end,

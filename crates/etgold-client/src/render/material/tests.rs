@@ -2891,6 +2891,7 @@ fn shared_scene_texture_round_trips_view_global_state_and_fog_volumes() {
         surface: Vec4::new(0.0, 0.0, 1.0, -24_576.75),
         color: Vec4::new(0.2, 0.3, 0.4, 1.0),
     };
+    let ceiling_bounds = Vec4::new(-48_768.25, 49_120.75, 1.0 / 8_192.0, 1.0 / 8_192.0);
     let shared = Q3SharedUniforms {
         fog_volumes: vec![vol],
         overbright_bits: 2.0,
@@ -2899,6 +2900,7 @@ fn shared_scene_texture_round_trips_view_global_state_and_fog_volumes() {
         water_surface_valid: 1,
         night_q: 32_768,
         wetness_scale: 0.75,
+        ceiling_bounds,
     };
     let img = build_q3_global_scene_image(&shared);
     assert_eq!(img.texture_descriptor.size.width, Q3_GLOBAL_SCENE_TEX_WIDTH);
@@ -2944,4 +2946,18 @@ fn shared_scene_texture_round_trips_view_global_state_and_fog_volumes() {
     assert!((surface.truncate() - vol.surface.truncate()).length() < 1e-3);
     assert!((surface.w - vol.surface.w).abs() < 0.02);
     assert!((t5 - vol.color).length() < 1e-3);
+
+    // Double-f16 ceiling bounds unpacks matching `q3_scene_ceiling_bounds` in `q3_enhanced.wgsl`.
+    let c0 = col(50);
+    let c1 = col(51);
+    let decoded_bounds = Vec4::new(
+        c0.x + c0.y,
+        c0.z + c0.w,
+        (c1.x + c1.y) * (1.0 / 4096.0),
+        (c1.z + c1.w) * (1.0 / 4096.0),
+    );
+    assert!((decoded_bounds.x - ceiling_bounds.x).abs() < 0.05);
+    assert!((decoded_bounds.y - ceiling_bounds.y).abs() < 0.05);
+    assert!((decoded_bounds.z - ceiling_bounds.z).abs() < 1e-7);
+    assert!((decoded_bounds.w - ceiling_bounds.w).abs() < 1e-7);
 }

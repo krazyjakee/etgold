@@ -133,6 +133,16 @@ pub(super) fn build_egw_image(
     let width = rgba.width();
     let height = rgba.height();
     let raw = rgba.into_raw();
+    build_egw_image_raw(width, height, raw, format, repeat)
+}
+
+pub(super) fn build_egw_image_raw(
+    width: u32,
+    height: u32,
+    raw: Vec<u8>,
+    format: TextureFormat,
+    repeat: bool,
+) -> Image {
     let has_alpha = format == TextureFormat::Rgba8UnormSrgb
         && raw.as_chunks::<4>().0.iter().any(|px| px[3] < 255);
     let mut img = build_texture_image_from_raw(width, height, raw, format, true);
@@ -696,7 +706,8 @@ pub(super) fn resolve_tile_material(
     world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
     manifest: &EgwManifest,
     vfs: Option<&etgold_vfs::Vfs>,
-    preloaded_splat: Option<image::RgbaImage>,
+    preloaded_splat: Option<&image::RgbaImage>,
+    preloaded_height_data: Option<Image>,
     loaded_materials: &HashMap<String, LoadedEgwMaterial>,
     default_mat: &Handle<StandardMaterial>,
     terrain_detail: &Handle<Image>,
@@ -746,13 +757,16 @@ pub(super) fn resolve_tile_material(
         }
     });
 
-    let splat_rgba = preloaded_splat.or_else(|| {
+    let owned_splat = if preloaded_splat.is_some() {
+        None
+    } else {
         vfs.and_then(|v| {
             tile.splat_path
                 .as_deref()
                 .and_then(|p| load_egw_rgba_image(v, p))
         })
-    });
+    };
+    let splat_rgba = preloaded_splat.or(owned_splat.as_ref());
 
     if let Some(splat) = splat_rgba {
         let channels = &channel_layers[..channel_layers.len().min(4)];
@@ -765,7 +779,13 @@ pub(super) fn resolve_tile_material(
         };
         let has_layer_texture = channels.iter().flatten().any(|m| m.diffuse_tex.is_some());
         if has_layer_texture && let Some(gpu) = gpu {
-            let splat_tex = images.add(build_egw_image(splat, TextureFormat::Rgba8Unorm, false));
+            let splat_tex = images.add(build_egw_image_raw(
+                splat.width(),
+                splat.height(),
+                splat.as_raw().to_vec(),
+                TextureFormat::Rgba8Unorm,
+                false,
+            ));
             let mut tints = [Vec4::ONE; 4];
             let layers: [Option<Handle<Image>>; 4] = std::array::from_fn(|i| {
                 Some(
@@ -821,12 +841,14 @@ pub(super) fn resolve_tile_material(
             let [layer0, layer1, layer2, layer3] = layers;
             let [normal0, normal1, normal2, normal3] = normals;
             let [orm0, orm1, orm2, orm3] = orms;
-            let height_data = images.add(terrain_quadtree::build_tile_terrain_data_image(
-                tile,
-                tile_data,
-                &manifest.sun,
-                world_tiles,
-            ));
+            let height_data = images.add(preloaded_height_data.unwrap_or_else(|| {
+                terrain_quadtree::build_tile_terrain_data_image(
+                    tile,
+                    tile_data,
+                    &manifest.sun,
+                    world_tiles,
+                )
+            }));
             // Outward-wound skirts and CCW upward GPU patches both support hardware backface
             // culling; cutout tiles disable unit-patch displacement (`tile_bounds.z = 0`) while
             // keeping full GPU 4-layer splat + PBR normal/ORM shading.
@@ -895,9 +917,9 @@ pub(super) fn resolve_tile_material(
             .map(|m| m.and_then(|m| m.diffuse_rgba.as_ref()))
             .collect();
         let albedo_rgba = if layer_diffuses.iter().all(Option::is_none) {
-            composite_splat_detail(&splat)
+            composite_splat_detail(splat)
         } else {
-            composite_splat_albedo(&splat, &layer_diffuses, layer_repeats, bake_max_dim)
+            composite_splat_albedo(splat, &layer_diffuses, layer_repeats, bake_max_dim)
         };
         let albedo_handle = images.add(build_egw_image(
             albedo_rgba,

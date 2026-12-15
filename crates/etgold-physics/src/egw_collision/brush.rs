@@ -14,23 +14,41 @@ pub(super) struct EgwBrushSide {
     surface_flags: u32,
 }
 
-/// Internal convex collision brush compiled from [`EgwCollisionBrush`].
-#[derive(Debug, Clone)]
+/// Internal convex collision brush compiled from [`EgwCollisionBrush`], referencing a contiguous
+/// slice in [`super::EgwCollisionWorld`]'s flattened `brush_sides` pool.
+#[derive(Debug, Clone, Copy)]
 pub(super) struct EgwBrush {
     pub(super) mins: Vec3,
     pub(super) maxs: Vec3,
     pub(super) contents: u32,
-    sides: Vec<EgwBrushSide>,
+    pub(super) first_side: u32,
+    pub(super) num_sides: u16,
 }
 
 impl EgwBrush {
-    pub(super) fn from_manifest(src: &EgwCollisionBrush) -> Self {
+    pub(super) fn from_manifest(
+        src: &EgwCollisionBrush,
+        sides_pool: &mut Vec<EgwBrushSide>,
+    ) -> Self {
         let a = Vec3::from_array(src.mins);
         let b = Vec3::from_array(src.maxs);
         let mins = a.min(b);
         let maxs = a.max(b);
-        let mut sides = Vec::with_capacity(src.planes.len());
+        let start = sides_pool.len();
+        let Ok(first_side) = u32::try_from(start) else {
+            return Self {
+                mins,
+                maxs,
+                contents: src.contents,
+                first_side: 0,
+                num_sides: 0,
+            };
+        };
+        let mut count = 0_u16;
         for plane in &src.planes {
+            if count == u16::MAX {
+                break;
+            }
             let raw_normal = Vec3::from_array(plane.normal);
             let len = raw_normal.length();
             if !len.is_finite() || len <= 1e-6 {
@@ -41,21 +59,33 @@ impl EgwBrush {
             if !dist.is_finite() {
                 continue;
             }
-            sides.push(EgwBrushSide {
+            sides_pool.push(EgwBrushSide {
                 plane: ClipPlane::new(normal, dist),
                 surface_flags: plane.surface_flags,
             });
+            count += 1;
         }
         Self {
             mins,
             maxs,
             contents: src.contents,
-            sides,
+            first_side,
+            num_sides: count,
         }
     }
 
-    pub(super) fn contains_point(&self, point: Vec3) -> bool {
-        if self.sides.is_empty() || self.contents == 0 {
+    #[inline]
+    pub(super) fn sides<'a>(&self, sides_pool: &'a [EgwBrushSide]) -> &'a [EgwBrushSide] {
+        let start = self.first_side as usize;
+        let Some(end) = start.checked_add(usize::from(self.num_sides)) else {
+            return &[];
+        };
+        sides_pool.get(start..end).unwrap_or(&[])
+    }
+
+    pub(super) fn contains_point(&self, point: Vec3, sides_pool: &[EgwBrushSide]) -> bool {
+        let sides = self.sides(sides_pool);
+        if sides.is_empty() || self.contents == 0 {
             return false;
         }
         if point.x < self.mins.x
@@ -67,7 +97,7 @@ impl EgwBrush {
         {
             return false;
         }
-        self.sides
+        sides
             .iter()
             .all(|side| side.plane.signed_distance(point) <= 0.0)
     }
@@ -101,14 +131,17 @@ impl EgwClipModel {
     }
 
     #[inline]
-    pub(super) fn conservative_world_bounds(&self, origin: Vec3, angles_deg: Vec3) -> (Vec3, Vec3) {
-        crate::spatial_util::conservative_world_bounds(
-            self.mins,
-            self.maxs,
-            self.radius,
-            origin,
-            angles_deg,
-        )
+    pub(super) fn conservative_world_bounds_rotated(
+        &self,
+        origin: Vec3,
+        rotated: bool,
+    ) -> (Vec3, Vec3) {
+        if rotated {
+            let ext = Vec3::splat(self.radius);
+            (origin - ext, origin + ext)
+        } else {
+            (origin + self.mins, origin + self.maxs)
+        }
     }
 }
 
@@ -221,7 +254,12 @@ impl EgwTraceWork {
 }
 
 /// Exact id Tech 3 `CM_TestBoxInBrush` for axial box or capsule against a convex [`EgwBrush`].
-pub(super) fn test_box_in_brush(brush: &EgwBrush, tw: &EgwTraceWork, trace: &mut TraceResult) {
+pub(super) fn test_box_in_brush(
+    brush: &EgwBrush,
+    sides_pool: &[EgwBrushSide],
+    tw: &EgwTraceWork,
+    trace: &mut TraceResult,
+) {
     test_box_in_brush_planes(
         brush.mins,
         brush.maxs,
@@ -229,13 +267,18 @@ pub(super) fn test_box_in_brush(brush: &EgwBrush, tw: &EgwTraceWork, trace: &mut
         tw.bounds_mins,
         tw.bounds_maxs,
         |plane| tw.clip_plane(plane),
-        brush.sides.iter().map(|side| Some(&side.plane)),
+        brush.sides(sides_pool).iter().map(|side| Some(&side.plane)),
         trace,
     );
 }
 
 /// Exact id Tech 3 `CM_TraceThroughBrush` for axial box or capsule against a convex [`EgwBrush`].
-pub(super) fn trace_through_brush(brush: &EgwBrush, tw: &EgwTraceWork, trace: &mut TraceResult) {
+pub(super) fn trace_through_brush(
+    brush: &EgwBrush,
+    sides_pool: &[EgwBrushSide],
+    tw: &EgwTraceWork,
+    trace: &mut TraceResult,
+) {
     trace_through_brush_planes(
         brush.mins,
         brush.maxs,
@@ -244,7 +287,7 @@ pub(super) fn trace_through_brush(brush: &EgwBrush, tw: &EgwTraceWork, trace: &m
         tw.bounds_maxs,
         |plane| tw.clip_plane(plane),
         brush
-            .sides
+            .sides(sides_pool)
             .iter()
             .map(|side| Some((&side.plane, side.surface_flags))),
         trace,

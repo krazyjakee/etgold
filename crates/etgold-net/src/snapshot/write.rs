@@ -5,7 +5,8 @@ use super::history::Snapshot;
 use crate::error::NetError;
 use crate::msg::MsgWriter;
 use crate::protocol::{
-    EntityState, ProtocolProfile, SvcOp, write_delta_entity, write_delta_playerstate,
+    EntityState, ProtocolProfile, SvcOp, ZERO_ENTITY_RAW_FIELDS, write_delta_entity,
+    write_delta_entity_raw, write_delta_playerstate,
 };
 
 /// Write a complete `svc_gamestate` message (including the leading `SvcOp::Gamestate` opcode).
@@ -14,7 +15,6 @@ pub fn write_gamestate(
     gs: &Gamestate,
     profile: ProtocolProfile,
 ) -> Result<(), NetError> {
-    let null_state = EntityState::default();
     writer.write_byte(SvcOp::Gamestate as u8)?;
     writer.write_long(gs.server_command_sequence)?;
 
@@ -26,9 +26,15 @@ pub fn write_gamestate(
 
     for (&num, ent) in &gs.baselines {
         writer.write_byte(SvcOp::Baseline as u8)?;
-        let mut with_num = *ent;
-        with_num.number = i32::from(num);
-        write_delta_entity(writer, &null_state, Some(&with_num), true, profile)?;
+        let ent_raw = ent.raw_fields();
+        write_delta_entity_raw(
+            writer,
+            &ZERO_ENTITY_RAW_FIELDS,
+            &ent_raw,
+            i32::from(num),
+            true,
+            profile,
+        )?;
     }
 
     writer.write_byte(SvcOp::Eof as u8)?;
@@ -147,8 +153,31 @@ fn write_snapshot_with<'a>(
             old_idx += 1;
             new_idx += 1;
         } else if new_num < old_num {
-            let base = baseline_for(new_num).unwrap_or(&default_baseline);
-            write_delta_entity(writer, base, Some(&new_ents[new_idx]), true, profile)?;
+            if let Some(base) = baseline_for(new_num) {
+                if base.e_type == 0 && *base == default_baseline {
+                    let new_raw = new_ents[new_idx].raw_fields();
+                    write_delta_entity_raw(
+                        writer,
+                        &ZERO_ENTITY_RAW_FIELDS,
+                        &new_raw,
+                        new_num,
+                        true,
+                        profile,
+                    )?;
+                } else {
+                    write_delta_entity(writer, base, Some(&new_ents[new_idx]), true, profile)?;
+                }
+            } else {
+                let new_raw = new_ents[new_idx].raw_fields();
+                write_delta_entity_raw(
+                    writer,
+                    &ZERO_ENTITY_RAW_FIELDS,
+                    &new_raw,
+                    new_num,
+                    true,
+                    profile,
+                )?;
+            }
             new_idx += 1;
         } else {
             write_delta_entity(writer, &old_ents[old_idx], None, true, profile)?;

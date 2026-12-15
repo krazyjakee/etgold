@@ -492,3 +492,71 @@ fn base_only_clients_have_distinct_pcm_hit_cues() {
     assert_ne!(cues[0], cues[2]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn installed_cue_lookup_is_cached_in_sound_cache_and_cleared_on_reset() {
+    let (dir, vfs) = temp_cache_vfs("installed-cue-cache");
+    let mut cache = SoundCache::new();
+    let mut assets = Assets::<AudioSample>::default();
+    let rate = NonZeroU32::new(48_000).unwrap();
+
+    assert_eq!(cache.installed_cues_cached_count(), 0);
+    let handle = cache.load_or_get(
+        LEGACY_HITS[0].0,
+        Some(&vfs),
+        Some(&mut assets),
+        Some(rate),
+        None,
+        None,
+    );
+    assert!(handle.is_some());
+    assert_eq!(cache.installed_cues_cached_count(), 1);
+
+    // Repeating for a second hit cue caches that cue too, while non-hit sounds don't touch it.
+    let _ = cache.load_or_get(
+        "sound/weapons/mp40/mp40_fire.wav",
+        Some(&vfs),
+        Some(&mut assets),
+        Some(rate),
+        None,
+        None,
+    );
+    assert_eq!(cache.installed_cues_cached_count(), 1);
+
+    cache.clear();
+    assert_eq!(cache.installed_cues_cached_count(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn collect_weapon_script_sound_paths_extracts_and_deduplicates_weap_sounds() {
+    use etgold_cgame::WeaponId;
+    use etgold_cgame::weapons::{WeaponAssetOverride, WeaponAssetTable};
+
+    let mut table = WeaponAssetTable::new();
+    assert!(collect_weapon_script_sound_paths(&table).is_empty());
+
+    table.set_override(
+        WeaponId::Mp40,
+        WeaponAssetOverride {
+            fire_sounds: vec![
+                "Sound\\Weapons\\MP40\\mp40_fire.wav".to_owned(),
+                "sound/weapons/mp40/mp40_fire.wav".to_owned(),
+            ],
+            flash_echo_sounds: vec!["sound/weapons/mp40/mp40_far.wav".to_owned()],
+            reload_sound: Some("sound/weapons/mp40/mp40_reload.wav".to_owned()),
+            switch_sound: Some("sound/weapons/misc/switch.wav".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        collect_weapon_script_sound_paths(&table),
+        vec![
+            "sound/weapons/misc/switch.wav".to_owned(),
+            "sound/weapons/mp40/mp40_far.wav".to_owned(),
+            "sound/weapons/mp40/mp40_fire.wav".to_owned(),
+            "sound/weapons/mp40/mp40_reload.wav".to_owned(),
+        ]
+    );
+}

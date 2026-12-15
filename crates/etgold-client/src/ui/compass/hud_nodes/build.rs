@@ -10,6 +10,14 @@ use crate::ui::compass_material::{
 };
 use crate::ui::{fill_abs, theme};
 
+/// Base logical diameter of the fixed [`CompassIconSlotEntities::pulse_ring`] node (scaled via
+/// [`UiTransform`] instead of resizing `Node` at 20 Hz).
+pub(super) const PULSE_RING_BASE_DIAMETER: f32 = 32.0;
+
+/// Base logical size of the fixed [`CompassIconSlotEntities::rim_beacon`] node (positioned,
+/// scaled, and rotated via [`UiTransform`] instead of mutating `Node::left`/`top` every frame).
+pub(super) const RIM_BEACON_BASE_SIZE: f32 = 9.0;
+
 fn abs_box() -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -22,11 +30,13 @@ pub(super) fn spawn_icon_slot(commands: &mut Commands, parent: Entity) -> Compas
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
                 width: Val::Px(0.0),
                 height: Val::Px(0.0),
-                display: Display::None,
                 ..default()
             },
+            UiTransform::IDENTITY,
             ZIndex(0),
             Visibility::Hidden,
         ))
@@ -59,12 +69,17 @@ pub(super) fn spawn_icon_slot(commands: &mut Commands, parent: Entity) -> Compas
     let pulse_ring = commands
         .spawn((
             Node {
+                left: Val::Px(-PULSE_RING_BASE_DIAMETER * 0.5),
+                top: Val::Px(-PULSE_RING_BASE_DIAMETER * 0.5),
+                width: Val::Px(PULSE_RING_BASE_DIAMETER),
+                height: Val::Px(PULSE_RING_BASE_DIAMETER),
                 border: UiRect::all(Val::Px(1.5)),
                 border_radius: BorderRadius::MAX,
                 ..abs_box()
             },
             BackgroundColor(Color::NONE),
             BorderColor::all(theme::ACCENT_GOLD),
+            UiTransform::IDENTITY,
             Visibility::Hidden,
         ))
         .id();
@@ -122,7 +137,13 @@ pub(super) fn spawn_icon_slot(commands: &mut Commands, parent: Entity) -> Compas
 
     let rim_beacon = commands
         .spawn((
-            abs_box(),
+            Node {
+                left: Val::Px(-RIM_BEACON_BASE_SIZE * 0.5),
+                top: Val::Px(-RIM_BEACON_BASE_SIZE * 0.5),
+                width: Val::Px(RIM_BEACON_BASE_SIZE),
+                height: Val::Px(RIM_BEACON_BASE_SIZE),
+                ..abs_box()
+            },
             ImageNode {
                 color: Color::WHITE,
                 image_mode: NodeImageMode::Stretch,
@@ -269,12 +290,17 @@ pub(in crate::ui::compass) fn spawn_compass_hud_system(
             ))
             .id();
         let holder = commands
-            .spawn(Node {
-                position_type: PositionType::Absolute,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            })
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                UiTransform::IDENTITY,
+            ))
             .add_child(text_entity)
             .id();
         commands.entity(cardinals_layer).add_child(holder);

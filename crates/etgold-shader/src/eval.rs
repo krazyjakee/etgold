@@ -277,12 +277,33 @@ pub fn deform_normals(
 ) {
     const SCALE: f32 = 0.98;
     let t = time_sec * frequency;
+    let ft = t.floor();
+    if !ft.is_finite() {
+        for (_, n) in positions.iter().zip(normals.iter_mut()) {
+            let perturbed = *n + Vec3::ZERO * amplitude;
+            if perturbed.is_finite() {
+                *n = perturbed.normalize_or(*n);
+            }
+        }
+        return;
+    }
+    let it0 = (ft as i64 as usize) & 255;
+    let it1 = (it0 + 1) & 255;
+    let dt = t - ft;
+    let pits = [NOISE_PERM[it0] as usize, NOISE_PERM[it1] as usize];
+
     for (p, n) in positions.iter().zip(normals.iter_mut()) {
         let q = *p * SCALE;
-        let dx = noise_4d(q.x, q.y, q.z, t);
-        let dy = noise_4d(100.0 + q.x, q.y, q.z, t);
-        let dz = noise_4d(200.0 + q.x, q.y, q.z, t);
-        let perturbed = *n + Vec3::new(dx, dy, dz) * amplitude;
+        let delta = if q.x.abs() < 1e6 && q.y.is_finite() && q.z.is_finite() {
+            noise_4d_triple_x(q.x, q.y, q.z, dt, pits)
+        } else {
+            Vec3::new(
+                noise_4d(q.x, q.y, q.z, t),
+                noise_4d(100.0 + q.x, q.y, q.z, t),
+                noise_4d(200.0 + q.x, q.y, q.z, t),
+            )
+        };
+        let perturbed = *n + delta * amplitude;
         if perturbed.is_finite() {
             *n = perturbed.normalize_or(*n);
         }
@@ -390,6 +411,69 @@ pub fn noise_4d(x: f32, y: f32, z: f32, t: f32) -> f32 {
     lerp(layer[0], layer[1], dt)
 }
 
+/// Evaluates `noise_4d` simultaneously at `(x, y, z, t)`, `(100 + x, y, z, t)`, and
+/// `(200 + x, y, z, t)` with pre-hoisted `t` parameters (`dt`, `pits`), computing the shared
+/// `y`/`z`/`t` floor and permutation lookups once per vertex instead of three times.
+#[inline]
+fn noise_4d_triple_x(x: f32, y: f32, z: f32, dt: f32, pits: [usize; 2]) -> Vec3 {
+    let (fx, fy, fz) = (x.floor(), y.floor(), z.floor());
+    let ix0_a = (fx as i64 as usize) & 255;
+    let ix0_b = (ix0_a + 100) & 255;
+    let ix0_c = (ix0_a + 200) & 255;
+    let ix1_a = (ix0_a + 1) & 255;
+    let ix1_b = (ix0_b + 1) & 255;
+    let ix1_c = (ix0_c + 1) & 255;
+
+    let iy0 = (fy as i64 as usize) & 255;
+    let iy1 = (iy0 + 1) & 255;
+    let iz0 = (fz as i64 as usize) & 255;
+    let iz1 = (iz0 + 1) & 255;
+
+    let (dx, dy, dz) = (x - fx, y - fy, z - fz);
+    let lerp = |a: f32, b: f32, f: f32| a + (b - a) * f;
+    let val = |ix: usize, piy: usize| NOISE_VALS[NOISE_PERM[(ix + piy) & 255] as usize];
+
+    let mut layers = [Vec3::ZERO; 2];
+    for (slot, pit) in layers.iter_mut().zip(pits) {
+        let piz0 = NOISE_PERM[(iz0 + pit) & 255] as usize;
+        let piz1 = NOISE_PERM[(iz1 + pit) & 255] as usize;
+
+        let piy00 = NOISE_PERM[(iy0 + piz0) & 255] as usize;
+        let piy10 = NOISE_PERM[(iy1 + piz0) & 255] as usize;
+        let piy01 = NOISE_PERM[(iy0 + piz1) & 255] as usize;
+        let piy11 = NOISE_PERM[(iy1 + piz1) & 255] as usize;
+
+        let eval_channel = |ix0: usize, ix1: usize| {
+            let front = lerp(
+                lerp(val(ix0, piy00), val(ix1, piy00), dx),
+                lerp(val(ix0, piy10), val(ix1, piy10), dx),
+                dy,
+            );
+            let back = lerp(
+                lerp(val(ix0, piy01), val(ix1, piy01), dx),
+                lerp(val(ix0, piy11), val(ix1, piy11), dx),
+                dy,
+            );
+            lerp(front, back, dz)
+        };
+
+        *slot = Vec3::new(
+            eval_channel(ix0_a, ix1_a),
+            eval_channel(ix0_b, ix1_b),
+            eval_channel(ix0_c, ix1_c),
+        );
+    }
+    layers[0] + (layers[1] - layers[0]) * dt
+}
+
+/// Positive fractional part in `[0.0, 1.0)` for finite `raw`, avoiding `fmodf` (`rem_euclid`).
+#[inline]
+fn fract_positive(raw: f32) -> f32 {
+    let phase = raw - raw.floor();
+    // Guard against tiny negative values (e.g. `-1e-10`) where `raw - (-1.0)` rounds up to `1.0`.
+    if phase >= 1.0 { 0.0 } else { phase }
+}
+
 fn apply_positional_deform(
     deform: &DeformVertexes,
     positions: &mut [Vec3],
@@ -419,7 +503,7 @@ fn apply_positional_deform(
                             spread,
                             time_phase,
                             wave,
-                            |raw| (raw.rem_euclid(1.0) * std::f32::consts::TAU).sin(),
+                            |raw| (fract_positive(raw) * std::f32::consts::TAU).sin(),
                         );
                     }
                     WaveFunc::Triangle => {
@@ -430,7 +514,7 @@ fn apply_positional_deform(
                             time_phase,
                             wave,
                             |raw| {
-                                let t = raw.rem_euclid(1.0);
+                                let t = fract_positive(raw);
                                 if t < 0.25 {
                                     4.0 * t
                                 } else if t < 0.75 {
@@ -448,7 +532,7 @@ fn apply_positional_deform(
                             spread,
                             time_phase,
                             wave,
-                            |raw| if raw.rem_euclid(1.0) < 0.5 { 1.0 } else { -1.0 },
+                            |raw| if fract_positive(raw) < 0.5 { 1.0 } else { -1.0 },
                         );
                     }
                     WaveFunc::Sawtooth => {
@@ -458,7 +542,7 @@ fn apply_positional_deform(
                             spread,
                             time_phase,
                             wave,
-                            |raw| raw.rem_euclid(1.0),
+                            fract_positive,
                         );
                     }
                     WaveFunc::InverseSawtooth => {
@@ -468,7 +552,7 @@ fn apply_positional_deform(
                             spread,
                             time_phase,
                             wave,
-                            |raw| 1.0 - raw.rem_euclid(1.0),
+                            |raw| 1.0 - fract_positive(raw),
                         );
                     }
                     WaveFunc::Noise => {

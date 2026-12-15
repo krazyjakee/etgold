@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use etgold_net::protocol::{
+    ENTITY_RAW_FIELDS, ZERO_ENTITY_RAW_FIELDS, delta_entity_bit_len_raw,
+};
 use etgold_net::{
     EntityState, FRAGMENT_SIZE, MsgWriter, ProtocolProfile, Snapshot, TrajectoryType,
     delta_entity_bit_len,
@@ -135,6 +138,45 @@ pub fn measure_delta_entity_bits(
     delta_entity_bit_len(from_state, new_state, force, profile)
 }
 
+/// Measure the exact Protocol 84 bitstream cost (in bits) of delta-encoding `new_state` relative
+/// to `from_state`, reusing pre-marshaled raw fields `to_raw` for `new_state` computed once per
+/// tick across all observers.
+#[inline]
+#[must_use]
+pub(super) fn measure_delta_entity_bits_with_to_raw(
+    from_state: &EntityState,
+    new_state: &EntityState,
+    to_raw: &[u32; ENTITY_RAW_FIELDS],
+    default_baseline: &EntityState,
+    force: bool,
+    profile: ProtocolProfile,
+) -> Option<usize> {
+    if from_state == new_state {
+        return delta_entity_bit_len(from_state, new_state, force, profile);
+    }
+    if from_state.e_type == 0 && from_state == default_baseline {
+        return delta_entity_bit_len_raw(
+            &ZERO_ENTITY_RAW_FIELDS,
+            to_raw,
+            new_state.number,
+            force,
+            profile,
+        );
+    }
+    let from_raw = from_state.raw_fields();
+    delta_entity_bit_len_raw(&from_raw, to_raw, new_state.number, force, profile)
+}
+
+/// Advance monotonic `cursor` through ascending slice `sorted` and return whether `target` is
+/// present.
+#[inline]
+fn advance_contains(sorted: &[i32], cursor: &mut usize, target: i32) -> bool {
+    while *cursor < sorted.len() && sorted[*cursor] < target {
+        *cursor += 1;
+    }
+    *cursor < sorted.len() && sorted[*cursor] == target
+}
+
 /// Merge fresh `updated_entities` (sorted ascending by `number`) with carried-forward `old_snap`
 /// entities that remain in `relevant_entity_nums` (sorted ascending), capping at `max_entities`
 /// while prioritizing fresh updates over carried-forward slots.
@@ -147,20 +189,50 @@ pub(super) fn merge_carry_forward_entities(
     old_snap: Option<&Snapshot>,
     max_entities: usize,
     wire_bytes_used: usize,
+    entities: Vec<EntityState>,
+) -> AssembledSnapshotEntities {
+    merge_carry_forward_entities_into(
+        updated_entities,
+        relevant_entity_nums,
+        emitted_enemies,
+        deferred_enemies,
+        old_snap,
+        max_entities,
+        wire_bytes_used,
+        entities,
+        Vec::new(),
+    )
+}
+
+/// Variant of [`merge_carry_forward_entities`] that also reuses a caller-supplied
+/// `visible_enemies` buffer and replaces per-entity binary searches with single-pass `O(R + E)`
+/// monotonic merge pointers.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn merge_carry_forward_entities_into(
+    updated_entities: &[EntityState],
+    relevant_entity_nums: &[i32],
+    emitted_enemies: &[i32],
+    deferred_enemies: &[i32],
+    old_snap: Option<&Snapshot>,
+    max_entities: usize,
+    wire_bytes_used: usize,
     mut entities: Vec<EntityState>,
+    mut visible_enemies: Vec<i32>,
 ) -> AssembledSnapshotEntities {
     entities.clear();
+    visible_enemies.clear();
     let fresh_limit = updated_entities.len().min(max_entities);
     let carry_budget = max_entities.saturating_sub(fresh_limit);
 
     let Some(old) = old_snap else {
         entities.extend_from_slice(&updated_entities[..fresh_limit]);
-        let mut visible_enemies = Vec::with_capacity(emitted_enemies.len());
+        visible_enemies.reserve(emitted_enemies.len());
+        let mut ent_idx = 0usize;
         for &enemy_num in emitted_enemies {
-            if entities
-                .binary_search_by_key(&enemy_num, |e| e.number)
-                .is_ok()
-            {
+            while ent_idx < entities.len() && entities[ent_idx].number < enemy_num {
+                ent_idx += 1;
+            }
+            if ent_idx < entities.len() && entities[ent_idx].number == enemy_num {
                 visible_enemies.push(enemy_num);
             }
         }
@@ -193,10 +265,16 @@ pub(super) fn merge_carry_forward_entities(
     if entities.capacity() < cap {
         entities.reserve(cap);
     }
-    let mut visible_enemies = Vec::with_capacity(emitted_enemies.len() + deferred_enemies.len());
+    let enemy_cap = emitted_enemies.len() + deferred_enemies.len();
+    if visible_enemies.capacity() < enemy_cap {
+        visible_enemies.reserve(enemy_cap);
+    }
 
     let mut fresh_idx = 0usize;
     let mut old_idx = 0usize;
+    let mut rel_idx = 0usize;
+    let mut emitted_idx = 0usize;
+    let mut deferred_idx = 0usize;
     let mut updated_count = 0usize;
     let mut carried_forward_count = 0usize;
     let mut removed_count = 0usize;
@@ -210,8 +288,8 @@ pub(super) fn merge_carry_forward_entities(
             entities.push(state);
             updated_count += 1;
             // Deferred enemies can appear here as re-timed extrapolated carries.
-            if emitted_enemies.binary_search(&state.number).is_ok()
-                || deferred_enemies.binary_search(&state.number).is_ok()
+            if advance_contains(emitted_enemies, &mut emitted_idx, state.number)
+                || advance_contains(deferred_enemies, &mut deferred_idx, state.number)
             {
                 visible_enemies.push(state.number);
             }
@@ -222,15 +300,13 @@ pub(super) fn merge_carry_forward_entities(
         } else {
             let old_state = old_ents[old_idx];
             old_idx += 1;
-            if relevant_entity_nums
-                .binary_search(&old_state.number)
-                .is_ok()
+            if advance_contains(relevant_entity_nums, &mut rel_idx, old_state.number)
                 && carried_forward_count < carry_budget
             {
                 entities.push(old_state);
                 carried_forward_count += 1;
-                if deferred_enemies.binary_search(&old_state.number).is_ok()
-                    || emitted_enemies.binary_search(&old_state.number).is_ok()
+                if advance_contains(deferred_enemies, &mut deferred_idx, old_state.number)
+                    || advance_contains(emitted_enemies, &mut emitted_idx, old_state.number)
                 {
                     visible_enemies.push(old_state.number);
                 }
@@ -240,8 +316,7 @@ pub(super) fn merge_carry_forward_entities(
         }
     }
 
-    visible_enemies.sort_unstable();
-    visible_enemies.dedup();
+    debug_assert!(visible_enemies.windows(2).all(|w| w[0] < w[1]));
 
     AssembledSnapshotEntities {
         entities,

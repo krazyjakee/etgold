@@ -34,6 +34,14 @@ pub struct MarkFragments {
 }
 
 impl MarkFragments {
+    /// Clears all vertices and indices while preserving heap allocations for reuse.
+    pub fn clear(&mut self) {
+        self.positions.clear();
+        self.normals.clear();
+        self.uvs.clear();
+        self.indices.clear();
+    }
+
     /// `true` when no geometry received the mark.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -45,6 +53,18 @@ impl MarkFragments {
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
     }
+}
+
+/// Reusable scratch buffers for decal projection so bullet impacts avoid allocating temporary
+/// `Vec`/`HashSet` buffers on every hit.
+#[derive(Debug, Default)]
+pub struct DecalProjectScratch {
+    pub(crate) faces: Vec<usize>,
+    pub(crate) seen: HashSet<usize>,
+    pub(crate) stack: Vec<i32>,
+    pub(crate) poly: Vec<Vec3>,
+    pub(crate) scratch: Vec<Vec3>,
+    pub(crate) fragments: MarkFragments,
 }
 
 /// Mark projector box.
@@ -150,14 +170,23 @@ impl PatchCache {
     }
 }
 
-/// World faces (`*0` and the leaves' face lists) whose leaves touch `mins..=maxs`.
-fn faces_in_box(bsp: &BspMap, mins: Vec3, maxs: Vec3) -> Vec<usize> {
-    let mut faces = Vec::new();
-    let mut seen = HashSet::new();
+/// World faces (`*0` and the leaves' face lists) whose leaves touch `mins..=maxs`, written into
+/// reusable scratch buffers.
+fn faces_in_box_into(
+    bsp: &BspMap,
+    mins: Vec3,
+    maxs: Vec3,
+    faces: &mut Vec<usize>,
+    seen: &mut HashSet<usize>,
+    stack: &mut Vec<i32>,
+) {
+    faces.clear();
+    seen.clear();
+    stack.clear();
     if bsp.nodes.is_empty() || bsp.leaves.is_empty() {
-        return faces;
+        return;
     }
-    let mut stack = vec![0_i32];
+    stack.push(0_i32);
     let mut budget = (bsp.nodes.len() + bsp.leaves.len()).saturating_mul(2);
     while let Some(index) = stack.pop() {
         if budget == 0 {
@@ -206,7 +235,6 @@ fn faces_in_box(bsp: &BspMap, mins: Vec3, maxs: Vec3) -> Vec<usize> {
             stack.push(node.children[1]);
         }
     }
-    faces
 }
 
 /// Sutherland-Hodgman: keeps the part of `poly` with `normal . p >= dist`.
@@ -228,28 +256,34 @@ fn chop(poly: &[Vec3], normal: Vec3, dist: f32, out: &mut Vec<Vec3>) {
     }
 }
 
-/// Clips triangles against one [`MarkProjector`] box, accumulating the mark polygons.
+/// Clips triangles against one [`MarkProjector`] box, accumulating into reusable scratch buffers.
 struct MarkClipper<'a> {
     proj: &'a MarkProjector,
     planes: [(Vec3, f32); 6],
     bounds_min: Vec3,
     bounds_max: Vec3,
-    poly: Vec<Vec3>,
-    scratch: Vec<Vec3>,
-    out: MarkFragments,
+    poly: &'a mut Vec<Vec3>,
+    scratch: &'a mut Vec<Vec3>,
+    out: &'a mut MarkFragments,
 }
 
 impl<'a> MarkClipper<'a> {
-    fn new(proj: &'a MarkProjector) -> Self {
+    fn new(
+        proj: &'a MarkProjector,
+        poly: &'a mut Vec<Vec3>,
+        scratch: &'a mut Vec<Vec3>,
+        out: &'a mut MarkFragments,
+    ) -> Self {
         let (bounds_min, bounds_max) = proj.bounds();
+        out.clear();
         Self {
             proj,
             planes: proj.planes(),
             bounds_min,
             bounds_max,
-            poly: Vec::with_capacity(16),
-            scratch: Vec::with_capacity(16),
-            out: MarkFragments::default(),
+            poly,
+            scratch,
+            out,
         }
     }
 
@@ -288,15 +322,15 @@ impl<'a> MarkClipper<'a> {
         self.poly.clear();
         self.poly.extend_from_slice(&tri);
         for &(n, d) in &self.planes {
-            chop(&self.poly, n, d, &mut self.scratch);
-            std::mem::swap(&mut self.poly, &mut self.scratch);
+            chop(self.poly, n, d, self.scratch);
+            std::mem::swap(self.poly, self.scratch);
             if self.poly.len() < 3 {
                 return;
             }
         }
-        let out = &mut self.out;
+        let out = &mut *self.out;
         let base = out.positions.len() as u32;
-        for &p in &self.poly {
+        for &p in self.poly.iter() {
             out.positions.push(p);
             out.normals.push(face_normal);
             out.uvs.push(proj.uv(p));
@@ -308,11 +342,30 @@ impl<'a> MarkClipper<'a> {
     }
 }
 
-/// Projects `proj` onto the world faces of `bsp`, returning the clipped mark polygons.
-#[must_use]
-pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector) -> MarkFragments {
-    let mut clipper = MarkClipper::new(proj);
-    for face_index in faces_in_box(bsp, clipper.bounds_min, clipper.bounds_max) {
+/// Projects `proj` onto the world faces of `bsp`, writing clipped mark polygons into
+/// `scratch.fragments` and reusing all intermediate buffers.
+pub fn project_mark_into(
+    bsp: &BspMap,
+    patches: &mut PatchCache,
+    proj: &MarkProjector,
+    scratch: &mut DecalProjectScratch,
+) {
+    let (bounds_min, bounds_max) = proj.bounds();
+    faces_in_box_into(
+        bsp,
+        bounds_min,
+        bounds_max,
+        &mut scratch.faces,
+        &mut scratch.seen,
+        &mut scratch.stack,
+    );
+    let mut clipper = MarkClipper::new(
+        proj,
+        &mut scratch.poly,
+        &mut scratch.scratch,
+        &mut scratch.fragments,
+    );
+    for &face_index in &scratch.faces {
         let Some(face) = bsp.faces.get(face_index) else {
             continue;
         };
@@ -354,19 +407,34 @@ pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector
             FaceType::Flare | FaceType::Foliage => {}
         }
     }
-    clipper.out
 }
 
-/// Projects `proj` onto the heightfield terrain triangles of an `.egw` world, draping
-/// explosion scorch marks and impacts smoothly over hills and slopes.
+/// Projects `proj` onto the world faces of `bsp`, returning the clipped mark polygons.
 #[must_use]
-pub fn project_egw_mark(egw: &EgwCollisionWorld, proj: &MarkProjector) -> MarkFragments {
+pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector) -> MarkFragments {
+    let mut scratch = DecalProjectScratch::default();
+    project_mark_into(bsp, patches, proj, &mut scratch);
+    scratch.fragments
+}
+
+/// Projects `proj` onto the heightfield terrain triangles of an `.egw` world into
+/// `scratch.fragments`, reusing intermediate clipping buffers.
+pub fn project_egw_mark_into(
+    egw: &EgwCollisionWorld,
+    proj: &MarkProjector,
+    scratch: &mut DecalProjectScratch,
+) {
     let mut terrain_proj = *proj;
     // Hills and ridges curve relative to the tangent plane across large blast radii; use a
     // slightly deeper box than flat BSP walls so the downhill side of a scorch mark is not
     // clipped away prematurely.
     terrain_proj.depth = (proj.radius * 1.25).clamp(16.0, 96.0);
-    let mut clipper = MarkClipper::new(&terrain_proj);
+    let mut clipper = MarkClipper::new(
+        &terrain_proj,
+        &mut scratch.poly,
+        &mut scratch.scratch,
+        &mut scratch.fragments,
+    );
     let (mins, maxs) = (clipper.bounds_min, clipper.bounds_max);
     egw.for_each_terrain_triangle_in_box(mins, maxs, |tri, surface_flags| {
         if surface_flags & NO_MARK_SURFACES != 0 {
@@ -374,15 +442,22 @@ pub fn project_egw_mark(egw: &EgwCollisionWorld, proj: &MarkProjector) -> MarkFr
         }
         clipper.add_triangle(tri);
     });
-    clipper.out
 }
 
-/// Unclipped single quad for `proj` (no BSP loaded, or nothing received the mark).
+/// Projects `proj` onto the heightfield terrain triangles of an `.egw` world, draping
+/// explosion scorch marks and impacts smoothly over hills and slopes.
 #[must_use]
-pub fn flat_mark(proj: &MarkProjector) -> MarkFragments {
+pub fn project_egw_mark(egw: &EgwCollisionWorld, proj: &MarkProjector) -> MarkFragments {
+    let mut scratch = DecalProjectScratch::default();
+    project_egw_mark_into(egw, proj, &mut scratch);
+    scratch.fragments
+}
+
+/// Writes an unclipped single quad for `proj` into `out` (reusing its allocations).
+pub fn flat_mark_into(proj: &MarkProjector, out: &mut MarkFragments) {
+    out.clear();
     let r = proj.radius;
     let corners = [(-r, -r), (r, -r), (r, r), (-r, r)];
-    let mut out = MarkFragments::default();
     for (u, v) in corners {
         let p = proj.origin + proj.axis_u * u + proj.axis_v * v;
         out.positions.push(p);
@@ -390,6 +465,13 @@ pub fn flat_mark(proj: &MarkProjector) -> MarkFragments {
         out.uvs.push(proj.uv(p));
     }
     out.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+}
+
+/// Unclipped single quad for `proj` (no BSP loaded, or nothing received the mark).
+#[must_use]
+pub fn flat_mark(proj: &MarkProjector) -> MarkFragments {
+    let mut out = MarkFragments::default();
+    flat_mark_into(proj, &mut out);
     out
 }
 
@@ -415,7 +497,13 @@ mod tests {
     fn a_mark_on_a_wall_edge_is_clipped_to_the_wall() {
         let proj = MarkProjector::new(Vec3::new(0.0, 0.0, 0.0), Vec3::Z, 16.0, 0.0)
             .expect("valid projector");
-        let mut floor = MarkClipper::new(&proj);
+        let mut scratch = DecalProjectScratch::default();
+        let mut floor = MarkClipper::new(
+            &proj,
+            &mut scratch.poly,
+            &mut scratch.scratch,
+            &mut scratch.fragments,
+        );
         // A floor that ends at x = 4: the mark must not overhang past it.
         let a = Vec3::new(-100.0, -100.0, 0.0);
         let b = Vec3::new(4.0, -100.0, 0.0);
@@ -423,7 +511,7 @@ mod tests {
         let d = Vec3::new(-100.0, 100.0, 0.0);
         floor.add_triangle([a, b, c]);
         floor.add_triangle([a, c, d]);
-        let out = floor.out;
+        let out = &scratch.fragments;
         assert!(!out.is_empty());
         assert!(
             out.positions
@@ -437,13 +525,18 @@ mod tests {
             )
         );
         // A wall perpendicular to the projector takes no mark.
-        let mut side = MarkClipper::new(&proj);
+        let mut side = MarkClipper::new(
+            &proj,
+            &mut scratch.poly,
+            &mut scratch.scratch,
+            &mut scratch.fragments,
+        );
         side.add_triangle([
             Vec3::new(4.0, -10.0, -10.0),
             Vec3::new(4.0, 10.0, -10.0),
             Vec3::new(4.0, 10.0, 10.0),
         ]);
-        assert!(side.out.is_empty());
+        assert!(scratch.fragments.is_empty());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use super::entity_index::LinkedEntityIndex;
 use super::trait_def::{CollisionWorld, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES};
 use crate::clipmap::{ClipMap, TraceResult};
 use crate::contents::ENTITYNUM_NONE;
-use crate::vehicle::{is_oriented_hull_entity, point_in_oriented_box, trace_oriented_box};
+use crate::vehicle::is_oriented_hull_entity;
 
 /// Symmetric reference-counted area-portal adjacency matrix with iterative connected-component
 /// flood fill (`CM_FloodAreaConnections`, `CM_AdjustAreaPortalState`, `CM_AreasConnected`,
@@ -184,14 +184,22 @@ pub(crate) fn trace_world_and_linked_entities<W: CollisionWorld + ?Sized>(
         ENTITYNUM_NONE
     };
 
-    // Conservative world-space sweep AABB enclosing the traced box/capsule plus padding.
+    // Conservative world-space sweep AABB enclosing the traced box/capsule plus padding,
+    // initially bounded by the world trace hit and tightened whenever a linked entity hits closer.
     let (start_c, end_c, base_ext) =
         crate::spatial_util::sweep_center_and_extents(start, end, mins, maxs);
+    let delta_c = end_c - start_c;
     let half_ext = base_ext + Vec3::splat(2.0);
-    let trace_mins = start_c.min(end_c) - half_ext;
-    let trace_maxs = start_c.max(end_c) + half_ext;
+    let eff_end = if best.fraction < 1.0 {
+        start_c + delta_c * best.fraction
+    } else {
+        end_c
+    };
+    let mut trace_mins = start_c.min(eff_end) - half_ext;
+    let mut trace_maxs = start_c.max(eff_end) + half_ext;
 
-    entities.for_each_in_sweep(start_c, end_c, half_ext, best.fraction, |ent| {
+    entities.for_each_in_sweep(start_c, end_c, half_ext, best.fraction, |entry| {
+        let ent = &entry.entity;
         if (ent.contents & content_mask) == 0 {
             return best.fraction;
         }
@@ -227,7 +235,7 @@ pub(crate) fn trace_world_and_linked_entities<W: CollisionWorld + ?Sized>(
                 u32::MAX
             };
             let mut tr = if capsule {
-                world.transformed_capsule_trace(
+                world.transformed_capsule_trace_with_basis(
                     start,
                     end,
                     mins,
@@ -236,9 +244,10 @@ pub(crate) fn trace_world_and_linked_entities<W: CollisionWorld + ?Sized>(
                     bmodel_mask,
                     ent.origin,
                     ent.angles_deg,
+                    entry.cached_basis,
                 )
             } else {
-                world.transformed_box_trace(
+                world.transformed_box_trace_with_basis(
                     start,
                     end,
                     mins,
@@ -247,6 +256,7 @@ pub(crate) fn trace_world_and_linked_entities<W: CollisionWorld + ?Sized>(
                     bmodel_mask,
                     ent.origin,
                     ent.angles_deg,
+                    entry.cached_basis,
                 )
             };
             if ent.contents != u32::MAX && (tr.fraction < 1.0 || tr.all_solid) {
@@ -255,17 +265,9 @@ pub(crate) fn trace_world_and_linked_entities<W: CollisionWorld + ?Sized>(
             tr
         } else if is_oriented_hull_entity(ent) {
             // Vehicle hulls rotate with their angles instead of using the axial temp-box collider.
-            trace_oriented_box(
-                start,
-                end,
-                mins,
-                maxs,
-                ent.origin,
-                ent.angles_deg,
-                ent.mins,
-                ent.maxs,
-                ent.contents,
-                capsule,
+            entry.cached_obb.as_ref().map_or_else(
+                || TraceResult::clear(end),
+                |obb| obb.trace(start, end, mins, maxs, ent.contents, capsule),
             )
         } else if capsule {
             ClipMap::trace_temp_box_capsule(
@@ -305,6 +307,9 @@ pub(crate) fn trace_world_and_linked_entities<W: CollisionWorld + ?Sized>(
             candidate.entity_num = ent.entity_num;
             best = candidate;
             best.start_solid |= old_start_solid;
+            let eff_end = start_c + delta_c * best.fraction;
+            trace_mins = start_c.min(eff_end) - half_ext;
+            trace_maxs = start_c.max(eff_end) + half_ext;
         }
         best.fraction
     });
@@ -325,16 +330,26 @@ pub(crate) fn point_contents_world_and_linked_entities<W: CollisionWorld + ?Size
         return contents;
     }
 
-    entities.for_each_at_point(point, |ent| {
+    entities.for_each_at_point(point, |entry| {
+        let ent = &entry.entity;
         if pass_entity_num != ENTITYNUM_NONE && ent.entity_num == pass_entity_num {
             return;
         }
         if let Some(model_idx) = ent.inline_model {
-            contents |=
-                world.transformed_point_contents(point, model_idx, ent.origin, ent.angles_deg);
+            contents |= world.transformed_point_contents_with_basis(
+                point,
+                model_idx,
+                ent.origin,
+                ent.angles_deg,
+                entry.cached_basis,
+            );
         } else if is_oriented_hull_entity(ent) {
             if ent.contents != 0
-                && point_in_oriented_box(point, ent.origin, ent.angles_deg, ent.mins, ent.maxs)
+                && point.is_finite()
+                && entry
+                    .cached_obb
+                    .as_ref()
+                    .is_some_and(|obb| obb.contains_point(point))
             {
                 contents |= ent.contents;
             }

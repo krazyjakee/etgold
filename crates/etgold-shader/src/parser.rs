@@ -5,10 +5,10 @@ use std::collections::HashSet;
 
 use glam::Vec3;
 use winnow::ModalResult;
-use winnow::ascii::{dec_uint, float, multispace1, till_line_ending};
-use winnow::combinator::{alt, delimited, opt, terminated};
+use winnow::ascii::{dec_uint, float};
+use winnow::combinator::{delimited, opt};
 use winnow::prelude::*;
-use winnow::token::{any, rest, take_until, take_while};
+use winnow::token::{any, take_while};
 
 use crate::ir::{
     AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, DistanceCull,
@@ -140,79 +140,93 @@ fn consume_any(input: &mut &str) {
     let _: ModalResult<char> = any.parse_next(input);
 }
 
-fn consume_bom(input: &mut &str) {
-    let _: ModalResult<&str> = take_while(0.., '\u{feff}').parse_next(input);
-}
-
-fn consume_multispace1(input: &mut &str) {
-    let _: ModalResult<&str> = multispace1.parse_next(input);
-}
-
-fn consume_line_comment(input: &mut &str) {
-    let _: ModalResult<(&str, &str)> = ("//", till_line_ending).parse_next(input);
-}
-
-fn consume_hspace(input: &mut &str) {
-    let _: ModalResult<&str> = take_while(0.., (' ', '\t', '\u{feff}')).parse_next(input);
-}
-
 fn consume_line_breaks(input: &mut &str) {
     let _: ModalResult<&str> = take_while(1.., ('\r', '\n')).parse_next(input);
 }
 
 /// Skip all whitespace (including newlines and UTF-8 BOM), `//` comments, and `/* ... */` comments.
 fn skip_ws_and_comments(input: &mut &str) {
-    loop {
-        let before = input.len();
-
-        consume_bom(input);
-        consume_multispace1(input);
-
-        if input.starts_with("//") {
-            consume_line_comment(input);
-        } else if input.starts_with("/*") {
-            let _ = parse_block_comment(input);
-        }
-
-        if input.len() == before {
-            break;
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                i += 1;
+            }
+            0xEF if bytes.get(i + 1) == Some(&0xBB) && bytes.get(i + 2) == Some(&0xBF) => {
+                // UTF-8 BOM (`\u{feff}`).
+                i += 3;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < len {
+                    if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            _ => break,
         }
     }
-}
-
-/// Parse a `/* ... */` block comment, returning the comment body (gracefully consuming to EOF if
-/// unterminated).
-fn parse_block_comment<'i>(input: &mut &'i str) -> ModalResult<&'i str> {
-    let _ = "/*".parse_next(input)?;
-    alt((terminated(take_until(0.., "*/"), "*/"), rest)).parse_next(input)
+    *input = &input[i..];
 }
 
 /// Skip horizontal whitespace and inline comments on the current line.
 ///
 /// Returns `true` if a line break or line-ending comment was reached (ending the current directive).
 fn skip_hspace_and_inline_comments(input: &mut &str) -> bool {
-    loop {
-        let before = input.len();
-        consume_hspace(input);
-
-        if input.starts_with("//") {
-            consume_line_comment(input);
-            return true;
-        }
-
-        if input.starts_with("/*") {
-            if let Ok(body) = parse_block_comment(input)
-                && (body.contains('\n') || body.contains('\r'))
-            {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        match bytes[i] {
+            b' ' | b'\t' => {
+                i += 1;
+            }
+            0xEF if bytes.get(i + 1) == Some(&0xBB) && bytes.get(i + 2) == Some(&0xBF) => {
+                i += 3;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+                *input = &input[i..];
                 return true;
             }
-            continue;
-        }
-
-        if input.len() == before {
-            return false;
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                let mut saw_newline = false;
+                while i < len {
+                    let b = bytes[i];
+                    if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        i += 2;
+                        break;
+                    }
+                    if b == b'\n' || b == b'\r' {
+                        saw_newline = true;
+                    }
+                    i += 1;
+                }
+                if saw_newline {
+                    *input = &input[i..];
+                    return true;
+                }
+            }
+            _ => break,
         }
     }
+    *input = &input[i..];
+    false
 }
 
 /// Parse a top-level shader name token (quoted or unquoted, stopping at whitespace, braces, or comments).
@@ -254,24 +268,56 @@ fn parse_quoted_token<'i>(input: &mut &'i str) -> ModalResult<&'i str> {
 
 fn scan_unquoted<'i>(input: &mut &'i str, split_parens: bool) -> &'i str {
     let s = *input;
-    let mut end = 0usize;
-    for (idx, ch) in s.char_indices() {
-        if ch.is_whitespace() || matches!(ch, '{' | '}' | '"') {
-            break;
-        }
-        if split_parens && matches!(ch, '(' | ')') {
-            break;
-        }
-        if ch == '/' {
-            let tail = &s[idx..];
-            if tail.starts_with("//") || tail.starts_with("/*") {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b < 0x80 {
+            if matches!(
+                b,
+                b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c | b'{' | b'}' | b'"'
+            ) {
                 break;
             }
+            if split_parens && matches!(b, b'(' | b')') {
+                break;
+            }
+            if b == b'/' && matches!(bytes.get(i + 1), Some(b'/' | b'*')) {
+                break;
+            }
+            i += 1;
+        } else {
+            let tail = &s[i..];
+            for (rel, ch) in tail.char_indices() {
+                if ch.is_whitespace() || matches!(ch, '{' | '}' | '"') {
+                    let end = i + rel;
+                    let tok = &s[..end];
+                    *input = &s[end..];
+                    return tok;
+                }
+                if split_parens && matches!(ch, '(' | ')') {
+                    let end = i + rel;
+                    let tok = &s[..end];
+                    *input = &s[end..];
+                    return tok;
+                }
+                if ch == '/' {
+                    let rest = &tail[rel..];
+                    if rest.starts_with("//") || rest.starts_with("/*") {
+                        let end = i + rel;
+                        let tok = &s[..end];
+                        *input = &s[end..];
+                        return tok;
+                    }
+                }
+            }
+            *input = "";
+            return s;
         }
-        end = idx + ch.len_utf8();
     }
-    let tok = &s[..end];
-    *input = &s[end..];
+    let tok = &s[..i];
+    *input = &s[i..];
     tok
 }
 

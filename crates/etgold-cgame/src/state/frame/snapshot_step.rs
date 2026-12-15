@@ -16,7 +16,7 @@ use crate::engine_api::{
 };
 use crate::events::{EventContext, et_events_base};
 use crate::interp::{
-    InterpolatedEntity, SOLID_BMODEL, find_entity_by_num, find_interpolated_by_num,
+    InterpolatedEntity, SOLID_BMODEL, find_entity_by_num_sorted, find_interpolated_by_num_sorted,
 };
 use crate::predict::{
     MoverPose, PredictionFrame, PredictionState, TriggerVolume, can_touch_triggers,
@@ -46,6 +46,7 @@ pub(super) struct SnapshotStepOutput {
     pub(super) frametime_ms: i32,
     pub(super) skipped_snaps: Vec<Arc<Snapshot>>,
     pub(super) interpolated: Vec<InterpolatedEntity>,
+    pub(super) interpolated_sorted: bool,
     pub(super) predict_from_next_snap: bool,
     pub(super) frame_correction: Vec3,
     pub(super) frame_mover_step: Option<(MoverPose, MoverPose)>,
@@ -67,11 +68,16 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Walk `CS_TAGCONNECTS` parents from `client_num` to find the root `ET_MOVER` (tank hull)
 /// carrying a mounted tank gunner (`EF_MOUNTEDTANK`), falling back to the direct `tagParent`.
-fn resolve_tag_mover(state: &CGameState, entities: &[EntityState], client_num: i32) -> Option<i32> {
+fn resolve_tag_mover(
+    state: &CGameState,
+    entities: &[EntityState],
+    sorted: bool,
+    client_num: i32,
+) -> Option<i32> {
     let mut cur = state.tag_parents.get(&client_num).copied()?;
     let mut best = cur;
     for _ in 0..8 {
-        if find_entity_by_num(entities, cur).is_some_and(|e| e.e_type == ET_MOVER) {
+        if find_entity_by_num_sorted(entities, cur, sorted).is_some_and(|e| e.e_type == ET_MOVER) {
             best = cur;
         }
         let Some(&next) = state.tag_parents.get(&cur) else {
@@ -89,11 +95,22 @@ fn resolve_tag_mover(state: &CGameState, entities: &[EntityState], client_num: i
 /// skills (`cgs.clientinfo[].skill`), its team's class charge times (only on a playing team;
 /// `CS_CHARGETIMES`, or the `CS_SERVERINFO` / default times until it arrives) and the entity it
 /// is tagged to (`EF_MOUNTEDTANK`).
+#[cfg(test)]
 pub(in crate::state) fn sync_prediction_inputs(
     state: &CGameState,
     prediction: &mut PredictionState,
     ps: &PlayerState,
     entities: &[EntityState],
+) {
+    sync_prediction_inputs_sorted(state, prediction, ps, entities, false);
+}
+
+fn sync_prediction_inputs_sorted(
+    state: &CGameState,
+    prediction: &mut PredictionState,
+    ps: &PlayerState,
+    entities: &[EntityState],
+    sorted: bool,
 ) {
     let cfg = &mut prediction.pmove_config;
     cfg.game = state.game_profile;
@@ -125,7 +142,7 @@ pub(in crate::state) fn sync_prediction_inputs(
         };
     }
     prediction.local_tag_parent = state.tag_parents.get(&ps.client_num).copied();
-    prediction.local_tag_mover = resolve_tag_mover(state, entities, ps.client_num);
+    prediction.local_tag_mover = resolve_tag_mover(state, entities, sorted, ps.client_num);
 }
 
 /// The trigger volume of an `ET_OID_TRIGGER` / `ET_CONSTRUCTIBLE` entity
@@ -256,10 +273,13 @@ impl CGameRuntime {
                 || self.prediction.config.no_predict
                 || net_pm_type_to_physics(snap_ps.pm_type) == PmType::Intermission;
             predict_from_next_snap = !interpolating && !next_teleport && !this_teleport;
-            let pred_snap = if predict_from_next_snap {
-                next_snap.unwrap_or(snap)
+            let (pred_snap, pred_snap_sorted) = if predict_from_next_snap {
+                match next_snap {
+                    Some(ns) => (ns, self.interpolator.next_snap_entities_sorted()),
+                    None => (snap, self.interpolator.snap_entities_sorted()),
+                }
             } else {
-                snap
+                (snap, self.interpolator.snap_entities_sorted())
             };
             let auth_ps = &pred_snap.player_state;
             let next = if next_teleport {
@@ -267,11 +287,12 @@ impl CGameRuntime {
             } else {
                 next_snap.map(|n| (&n.player_state, n.server_time))
             };
-            sync_prediction_inputs(
+            sync_prediction_inputs_sorted(
                 &self.state,
                 &mut self.prediction,
                 auth_ps,
                 &pred_snap.entities,
+                pred_snap_sorted,
             );
             let frame = PredictionFrame {
                 physics_time: pred_snap.server_time,
@@ -286,6 +307,7 @@ impl CGameRuntime {
                 clipmap,
                 &self.dynamic_colliders_scratch,
                 input.sub_ms,
+                Some(&self.dynamic_collider_index),
             );
             // `PmoveSingle`'s `#ifdef CGAMEDLL` blocks: a forced switch (set MG without prone,
             // scoped rifle unscope, empty satchel detonator) moves `cg.weaponSelect` along so
@@ -390,11 +412,13 @@ impl CGameRuntime {
         }
 
         let this_frame_teleport = self.interpolator.this_frame_teleport();
+        let interpolated_sorted = self.interpolator.snap_entities_sorted();
         SnapshotStepOutput {
             time,
             frametime_ms,
             skipped_snaps,
             interpolated,
+            interpolated_sorted,
             predict_from_next_snap,
             frame_correction,
             frame_mover_step,
@@ -759,8 +783,12 @@ impl CGameRuntime {
         // `CG_AddSoundWeapon` + `CG_UpdateFlamethrowerSounds` + `CG_EntOnFire` for the local or
         // followed player (`cg.predictedPlayerEntity` is omitted from the snapshot's entity list).
         if super::predict_view::predicted_entity_visible(predicted_ps, self.state.game_profile)
-            && !find_interpolated_by_num(&step.interpolated, predicted_ps.client_num)
-                .is_some_and(|e| e.e_type == ET_PLAYER)
+            && !find_interpolated_by_num_sorted(
+                &step.interpolated,
+                predicted_ps.client_num,
+                step.interpolated_sorted,
+            )
+            .is_some_and(|e| e.e_type == ET_PLAYER)
         {
             if let Some(sound_path) = held_weapon_loop_sound(
                 &self.weapon_assets,

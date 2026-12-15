@@ -187,6 +187,26 @@ pub fn decay_hud_timers(hud: &mut HudViewModel, dt: f32) -> bool {
     expired
 }
 
+/// Maps a fill fraction (`0..=1`) onto a fixed `100% × 100%` bar node via [`UiTransform`]
+/// (bottom-anchored when `vertical`, left-anchored when horizontal) so updating health, stamina,
+/// charge, or overheat never triggers Taffy UI relayout.
+pub(super) fn hud_bar_transform(frac: f32, vertical: bool) -> UiTransform {
+    let f = frac.clamp(0.0, 1.0);
+    if vertical {
+        UiTransform {
+            translation: Val2::new(Val::Px(0.0), Val::Percent((1.0 - f) * 50.0)),
+            scale: Vec2::new(1.0, f),
+            ..UiTransform::IDENTITY
+        }
+    } else {
+        UiTransform {
+            translation: Val2::new(Val::Percent((f - 1.0) * 50.0), Val::Px(0.0)),
+            scale: Vec2::new(f, 1.0),
+            ..UiTransform::IDENTITY
+        }
+    }
+}
+
 /// Decays transient HUD timers and updates HUD text labels, bars, rank pips, and panels.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_metrics_system(
@@ -200,7 +220,7 @@ pub fn update_hud_metrics_system(
     mut texts: Query<(&HudTextRole, &mut Text, &mut TextColor)>,
     mut labels: Query<&mut HudBitmapLabel>,
     extras: Option<Res<crate::ui::hud_extras::HudExtrasState>>,
-    mut bars: Query<(&HudBarRole, &mut Node, &mut BackgroundColor)>,
+    mut bars: Query<(&HudBarRole, &mut UiTransform, &mut BackgroundColor)>,
     mut panels: Query<(&HudPanelRole, &mut Visibility), Without<HudVitalsGroup>>,
     mut vitals: Query<&mut Visibility, (With<HudVitalsGroup>, Without<HudPanelRole>)>,
 ) {
@@ -345,7 +365,7 @@ pub fn update_hud_metrics_system(
     }
 
     let hp_frac = (hud.health as f32 / hud.max_health.max(1) as f32).clamp(0.0, 1.0);
-    for (role, mut node, mut bg) in &mut bars {
+    for (role, mut transform, mut bg) in &mut bars {
         let (frac, color, vertical) = match role {
             HudBarRole::Health => (hp_frac, health_bar_color(hp_frac), true),
             HudBarRole::Stamina => (
@@ -384,13 +404,9 @@ pub fn update_hud_metrics_system(
                 false,
             ),
         };
-        let pct = Val::Percent(frac.clamp(0.0, 1.0) * 100.0);
-        if vertical {
-            if node.height != pct {
-                node.height = pct;
-            }
-        } else if node.width != pct {
-            node.width = pct;
+        let target = hud_bar_transform(frac, vertical);
+        if *transform != target {
+            *transform = target;
         }
         if bg.0 != color {
             bg.0 = color;

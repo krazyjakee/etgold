@@ -509,16 +509,26 @@ fn hud_signature(
         hud.xp,
     )
         .hash(&mut h);
-    for v in [
-        hud.stamina,
-        hud.weapon_heat,
-        hud.charge_fraction,
-        hud.spread_px,
-        hud.hud_scale,
-        hud.feedback.aim_spread,
-    ] {
-        v.to_bits().hash(&mut h);
+    // Quantize continuous bar/spread floats so sub-pixel / sub-0.5% jitter doesn't invalidate
+    // `hud.is_changed()` guards every frame.
+    for v in [hud.stamina, hud.weapon_heat, hud.charge_fraction] {
+        let q = if v.is_finite() {
+            (v.clamp(0.0, 1.0) * 200.0).round() as u16
+        } else {
+            0
+        };
+        q.hash(&mut h);
     }
+    (hud.weapon_heat > 0.001).hash(&mut h);
+    for v in [hud.spread_px, hud.feedback.aim_spread] {
+        let q = if v.is_finite() {
+            (v * 4.0).round() as i32
+        } else {
+            0
+        };
+        q.hash(&mut h);
+    }
+    hud.hud_scale.to_bits().hash(&mut h);
     hud.weapon_name.hash(&mut h);
     hud.rank.hash(&mut h);
     hud.rank_name.hash(&mut h);

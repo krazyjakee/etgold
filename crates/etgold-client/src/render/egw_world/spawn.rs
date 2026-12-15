@@ -154,6 +154,15 @@ pub fn spawn_egw_world_system(
 
     let fingerprint = egw_manifest_fingerprint(&egw.manifest, egw.tiles.len());
     let mut prepared = take_prepared_egw_assets(fingerprint);
+    state.shared_world_key = Some(key);
+    state.world_tile_grid = Some(prepared.as_ref().map_or_else(
+        || Arc::new(super::terrain_normals::WorldTileGrid::build(&egw.tiles)),
+        |p| Arc::clone(&p.world_tile_grid),
+    ));
+    if let Some(p) = prepared.as_mut() {
+        state.grass_mask = p.grass_mask.take();
+        state.grass_mask_loaded = true;
+    }
 
     if let Some(vs) = companion.vista_state.as_deref_mut() {
         vs.clear();
@@ -248,11 +257,12 @@ pub fn spawn_egw_world_system(
                 .as_deref()
                 .and_then(|vfs| EgwSurfaceTable::load_from_vfs(&vfs.vfs, map_name))
                 .and_then(Result::ok)
+                .map(Arc::new)
         });
     let (water_volumes_count, water_surfaces) = world::spawn_water_volumes(
         &mut commands,
         &egw.manifest,
-        surface_table.as_ref(),
+        surface_table.as_deref(),
         vfs_res.as_deref(),
         render_settings.as_deref(),
         stock_assets.as_deref(),
@@ -276,7 +286,7 @@ pub fn spawn_egw_world_system(
         &mut commands,
         &egw.manifest,
         tier,
-        prepared.as_ref(),
+        prepared.as_mut(),
         vfs_res.as_deref(),
         loaded_probe_grid.as_ref(),
         stock_assets.as_deref_mut(),

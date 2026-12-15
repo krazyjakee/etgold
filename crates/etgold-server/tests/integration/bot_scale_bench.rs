@@ -4,7 +4,8 @@
 use std::time::Instant;
 
 use etgold_bsp::{
-    ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_WALKABLE, NavLink, NavPoly, NavPolyRef, NavTile,
+    ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_WALKABLE, NavLink, NavPoly, NavPolyRef,
+    NavPolyVerts, NavTile,
 };
 use etgold_server::bots::path::{BotTeam, DynamicNavState, PathFilter};
 use etgold_server::bots::scheduler::{
@@ -67,7 +68,7 @@ fn build_tiled_grid_navmesh(grid_w: u16, grid_h: u16, tile_size: f32) -> EgwNavM
                 });
             }
             let poly = NavPoly {
-                verts: vec![0, 1, 2, 3],
+                verts: NavPolyVerts::from([0, 1, 2, 3]),
                 mins: Vec3::new(x0, y0, 0.0),
                 maxs: Vec3::new(x1, y1, 0.0),
                 center: Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0),

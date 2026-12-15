@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use glam::Vec3;
 
 use super::trait_def::{LinkedEntity, MAX_LINKED_ENTITY_INDEX};
+use crate::clipmap::rotation_basis_for_angles;
+use crate::vehicle::{OrientedBox, is_oriented_hull_entity};
 
 /// Cell width (Quake units) of the 2D loose spatial grid indexing linked dynamic entities.
 const ENTITY_GRID_CELL_SIZE: f32 = 512.0;
@@ -370,9 +372,25 @@ fn compute_entity_cell_rect(abs_mins: Vec3, abs_maxs: Vec3) -> EntityCellRect {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LinkedEntityEntry {
-    entity: LinkedEntity,
+pub(crate) struct LinkedEntityEntry {
+    pub(crate) entity: LinkedEntity,
     rect: EntityCellRect,
+    pub(crate) cached_obb: Option<OrientedBox>,
+    pub(crate) cached_basis: Option<[Vec3; 3]>,
+}
+
+#[inline]
+fn compute_cached_transforms(entity: &LinkedEntity) -> (Option<OrientedBox>, Option<[Vec3; 3]>) {
+    if is_oriented_hull_entity(entity) {
+        (
+            OrientedBox::new(entity.origin, entity.angles_deg, entity.mins, entity.maxs),
+            None,
+        )
+    } else if entity.inline_model.is_some() {
+        (None, rotation_basis_for_angles(entity.angles_deg))
+    } else {
+        (None, None)
+    }
 }
 
 thread_local! {
@@ -418,21 +436,31 @@ impl LinkedEntityIndex {
         }
         entity.linked = true;
         let rect = compute_entity_cell_rect(entity.abs_mins, entity.abs_maxs);
+        let (cached_obb, cached_basis) = compute_cached_transforms(&entity);
         if idx >= self.slots.len() {
             self.slots.resize(idx + 1, None);
         }
         if let Some(existing) = &mut self.slots[idx] {
             if existing.rect == rect {
                 existing.entity = entity;
+                existing.cached_obb = cached_obb;
+                existing.cached_basis = cached_basis;
                 return;
             }
             let old_rect = existing.rect;
             existing.entity = entity;
             existing.rect = rect;
+            existing.cached_obb = cached_obb;
+            existing.cached_basis = cached_basis;
             self.remove_from_rect(idx as u16, old_rect);
             self.insert_into_rect(idx as u16, rect);
         } else {
-            self.slots[idx] = Some(LinkedEntityEntry { entity, rect });
+            self.slots[idx] = Some(LinkedEntityEntry {
+                entity,
+                rect,
+                cached_obb,
+                cached_basis,
+            });
             self.linked_count += 1;
             self.insert_into_rect(idx as u16, rect);
         }
@@ -569,7 +597,7 @@ impl LinkedEntityIndex {
     }
 
     /// Invoke `visit` for every linked entity whose `abs_mins..=abs_maxs` contains `point`.
-    pub(crate) fn for_each_at_point(&self, point: Vec3, mut visit: impl FnMut(&LinkedEntity)) {
+    pub(crate) fn for_each_at_point(&self, point: Vec3, mut visit: impl FnMut(&LinkedEntityEntry)) {
         if self.linked_count == 0 {
             return;
         }
@@ -577,7 +605,7 @@ impl LinkedEntityIndex {
             if let Some(entry) = self.slots.get(usize::from(raw_id)).and_then(Option::as_ref) {
                 let ent = &entry.entity;
                 if ent.linked && point_in_aabb(point, ent.abs_mins, ent.abs_maxs) {
-                    visit(ent);
+                    visit(entry);
                 }
             }
         }
@@ -589,7 +617,7 @@ impl LinkedEntityIndex {
                 if let Some(entry) = self.slots.get(usize::from(raw_id)).and_then(Option::as_ref) {
                     let ent = &entry.entity;
                     if ent.linked && point_in_aabb(point, ent.abs_mins, ent.abs_maxs) {
-                        visit(ent);
+                        visit(entry);
                     }
                 }
             }
@@ -606,7 +634,7 @@ impl LinkedEntityIndex {
         end_c: Vec3,
         half_ext: Vec3,
         initial_frac: f32,
-        mut visit: impl FnMut(&LinkedEntity) -> f32,
+        mut visit: impl FnMut(&LinkedEntityEntry) -> f32,
     ) {
         if self.linked_count == 0 || initial_frac < 0.0 {
             return;
@@ -614,13 +642,12 @@ impl LinkedEntityIndex {
         let mut best_frac = initial_frac;
 
         for &raw_id in &self.large_entities {
-            if let Some(entry) = self.slots.get(usize::from(raw_id)).and_then(Option::as_ref) {
-                let ent = &entry.entity;
-                if ent.linked {
-                    best_frac = visit(ent);
-                    if best_frac < 0.0 {
-                        return;
-                    }
+            if let Some(entry) = self.slots.get(usize::from(raw_id)).and_then(Option::as_ref)
+                && entry.entity.linked
+            {
+                best_frac = visit(entry);
+                if best_frac < 0.0 {
+                    return;
                 }
             }
         }
@@ -670,13 +697,12 @@ impl LinkedEntityIndex {
                             if !marks.mark(idx, stamp) {
                                 continue;
                             }
-                            if let Some(entry) = self.slots.get(idx).and_then(Option::as_ref) {
-                                let ent = &entry.entity;
-                                if ent.linked {
-                                    best_frac = visit(ent);
-                                    if best_frac < 0.0 {
-                                        return -1.0;
-                                    }
+                            if let Some(entry) = self.slots.get(idx).and_then(Option::as_ref)
+                                && entry.entity.linked
+                            {
+                                best_frac = visit(entry);
+                                if best_frac < 0.0 {
+                                    return -1.0;
                                 }
                             }
                         }
@@ -692,7 +718,7 @@ impl LinkedEntityIndex {
             if entry.rect == EntityCellRect::Large || !entry.entity.linked {
                 continue;
             }
-            best_frac = visit(&entry.entity);
+            best_frac = visit(entry);
             if best_frac < 0.0 {
                 return;
             }

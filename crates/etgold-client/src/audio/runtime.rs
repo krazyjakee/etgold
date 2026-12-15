@@ -27,7 +27,7 @@ use crate::audio::announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerInput, Anno
 use crate::audio::buses::{AudioBus, spatial_sample_priority};
 use crate::audio::cache::{
     AudioVfs, PrefetchedSounds, SoundCache, collect_map_precache_sound_paths,
-    prefetch_sounds_from_vfs,
+    collect_weapon_script_sound_paths, prefetch_sounds_from_vfs,
 };
 use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags};
 use crate::audio::playback::{
@@ -58,6 +58,12 @@ use crate::ui::{ChatChannel, ChatEntry, CvarStore, HudViewModel};
 /// Seconds a voice chat line stays in the HUD chat.
 const VOICE_CHAT_TTL_SECS: f32 = 10.0;
 
+/// Routine spatial update interval for `.sps` map speakers (~15 Hz).
+const SPEAKER_TICK_INTERVAL_MS: f64 = 66.0;
+
+/// Squared listener displacement (Quake units²) that wakes [`tick_script_speakers`] immediately.
+const SPEAKER_WAKE_MOVE_DIST_SQ: f32 = 32.0 * 32.0;
+
 /// Reaps finished temporary [`EmbeddedAssetRegistry`] staging buffers and clears [`SoundCache`]
 /// whenever [`AudioVfs`] is mounted or remounted so sounds requested before VFS initialization
 /// or `.pk3` downloads are never permanently tombstoned or leaked across server switches.
@@ -75,6 +81,27 @@ pub fn clear_sound_cache_on_vfs_change(
     {
         cache.on_vfs_changed(&vfs.0, embedded.as_deref());
     }
+}
+
+/// Optional resources used by [`load_weapon_scripts`] to install background-precached weapon
+/// sound clips into [`SoundCache`] without stalling on first fire.
+#[derive(SystemParam)]
+pub struct SoundInstallParams<'w> {
+    cache: Option<ResMut<'w, SoundCache>>,
+    audio_samples: Option<ResMut<'w, Assets<AudioSample>>>,
+    sample_rate: Option<Res<'w, SampleRate>>,
+    embedded: Option<Res<'w, EmbeddedAssetRegistry>>,
+    asset_server: Option<Res<'w, AssetServer>>,
+}
+
+/// Per-system throttling and reusable cue scratch state for [`tick_script_speakers`].
+#[derive(Default)]
+pub struct SpeakerTickState {
+    last_tick_ms: Option<f64>,
+    last_listener_et: Option<glam::Vec3>,
+    last_speakers_gen: u64,
+    last_has_bsp: bool,
+    cues_scratch: Vec<SpeakerCue>,
 }
 
 /// Optional resources used by [`load_map_audio_scripts`] to precache `CS_SOUNDS` and `.sps`
@@ -222,21 +249,41 @@ pub fn load_map_audio_scripts(
 }
 
 /// `CG_RegisterWeapon`: feeds the mounted `weapons/*.weap` scripts' sounds (`flashSound`
-/// variants, `flashEchoSound`, `lastShotSound`, `reloadFastSound`, ...) to the cgame when the
-/// VFS changes or a map loads.
+/// variants, `flashEchoSound`, `lastShotSound`, `reloadFastSound`, ...) to the cgame whenever
+/// the VFS active-layer signature or game profile changes, and prefetches their clips off-thread
+/// so first weapon fire/reload/switch never stalls the main thread.
 pub fn load_weapon_scripts(
-    mut map_requests: MessageReader<LoadMapRequest>,
     vfs: Option<Res<AudioVfs>>,
     mut session: ResMut<ClientGameSession>,
-    mut loaded_for: Local<Option<(usize, etgold_physics::GameProfile)>>,
+    mut install: SoundInstallParams<'_>,
+    mut loaded_for: Local<Option<(u64, etgold_physics::GameProfile)>>,
+    mut prefetch_task: Local<Option<Task<PrefetchedSounds>>>,
 ) {
-    let map_loaded = map_requests.read().count() > 0;
+    if let Some(task) = prefetch_task.as_mut()
+        && let Some(prefetched) = bevy::tasks::futures::check_ready(task)
+    {
+        *prefetch_task = None;
+        if let Some(cache) = install.cache.as_deref_mut() {
+            let installed = cache.install_prefetched(
+                prefetched,
+                install.audio_samples.as_deref_mut(),
+                install.sample_rate.as_deref().map(SampleRate::get),
+                install.embedded.as_deref(),
+                install.asset_server.as_deref(),
+            );
+            if installed > 0 {
+                tracing::debug!(installed, "installed background-precached weapon sounds");
+            }
+        }
+    }
+
     let Some(vfs) = vfs else {
         *loaded_for = None;
+        *prefetch_task = None;
         return;
     };
-    let key = (Arc::as_ptr(&vfs.0) as usize, session.cgame.game_profile());
-    if !map_loaded && *loaded_for == Some(key) {
+    let key = (vfs.0.active_layer_signature(), session.cgame.game_profile());
+    if *loaded_for == Some(key) && !session.is_added() {
         return;
     }
     *loaded_for = Some(key);
@@ -244,10 +291,41 @@ pub fn load_weapon_scripts(
         .cgame
         .load_weapon_scripts(|path| vfs.0.read_string(path).ok());
     tracing::debug!(count, game = ?key.1, "weapon scripts loaded");
+
+    if install.cache.is_none() {
+        *prefetch_task = None;
+        return;
+    }
+    let mut paths = collect_weapon_script_sound_paths(&session.cgame.weapon_assets);
+    if let Some(cache) = install.cache.as_deref() {
+        paths.retain(|p| !cache.is_warm(p));
+    }
+    if paths.is_empty() {
+        *prefetch_task = None;
+        return;
+    }
+    if let Some(pool) = AsyncComputeTaskPool::try_get() {
+        let vfs_arc = Arc::clone(&vfs.0);
+        *prefetch_task =
+            Some(pool.spawn(async move { prefetch_sounds_from_vfs(&vfs_arc, &paths) }));
+    } else {
+        let prefetched = prefetch_sounds_from_vfs(&vfs.0, &paths);
+        if let Some(cache) = install.cache.as_deref_mut() {
+            cache.install_prefetched(
+                prefetched,
+                install.audio_samples.as_deref_mut(),
+                install.sample_rate.as_deref().map(SampleRate::get),
+                install.embedded.as_deref(),
+                install.asset_server.as_deref(),
+            );
+        }
+    }
 }
 
 /// `CG_AddScriptSpeakers`: spawns / stops looping emitters and fires timed one-shots, culling
 /// positional speakers by listener distance, BSP PVS (`broadcast "no"`), and voice budget.
+/// Routine spatial updates are throttled to ~15 Hz while triggers, significant listener movement,
+/// due one-shot timers, and map/speaker changes wake immediately.
 #[allow(clippy::too_many_arguments)]
 pub fn tick_script_speakers(
     mut commands: Commands,
@@ -260,16 +338,54 @@ pub fn tick_script_speakers(
     listeners: Query<&GlobalTransform, With<SpatialListener3D>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut tap: AudioEnergyTap<'_>,
+    mut tick_state: Local<SpeakerTickState>,
 ) {
-    if triggers.is_empty() && speakers.speakers.is_empty() {
+    if speakers.speakers.is_empty() {
+        for _ in triggers.read() {}
+        tick_state.last_tick_ms = None;
         return;
     }
+
+    let has_triggers = !triggers.is_empty();
+    let now_ms = time.elapsed_secs_f64() * 1000.0;
+    let listener_origin = listeners
+        .iter()
+        .next()
+        .map(|tf| bevy_to_et_pos(tf.translation()));
+    let has_bsp = loaded_map.as_deref().is_some_and(|m| m.bsp.is_some());
+    let map_changed = loaded_map.as_ref().is_some_and(|m| m.is_changed())
+        || has_bsp != tick_state.last_has_bsp;
+    let speakers_changed = speakers.generation() != tick_state.last_speakers_gen;
+    let due_oneshot = speakers
+        .next_due_oneshot_ms()
+        .is_some_and(|due_ms| now_ms >= due_ms);
+    let listener_moved = match (tick_state.last_listener_et, listener_origin) {
+        (Some(prev), Some(curr)) => prev.distance_squared(curr) > SPEAKER_WAKE_MOVE_DIST_SQ,
+        (None, None) => false,
+        _ => true,
+    };
+    let interval_elapsed = tick_state
+        .last_tick_ms
+        .is_none_or(|prev| now_ms < prev || now_ms - prev >= SPEAKER_TICK_INTERVAL_MS);
+
+    if !has_triggers
+        && !map_changed
+        && !speakers_changed
+        && !due_oneshot
+        && !listener_moved
+        && !interval_elapsed
+    {
+        return;
+    }
+
     for t in triggers.read() {
         speakers.command(*t);
     }
-    if speakers.speakers.is_empty() {
-        return;
-    }
+    tick_state.last_tick_ms = Some(now_ms);
+    tick_state.last_listener_et = listener_origin;
+    tick_state.last_speakers_gen = speakers.generation();
+    tick_state.last_has_bsp = has_bsp;
+
     // Emitters whose sample failed to load or was cleared are respawned on demand.
     for s in &mut speakers.speakers {
         if s.emitter.is_some_and(|e| !players.contains(e)) {
@@ -277,12 +393,14 @@ pub fn tick_script_speakers(
         }
     }
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
-    let listener = listeners
-        .iter()
-        .next()
-        .map(|tf| SpeakerListener::new(bevy_to_et_pos(tf.translation()), bsp));
-    let now_ms = time.elapsed_secs_f64() * 1000.0;
-    for cue in speakers.tick_for_listener(now_ms, listener, || rng.crandom()) {
+    let listener = listener_origin.map(|origin| SpeakerListener::new(origin, bsp));
+    speakers.tick_for_listener_into(
+        now_ms,
+        listener,
+        || rng.crandom(),
+        &mut tick_state.cues_scratch,
+    );
+    for &cue in &tick_state.cues_scratch {
         let (SpeakerCue::StartLoop(i) | SpeakerCue::StopLoop(i) | SpeakerCue::PlayOnce(i)) = cue;
         let speaker = &mut speakers.speakers[i];
         let def = &speaker.def;

@@ -14,7 +14,7 @@ use crate::engine_api::{
     CGameAudioEvent, CGameFrameInput, CGameOutput, CGameRenderEvent, SOUND_RANGE_DEFAULT,
 };
 use crate::events::EntityEvent;
-use crate::interp::find_interpolated_by_num;
+use crate::interp::find_interpolated_by_num_sorted;
 use crate::items::item_by_index_for_profile;
 use crate::predict::net_pm_type_to_physics;
 use crate::profile::GameProfile;
@@ -222,8 +222,12 @@ impl CGameRuntime {
         // `CG_CalcViewValues`: camera pose, FOV, zoom and mouse sensitivity.
         let viewlock_target = (predicted_ps.viewlocked != 0)
             .then(|| {
-                find_interpolated_by_num(&step.interpolated, predicted_ps.viewlocked_ent_num)
-                    .map(|e| e.origin)
+                find_interpolated_by_num_sorted(
+                    &step.interpolated,
+                    predicted_ps.viewlocked_ent_num,
+                    step.interpolated_sorted,
+                )
+                .map(|e| e.origin)
             })
             .flatten();
         let view_origin = if !step.interpolating && input.tick_interval_ms > 1 {
@@ -275,17 +279,17 @@ impl CGameRuntime {
         }
 
         let free_look = allow_free_look(step.interpolating, predicted_ps);
-        let mut live_ps_storage;
-        let view_ps = if free_look && let Some(live_angles) = input.live_view_angles_deg {
-            live_ps_storage = predicted_ps.clone();
-            live_ps_storage.viewangles =
-                live_render_view_angles(live_angles, predicted_ps.delta_angles);
-            &live_ps_storage
-        } else {
-            predicted_ps
-        };
+        let viewangles_override =
+            if free_look && let Some(live_angles) = input.live_view_angles_deg {
+                Some(live_render_view_angles(
+                    live_angles,
+                    predicted_ps.delta_angles,
+                ))
+            } else {
+                None
+            };
         let view_input = ViewInput {
-            ps: view_ps,
+            ps: predicted_ps,
             snap_ps,
             time,
             sub_ms: input.sub_ms,
@@ -294,6 +298,7 @@ impl CGameRuntime {
             weapon_select: self.weapon_selection.weapon_select,
             demo_playback: self.demo_playback,
             viewlock_target,
+            viewangles_override,
         };
         let mut view = self.view.calc_view_indexed(&view_input, Some(&view_world));
 

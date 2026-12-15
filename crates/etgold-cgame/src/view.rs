@@ -192,6 +192,16 @@ pub struct ViewInput<'a> {
     pub demo_playback: bool,
     /// Lerp origin of `ps.viewlocked_entNum` (medic to look at, mounted gun), if visible.
     pub viewlock_target: Option<Vec3>,
+    /// Optional live render-frame view angles overriding `ps.viewangles` without cloning
+    /// [`PlayerState`].
+    pub viewangles_override: Option<Vec3>,
+}
+
+impl ViewInput<'_> {
+    #[inline]
+    fn effective_viewangles(&self) -> Vec3 {
+        self.viewangles_override.unwrap_or(self.ps.viewangles)
+    }
 }
 
 /// Result of [`ViewState::calc_view`].
@@ -583,7 +593,7 @@ impl ViewState {
             let (fov_x, fov_y, underwater) = self.calc_fov_with(input, false, ps.origin, world);
             return ViewOutput {
                 origin: ps.origin,
-                angles: ps.viewangles,
+                angles: input.effective_viewangles(),
                 fov_x,
                 fov_y,
                 zoom_sensitivity: self.zoom_sensitivity,
@@ -610,7 +620,7 @@ impl ViewState {
         }
 
         let third_person = self.rendering_third_person(snap);
-        let mut angles = ps.viewangles;
+        let mut angles = input.effective_viewangles();
 
         // Lock the view angles if the game has told us to.
         if ps.viewlocked == VIEWLOCK_JITTER {
@@ -654,7 +664,7 @@ impl ViewState {
                 } else {
                     -36.0
                 };
-                base = target + angle_vectors(ps.viewangles).0 * back;
+                base = target + angle_vectors(input.effective_viewangles()).0 * back;
                 base.z = input.origin.z;
             }
             let eye = base + Vec3::new(0.0, 0.0, ps.viewheight as f32);

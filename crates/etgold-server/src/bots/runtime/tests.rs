@@ -127,7 +127,13 @@ fn class_request_waits_for_the_observed_class_and_does_not_repeat() {
         assert_eq!(commands.iter().any(|cmd| cmd == "class e"), tick == 0);
         assert_eq!(runtime.manager.agent(0).unwrap().class, BotClass::Soldier);
     }
-    let mut ps = players[0].ps.clone();
+    let mut ps = PlayerState {
+        pm_type: PmType::Normal as i32,
+        origin: players[0].origin,
+        ..PlayerState::default()
+    };
+    ps.stats[STAT_HEALTH] = 100;
+    ps.persistant[PERS_TEAM] = 2;
     ps.stats[STAT_PLAYER_CLASS] = 2;
     players[0] = BotPlayerObservation::from_player_state(0, true, ps, None, &world);
     let _ = runtime.step_tick(&bot_tick(&world, &players, 2), None, None);

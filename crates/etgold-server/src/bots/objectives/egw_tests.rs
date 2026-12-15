@@ -442,9 +442,7 @@ fn engineer_crosses_blast_radius_and_works_on_the_charge_while_time_allows() {
         let eye = origin + Vec3::Z * eng.posture.eye_height();
         let (pitch, yaw) = crate::bots::locomotion::look_angles_to(eye, pos + Vec3::Z * 4.0);
         eng.view_angles = Vec3::new(pitch, yaw, 0.0);
-        eng.ps.viewangles = eng.view_angles;
         eng.weapon = WP_PLIERS as u8;
-        eng.ps.weapon = WP_PLIERS;
         let mut hazards = vec![WorldHazard {
             kind: HazardKind::ArmedDynamite,
             origin: pos,
@@ -708,9 +706,7 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
     let eye = engineer.origin + Vec3::Z * engineer.posture.eye_height();
     let (pitch, yaw) = crate::bots::locomotion::look_angles_to(eye, far_win_pos);
     engineer.view_angles = Vec3::new(pitch, yaw, 0.0);
-    engineer.ps.viewangles = engineer.view_angles;
     engineer.weapon = WP_DYNAMITE as u8;
-    engineer.ps.weapon = WP_DYNAMITE;
     let close_ctx = BotWorldContext {
         tick: 1,
         level_time_ms: 1_050,
@@ -735,8 +731,8 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
 
     // The player state confirms the press. A held input would freeze the pmove delay.
     let mut active = close_players.clone();
-    active[0].ps.weaponstate = etgold_physics::WeaponState::Firing as i32;
-    active[0].ps.weapon_delay = 200;
+    active[0].weaponstate = etgold_physics::WeaponState::Firing as i32;
+    active[0].weapon_delay = 200;
     let pending_ctx = BotWorldContext {
         tick: 2,
         level_time_ms: 1_100,
@@ -750,7 +746,7 @@ fn cross_map_win_objectives_beyond_6000u_assigned_for_engineers_and_non_engineer
 
     // Ignore a closer enemy placement. Follow the friendly entity while recharging.
     let mut placed = close_players.clone();
-    placed[0].ps.class_weapon_time = 1_300;
+    placed[0].class_weapon_time = 1_300;
     let unarmed = [
         (BotTeam::Axis, placed[0].origin),
         (BotTeam::Allies, far_win_pos - Vec3::X * 30.0),

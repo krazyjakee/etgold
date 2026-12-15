@@ -242,10 +242,18 @@ fn q3_albedo_scale() -> f32 {
     })
 }
 
-/// Scale an sRGB colour by `scale` in linear light.
-fn scale_srgb_in_linear(c: Vec3, scale: f32) -> Vec3 {
-    let f = |v: f32| linear_to_srgb_channel((srgb_to_linear_channel(v) * scale).clamp(0.0, 1.0));
-    Vec3::new(f(c.x), f(c.y), f(c.z))
+/// Precomputed `[u8; 256]` sRGB -> sRGB LUT scaling colours by [`q3_albedo_scale`] in linear
+/// light (replaces 6 `powf` calls per baked pixel).
+fn q3_albedo_scale_lut() -> &'static [u8; 256] {
+    static LUT: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let scale = q3_albedo_scale();
+        std::array::from_fn(|i| {
+            let s = i as f32 / 255.0;
+            let lin = (srgb_to_linear_channel(s) * scale).clamp(0.0, 1.0);
+            (linear_to_srgb_channel(lin) * 255.0).round() as u8
+        })
+    })
 }
 
 fn srgb_for_primitive(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
@@ -496,7 +504,7 @@ pub fn bake_hemi_octahedral_atlas_with_textures(
     let grid = grid.clamp(2, 12);
     let cell_px = cell_px.clamp(8, 128);
     let atlas_dim = grid * cell_px;
-    let q3_scale = q3_albedo_scale();
+    let q3_lut = q3_albedo_scale_lut();
 
     // Collect Bevy Y-up triangles `(p, n, uv, srgb, factor_tint, mat_idx)` once.
     struct Tri {
@@ -668,14 +676,18 @@ pub fn bake_hemi_octahedral_atlas_with_textures(
                                     continue;
                                 }
                             }
-                            let sample_rgb = Vec3::new(
-                                f32::from(px_rgba[0]) / 255.0,
-                                f32::from(px_rgba[1]) / 255.0,
-                                f32::from(px_rgba[2]) / 255.0,
-                            );
                             if tex.q3_shader_source {
-                                scale_srgb_in_linear(sample_rgb, q3_scale)
+                                Vec3::new(
+                                    f32::from(q3_lut[usize::from(px_rgba[0])]) * (1.0 / 255.0),
+                                    f32::from(q3_lut[usize::from(px_rgba[1])]) * (1.0 / 255.0),
+                                    f32::from(q3_lut[usize::from(px_rgba[2])]) * (1.0 / 255.0),
+                                )
                             } else {
+                                let sample_rgb = Vec3::new(
+                                    f32::from(px_rgba[0]) * (1.0 / 255.0),
+                                    f32::from(px_rgba[1]) * (1.0 / 255.0),
+                                    f32::from(px_rgba[2]) * (1.0 / 255.0),
+                                );
                                 sample_rgb * tri.factor_tint
                             }
                         } else {
@@ -839,14 +851,24 @@ pub fn create_impostor_material(
     images: &mut Assets<Image>,
     impostor_materials: &mut Assets<EgwImpostorMaterial>,
 ) -> Handle<EgwImpostorMaterial> {
+    create_impostor_material_owned(atlas.clone(), fade_range, images, impostor_materials)
+}
+
+/// Like [`create_impostor_material`], consuming `atlas` directly without cloning its pixel buffers.
+pub fn create_impostor_material_owned(
+    atlas: BakedImpostorAtlas,
+    fade_range: Vec4,
+    images: &mut Assets<Image>,
+    impostor_materials: &mut Assets<EgwImpostorMaterial>,
+) -> Handle<EgwImpostorMaterial> {
     let albedo = images.add(build_impostor_atlas_image(
         atlas.atlas_dim,
-        atlas.albedo_rgba.clone(),
+        atlas.albedo_rgba,
         TextureFormat::Rgba8UnormSrgb,
     ));
     let normal = images.add(build_impostor_atlas_image(
         atlas.atlas_dim,
-        atlas.normal_rgba.clone(),
+        atlas.normal_rgba,
         TextureFormat::Rgba8Unorm,
     ));
     impostor_materials.add(EgwImpostorMaterial {

@@ -174,6 +174,18 @@ struct ClipModel {
 }
 
 impl ClipModel {
+    /// Conservative world-space AABB `(mins, maxs)` for this model placed at `origin`, using the
+    /// precomputed bounding-sphere `radius` when `rotated` is `true`.
+    #[inline]
+    fn conservative_world_bounds_rotated(&self, origin: Vec3, rotated: bool) -> (Vec3, Vec3) {
+        if rotated {
+            let ext = Vec3::splat(self.radius);
+            (origin - ext, origin + ext)
+        } else {
+            (origin + self.mins, origin + self.maxs)
+        }
+    }
+
     /// Conservative world-space AABB `(mins, maxs)` for this model placed at `origin` with Euler
     /// angles `angles_deg`, using the precomputed bounding-sphere `radius` when rotated.
     #[inline]
@@ -457,6 +469,29 @@ struct IbspClipData {
 }
 
 impl IbspClipData {
+    #[inline]
+    fn model_conservative_world_bounds_rotated(
+        &self,
+        model_idx: usize,
+        origin: Vec3,
+        rotated: bool,
+    ) -> ModelWorldBounds {
+        match self.models.get(model_idx) {
+            Some(model)
+                if model_idx > 0 && model.leaf.num_brushes == 0 && model.leaf.num_patches == 0 =>
+            {
+                ModelWorldBounds::Missing
+            }
+            Some(model) if model.bounds_valid => {
+                let (wmin, wmax) = model.conservative_world_bounds_rotated(origin, rotated);
+                ModelWorldBounds::Bounds(wmin, wmax)
+            }
+            Some(_) => ModelWorldBounds::Unbounded,
+            None if model_idx > 0 => ModelWorldBounds::Missing,
+            None => ModelWorldBounds::Unbounded,
+        }
+    }
+
     #[inline]
     fn model_conservative_world_bounds(
         &self,
@@ -795,8 +830,46 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> TraceResult {
-        self.transformed_trace_internal(
-            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, false, true,
+        self.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            brush_mask,
+            origin,
+            TransformRotation::from_angles(angles_deg),
+            false,
+            true,
+        )
+    }
+
+    /// Sweep an axial bounding box `[mins, maxs]` against a translated and rotated inline brush
+    /// model using a precomputed `[forward, left, up]` rotation basis (`None` = unrotated).
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn transformed_box_trace_with_basis(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+        origin: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> TraceResult {
+        self.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            brush_mask,
+            origin,
+            TransformRotation::from_basis(basis),
+            false,
+            true,
         )
     }
 
@@ -819,17 +892,55 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> TraceResult {
-        self.transformed_trace_internal(
-            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, true, true,
+        self.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            brush_mask,
+            origin,
+            TransformRotation::from_angles(angles_deg),
+            true,
+            true,
         )
     }
 
-    /// Transformed box/capsule trace when the caller has already tested the model's conservative
-    /// world-space AABB broadphase.
+    /// Sweep the capsule fitted to `[mins, maxs]` against a translated and rotated inline brush
+    /// model using a precomputed `[forward, left, up]` rotation basis (`None` = unrotated).
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn transformed_capsule_trace_with_basis(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+        origin: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> TraceResult {
+        self.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            brush_mask,
+            origin,
+            TransformRotation::from_basis(basis),
+            true,
+            true,
+        )
+    }
+
+    /// Transformed box/capsule trace using a precomputed `[forward, left, up]` basis when the
+    /// caller has already tested the model's conservative world-space AABB broadphase.
     #[allow(clippy::too_many_arguments)]
     #[inline]
     #[must_use]
-    pub(crate) fn transformed_trace_unchecked_bounds(
+    pub(crate) fn transformed_trace_unchecked_bounds_with_basis(
         &self,
         start: Vec3,
         end: Vec3,
@@ -838,16 +949,25 @@ impl ClipMap {
         model_idx: usize,
         brush_mask: u32,
         origin: Vec3,
-        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
         capsule: bool,
     ) -> TraceResult {
-        self.transformed_trace_internal(
-            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, capsule, false,
+        self.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            brush_mask,
+            origin,
+            TransformRotation::from_basis(basis),
+            capsule,
+            false,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn transformed_trace_internal(
+    pub(crate) fn transformed_trace_with_rotation(
         &self,
         start: Vec3,
         end: Vec3,
@@ -856,7 +976,7 @@ impl ClipMap {
         model_idx: usize,
         brush_mask: u32,
         origin: Vec3,
-        angles_deg: Vec3,
+        rotation: TransformRotation,
         capsule: bool,
         check_broadphase: bool,
     ) -> TraceResult {
@@ -864,7 +984,7 @@ impl ClipMap {
             return TraceResult::clear(end);
         }
         match &self.backend {
-            ClipMapBackend::Egw(egw) => egw.transformed_trace_with_broadphase(
+            ClipMapBackend::Egw(egw) => egw.transformed_trace_with_rotation(
                 start,
                 end,
                 mins,
@@ -872,20 +992,25 @@ impl ClipMap {
                 model_idx,
                 brush_mask,
                 origin,
-                angles_deg,
+                rotation,
                 capsule,
                 check_broadphase,
             ),
             ClipMapBackend::Ibsp(ibsp) => {
-                let model_bounds = (check_broadphase && model_idx > 0)
-                    .then(|| ibsp.model_conservative_world_bounds(model_idx, origin, angles_deg));
-                transformed_trace_common(
+                let model_bounds = (check_broadphase && model_idx > 0).then(|| {
+                    ibsp.model_conservative_world_bounds_rotated(
+                        model_idx,
+                        origin,
+                        rotation.is_rotated(),
+                    )
+                });
+                transformed_trace_common_with_rotation(
                     start,
                     end,
                     mins,
                     maxs,
                     origin,
-                    angles_deg,
+                    rotation,
                     capsule,
                     model_bounds,
                     |start_l, end_l, sym_mins, sym_maxs, sphere_mode| {
@@ -927,9 +1052,42 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> u32 {
+        self.transformed_point_contents_with_rotation(
+            point,
+            model_idx,
+            origin,
+            TransformRotation::from_angles(angles_deg),
+        )
+    }
+
+    /// Return the combined `CONTENTS_*` flags at `point` inside a translated & rotated model
+    /// using a precomputed `[forward, left, up]` rotation basis (`None` = unrotated).
+    #[must_use]
+    pub fn transformed_point_contents_with_basis(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> u32 {
+        self.transformed_point_contents_with_rotation(
+            point,
+            model_idx,
+            origin,
+            TransformRotation::from_basis(basis),
+        )
+    }
+
+    pub(crate) fn transformed_point_contents_with_rotation(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        rotation: TransformRotation,
+    ) -> u32 {
         match &self.backend {
             ClipMapBackend::Egw(egw) => {
-                egw.transformed_point_contents(point, model_idx, origin, angles_deg)
+                egw.transformed_point_contents_with_rotation(point, model_idx, origin, rotation)
             }
             ClipMapBackend::Ibsp(ibsp) => {
                 if model_idx > 0
@@ -940,32 +1098,50 @@ impl ClipMap {
                 {
                     return 0;
                 }
-                self.transformed_point_contents_unchecked_bounds(
-                    point, model_idx, origin, angles_deg,
+                self.transformed_point_contents_unchecked_bounds_with_rotation(
+                    point, model_idx, origin, rotation,
                 )
             }
         }
     }
 
-    /// Combined `CONTENTS_*` flags at `point` inside a translated & rotated inline model, for
-    /// callers that have already tested the model's conservative world-space AABB broadphase.
+    /// Combined `CONTENTS_*` flags at `point` inside a translated & rotated inline model using a
+    /// precomputed `[forward, left, up]` basis, for callers that have already tested the model's
+    /// conservative world-space AABB broadphase.
     #[inline]
     #[must_use]
-    pub(crate) fn transformed_point_contents_unchecked_bounds(
+    pub(crate) fn transformed_point_contents_unchecked_bounds_with_basis(
         &self,
         point: Vec3,
         model_idx: usize,
         origin: Vec3,
-        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> u32 {
+        self.transformed_point_contents_unchecked_bounds_with_rotation(
+            point,
+            model_idx,
+            origin,
+            TransformRotation::from_basis(basis),
+        )
+    }
+
+    #[inline]
+    #[must_use]
+    fn transformed_point_contents_unchecked_bounds_with_rotation(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        rotation: TransformRotation,
     ) -> u32 {
         match &self.backend {
             ClipMapBackend::Egw(egw) => egw
-                .transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg),
+                .transformed_point_contents_unchecked_bounds_with_rotation(
+                    point, model_idx, origin, rotation,
+                ),
             ClipMapBackend::Ibsp(ibsp) => {
                 let rel = point - origin;
-                let local = if angles_deg != Vec3::ZERO {
-                    let (fwd, right, up) = angle_vectors(angles_deg);
-                    let left = -right;
+                let local = if let Some([fwd, left, up]) = rotation.resolve_basis() {
                     Vec3::new(rel.dot(fwd), rel.dot(left), rel.dot(up))
                 } else {
                     rel
@@ -976,18 +1152,85 @@ impl ClipMap {
     }
 }
 
+/// Rotation specification for transformed inline-model and prefab collision queries.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TransformRotation {
+    /// No rotation (`angles_deg == Vec3::ZERO`).
+    Identity,
+    /// Euler angles `[pitch, yaw, roll]` in degrees, converted lazily after broadphase culling.
+    Angles(Vec3),
+    /// Precomputed orthonormal `[forward, left, up]` basis (`left = -right`).
+    Basis([Vec3; 3]),
+}
+
+impl TransformRotation {
+    #[inline]
+    pub(crate) fn from_angles(angles_deg: Vec3) -> Self {
+        if angles_deg == Vec3::ZERO {
+            Self::Identity
+        } else {
+            Self::Angles(angles_deg)
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn from_basis(basis: Option<[Vec3; 3]>) -> Self {
+        match basis {
+            Some(b) => Self::Basis(b),
+            None => Self::Identity,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_angles_and_basis(angles_deg: Vec3, basis: Option<[Vec3; 3]>) -> Self {
+        match basis {
+            Some(b) => Self::Basis(b),
+            None => Self::from_angles(angles_deg),
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn is_rotated(self) -> bool {
+        !matches!(self, Self::Identity)
+    }
+
+    #[inline]
+    pub(crate) fn resolve_basis(self) -> Option<[Vec3; 3]> {
+        match self {
+            Self::Identity => None,
+            Self::Angles(angles_deg) => {
+                let (fwd, right, up) = angle_vectors(angles_deg);
+                Some([fwd, -right, up])
+            }
+            Self::Basis(b) => Some(b),
+        }
+    }
+}
+
+/// Precompute `[forward, left, up]` (`left = -right`) from Euler `angles_deg`, or `None` when
+/// `angles_deg == Vec3::ZERO`.
+#[inline]
+pub(crate) fn rotation_basis_for_angles(angles_deg: Vec3) -> Option<[Vec3; 3]> {
+    if angles_deg == Vec3::ZERO {
+        None
+    } else {
+        let (fwd, right, up) = angle_vectors(angles_deg);
+        Some([fwd, -right, up])
+    }
+}
+
 /// Shared `CM_TransformedBoxTrace` / `CM_TransformedCapsuleTrace` coordinate transform,
 /// conservative broadphase culling, and hit-plane un-rotation used by both [`ClipMap`] (IBSP)
 /// and [`EgwCollisionWorld`].
 #[allow(clippy::too_many_arguments)]
 #[inline]
-pub(crate) fn transformed_trace_common(
+pub(crate) fn transformed_trace_common_with_rotation(
     start: Vec3,
     end: Vec3,
     mins: Vec3,
     maxs: Vec3,
     origin: Vec3,
-    angles_deg: Vec3,
+    rotation: TransformRotation,
     capsule: bool,
     model_bounds: Option<ModelWorldBounds>,
     local_trace: impl FnOnce(Vec3, Vec3, Vec3, Vec3, SphereMode) -> TraceResult,
@@ -996,7 +1239,7 @@ pub(crate) fn transformed_trace_common(
     let offset = (mins + maxs) * 0.5;
     let sym_mins = mins - offset;
     let sym_maxs = maxs - offset;
-    let rotated = angles_deg != Vec3::ZERO;
+    let rotated = rotation.is_rotated();
 
     // Conservative world-space AABB broadphase check before computing rotation basis & trace.
     if let Some(bounds) = model_bounds {
@@ -1035,9 +1278,8 @@ pub(crate) fn transformed_trace_common(
     let rel_start = start + offset - origin;
     let rel_end = end + offset - origin;
 
-    let (forward, left, up) = if rotated {
-        let (fwd, right, up) = angle_vectors(angles_deg);
-        (fwd, -right, up)
+    let (forward, left, up) = if let Some([fwd, left, up]) = rotation.resolve_basis() {
+        (fwd, left, up)
     } else {
         (Vec3::X, Vec3::Y, Vec3::Z)
     };

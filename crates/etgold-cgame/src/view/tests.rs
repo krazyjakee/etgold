@@ -22,6 +22,7 @@ fn view_input<'a>(ps: &'a PlayerState, snap: &'a PlayerState, time: i32) -> View
         weapon_select: ps.weapon,
         demo_playback: false,
         viewlock_target: None,
+        viewangles_override: None,
     }
 }
 
@@ -517,4 +518,21 @@ fn medic_viewlock_positions_camera_behind_body_without_180_flip() {
         "missing medic target must use STAT_DEAD_YAW, got {}",
         out.angles.y
     );
+}
+
+#[test]
+fn viewangles_override_matches_mutated_player_state() {
+    let mut view_a = ViewState::default();
+    let mut view_b = ViewState::default();
+    let ps = still_ps();
+    let live = Vec3::new(-12.5, 137.25, 0.0);
+
+    let mut mutated = ps.clone();
+    mutated.viewangles = live;
+    let expected = view_a.calc_view(&view_input(&mutated, &mutated, 1000), None);
+
+    let mut override_input = view_input(&ps, &ps, 1000);
+    override_input.viewangles_override = Some(live);
+    let actual = view_b.calc_view(&override_input, None);
+    assert_eq!(actual, expected);
 }

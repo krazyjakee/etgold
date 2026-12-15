@@ -8,7 +8,7 @@ use super::portals::{
     AreaPortalGraph, point_contents_world_and_linked_entities, trace_world_and_linked_entities,
 };
 use super::trait_def::{CollisionWorld, LinkedEntity, MAX_AREA_PORTALS};
-use crate::clipmap::{ClipMap, TraceResult};
+use crate::clipmap::{ClipMap, TraceResult, TransformRotation};
 use crate::pmove::PmoveWorld;
 
 /// Internal BSP node for leaf and box-leaf traversal.
@@ -217,6 +217,33 @@ impl CollisionWorld for IbspCollisionWorld {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn transformed_box_trace_with_basis(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> TraceResult {
+        self.clipmap.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            TransformRotation::from_angles_and_basis(angles_deg, basis),
+            false,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn transformed_capsule_trace(
         &self,
         start: Vec3,
@@ -240,6 +267,33 @@ impl CollisionWorld for IbspCollisionWorld {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn transformed_capsule_trace_with_basis(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> TraceResult {
+        self.clipmap.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            TransformRotation::from_angles_and_basis(angles_deg, basis),
+            true,
+            true,
+        )
+    }
+
     fn point_contents(&self, point: Vec3, model_idx: usize) -> u32 {
         self.clipmap.point_contents(point, model_idx)
     }
@@ -253,6 +307,22 @@ impl CollisionWorld for IbspCollisionWorld {
     ) -> u32 {
         self.clipmap
             .transformed_point_contents(point, model_idx, origin, angles_deg)
+    }
+
+    fn transformed_point_contents_with_basis(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> u32 {
+        self.clipmap.transformed_point_contents_with_rotation(
+            point,
+            model_idx,
+            origin,
+            TransformRotation::from_angles_and_basis(angles_deg, basis),
+        )
     }
 
     fn num_inline_models(&self) -> usize {

@@ -7,7 +7,8 @@ use super::super::grid::EGW_CHECK_COUNTS;
 use super::super::prefab::{PrefabSweepQuery, merge_prefab_candidate};
 use super::EgwCollisionWorld;
 use crate::clipmap::{
-    ModelWorldBounds, SphereMode, TraceResult, TraceSphere, angle_vectors, transformed_trace_common,
+    ModelWorldBounds, SphereMode, TraceResult, TraceSphere, TransformRotation,
+    transformed_trace_common_with_rotation,
 };
 use crate::contents::{CONTENTS_SOLID, ENTITYNUM_WORLD};
 
@@ -22,10 +23,21 @@ impl EgwCollisionWorld {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> ModelWorldBounds {
+        self.model_conservative_world_bounds_rotated(model_idx, origin, angles_deg != Vec3::ZERO)
+    }
+
+    #[inline]
+    #[must_use]
+    fn model_conservative_world_bounds_rotated(
+        &self,
+        model_idx: usize,
+        origin: Vec3,
+        rotated: bool,
+    ) -> ModelWorldBounds {
         match self.models.get(model_idx) {
             Some(model) if model_idx > 0 && model.brushes.is_empty() => ModelWorldBounds::Missing,
             Some(model) if model.bounds_valid => {
-                let (wmin, wmax) = model.conservative_world_bounds(origin, angles_deg);
+                let (wmin, wmax) = model.conservative_world_bounds_rotated(origin, rotated);
                 ModelWorldBounds::Bounds(wmin, wmax)
             }
             Some(_) => ModelWorldBounds::Unbounded,
@@ -34,12 +46,11 @@ impl EgwCollisionWorld {
         }
     }
 
-    /// Transformed box/capsule trace with caller-controlled broadphase check (used by
-    /// [`ClipMap::transformed_trace_unchecked_bounds`]).
+    /// Transformed box/capsule trace with caller-controlled rotation and broadphase check.
     #[allow(clippy::too_many_arguments)]
     #[inline]
     #[must_use]
-    pub(crate) fn transformed_trace_with_broadphase(
+    pub(crate) fn transformed_trace_with_rotation(
         &self,
         start: Vec3,
         end: Vec3,
@@ -48,21 +59,37 @@ impl EgwCollisionWorld {
         model_idx: usize,
         content_mask: u32,
         origin: Vec3,
-        angles_deg: Vec3,
+        rotation: TransformRotation,
         capsule: bool,
         check_broadphase: bool,
     ) -> TraceResult {
-        self.transformed_trace_internal(
+        if content_mask == 0 {
+            return TraceResult::clear(end);
+        }
+
+        let model_bounds = (check_broadphase && model_idx > 0).then(|| {
+            self.model_conservative_world_bounds_rotated(model_idx, origin, rotation.is_rotated())
+        });
+        transformed_trace_common_with_rotation(
             start,
             end,
             mins,
             maxs,
-            model_idx,
-            content_mask,
             origin,
-            angles_deg,
+            rotation,
             capsule,
-            check_broadphase,
+            model_bounds,
+            |start_l, end_l, sym_mins, sym_maxs, sphere_mode| {
+                self.trace_internal(
+                    start_l,
+                    end_l,
+                    sym_mins,
+                    sym_maxs,
+                    model_idx,
+                    content_mask,
+                    sphere_mode,
+                )
+            },
         )
     }
 
@@ -70,17 +97,15 @@ impl EgwCollisionWorld {
     /// AABB via [`Self::model_conservative_world_bounds`].
     #[inline]
     #[must_use]
-    pub(crate) fn transformed_point_contents_unchecked_bounds(
+    pub(crate) fn transformed_point_contents_unchecked_bounds_with_rotation(
         &self,
         point: Vec3,
         model_idx: usize,
         origin: Vec3,
-        angles_deg: Vec3,
+        rotation: TransformRotation,
     ) -> u32 {
         let rel = point - origin;
-        let local = if angles_deg != Vec3::ZERO {
-            let (fwd, right, up) = angle_vectors(angles_deg);
-            let left = -right;
+        let local = if let Some([fwd, left, up]) = rotation.resolve_basis() {
             Vec3::new(rel.dot(fwd), rel.dot(left), rel.dot(up))
         } else {
             rel
@@ -127,12 +152,12 @@ impl EgwCollisionWorld {
                     continue;
                 }
                 if is_position_test {
-                    test_box_in_brush(brush, &tw, &mut trace);
+                    test_box_in_brush(brush, &self.brush_sides, &tw, &mut trace);
                     if trace.all_solid {
                         break;
                     }
                 } else {
-                    trace_through_brush(brush, &tw, &mut trace);
+                    trace_through_brush(brush, &self.brush_sides, &tw, &mut trace);
                     if trace.fraction == 0.0 {
                         break;
                     }
@@ -182,7 +207,7 @@ impl EgwCollisionWorld {
                                     {
                                         continue;
                                     }
-                                    test_box_in_brush(brush, &tw, &mut trace);
+                                    test_box_in_brush(brush, &self.brush_sides, &tw, &mut trace);
                                     if trace.all_solid {
                                         break 'cells;
                                     }
@@ -248,7 +273,7 @@ impl EgwCollisionWorld {
                                     continue;
                                 }
                                 let old_frac = trace.fraction;
-                                trace_through_brush(brush, &tw, &mut trace);
+                                trace_through_brush(brush, &self.brush_sides, &tw, &mut trace);
                                 if trace.fraction == 0.0 {
                                     return -1.0;
                                 }
@@ -312,13 +337,13 @@ impl EgwCollisionWorld {
                         continue;
                     }
                     if is_position_test {
-                        test_box_in_brush(brush, &tw, &mut trace);
+                        test_box_in_brush(brush, &self.brush_sides, &tw, &mut trace);
                         if trace.all_solid {
                             break;
                         }
                     } else {
                         let old_frac = trace.fraction;
-                        trace_through_brush(brush, &tw, &mut trace);
+                        trace_through_brush(brush, &self.brush_sides, &tw, &mut trace);
                         if trace.fraction == 0.0 {
                             break;
                         }
@@ -360,49 +385,6 @@ impl EgwCollisionWorld {
         trace
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn transformed_trace_internal(
-        &self,
-        start: Vec3,
-        end: Vec3,
-        mins: Vec3,
-        maxs: Vec3,
-        model_idx: usize,
-        content_mask: u32,
-        origin: Vec3,
-        angles_deg: Vec3,
-        capsule: bool,
-        check_broadphase: bool,
-    ) -> TraceResult {
-        if content_mask == 0 {
-            return TraceResult::clear(end);
-        }
-
-        let model_bounds = (check_broadphase && model_idx > 0)
-            .then(|| self.model_conservative_world_bounds(model_idx, origin, angles_deg));
-        transformed_trace_common(
-            start,
-            end,
-            mins,
-            maxs,
-            origin,
-            angles_deg,
-            capsule,
-            model_bounds,
-            |start_l, end_l, sym_mins, sym_maxs, sphere_mode| {
-                self.trace_internal(
-                    start_l,
-                    end_l,
-                    sym_mins,
-                    sym_maxs,
-                    model_idx,
-                    content_mask,
-                    sphere_mode,
-                )
-            },
-        )
-    }
-
     pub(super) fn point_contents_internal(&self, point: Vec3, model_idx: usize) -> u32 {
         if model_idx > 0 {
             let Some(model) = self.models.get(model_idx) else {
@@ -410,7 +392,7 @@ impl EgwCollisionWorld {
             };
             let mut contents = 0_u32;
             for brush in &model.brushes {
-                if brush.contains_point(point) {
+                if brush.contains_point(point, &self.brush_sides) {
                     contents |= brush.contents;
                 }
             }
@@ -421,7 +403,7 @@ impl EgwCollisionWorld {
         if let Some(cell_idx) = self.grid.point_cell(point.x, point.y) {
             for &raw_b in self.grid.brush_slice(cell_idx) {
                 if let Some(brush) = self.brushes.get(raw_b as usize)
-                    && brush.contains_point(point)
+                    && brush.contains_point(point, &self.brush_sides)
                 {
                     contents |= brush.contents;
                 }
@@ -439,7 +421,7 @@ impl EgwCollisionWorld {
         }
         for &raw_b in &self.grid.unbounded_brushes {
             if let Some(brush) = self.brushes.get(raw_b as usize)
-                && brush.contains_point(point)
+                && brush.contains_point(point, &self.brush_sides)
             {
                 contents |= brush.contents;
             }
@@ -452,12 +434,12 @@ impl EgwCollisionWorld {
         contents
     }
 
-    pub(super) fn transformed_point_contents_internal(
+    pub(crate) fn transformed_point_contents_with_rotation(
         &self,
         point: Vec3,
         model_idx: usize,
         origin: Vec3,
-        angles_deg: Vec3,
+        rotation: TransformRotation,
     ) -> u32 {
         if model_idx > 0 {
             let Some(model) = self.models.get(model_idx) else {
@@ -467,7 +449,8 @@ impl EgwCollisionWorld {
                 return 0;
             }
             if model.bounds_valid {
-                let (wmin, wmax) = model.conservative_world_bounds(origin, angles_deg);
+                let (wmin, wmax) =
+                    model.conservative_world_bounds_rotated(origin, rotation.is_rotated());
                 if !(wmin.x - 1.0..=wmax.x + 1.0).contains(&point.x)
                     || !(wmin.y - 1.0..=wmax.y + 1.0).contains(&point.y)
                     || !(wmin.z - 1.0..=wmax.z + 1.0).contains(&point.z)
@@ -476,7 +459,9 @@ impl EgwCollisionWorld {
                 }
             }
         }
-        self.transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg)
+        self.transformed_point_contents_unchecked_bounds_with_rotation(
+            point, model_idx, origin, rotation,
+        )
     }
 
     /// Fast opaque any-hit line-of-sight query for zero-extent rays (`start -> end`).
@@ -535,7 +520,7 @@ impl EgwCollisionWorld {
                                 continue;
                             }
                             let mut tmp = TraceResult::clear(end);
-                            trace_through_brush(brush, &tw, &mut tmp);
+                            trace_through_brush(brush, &self.brush_sides, &tw, &mut tmp);
                             if tmp.all_solid || tmp.start_solid {
                                 opaque_blocked = true;
                                 return -1.0;
@@ -632,7 +617,7 @@ impl EgwCollisionWorld {
                     continue;
                 }
                 let mut tmp = TraceResult::clear(end);
-                trace_through_brush(brush, &tw, &mut tmp);
+                trace_through_brush(brush, &self.brush_sides, &tw, &mut tmp);
                 if tmp.all_solid || tmp.start_solid {
                     opaque_blocked = true;
                     break;

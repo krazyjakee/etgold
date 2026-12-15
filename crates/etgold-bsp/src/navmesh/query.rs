@@ -102,41 +102,67 @@ impl EgwNavMesh {
         }
 
         let mut best_dist_sq = max_dist * max_dist;
-        let mut best: Option<(NavPolyRef, Vec3, f32)> = None;
+        let mut best: Option<(NavPolyRef, Vec3)> = None;
 
-        for (tile_idx, tile) in self.tiles.iter().enumerate() {
-            if tile.polys.is_empty() {
-                continue;
+        match self.tile_window_for_xy(
+            pos.x - max_dist,
+            pos.x + max_dist,
+            pos.y - max_dist,
+            pos.y + max_dist,
+        ) {
+            NavTileWindow::Empty => return None,
+            NavTileWindow::Grid {
+                cols,
+                tx_lo,
+                tx_hi,
+                ty_lo,
+                ty_hi,
+            } => {
+                let mut dense_ok = true;
+                'grid: for ty in ty_lo..=ty_hi {
+                    for tx in tx_lo..=tx_hi {
+                        let direct_idx = ty * cols + tx;
+                        let Some(tile) = self.tiles.get(direct_idx) else {
+                            dense_ok = false;
+                            break 'grid;
+                        };
+                        if usize::from(tile.tx) != tx || usize::from(tile.ty) != ty {
+                            dense_ok = false;
+                            break 'grid;
+                        }
+                        scan_nearest_in_tile(
+                            direct_idx,
+                            tile,
+                            pos,
+                            required_area_mask,
+                            min_clearance,
+                            &mut best_dist_sq,
+                            &mut best,
+                        );
+                    }
+                }
+                if dense_ok {
+                    return best.map(|(poly_ref, closest)| (poly_ref, closest, best_dist_sq.sqrt()));
+                }
+                best = None;
+                best_dist_sq = max_dist * max_dist;
             }
-            if aabb_distance_squared(pos, tile.mins, tile.maxs) > best_dist_sq {
-                continue;
-            }
-            let Ok(tile_u16) = u16::try_from(tile_idx) else {
-                break;
-            };
-            for (poly_idx, poly) in tile.polys.iter().enumerate() {
-                if (poly.area_flags & required_area_mask) != required_area_mask {
-                    continue;
-                }
-                if poly.clearance_radius < min_clearance {
-                    continue;
-                }
-                if aabb_distance_squared(pos, poly.mins, poly.maxs) > best_dist_sq {
-                    continue;
-                }
-                let closest = closest_point_on_poly(tile, poly, pos);
-                let dist_sq = pos.distance_squared(closest);
-                if dist_sq <= best_dist_sq
-                    && (best.is_none() || dist_sq < best_dist_sq)
-                    && let Ok(poly_u16) = u16::try_from(poly_idx)
-                {
-                    best_dist_sq = dist_sq;
-                    best = Some((NavPolyRef::new(tile_u16, poly_u16), closest, dist_sq.sqrt()));
-                }
-            }
+            NavTileWindow::Linear => {}
         }
 
-        best
+        for (tile_idx, tile) in self.tiles.iter().enumerate() {
+            scan_nearest_in_tile(
+                tile_idx,
+                tile,
+                pos,
+                required_area_mask,
+                min_clearance,
+                &mut best_dist_sq,
+                &mut best,
+            );
+        }
+
+        best.map(|(poly_ref, closest)| (poly_ref, closest, best_dist_sq.sqrt()))
     }
 
     /// Clears `out` and fills it with every polygon whose AABB overlaps `[bmins, bmaxs]`
@@ -345,6 +371,43 @@ fn aabb_overlaps(a_mins: Vec3, a_maxs: Vec3, b_mins: Vec3, b_maxs: Vec3) -> bool
         && a_mins.y <= b_maxs.y
         && a_maxs.z >= b_mins.z
         && a_mins.z <= b_maxs.z
+}
+
+fn scan_nearest_in_tile(
+    tile_idx: usize,
+    tile: &NavTile,
+    pos: Vec3,
+    required_area_mask: u32,
+    min_clearance: f32,
+    best_dist_sq: &mut f32,
+    best: &mut Option<(NavPolyRef, Vec3)>,
+) {
+    if tile.polys.is_empty() || aabb_distance_squared(pos, tile.mins, tile.maxs) > *best_dist_sq {
+        return;
+    }
+    let Ok(tile_u16) = u16::try_from(tile_idx) else {
+        return;
+    };
+    for (poly_idx, poly) in tile.polys.iter().enumerate() {
+        if (poly.area_flags & required_area_mask) != required_area_mask {
+            continue;
+        }
+        if poly.clearance_radius < min_clearance {
+            continue;
+        }
+        if aabb_distance_squared(pos, poly.mins, poly.maxs) > *best_dist_sq {
+            continue;
+        }
+        let closest = closest_point_on_poly(tile, poly, pos);
+        let dist_sq = pos.distance_squared(closest);
+        if dist_sq <= *best_dist_sq
+            && (best.is_none() || dist_sq < *best_dist_sq)
+            && let Ok(poly_u16) = u16::try_from(poly_idx)
+        {
+            *best_dist_sq = dist_sq;
+            *best = Some((NavPolyRef::new(tile_u16, poly_u16), closest));
+        }
+    }
 }
 
 fn push_overlapping_tile_polys(

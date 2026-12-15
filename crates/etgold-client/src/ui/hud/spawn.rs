@@ -121,6 +121,7 @@ fn spawn_vertical_bar(
                     height: Val::Percent(100.0),
                     ..default()
                 },
+                UiTransform::IDENTITY,
                 BackgroundColor(Color::WHITE),
             ));
             // Stock `sprintbar` decoration frame; procedural border when missing.
@@ -298,10 +299,11 @@ fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
-                width: Val::Percent(0.0),
+                width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 ..default()
             },
+            super::readouts::hud_bar_transform(0.0, false),
             BackgroundColor(Color::srgba(1.0, 1.0, 0.0, 0.3)),
         ));
     });

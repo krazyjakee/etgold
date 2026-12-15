@@ -5,7 +5,8 @@ use etgold_bsp::navmesh::{
     EgwNavMesh, MAX_NAV_LINKS_PER_TILE, MAX_NAV_POLYS_PER_TILE, MAX_NAV_VERTS_PER_TILE,
     NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_DROP, NAV_AREA_DYNAMIC_GATE, NAV_AREA_JUMP_PAD,
     NAV_AREA_LADDER, NAV_AREA_MINEABLE, NAV_AREA_OUTDOOR, NAV_AREA_PRONE, NAV_AREA_ROAD_VEHICLE,
-    NAV_AREA_STAIR, NAV_AREA_TELEPORT, NAV_AREA_WATER, NavLink, NavPoly, NavPolyRef, NavTile,
+    NAV_AREA_STAIR, NAV_AREA_TELEPORT, NAV_AREA_WATER, NavLink, NavPoly, NavPolyRef, NavPolyVerts,
+    NavTile,
 };
 use glam::Vec3;
 
@@ -371,7 +372,7 @@ pub(crate) fn build_tiles_from_spans(
                             Vec3::new(x1, y1, z11),
                             Vec3::new(x0, y1, z01),
                         ];
-                        let mut poly_verts = Vec::with_capacity(4);
+                        let mut poly_verts = NavPolyVerts::new();
                         for c in corners {
                             poly_verts.push(intern_vertex(&mut verts, &mut vert_map, c));
                         }

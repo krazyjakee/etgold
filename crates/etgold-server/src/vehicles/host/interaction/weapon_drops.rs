@@ -310,6 +310,18 @@ impl NativeVehicleGameHost {
             return None;
         }
         let (forward, _, _) = angle_vectors(angles);
+        // Check ray-AABB intersections against dropped weapons before tracing world geometry;
+        // only trace for occlusion if at least one drop lies on the 96-unit view ray.
+        let mut nearest: Option<(f32, &DroppedWeapon)> = None;
+        for d in &self.ordnance.weapon_drops {
+            let (mins, maxs) = (d.origin + ITEM_MINS, d.origin + ITEM_MAXS);
+            if let Some(dist) = ray_aabb_distance(eye, forward, mins, maxs, CH_ACTIVATE_DIST)
+                && nearest.is_none_or(|(best_d, _)| dist.total_cmp(&best_d).is_lt())
+            {
+                nearest = Some((dist, d));
+            }
+        }
+        let (nearest_dist, nearest_drop) = nearest?;
         let tr = world.trace_world_and_entities(
             eye,
             eye + forward * CH_ACTIVATE_DIST,
@@ -320,15 +332,7 @@ impl NativeVehicleGameHost {
             false,
         );
         let reach = CH_ACTIVATE_DIST * tr.fraction.clamp(0.0, 1.0);
-        self.ordnance
-            .weapon_drops
-            .iter()
-            .filter_map(|d| {
-                let (mins, maxs) = (d.origin + ITEM_MINS, d.origin + ITEM_MAXS);
-                ray_aabb_distance(eye, forward, mins, maxs, reach).map(|dist| (dist, d))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, drop)| drop)
+        (nearest_dist <= reach).then_some(nearest_drop)
     }
 
     /// `Pickup_Weapon` of the dropped weapon `entity_num` by `client`; returns whether it was

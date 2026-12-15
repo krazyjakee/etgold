@@ -21,6 +21,7 @@ use std::sync::{Arc, OnceLock};
 use bevy::camera::primitives::Aabb;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use material::load_grass_layer_image;
 pub use material::{
@@ -50,12 +51,76 @@ const GRASS_SUBCELL_SIZE: f32 = 128.0;
 /// Maximum resident grass chunks kept in memory around the camera.
 const MAX_RESIDENT_GRASS_CHUNKS: usize = 128;
 
-/// Maximum chunks built per frame after the initial spawn ring is warmed.
+/// Maximum chunks built or committed per frame after the initial spawn ring is warmed.
 const MAX_CHUNKS_PER_FRAME: usize = 6;
+
+/// Maximum background grass chunk tasks allowed in flight simultaneously on `AsyncComputeTaskPool`.
+const MAX_IN_FLIGHT_GRASS_CHUNKS: usize = MAX_CHUNKS_PER_FRAME * 2;
+
+/// Squared camera travel (Quake/Bevy units) before re-evaluating per-chunk grass shadow casters.
+const GRASS_SHADOW_CAM_MOVE_THRESHOLD_SQ: f32 = 32.0 * 32.0;
 
 /// Marker on spawned grass chunk root entities.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct EgwGrassChunkEntity;
+
+struct GrassWorldInputs {
+    egw: Arc<super::EgwWorldAssets>,
+    tile_grid: Arc<super::terrain_normals::WorldTileGrid>,
+    layers: Vec<PreparedGrassLayer>,
+    grass_mask: Option<Arc<image::RgbaImage>>,
+    /// Splat maps per loaded tile (`EgwWorldAssets::tiles` order, which skips failed tiles).
+    tile_splats: Vec<Option<Arc<image::RgbaImage>>>,
+    /// Splat channels the terrain renderer blends per loaded tile (`1..=4`).
+    tile_channels: Vec<usize>,
+    /// Only tiles with punched cells need a per-tuft overlap check.
+    tile_cutouts: Vec<(usize, Arc<etgold_bsp::egw::EgwHeightfieldCutoutMask>)>,
+    density_scale: f32,
+}
+
+struct BuiltGrassChunk {
+    cx: i32,
+    cy: i32,
+    children: Vec<(Mesh, Handle<EgwGrassMaterial>, Aabb, f32)>,
+}
+
+fn build_grass_chunk_data(
+    cx: i32,
+    cy: i32,
+    inputs: &GrassWorldInputs,
+    subcells: &mut Vec<Option<SubcellSample>>,
+) -> BuiltGrassChunk {
+    sample_chunk_subcells(
+        cx,
+        cy,
+        &inputs.egw.manifest,
+        &inputs.egw,
+        &inputs.tile_grid,
+        inputs.grass_mask.as_deref(),
+        &inputs.tile_splats,
+        &inputs.tile_channels,
+        &inputs.tile_cutouts,
+        subcells,
+    );
+    let mut children = Vec::new();
+    for layer in &inputs.layers {
+        if let Some((mesh, aabb)) = build_chunk_layer_mesh(
+            cx,
+            cy,
+            layer,
+            inputs.density_scale,
+            subcells,
+            &inputs.egw.manifest,
+            &inputs.egw,
+            &inputs.tile_grid,
+            inputs.grass_mask.as_deref(),
+            &inputs.tile_cutouts,
+        ) {
+            children.push((mesh, layer.material.clone(), aabb, layer.effective_max_dist));
+        }
+    }
+    BuiltGrassChunk { cx, cy, children }
+}
 
 #[derive(Default)]
 struct GrassScratch {
@@ -65,6 +130,7 @@ struct GrassScratch {
     lru: Vec<((i32, i32), u64)>,
     subcells: Vec<Option<SubcellSample>>,
     children: Vec<(Handle<Mesh>, Handle<EgwGrassMaterial>, Aabb, f32)>,
+    completed: Vec<BuiltGrassChunk>,
 }
 
 impl GrassScratch {
@@ -75,6 +141,7 @@ impl GrassScratch {
         self.lru.clear();
         self.subcells.clear();
         self.children.clear();
+        self.completed.clear();
     }
 }
 
@@ -84,18 +151,16 @@ pub struct EgwGrassState {
     world_key: Option<usize>,
     tier: Option<HardwareTier>,
     initial_warmed: bool,
-    layers: Vec<PreparedGrassLayer>,
-    grass_mask: Option<image::RgbaImage>,
-    /// Splat maps per loaded tile (`EgwWorldAssets::tiles` order, which skips failed tiles).
-    tile_splats: Vec<Option<image::RgbaImage>>,
-    /// Splat channels the terrain renderer blends per loaded tile (`1..=4`).
-    tile_channels: Vec<usize>,
-    /// Only tiles with punched cells need a per-tuft overlap check.
-    tile_cutouts: Vec<(usize, etgold_bsp::egw::EgwHeightfieldCutoutMask)>,
+    world_inputs: Option<Arc<GrassWorldInputs>>,
+    max_layer_dist: f32,
     chunks: HashMap<(i32, i32), (Entity, u64)>,
+    in_flight: HashMap<(i32, i32), Task<BuiltGrassChunk>>,
     frame_counter: u64,
     last_sway: Vec2,
     last_scan_key: Option<(i32, i32, u32)>,
+    last_shadow_cam: Option<Vec3>,
+    last_shadow_enabled: Option<bool>,
+    shadows_dirty: bool,
     scratch: GrassScratch,
 }
 
@@ -104,14 +169,15 @@ impl EgwGrassState {
         for (_, (entity, _)) in self.chunks.drain() {
             commands.entity(entity).try_despawn();
         }
-        self.layers.clear();
-        self.grass_mask = None;
-        self.tile_splats.clear();
-        self.tile_channels.clear();
-        self.tile_cutouts.clear();
+        self.in_flight.clear();
+        self.world_inputs = None;
+        self.max_layer_dist = 0.0;
         self.world_key = None;
         self.initial_warmed = false;
         self.last_scan_key = None;
+        self.last_shadow_cam = None;
+        self.last_shadow_enabled = None;
+        self.shadows_dirty = false;
         self.scratch.clear();
     }
 }
@@ -180,6 +246,8 @@ pub fn update_egw_grass_system(
     hw_profile: Option<Res<HardwareProfileState>>,
     render_settings: Option<Res<RenderSettings>>,
     weather: Option<Res<WeatherConfig>>,
+    world_state: Option<Res<super::EgwWorldRenderState>>,
+    clock: Option<Res<crate::render::PresentationClock>>,
     mut grass: ResMut<EgwGrassState>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
@@ -223,8 +291,46 @@ pub fn update_egw_grass_system(
         .as_deref()
         .map_or(WeatherConfig::default().wind, |w| w.wind);
     let sway = foliage_sway_vector(wind);
+    let shadows = grass_shadows_enabled(render_settings.as_deref());
 
-    if grass.world_key != Some(key) || grass.tier != tier {
+    let needs_init = grass.world_key != Some(key) || grass.tier != tier;
+    let sway_changed = !needs_init && grass.last_sway != sway;
+
+    // Stationary fast-path: avoid unconditional `ResMut<EgwGrassState>` deref-mut and skip the
+    // `GrassCasters` pass when the camera, wind, shadow settings, and streaming queues are idle.
+    if !needs_init && !sway_changed {
+        let Some(cam_gt) = cameras.iter().next() else {
+            return;
+        };
+        let cam_pos = cam_gt.translation();
+        let cam_et = bevy_to_et_pos(cam_pos);
+        let max_layer_dist = grass.max_layer_dist;
+        let scan_changed = if max_layer_dist > 0.0 {
+            let cell_size = GRASS_CHUNK_SIZE * 0.5;
+            let scan_key = (
+                (cam_et.x / cell_size).floor() as i32,
+                (cam_et.y / cell_size).floor() as i32,
+                max_layer_dist.to_bits(),
+            );
+            grass.last_scan_key != Some(scan_key)
+        } else {
+            false
+        };
+        let has_pending_work = max_layer_dist > 0.0
+            && (!grass.scratch.needed.is_empty()
+                || !grass.in_flight.is_empty()
+                || !grass.initial_warmed);
+        let shadow_needs_update = grass.shadows_dirty
+            || grass.last_shadow_enabled != Some(shadows)
+            || grass
+                .last_shadow_cam
+                .is_none_or(|p| p.distance_squared(cam_pos) > GRASS_SHADOW_CAM_MOVE_THRESHOLD_SQ);
+        if !scan_changed && !has_pending_work && !shadow_needs_update {
+            return;
+        }
+    }
+
+    if needs_init {
         grass.clear_entities(&mut commands);
         // Textures, splats and the mask all come from the map's VFS: wait for it (retried next
         // frame because `world_key` stays unset) instead of building layers without them.
@@ -234,42 +340,72 @@ pub fn update_egw_grass_system(
         grass.world_key = Some(key);
         grass.tier = tier;
         grass.last_sway = sway;
+        grass.shadows_dirty = true;
 
         let vfs = map_vfs.vfs.as_ref();
-        grass.grass_mask = egw
-            .manifest
-            .grass_mask_path
+        let shared_ws = world_state
             .as_deref()
-            .and_then(|p| load_egw_rgba_image(vfs, p));
+            .filter(|ws| ws.shared_world_key == Some(key));
+        let grass_mask = if let Some(ws) = shared_ws.filter(|ws| ws.grass_mask_loaded) {
+            ws.grass_mask.clone()
+        } else {
+            egw.manifest
+                .grass_mask_path
+                .as_deref()
+                .and_then(|p| load_egw_rgba_image(vfs, p))
+                .map(Arc::new)
+        };
         // Indexed like `egw.tiles` (loaded tiles only) so sampling never mixes up tiles when a
         // manifest tile failed to load.
-        grass.tile_splats = egw
-            .tiles
-            .iter()
-            .map(|(tile, _)| {
-                tile.splat_path
-                    .as_deref()
-                    .and_then(|p| load_egw_rgba_image(vfs, p))
-            })
-            .collect();
-        grass.tile_channels = egw
+        let tile_splats: Vec<Option<Arc<image::RgbaImage>>> = if let Some(ws) = shared_ws {
+            (0..egw.tiles.len())
+                .map(|idx| ws.tile_splats.get(&idx).map(Arc::clone))
+                .collect()
+        } else {
+            egw.tiles
+                .iter()
+                .map(|(tile, _)| {
+                    tile.splat_path
+                        .as_deref()
+                        .and_then(|p| load_egw_rgba_image(vfs, p))
+                        .map(Arc::new)
+                })
+                .collect()
+        };
+        let tile_channels: Vec<usize> = egw
             .tiles
             .iter()
             .map(|(tile, _)| egw.manifest.tile_splat_channel_count(tile))
             .collect();
-        let map_name = loaded
-            .map_name
-            .as_deref()
-            .unwrap_or(egw.manifest.name.as_str());
-        grass.tile_cutouts = egw
-            .tiles
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, (tile, data))| {
-                super::load_tile_cutout_mask(vfs, map_name, tile, data).map(|mask| (idx, mask))
-            })
-            .collect();
+        let tile_cutouts: Vec<(usize, Arc<etgold_bsp::egw::EgwHeightfieldCutoutMask>)> =
+            if let Some(ws) = shared_ws {
+                let mut out: Vec<_> = ws
+                    .tile_cutouts
+                    .iter()
+                    .map(|(&idx, mask)| (idx, Arc::clone(mask)))
+                    .collect();
+                out.sort_unstable_by_key(|(idx, _)| *idx);
+                out
+            } else {
+                let map_name = loaded
+                    .map_name
+                    .as_deref()
+                    .unwrap_or(egw.manifest.name.as_str());
+                egw.tiles
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, (tile, data))| {
+                        super::load_tile_cutout_mask(vfs, map_name, tile, data)
+                            .map(|mask| (idx, Arc::new(mask)))
+                    })
+                    .collect()
+            };
+        let tile_grid = shared_ws
+            .and_then(|ws| ws.world_tile_grid.as_ref().map(Arc::clone))
+            .unwrap_or_else(|| Arc::new(super::terrain_normals::WorldTileGrid::build(&egw.tiles)));
 
+        let mut layers = Vec::with_capacity(egw.manifest.grass_layers.len());
+        let mut max_layer_dist = 0.0_f32;
         for layer in &egw.manifest.grass_layers {
             let Some(texture) = load_grass_layer_image(map_vfs, &layer.texture_path) else {
                 tracing::warn!(
@@ -280,6 +416,7 @@ pub fn update_egw_grass_system(
                 continue;
             };
             let eff_max = (layer.max_distance * dist_scale).max(512.0);
+            max_layer_dist = max_layer_dist.max(eff_max);
             let fade_start = eff_max * layer.fade_start;
             let alpha_cutoff = layer.alpha_cutoff;
             let mat = grass_materials.add(EgwGrassMaterial {
@@ -305,19 +442,32 @@ pub fn update_egw_grass_system(
                 .iter()
                 .map(|(tile, _)| egw.manifest.grass_channel_weights(layer, tile))
                 .collect();
-            grass.layers.push(PreparedGrassLayer {
+            layers.push(PreparedGrassLayer {
                 spec: layer.clone(),
                 material: mat,
                 effective_max_dist: eff_max,
                 tile_weights,
             });
         }
-    } else if grass.last_sway != sway {
+        grass.max_layer_dist = max_layer_dist;
+        grass.world_inputs = Some(Arc::new(GrassWorldInputs {
+            egw: Arc::clone(egw),
+            tile_grid,
+            layers,
+            grass_mask,
+            tile_splats,
+            tile_channels,
+            tile_cutouts,
+            density_scale,
+        }));
+    } else if sway_changed {
         grass.last_sway = sway;
-        for layer in &grass.layers {
-            if let Some(mut mat) = grass_materials.get_mut(&layer.material) {
-                mat.extension.params.wind_params.x = sway.x;
-                mat.extension.params.wind_params.y = sway.y;
+        if let Some(inputs) = grass.world_inputs.as_ref() {
+            for layer in &inputs.layers {
+                if let Some(mut mat) = grass_materials.get_mut(&layer.material) {
+                    mat.extension.params.wind_params.x = sway.x;
+                    mat.extension.params.wind_params.y = sway.y;
+                }
             }
         }
     }
@@ -325,30 +475,33 @@ pub fn update_egw_grass_system(
     let Some(cam_gt) = cameras.iter().next() else {
         return;
     };
-    // Only toggle changed chunks. A hysteresis band avoids repeated shadow pipeline
-    // changes at chunk boundaries, even while the camera is moving within a scan cell.
-    let shadows = grass_shadows_enabled(render_settings.as_deref());
-    for (entity, transform, bounds, disabled) in &casters {
-        let center = transform.translation() + Vec3::from(bounds.center);
-        let cast = shadows
-            && grass_shadow_in_range(
-                center - cam_gt.translation(),
-                bounds.half_extents.into(),
-                disabled,
-            );
-        if cast && disabled {
-            commands.entity(entity).try_remove::<NotShadowCaster>();
-        } else if !cast && !disabled {
-            commands.entity(entity).try_insert(NotShadowCaster);
+    let cam_pos = cam_gt.translation();
+    let grass = &mut *grass;
+    // Only toggle changed chunks when the camera moved > 32u, shadow settings changed, or chunks
+    // were recently spawned/evicted. A hysteresis band avoids repeated shadow pipeline changes.
+    let shadow_needs_update = grass.shadows_dirty
+        || grass.last_shadow_enabled != Some(shadows)
+        || grass
+            .last_shadow_cam
+            .is_none_or(|p| p.distance_squared(cam_pos) > GRASS_SHADOW_CAM_MOVE_THRESHOLD_SQ);
+    if shadow_needs_update {
+        grass.shadows_dirty = false;
+        grass.last_shadow_enabled = Some(shadows);
+        grass.last_shadow_cam = Some(cam_pos);
+        for (entity, transform, bounds, disabled) in &casters {
+            let center = transform.translation() + Vec3::from(bounds.center);
+            let cast = shadows
+                && grass_shadow_in_range(center - cam_pos, bounds.half_extents.into(), disabled);
+            if cast && disabled {
+                commands.entity(entity).try_remove::<NotShadowCaster>();
+            } else if !cast && !disabled {
+                commands.entity(entity).try_insert(NotShadowCaster);
+            }
         }
     }
-    let cam_et = bevy_to_et_pos(cam_gt.translation());
-    let grass = &mut *grass;
-    let max_layer_dist = grass
-        .layers
-        .iter()
-        .map(|l| l.effective_max_dist)
-        .fold(0.0_f32, f32::max);
+
+    let cam_et = bevy_to_et_pos(cam_pos);
+    let max_layer_dist = grass.max_layer_dist;
     if max_layer_dist <= 0.0 {
         return;
     }
@@ -388,15 +541,21 @@ pub fn update_egw_grass_system(
                     grass.scratch.active_set.insert(key_xy);
                     if let Some((_, touched)) = grass.chunks.get_mut(&key_xy) {
                         *touched = frame;
-                    } else {
+                    } else if !grass.in_flight.contains_key(&key_xy) {
                         grass.scratch.needed.push((key_xy, d2));
                     }
                 }
             }
         }
 
+        // Drop stale in-flight builds that fell outside the active ring.
+        let active_set = &grass.scratch.active_set;
+        grass.in_flight.retain(|k, _| active_set.contains(k));
+
         // Evict far chunks if over the resident cap.
-        if grass.chunks.len() + grass.scratch.needed.len() > MAX_RESIDENT_GRASS_CHUNKS {
+        if grass.chunks.len() + grass.in_flight.len() + grass.scratch.needed.len()
+            > MAX_RESIDENT_GRASS_CHUNKS
+        {
             let keep_dist_sq = (max_layer_dist + GRASS_CHUNK_SIZE * 1.5).powi(2);
             grass.scratch.to_remove.clear();
             let active_set = &grass.scratch.active_set;
@@ -434,12 +593,82 @@ pub fn update_egw_grass_system(
         grass.scratch.needed.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
 
+    let Some(inputs) = grass.world_inputs.as_ref().map(Arc::clone) else {
+        return;
+    };
+    let frame = grass.frame_counter;
+    let deterministic = clock
+        .as_deref()
+        .is_some_and(crate::render::PresentationClock::is_deterministic);
+
+    // Poll ready background grass chunk builds and commit up to `MAX_CHUNKS_PER_FRAME` per frame.
+    if !grass.in_flight.is_empty() {
+        let mut committed = 0usize;
+        grass.scratch.completed.clear();
+        grass.in_flight.retain(|_, task| {
+            if committed >= MAX_CHUNKS_PER_FRAME && !deterministic {
+                return true;
+            }
+            if let Some(built) = bevy::tasks::futures::check_ready(task) {
+                committed += 1;
+                grass.scratch.completed.push(built);
+                false
+            } else {
+                true
+            }
+        });
+        for built in grass.scratch.completed.drain(..) {
+            let key_xy = (built.cx, built.cy);
+            if grass.chunks.contains_key(&key_xy)
+                || (!grass.scratch.active_set.is_empty()
+                    && !grass.scratch.active_set.contains(&key_xy))
+            {
+                continue;
+            }
+            let origin_bevy = et_to_bevy_pos(Vec3::new(
+                built.cx as f32 * GRASS_CHUNK_SIZE,
+                built.cy as f32 * GRASS_CHUNK_SIZE,
+                0.0,
+            ));
+            grass.scratch.children.clear();
+            for (mesh, mat, aabb, fade_end) in built.children {
+                grass
+                    .scratch
+                    .children
+                    .push((meshes.add(mesh), mat, aabb, fade_end));
+            }
+            let root = spawn_grass_chunk(&mut commands, origin_bevy, &mut grass.scratch.children);
+            grass.chunks.insert(key_xy, (root, frame));
+            grass.shadows_dirty = true;
+        }
+    }
+
     if grass.scratch.needed.is_empty() {
         grass.initial_warmed = true;
         return;
     }
 
-    let frame = grass.frame_counter;
+    // Initial spawn ring and deterministic capture runs flush synchronously; steady-state runtime
+    // streaming builds chunk meshes off-thread on `AsyncComputeTaskPool`.
+    let use_async = grass.initial_warmed && !deterministic;
+    if use_async && let Some(pool) = AsyncComputeTaskPool::try_get() {
+        while grass.in_flight.len() < MAX_IN_FLIGHT_GRASS_CHUNKS {
+            let Some(((cx, cy), _)) = grass.scratch.needed.pop() else {
+                break;
+            };
+            if grass.chunks.contains_key(&(cx, cy)) || grass.in_flight.contains_key(&(cx, cy)) {
+                continue;
+            }
+            let task_inputs = Arc::clone(&inputs);
+            let task = pool.spawn(async move {
+                let mut subcells = Vec::new();
+                build_grass_chunk_data(cx, cy, &task_inputs, &mut subcells)
+            });
+            grass.in_flight.insert((cx, cy), task);
+        }
+        return;
+    }
+
     let budget = if grass.initial_warmed {
         MAX_CHUNKS_PER_FRAME
     } else {
@@ -459,40 +688,17 @@ pub fn update_egw_grass_system(
             cy as f32 * GRASS_CHUNK_SIZE,
             0.0,
         ));
+        let built = build_grass_chunk_data(cx, cy, &inputs, &mut grass.scratch.subcells);
         grass.scratch.children.clear();
-        sample_chunk_subcells(
-            cx,
-            cy,
-            &egw.manifest,
-            egw,
-            grass.grass_mask.as_ref(),
-            &grass.tile_splats,
-            &grass.tile_channels,
-            &grass.tile_cutouts,
-            &mut grass.scratch.subcells,
-        );
-        for layer in &grass.layers {
-            if let Some((mesh, aabb)) = build_chunk_layer_mesh(
-                cx,
-                cy,
-                layer,
-                density_scale,
-                &grass.scratch.subcells,
-                &egw.manifest,
-                egw,
-                grass.grass_mask.as_ref(),
-                &grass.tile_cutouts,
-            ) {
-                grass.scratch.children.push((
-                    meshes.add(mesh),
-                    layer.material.clone(),
-                    aabb,
-                    layer.effective_max_dist,
-                ));
-            }
+        for (mesh, mat, aabb, fade_end) in built.children {
+            grass
+                .scratch
+                .children
+                .push((meshes.add(mesh), mat, aabb, fade_end));
         }
         let root = spawn_grass_chunk(&mut commands, origin_bevy, &mut grass.scratch.children);
         grass.chunks.insert((cx, cy), (root, frame));
+        grass.shadows_dirty = true;
     }
 }
 

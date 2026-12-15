@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use etgold_cgame::weapons::WeaponAssetTable;
 use etgold_vfs::Vfs;
 
 use super::{normalize_sound_path, read_sound_candidate};
@@ -132,6 +133,70 @@ pub fn collect_map_precache_sound_paths(
         let norm = normalize_sound_path(&entry);
         if !norm.is_empty() {
             out.push(norm);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Collects and deduplicates normalized sound file paths referenced by loaded `weapons/*.weap`
+/// scripts (`flashSound`, `flashEchoSound`, `lastShotSound`, `reloadSound`, `switchSound`,
+/// impact/bounce clips, etc.) so combat weapon clips can be prefetched off the main thread.
+#[must_use]
+pub fn collect_weapon_script_sound_paths(weapons: &WeaponAssetTable) -> Vec<String> {
+    if weapons.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut push_path = |raw: &str| {
+        let norm = normalize_sound_path(raw);
+        if !norm.is_empty() {
+            out.push(norm);
+        }
+    };
+    for weapon in 0..64_i32 {
+        let Some(ov) = weapons.get_override_raw(weapon) else {
+            continue;
+        };
+        for s in &ov.fire_sounds {
+            push_path(s);
+        }
+        for s in &ov.flash_echo_sounds {
+            push_path(s);
+        }
+        for s in &ov.last_shot_sounds {
+            push_path(s);
+        }
+        for opt in [
+            ov.reload_sound.as_deref(),
+            ov.reload_fast_sound.as_deref(),
+            ov.switch_sound.as_deref(),
+            ov.no_ammo_sound.as_deref(),
+            ov.overheat_sound.as_deref(),
+            ov.pickup_sound.as_deref(),
+            ov.ready_sound.as_deref(),
+            ov.firing_sound.as_deref(),
+            ov.spinup_sound.as_deref(),
+            ov.spindown_sound.as_deref(),
+            ov.missile_sound.as_deref(),
+        ] {
+            if let Some(s) = opt {
+                push_path(s);
+            }
+        }
+        for s in &ov.missile_fall_sounds {
+            push_path(s);
+        }
+        for surface in &ov.missile_bouncing_sounds {
+            for s in surface {
+                push_path(s);
+            }
+        }
+        for surface in &ov.impact_sounds {
+            for s in surface {
+                push_path(s);
+            }
         }
     }
     out.sort_unstable();

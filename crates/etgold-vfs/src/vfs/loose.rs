@@ -208,9 +208,39 @@ fn is_dir_nofollow(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// Static game-asset top-level directories that are never created at runtime inside `fs_homepath`.
+/// If absent at mount time, loose misses under these prefixes short-circuit in O(1) without any
+/// `lstat` syscalls, while root-level files (e.g. `runtime.cfg`) and runtime-mutable trees
+/// (`profiles/`, `demos/`, etc.) continue probing live.
+#[inline]
+fn is_static_asset_top_dir(dir: &str) -> bool {
+    matches!(
+        dir,
+        "textures"
+            | "models"
+            | "sound"
+            | "scripts"
+            | "maps"
+            | "gfx"
+            | "levelshots"
+            | "sprites"
+            | "icons"
+            | "ui"
+            | "weapons"
+            | "animations"
+            | "botfiles"
+            | "video"
+            | "fonts"
+            | "materials"
+            | "particles"
+            | "shaders"
+            | "env"
+    )
+}
+
 /// Verify that no intermediate component between `root` and `rel` is a symlink and that the final
-/// target satisfies `check_last`.
-fn no_symlink_in_rel(root: &Path, rel: &str, expect_dir: bool) -> bool {
+/// target satisfies `expect_dir`, returning the joined path in a single allocation on success.
+fn no_symlink_in_rel(root: &Path, rel: &str, expect_dir: bool) -> Option<PathBuf> {
     let mut current = root.to_path_buf();
     let mut parts = rel.split('/').peekable();
     while let Some(part) = parts.next() {
@@ -222,10 +252,10 @@ fn no_symlink_in_rel(root: &Path, rel: &str, expect_dir: bool) -> bool {
             is_dir_nofollow(&current)
         };
         if !ok {
-            return false;
+            return None;
         }
     }
-    true
+    Some(current)
 }
 
 pub(super) fn resolve_loose_file<'a>(
@@ -238,8 +268,13 @@ pub(super) fn resolve_loose_file<'a>(
     if !dir.tier.is_home_dir() || is_excluded_loose_path(normalized_path) {
         return None;
     }
-    let direct = dir.root.join(normalized_path);
-    if no_symlink_in_rel(&dir.root, normalized_path, false) {
+    if let Some((top_dir, _)) = normalized_path.split_once('/')
+        && is_static_asset_top_dir(top_dir)
+        && !dir.existing_top_dirs.contains(top_dir)
+    {
+        return None;
+    }
+    if let Some(direct) = no_symlink_in_rel(&dir.root, normalized_path, false) {
         return Some(Cow::Owned(direct));
     }
     if normalized_path.ends_with(".cfg")
@@ -286,8 +321,7 @@ fn resolve_loose_dir(root: &Path, norm_dir: &str) -> Option<PathBuf> {
     if norm_dir.is_empty() {
         return root.is_dir().then(|| root.to_path_buf());
     }
-    let direct = root.join(norm_dir);
-    if no_symlink_in_rel(root, norm_dir, true) {
+    if let Some(direct) = no_symlink_in_rel(root, norm_dir, true) {
         return Some(direct);
     }
 

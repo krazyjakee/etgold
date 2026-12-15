@@ -5,6 +5,9 @@
 //! the screen center so aiming/scoping is never obstructed, clamp by distance, and honor both
 //! `cg_drawObjectiveMarkers` and `cg_draw2D 0`.
 
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cgame::{GameStateKind, Team as CgTeam};
@@ -16,8 +19,8 @@ use crate::bridge::net_loop::LiveFrame;
 use crate::render::coords::et_to_bevy_pos;
 use crate::ui::command_map::guidance::{has_guidance, world_targets};
 use crate::ui::command_map::{
-    CommandMapData, MapTextures, action_art, action_label, format_map_distance,
-    objective_breathe_alpha,
+    CommandMapData, MapTextures, action_art, action_label, objective_breathe_alpha,
+    write_map_distance,
 };
 use crate::ui::fireteam::viewport_to_egui_pos;
 use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
@@ -112,6 +115,9 @@ pub struct CaptureMarkerCvarCache {
     draw_markers: bool,
     draw_unit: i32,
     occupied: Vec<egui::Rect>,
+    anchor_positions: HashMap<usize, glam::Vec3>,
+    label_cache: Vec<(Option<&'static str>, String, String)>,
+    scratch: String,
 }
 
 impl CaptureMarkerCvarCache {
@@ -124,6 +130,35 @@ impl CaptureMarkerCvarCache {
         self.draw_2d = reg.get_i32("cg_draw2D").unwrap_or(1) != 0;
         self.draw_markers = reg.get_i32(CG_DRAW_OBJECTIVE_MARKERS).unwrap_or(1) != 0;
         self.draw_unit = reg.get_i32("cg_drawUnit").unwrap_or(0);
+    }
+
+    fn cached_base_label(&mut self, tag: Option<&'static str>, raw: &str) -> &str {
+        if let Some(pos) = self
+            .label_cache
+            .iter()
+            .position(|(t, r, _)| *t == tag && r == raw)
+        {
+            return self.label_cache[pos].2.as_str();
+        }
+        if self.label_cache.len() >= 64 {
+            self.label_cache.clear();
+        }
+        let clean = etgold_cvar::strip_colors(raw);
+        let sanitized: String = clean
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(24)
+            .collect();
+        let formatted = if sanitized.is_empty() {
+            String::new()
+        } else {
+            action_label(tag, &sanitized)
+        };
+        self.label_cache.push((tag, raw.to_owned(), formatted));
+        self.label_cache
+            .last()
+            .map_or("", |(_, _, formatted)| formatted.as_str())
     }
 }
 
@@ -212,11 +247,24 @@ pub(crate) fn render_capture_markers_system(
     ));
 
     cvar_cache.occupied.clear();
+    let mut anchors_built = false;
     world_targets(state, team, viewer_origin, frame.cg_time_ms, |mut pt| {
-        if let Some(index) = pt.anchor
-            && let Some((_, coach)) = anchors.iter().find(|(b, _)| b.model_index == index)
-        {
-            pt.origin = crate::render::coords::bevy_to_et_pos(coach.translation);
+        if let Some(index) = pt.anchor {
+            if !anchors_built {
+                cvar_cache.anchor_positions.clear();
+                for (b, coach) in &anchors {
+                    cvar_cache
+                        .anchor_positions
+                        .entry(b.model_index)
+                        .or_insert_with(|| {
+                            crate::render::coords::bevy_to_et_pos(coach.translation)
+                        });
+                }
+                anchors_built = true;
+            }
+            if let Some(&pos) = cvar_cache.anchor_positions.get(&index) {
+                pt.origin = pos;
+            }
         }
         if !pt.origin.is_finite() {
             return;
@@ -235,27 +283,23 @@ pub(crate) fn render_capture_markers_system(
             return;
         }
         // Keep single-letter badges compact. Bound and measure longer map-supplied labels.
-        let clean = etgold_cvar::strip_colors(pt.label);
-        let mut label: String = clean
-            .trim()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(24)
-            .collect();
-        if label.is_empty() {
+        let base_label = cvar_cache.cached_base_label(pt.tag, pt.label);
+        if base_label.is_empty() {
             return;
         }
-        label = action_label(pt.tag, &label);
-        if let Some(seconds) = pt.seconds {
-            label.push_str(&format!(" {seconds}s"));
-        }
+        let label = if let Some(seconds) = pt.seconds {
+            let mut s = String::with_capacity(base_label.len() + 6);
+            s.push_str(base_label);
+            let _ = write!(s, " {seconds}s");
+            s
+        } else {
+            base_label.to_owned()
+        };
         let symbol = action_art(pt.tag).and_then(|path| textures.icons.get(path));
         let inset = if symbol.is_some() { 18. } else { 0. };
         let font = egui::FontId::monospace(11.0);
-        let width = painter
-            .layout_no_wrap(label.clone(), font.clone(), egui_colors::TEXT_PARCHMENT)
-            .size()
-            .x;
+        let galley = painter.layout_no_wrap(label, font, egui::Color32::PLACEHOLDER);
+        let width = galley.size().x;
         let box_size = egui::vec2((width + inset + 10.).max(22.), 20.);
         let mut badge = egui::Rect::from_center_size(screen_pos, box_size);
         if box_size.x > 22. {
@@ -344,13 +388,10 @@ pub(crate) fn render_capture_markers_system(
                 scale_alpha(egui::Color32::WHITE, alpha),
             );
         }
-        painter.text(
-            badge.center() + egui::vec2(inset * 0.5, 1.0),
-            egui::Align2::CENTER_CENTER,
-            label,
-            font,
-            letter_col,
-        );
+        let text_pos = egui::Align2::CENTER_CENTER
+            .anchor_size(badge.center() + egui::vec2(inset * 0.5, 1.0), galley.size())
+            .min;
+        painter.galley(text_pos, galley, letter_col);
 
         // Subtle bottom progress strip inside the badge while actively capturing.
         if pct > 1.0 && pct < 99.5 {
@@ -369,15 +410,15 @@ pub(crate) fn render_capture_markers_system(
 
         // Compact distance readout (and cut-off tag) underneath when not faded near crosshair.
         if alpha >= 0.35 {
-            let sub = if cut_off {
-                format!("{} !", format_map_distance(dist_units, draw_unit))
-            } else {
-                format_map_distance(dist_units, draw_unit)
-            };
+            cvar_cache.scratch.clear();
+            write_map_distance(&mut cvar_cache.scratch, dist_units, draw_unit);
+            if cut_off {
+                cvar_cache.scratch.push_str(" !");
+            }
             painter.text(
                 egui::pos2(badge.center().x, badge.bottom() + 6.5),
                 egui::Align2::CENTER_CENTER,
-                sub,
+                cvar_cache.scratch.as_str(),
                 egui::FontId::monospace(8.5),
                 scale_alpha(
                     if cut_off {

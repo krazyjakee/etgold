@@ -40,8 +40,9 @@ pub use navmesh::{
     NAV_AREA_DYNAMIC_GATE, NAV_AREA_GATE_ID_MASK, NAV_AREA_GATE_ID_SHIFT, NAV_AREA_JUMP_PAD,
     NAV_AREA_KNOWN_MASK, NAV_AREA_LADDER, NAV_AREA_MINEABLE, NAV_AREA_OUTDOOR, NAV_AREA_PRONE,
     NAV_AREA_ROAD_VEHICLE, NAV_AREA_STAIR, NAV_AREA_TELEPORT, NAV_AREA_WALKABLE, NAV_AREA_WATER,
-    NavLink, NavMeshError, NavOffMeshLink, NavPoly, NavPolyRef, NavTile, NavTileWindow,
-    aabb_distance_squared, closest_point_on_poly, nav_area_gate_id, nav_area_with_gate_id,
+    NavLink, NavMeshError, NavOffMeshLink, NavPoly, NavPolyRef, NavPolyVerts, NavTile,
+    NavTileWindow, aabb_distance_squared, closest_point_on_poly, nav_area_gate_id,
+    nav_area_with_gate_id,
 };
 pub use parser::BspMap;
 pub use patch::{

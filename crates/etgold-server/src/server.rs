@@ -37,7 +37,7 @@ use crate::anticheat::{
     SuspicionTracker,
 };
 use crate::bots::omnibot_compat::BotEngine;
-use crate::bots::{BotCvarOverrides, BotDebugPublisher, BotRuntime};
+use crate::bots::{BotCvarOverrides, BotDebugPublisher, BotPlayerObservation, BotRuntime};
 use crate::challenge::ChallengeTable;
 use crate::client::ClientSlotState;
 use crate::config::{
@@ -50,7 +50,8 @@ use crate::fingerprint::{
 };
 use crate::game_abi::{BuiltinClassicGameHost, GameEngineBridge, GameHost, NativeGameHost};
 use crate::interest::{
-    DEFAULT_CELL_SIZE, FAR_ENTITY_DISTANCE, InterestEngine, QuantizedSoundOrigin,
+    AssembledSnapshotEntities, ClientInterestState, DEFAULT_CELL_SIZE, FAR_ENTITY_DISTANCE,
+    InterestEngine, ObserverView, QuantizedSoundOrigin,
 };
 use crate::map_load_cache::{DiscoverableMapsCache, InfoBroadcastCoalescer};
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard};
@@ -217,6 +218,13 @@ pub struct DedicatedServer {
     visible_enemies_scratch: Vec<i32>,
     pvs_entries_scratch: Vec<EntryPvsCache>,
     pvs_leaves_scratch: Vec<(i32, i32)>,
+    snap_ready_indices_scratch: Vec<usize>,
+    observer_views_scratch: Vec<ObserverView>,
+    observer_states_scratch: Vec<ClientInterestState>,
+    assembled_list_scratch: Vec<AssembledSnapshotEntities>,
+    valid_indices_scratch: Vec<usize>,
+    sparse_delays_scratch: Vec<(i32, i32)>,
+    bot_players_scratch: Vec<BotPlayerObservation>,
     frame_count: u64,
     shutting_down: bool,
 }
@@ -523,6 +531,13 @@ impl DedicatedServer {
             visible_enemies_scratch: Vec::with_capacity(64),
             pvs_entries_scratch: Vec::with_capacity(256),
             pvs_leaves_scratch: Vec::with_capacity(512),
+            snap_ready_indices_scratch: Vec::with_capacity(max_slots),
+            observer_views_scratch: Vec::with_capacity(max_slots),
+            observer_states_scratch: Vec::with_capacity(max_slots),
+            assembled_list_scratch: Vec::with_capacity(max_slots),
+            valid_indices_scratch: Vec::with_capacity(max_slots),
+            sparse_delays_scratch: Vec::with_capacity(64),
+            bot_players_scratch: Vec::with_capacity(max_slots),
             frame_count: 0,
             shutting_down: false,
         })

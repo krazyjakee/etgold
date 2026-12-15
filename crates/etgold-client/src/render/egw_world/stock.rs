@@ -319,7 +319,8 @@ pub fn prepare_egw_stock_assets_system(
         }
     }
 
-    let surface_table =
+    let fingerprint = super::egw_manifest_fingerprint(manifest, egw.tiles.len());
+    let surface_table = super::peek_prepared_surface_table(fingerprint).or_else(|| {
         vfs_ref.and_then(
             |vfs| match EgwSurfaceTable::load_from_vfs(&vfs.vfs, &map_name) {
                 None => None,
@@ -331,13 +332,14 @@ pub fn prepare_egw_stock_assets_system(
                     );
                     None
                 }
-                Some(Ok(table)) => Some(table),
+                Some(Ok(table)) => Some(Arc::new(table)),
             },
-        );
+        )
+    });
 
     let mut textured = HashSet::new();
     let mut brush_stream_bounds: Vec<(ModelMaterial, Vec3, Vec3)> = Vec::new();
-    let brush_batches = match (vfs_ref, surface_table.as_ref()) {
+    let brush_batches = match (vfs_ref, surface_table.as_deref()) {
         (Some(vfs), Some(table)) => spawn_textured_brushes(
             &mut commands,
             &mut ctx,
@@ -355,7 +357,7 @@ pub fn prepare_egw_stock_assets_system(
         &mut ctx,
         vfs_ref.map(|v| &*v.shaders),
         manifest,
-        surface_table.as_ref(),
+        surface_table.as_deref(),
     );
     ctx.textures.set_static_model_streaming(false);
 

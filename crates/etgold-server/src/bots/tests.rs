@@ -1,7 +1,7 @@
 use etgold_bsp::{
     ENAV_FORMAT_VERSION, EgwNavMesh, NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_LADDER,
     NAV_AREA_ROAD_VEHICLE, NAV_AREA_WALKABLE, NAV_AREA_WATER, NavLink, NavOffMeshLink, NavPoly,
-    NavPolyRef, NavTile,
+    NavPolyRef, NavPolyVerts, NavTile,
 };
 use etgold_cvar::CvarRegistry;
 use etgold_net::{buttons, short2angle};
@@ -32,7 +32,7 @@ pub(super) fn push_quad_poly(
     ]);
     let poly_idx = tile.polys.len() as u16;
     tile.polys.push(NavPoly {
-        verts: vec![base, base + 1, base + 2, base + 3],
+        verts: NavPolyVerts::from([base, base + 1, base + 2, base + 3]),
         mins: Vec3::new(x0, y0, z),
         maxs: Vec3::new(x1, y1, z),
         center: Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, z),

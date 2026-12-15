@@ -525,8 +525,22 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
         && let Some(session) = core.session.as_deref()
     {
         let state = &session.cgame.state;
-        if command_map::guidance::has_guidance(state) || state.active_capture_zone.is_some() {
-            return true;
+        let draw_2d = core
+            .cvars
+            .as_deref()
+            .is_none_or(|c| c.0.get_i32("cg_draw2D").unwrap_or(1) != 0);
+        if draw_2d {
+            let draw_markers = core.cvars.as_deref().is_none_or(|c| {
+                c.0.get_i32(capture_markers::CG_DRAW_OBJECTIVE_MARKERS)
+                    .unwrap_or(1)
+                    != 0
+            });
+            if state.territory.is_active()
+                || state.active_capture_zone.is_some()
+                || (draw_markers && command_map::guidance::has_guidance(state))
+            {
+                return true;
+            }
         }
         if state.cast.is_shoutcaster(state.local_client_num) {
             return true;

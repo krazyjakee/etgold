@@ -203,25 +203,36 @@ impl NativeVehicleGameHost {
         states
     }
 
+    /// Append MG42 entities for the interest engine directly into `out` (never LOS-hidden;
+    /// distance-culled like props).
+    pub(super) fn append_mg42_tracked_entities(&self, out: &mut Vec<TrackedEntity>) {
+        if self.mg42.guns.is_empty() {
+            return;
+        }
+        for mut es in self.mg42.entity_states() {
+            let index = self.mg42.index_of_entity(es.number);
+            if let Some(idx) = index {
+                self.world_ents.predict_train_seat(idx, &mut es);
+            }
+            let (mins, maxs) = if es.e_type == ET_MG42_BARREL {
+                (GUN_MINS, GUN_MAXS)
+            } else {
+                (BASE_MINS, BASE_MAXS)
+            };
+            let mut tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
+            tracked.full_rate = index
+                .and_then(|idx| self.world_ents.train_seat_ground(idx))
+                .is_some();
+            out.push(tracked);
+        }
+    }
+
     /// MG42 entities for the interest engine (never LOS-hidden; distance-culled like props).
+    #[cfg(test)]
     pub(super) fn mg42_tracked_entities(&self) -> Vec<TrackedEntity> {
-        self.mg42_entity_states()
-            .into_iter()
-            .map(|es| {
-                let (mins, maxs) = if es.e_type == ET_MG42_BARREL {
-                    (GUN_MINS, GUN_MAXS)
-                } else {
-                    (BASE_MINS, BASE_MAXS)
-                };
-                let mut tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
-                tracked.full_rate = self
-                    .mg42
-                    .index_of_entity(es.number)
-                    .and_then(|idx| self.world_ents.train_seat_ground(idx))
-                    .is_some();
-                tracked
-            })
-            .collect()
+        let mut out = Vec::new();
+        self.append_mg42_tracked_entities(&mut out);
+        out
     }
 
     /// `true` while `client_num` mans an MG42.

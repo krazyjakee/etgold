@@ -70,6 +70,11 @@ pub struct MdsSurface {
     pub collapse_map: Vec<u32>,
     /// Referenced bone indices.
     pub bone_references: Vec<u32>,
+    /// Maximum `bone_index` across [`MdsSurface::weights`] (`None` when `weights` is empty).
+    ///
+    /// Computed at parse time by [`MdsModel::from_bytes`] so [`MdsModel::skin_surface_into`] can
+    /// validate bone bounds in O(1) before the vertex loop.
+    pub max_bone_index: Option<u32>,
 }
 
 impl MdsSurface {
@@ -353,25 +358,30 @@ impl MdsModel {
 
         positions.clear();
         normals.clear();
-        positions.reserve(surface.vertices.len());
-        normals.reserve(surface.vertices.len());
+        if surface.vertices.is_empty() {
+            return Ok(());
+        }
 
         let bone_matrices = &pose.bone_matrices;
-        let num_bones = bone_matrices.len();
+        if let Some(max_bone) = surface.max_bone_index
+            && (max_bone as usize) >= bone_matrices.len()
+        {
+            return Err(ModelError::InvalidBoneIndex {
+                context: "mds.skin_surface.weight",
+                index: max_bone as i32,
+                num_bones: bone_matrices.len(),
+            });
+        }
+
+        positions.reserve(surface.vertices.len());
+        normals.reserve(surface.vertices.len());
 
         for vert in &surface.vertices {
             let mut pos = Vec3::ZERO;
             let mut normal = Vec3::ZERO;
 
             for w in surface.vertex_weights(vert) {
-                let bone_idx = w.bone_index as usize;
-                let bone_mat = bone_matrices
-                    .get(bone_idx)
-                    .ok_or(ModelError::InvalidBoneIndex {
-                        context: "mds.skin_surface.weight",
-                        index: w.bone_index as i32,
-                        num_bones,
-                    })?;
+                let bone_mat = &bone_matrices[w.bone_index as usize];
                 pos += bone_mat.transform_point3(w.offset) * w.weight;
                 normal += bone_mat.transform_vector3(vert.normal) * w.weight;
             }
@@ -547,6 +557,7 @@ fn parse_mds_surface(
     let mut vert_reader = BinReader::at(&bytes[..surf_end], ofs_verts, "mds.surface.verts")?;
     let mut vertices = Vec::with_capacity(num_verts);
     let mut weights = Vec::with_capacity(num_verts);
+    let mut max_bone_index: Option<u32> = None;
     for _ in 0..num_verts {
         let normal = vert_reader.read_vec3("mds.vert.normal")?;
         let u = vert_reader.read_f32("mds.vert.u")?;
@@ -585,8 +596,10 @@ fn parse_mds_surface(
             }
             let weight = vert_reader.read_f32("mds.weight.weight")?;
             let offset = vert_reader.read_vec3("mds.weight.offset")?;
+            let bone_index = bone_raw as u32;
+            max_bone_index = Some(max_bone_index.map_or(bone_index, |m| m.max(bone_index)));
             weights.push(MdmWeight {
-                bone_index: bone_raw as u32,
+                bone_index,
                 weight,
                 offset,
             });
@@ -686,6 +699,7 @@ fn parse_mds_surface(
             triangles,
             collapse_map,
             bone_references,
+            max_bone_index,
         },
         surf_end,
     ))

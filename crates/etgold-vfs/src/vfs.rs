@@ -136,6 +136,9 @@ struct DirLayer {
     /// Sorted direct `scripts/*.shader` loose files discovered at mount time, used to compute
     /// [`Vfs::shader_pak_signature`] without re-walking read-only base directories.
     shader_files: Vec<(String, PathBuf)>,
+    /// Lowercase top-level subdirectory names present in `root` at mount time (O(1) fast-reject
+    /// for missing static asset directories in `fs_homepath`).
+    existing_top_dirs: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -211,6 +214,8 @@ pub struct Vfs {
     disk_pak_fingerprint: u64,
     /// Client-managed texture-pack `.pk3` paths passed to [`Self::mount_with_home_etmain_paks`].
     client_managed_paks: Arc<[PathBuf]>,
+    /// Precomputed non-zero signature returned in O(1) by [`Self::active_layer_signature`].
+    active_layer_sig: u64,
 }
 
 impl Vfs {

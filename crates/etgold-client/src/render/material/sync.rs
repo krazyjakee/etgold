@@ -14,6 +14,14 @@ use crate::render::presets::RenderSettings;
 /// Byte stride of one `Rgba16Float` pixel (`4 × 2` bytes).
 const SCENE_TEX_BYTES_PER_PIXEL: usize = 8;
 
+/// First column of the `64×1` shared scene texture storing `ceiling_bounds` (cols `50..52`,
+/// right after the 2 header cols and `8 × 6 = 48` fog-volume cols).
+const Q3_SCENE_CEILING_COL: usize = 50;
+
+/// Exact power-of-two scale applied to `inv_world_width` / `inv_world_depth` before splitting
+/// into double-`f16` so large 49k–65k worlds stay in normal `f16` range with ~21-bit precision.
+const Q3_SCENE_CEILING_INV_SPAN_SCALE: f32 = 4096.0;
+
 /// Decode an IEEE 754 binary16 (`f16`) bit pattern back into `f32`.
 #[must_use]
 pub(super) fn f16_bits_to_f32(bits: u16) -> f32 {
@@ -75,10 +83,34 @@ fn sanitize_f16(value: f32) -> u16 {
     }
 }
 
+#[inline]
+fn write_ceiling_bounds_cols(dst: &mut [u8], bounds: Vec4) {
+    let (ox_hi, ox_lo) = f32_to_f16_pair(bounds.x);
+    let (oz_hi, oz_lo) = f32_to_f16_pair(bounds.y);
+    let (iw_hi, iw_lo) = f32_to_f16_pair(bounds.z * Q3_SCENE_CEILING_INV_SPAN_SCALE);
+    let (id_hi, id_lo) = f32_to_f16_pair(bounds.w * Q3_SCENE_CEILING_INV_SPAN_SCALE);
+    write_f16_rgba(dst, Q3_SCENE_CEILING_COL, [ox_hi, ox_lo, oz_hi, oz_lo]);
+    write_f16_rgba(dst, Q3_SCENE_CEILING_COL + 1, [iw_hi, iw_lo, id_hi, id_lo]);
+}
+
+/// Patches the `ceiling_bounds` columns (`50..52`) of [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`] in-place
+/// so `q3_enhanced.wgsl::q3_ceiling_taps` observes recentered `.egw` sky-ceiling bounds on the
+/// exact frame the ceiling texture pixels update, with zero per-material writes.
+pub(crate) fn write_q3_global_scene_ceiling_bounds(images: &mut Assets<Image>, bounds: Vec4) {
+    let min_len = (Q3_SCENE_CEILING_COL + 2) * SCENE_TEX_BYTES_PER_PIXEL;
+    if let Some(mut image) = images.get_mut(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE)
+        && let Some(bytes) = image.data.as_mut()
+        && bytes.len() >= min_len
+    {
+        write_ceiling_bounds_cols(bytes, bounds);
+    }
+}
+
 /// Map- / view-global state shared by every [`Q3EnhancedMaterial`] via the single `64×1`
 /// `Rgba16Float` texture at [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]: localized BSP fog volumes,
 /// `r_overBrightBits` display gain, camera submersion medium and water surface
-/// elevation, night lighting amount, and global rain wetness scaling.
+/// elevation, night lighting amount, global rain wetness scaling, and active `SkyCeilingMap`
+/// world bounds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Q3SharedUniforms {
     /// Packed localized fog volumes (`<= Q3_MAX_FOG_VOLUMES`).
@@ -95,6 +127,9 @@ pub struct Q3SharedUniforms {
     pub night_q: u32,
     /// Global rain wetness scalar (`1.0` = nominal).
     pub wetness_scale: f32,
+    /// Active `SkyCeilingMap` bounds `(origin_x, origin_z, inv_world_width, inv_world_depth)`
+    /// (`Vec4::ZERO` when no valid ceiling map is active).
+    pub ceiling_bounds: Vec4,
 }
 
 impl Default for Q3SharedUniforms {
@@ -107,6 +142,7 @@ impl Default for Q3SharedUniforms {
             water_surface_valid: 0,
             night_q: 0,
             wetness_scale: 1.0,
+            ceiling_bounds: Vec4::ZERO,
         }
     }
 }
@@ -137,6 +173,10 @@ impl Q3SharedUniforms {
     ///   - `+3`: `(maxs.x_lo, maxs.y_lo, maxs.z_lo, surface.w_lo)`
     ///   - `+4`: `(surface.x, surface.y, surface.z, surface.w_hi)`
     ///   - `+5`: `(color.r, color.g, color.b, 1.0)`
+    /// - Cols `50..52`: `SkyCeilingMap` bounds (double-`f16` for sub-unit precision on 49k worlds):
+    ///   - `50`: `(origin_x_hi, origin_x_lo, origin_z_hi, origin_z_lo)`
+    ///   - `51`: `(inv_world_width_hi, inv_world_width_lo, inv_world_depth_hi, inv_world_depth_lo)`
+    ///     scaled by `4096.0`
     #[must_use]
     pub fn encode_scene_texture_bytes(&self) -> Vec<u8> {
         let width = Q3_GLOBAL_SCENE_TEX_WIDTH as usize;
@@ -191,6 +231,7 @@ impl Q3SharedUniforms {
                 write_f16_rgba(&mut bytes, base + offset, row);
             }
         }
+        write_ceiling_bounds_cols(&mut bytes, self.ceiling_bounds);
         bytes
     }
 }
@@ -228,8 +269,9 @@ pub fn register_q3_global_scene_texture(app: &mut App) {
 #[derive(Debug, Default)]
 pub struct Q3SharedUniformSync {
     shared: Q3SharedUniforms,
-    /// Set when [`Q3SharedUniforms::night_q`] changed since the last [`sync_shared_uniforms`].
-    night_dirty: bool,
+    /// Set when [`Q3SharedUniforms::night_q`] or [`Q3SharedUniforms::ceiling_bounds`] changed
+    /// since the last [`sync_shared_uniforms`].
+    scene_dirty: bool,
     initialized: bool,
     /// Whether `Q3_FLAG_FOG_PASS` materials currently carry `fog_volumes_active = 1`.
     has_fog_volumes_synced: bool,
@@ -251,7 +293,7 @@ pub(super) fn sync_shared_uniforms(
     materials: &mut Assets<Q3EnhancedMaterial>,
     images: Option<&mut Assets<Image>>,
 ) {
-    let mut changed = std::mem::take(&mut sync.night_dirty);
+    let mut changed = std::mem::take(&mut sync.scene_dirty);
     // `r_wolffog 0` skips `RB_FogPass`.
     let wolf_fog = render_cvars.is_none_or(|c| c.wolf_fog);
     let volumes = fog
@@ -362,17 +404,30 @@ pub fn update_q3_materials_system(
     mut animations: ResMut<Q3MaterialAnimations>,
     mut scratch_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
     mut shared: Local<Q3SharedUniformSync>,
-    night: Option<Res<NightLighting>>,
+    (night, runtime): (
+        Option<Res<NightLighting>>,
+        Option<Res<crate::render::visual_lab::VisualLabRuntimeAssets>>,
+    ),
 ) {
     let night_q = night.as_deref().map_or(0, |n| {
         (n.effective_amount().clamp(0.0, 1.0) * 65535.0).round() as u32
     });
     if night_q != shared.shared.night_q {
         shared.shared.night_q = night_q;
-        shared.night_dirty = true;
+        shared.scene_dirty = true;
+    }
+    let ceiling_bounds = runtime
+        .as_deref()
+        .filter(|rt| rt.ceiling_valid)
+        .map_or(Vec4::ZERO, |rt| rt.ceiling_bounds);
+    if ceiling_bounds.to_array().map(f32::to_bits)
+        != shared.shared.ceiling_bounds.to_array().map(f32::to_bits)
+    {
+        shared.shared.ceiling_bounds = ceiling_bounds;
+        shared.scene_dirty = true;
     }
     let inputs_changed = !shared.initialized
-        || shared.night_dirty
+        || shared.scene_dirty
         || fog.as_ref().is_some_and(|f| f.is_changed())
         || render_cvars.as_ref().is_some_and(|c| c.is_changed());
     scratch_ids.clear();

@@ -17,7 +17,7 @@ use crate::bots::runtime::vfs_load::{
     direct_fallback_path, directive_target_pos, ensure_cached_offmesh_index, find_squad_anchor,
 };
 use crate::bots::runtime::{
-    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_GOAL_HOLD_MS, HUMAN_VEHICLE_BOARD_DIST,
+    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_GOAL_HOLD_MS, HUMAN_VEHICLE_BOARD_DIST, SlotIndexMap,
 };
 use crate::bots::scheduler::{
     GoalReservationPhase, GoalSlotCaps, PathQueryRequest, blackboard_goal_id_i_u,
@@ -33,7 +33,7 @@ impl BotRuntime {
         &mut self,
         ctx: &BotWorldContext<'_>,
         tactical_bots: &[usize],
-        player_by_slot: &HashMap<usize, usize>,
+        player_by_slot: &SlotIndexMap,
         territory_engine: Option<&TerritoryEngine>,
         extra_commands: &mut HashMap<usize, Vec<String>>,
     ) {
@@ -41,7 +41,7 @@ impl BotRuntime {
         let dyn_gen = self.manager.dynamic_nav.generation();
 
         for &slot in tactical_bots {
-            let Some(&p_idx) = player_by_slot.get(&slot) else {
+            let Some(p_idx) = player_by_slot.get(slot) else {
                 continue;
             };
             let obs = &ctx.players[p_idx];
@@ -144,7 +144,7 @@ impl BotRuntime {
                     squad_anchor,
                     now_ms: now_u64,
                     role_mask: bot_role,
-                    owned_weapons_mask: weapons_mask_from_ps(obs.ps.weapons),
+                    owned_weapons_mask: weapons_mask_from_ps(obs.weapons),
                     active_landmines,
                 };
                 // The native host can track multiple simultaneous carriers of

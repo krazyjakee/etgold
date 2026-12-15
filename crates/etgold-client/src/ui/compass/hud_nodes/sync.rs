@@ -5,7 +5,7 @@ use bevy::window::PrimaryWindow;
 use etgold_cgame::GameStateKind;
 use glam::Vec2;
 
-use super::build::spawn_icon_slot;
+use super::build::{PULSE_RING_BASE_DIAMETER, RIM_BEACON_BASE_SIZE, spawn_icon_slot};
 use super::{CompassCaptionCache, CompassHudEntities, CompassIconSlotEntities, CompassNativeCache};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -86,6 +86,21 @@ fn set_box_px(node: &mut Mut<'_, Node>, rect: CompassRect, inv: f32) {
         n.top = t;
         n.width = w;
         n.height = h;
+    }
+}
+
+fn set_origin_box(node: &mut Mut<'_, Node>, w: f32, h: f32) {
+    let left = Val::Px(0.0);
+    let top = Val::Px(0.0);
+    let width = Val::Px(w);
+    let height = Val::Px(h);
+    let cur: &Node = node;
+    if cur.left != left || cur.top != top || cur.width != width || cur.height != height {
+        let n: &mut Node = node;
+        n.left = left;
+        n.top = top;
+        n.width = width;
+        n.height = height;
     }
 }
 
@@ -484,14 +499,11 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         let slot = entities_ref.icon_pool[used];
         used += 1;
 
-        if let Ok(mut node) = ui.nodes.get_mut(slot.root) {
-            let l = Val::Px(p.x * inv);
-            let t = Val::Px(p.y * inv);
-            if node.display != Display::Flex || node.left != l || node.top != t {
-                node.display = Display::Flex;
-                node.left = l;
-                node.top = t;
-            }
+        if let Ok(mut tf) = ui.transforms.get_mut(slot.root) {
+            tf.set_if_neq(UiTransform::from_translation(Val2::new(
+                Val::Px(p.x * inv),
+                Val::Px(p.y * inv),
+            )));
         }
         if let Ok(mut vis) = ui.vis.get_mut(slot.root) {
             vis.set_if_neq(Visibility::Inherited);
@@ -545,8 +557,10 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             }
             if show_pulse {
                 let pulse_d = size * pulse_r * 2.0 * inv;
-                if let Ok(mut node) = ui.nodes.get_mut(slot.pulse_ring) {
-                    set_centered_box(&mut node, 0.0, 0.0, pulse_d, pulse_d);
+                if let Ok(mut tf) = ui.transforms.get_mut(slot.pulse_ring) {
+                    tf.set_if_neq(UiTransform::from_scale(bevy::math::Vec2::splat(
+                        pulse_d / PULSE_RING_BASE_DIAMETER,
+                    )));
                 }
                 if let Ok(mut border) = ui.borders.get_mut(slot.pulse_ring) {
                     let target_border =
@@ -722,9 +736,6 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             let alpha = 0.72 + 0.28 * objective_breathe_alpha(anim_secs, urgent);
             let offset = dir * (size * 0.62 + 2.5) * inv;
             let beacon_sz = 9.0 * inv;
-            if let Ok(mut node) = ui.nodes.get_mut(slot.rim_beacon) {
-                set_centered_box(&mut node, offset.x, offset.y, beacon_sz, beacon_sz);
-            }
             if let Ok(mut img) = ui.images.get_mut(slot.rim_beacon) {
                 if img.image != art_res.rim_chevron {
                     img.image = art_res.rim_chevron.clone();
@@ -735,20 +746,17 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                 }
             }
             if let Ok(mut tf) = ui.transforms.get_mut(slot.rim_beacon) {
-                tf.set_if_neq(UiTransform::from_rotation(Rot2::radians(
-                    compass_arrow_rotation_rad(dir),
-                )));
+                tf.set_if_neq(UiTransform {
+                    translation: Val2::new(Val::Px(offset.x), Val::Px(offset.y)),
+                    scale: bevy::math::Vec2::splat(beacon_sz / RIM_BEACON_BASE_SIZE),
+                    rotation: Rot2::radians(compass_arrow_rotation_rad(dir)),
+                });
             }
         }
     }
 
-    // Park unused pooled icon slots cleanly.
+    // Park unused pooled icon slots cleanly without mutating `Node::display`.
     for slot in entities_ref.icon_pool.iter().skip(used) {
-        if let Ok(mut node) = ui.nodes.get_mut(slot.root)
-            && node.display != Display::None
-        {
-            node.display = Display::None;
-        }
         if let Ok(mut vis) = ui.vis.get_mut(slot.root) {
             vis.set_if_neq(Visibility::Hidden);
         }
@@ -768,7 +776,13 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             let dir = screen_dir(compass_screen_angle(bearing, live.yaw, north_up));
             let pos = (centre_local + dir * radius) * inv;
             if let Ok(mut node) = ui.nodes.get_mut(entities_ref.cardinals[idx]) {
-                set_centered_box(&mut node, pos.x, pos.y, box_w, box_h);
+                set_origin_box(&mut node, box_w, box_h);
+            }
+            if let Ok(mut tf) = ui.transforms.get_mut(entities_ref.cardinals[idx]) {
+                tf.set_if_neq(UiTransform::from_translation(Val2::new(
+                    Val::Px(pos.x - box_w * 0.5),
+                    Val::Px(pos.y - box_h * 0.5),
+                )));
             }
             if let Ok((_, mut font, _)) = ui.texts.get_mut(entities_ref.cardinal_texts[idx]) {
                 let font_size = FontSize::Px(font_px);

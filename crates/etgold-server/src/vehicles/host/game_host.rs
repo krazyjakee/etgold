@@ -47,6 +47,8 @@ impl GameHost for NativeVehicleGameHost {
         self.pending_territory_events.clear();
         self.sound_events.clear();
         self.combat_events.clear();
+        self.player_bodies_scratch.clear();
+        self.world_effects_scratch.clear();
         self.clear_all_sparse_interp_delays();
         self.votes.reset(engine);
         self.last_frame_time = level_time;
@@ -134,6 +136,8 @@ impl GameHost for NativeVehicleGameHost {
         self.pending_territory_events.clear();
         self.sound_events.clear();
         self.combat_events.clear();
+        self.player_bodies_scratch.clear();
+        self.world_effects_scratch.clear();
         self.clear_all_sparse_interp_delays();
         self.ordnance = OrdnanceState::default();
         self.last_frame_time = 0;

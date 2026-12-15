@@ -163,9 +163,15 @@ impl super::DedicatedServer {
         Some((cycle - elapsed.rem_euclid(cycle)) as u32)
     }
 
-    fn collect_bot_player_observations(&mut self) -> Vec<BotPlayerObservation> {
-        let mut out = Vec::with_capacity(self.state.active_client_count());
+    fn collect_bot_player_observations_into(&mut self, out: &mut Vec<BotPlayerObservation>) {
+        out.clear();
+        let active = self.state.active_client_count();
+        if out.capacity() < active {
+            out.reserve(active - out.len());
+        }
         let mut score_changed = false;
+        let host = self.hosts.active();
+        let world = self.state.world.collision();
         for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
             let Some(client) = slot.as_mut() else {
                 continue;
@@ -175,7 +181,13 @@ impl super::DedicatedServer {
             }
             let is_bot = client.is_bot;
             let cid = slot_idx as i32;
-            let ps = self.hosts.active().client_player_state(cid);
+            let owned;
+            let ps = if let Some(ps) = host.client_player_state_ref(cid) {
+                ps
+            } else {
+                owned = host.client_player_state(cid);
+                &owned
+            };
             if is_bot {
                 let score = i32::from(ps.persistant[0]);
                 if client.score != score {
@@ -183,24 +195,29 @@ impl super::DedicatedServer {
                     score_changed = true;
                 }
             }
-            let seat = self.hosts.active().bot_player_seat(cid);
-            let water_level = self.hosts.active().bot_player_water_level(cid);
-            let mut obs = BotPlayerObservation::from_player_state_with_water_level(
+            let seat = host.bot_player_seat(cid);
+            let water_level = host.bot_player_water_level(cid);
+            let mut obs = BotPlayerObservation::from_player_state_ref_with_water_level(
                 slot_idx,
                 is_bot,
                 ps,
                 seat,
                 water_level,
-                self.state.world.collision(),
+                world,
             );
             if is_bot && obs.alive {
-                obs.scenario_goal = self.hosts.active().bot_scenario_goal(cid);
+                obs.scenario_goal = host.bot_scenario_goal(cid);
             }
             out.push(obs);
         }
         if score_changed {
             self.state.invalidate_oob_cache();
         }
+    }
+
+    fn collect_bot_player_observations(&mut self) -> Vec<BotPlayerObservation> {
+        let mut out = Vec::with_capacity(self.state.active_client_count());
+        self.collect_bot_player_observations_into(&mut out);
         out
     }
 
@@ -299,9 +316,17 @@ impl super::DedicatedServer {
                 let slot_idx = spawned.client_num;
                 if self.spawn_bot_slot(spawned, now).is_ok() {
                     roster_changed = true;
-                    let ps = self.hosts.active().client_player_state(slot_idx as i32);
-                    let seat = self.hosts.active().bot_player_seat(slot_idx as i32);
-                    players.push(BotPlayerObservation::from_player_state(
+                    let cid = slot_idx as i32;
+                    let host = self.hosts.active();
+                    let owned;
+                    let ps = if let Some(ps) = host.client_player_state_ref(cid) {
+                        ps
+                    } else {
+                        owned = host.client_player_state(cid);
+                        &owned
+                    };
+                    let seat = host.bot_player_seat(cid);
+                    players.push(BotPlayerObservation::from_player_state_ref(
                         slot_idx,
                         true,
                         ps,
@@ -328,7 +353,14 @@ impl super::DedicatedServer {
             if !client.is_bot || !ServerState::is_live_client_state(client.state) {
                 continue;
             }
-            let ps = self.hosts.active().client_player_state(slot_idx as i32);
+            let cid = slot_idx as i32;
+            let owned;
+            let ps = if let Some(ps) = self.hosts.active().client_player_state_ref(cid) {
+                ps
+            } else {
+                owned = self.hosts.active().client_player_state(cid);
+                &owned
+            };
             let score = i32::from(ps.persistant[0]);
             if client.score != score {
                 client.score = score;
@@ -399,7 +431,8 @@ impl super::DedicatedServer {
             return;
         }
 
-        let mut players = self.collect_bot_player_observations();
+        let mut players = std::mem::take(&mut self.bot_players_scratch);
+        self.collect_bot_player_observations_into(&mut players);
         for obs in players.iter_mut().filter(|p| p.is_bot && p.wounded) {
             obs.reinforce_remaining_ms = self
                 .hosts
@@ -542,6 +575,7 @@ impl super::DedicatedServer {
         if self.bot_debug.has_active_subscribers() {
             self.publish_bot_debug_snapshots(&players);
         }
+        self.bot_players_scratch = players;
     }
 
     pub(in crate::server) fn bot_debug_auth_for_slot(
@@ -561,7 +595,14 @@ impl super::DedicatedServer {
     }
 
     pub(in crate::server) fn bot_debug_camera_for_slot(&self, slot_idx: usize) -> BotDebugCamera {
-        let ps = self.hosts.active().client_player_state(slot_idx as i32);
+        let cid = slot_idx as i32;
+        let owned;
+        let ps = if let Some(ps) = self.hosts.active().client_player_state_ref(cid) {
+            ps
+        } else {
+            owned = self.hosts.active().client_player_state(cid);
+            &owned
+        };
         let pitch = ps.viewangles.x.to_radians();
         let yaw = ps.viewangles.y.to_radians();
         let (sp, cp) = pitch.sin_cos();

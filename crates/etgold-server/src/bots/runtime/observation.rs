@@ -107,6 +107,17 @@ impl BotFillMode {
     }
 }
 
+/// Maximum combat weapons tracked inline on [`BotPlayerObservation`] without heap allocation.
+const MAX_TRACKED_COMBAT_WEAPONS: usize = 16;
+
+/// Compact inline weapon ammo entry extracted from `PlayerState` (`6` bytes, zero heap alloc).
+#[derive(Debug, Clone, Copy, Default)]
+struct CompactWeaponAmmo {
+    weapon_id: u8,
+    clip: i16,
+    reserve: i16,
+}
+
 /// Lightweight per-client snapshot built once per server tick and shared across all bots.
 #[derive(Debug, Clone)]
 pub struct BotPlayerObservation {
@@ -133,6 +144,8 @@ pub struct BotPlayerObservation {
     pub invulnerable: bool,
     pub disguised_covert: bool,
     pub carrying_objective: bool,
+    pub carrying_red_flag: bool,
+    pub carrying_blue_flag: bool,
     pub weapon: u8,
     pub weapon_heat_frac: f32,
     pub sprint_time_ms: i32,
@@ -144,7 +157,15 @@ pub struct BotPlayerObservation {
     pub adrenaline_active: bool,
     pub seat: Option<PlayerVehicleSeat>,
     pub scenario_goal: Option<crate::bots::BotScenarioGoal>,
-    pub ps: PlayerState,
+    /// Extracted `PlayerState` fields needed by bots (avoids cloning the 728-byte `PlayerState`).
+    pub e_flags: i32,
+    pub weaponstate: i32,
+    pub next_weapon: i32,
+    pub weapon_delay: i32,
+    pub class_weapon_time: i32,
+    pub weapons: [i32; 2],
+    owned_weapons: [CompactWeaponAmmo; MAX_TRACKED_COMBAT_WEAPONS],
+    owned_weapons_len: u8,
 }
 
 impl BotPlayerObservation {
@@ -157,7 +178,19 @@ impl BotPlayerObservation {
         seat: Option<PlayerVehicleSeat>,
         world: &dyn CollisionWorld,
     ) -> Self {
-        Self::from_player_state_with_water_level(slot_idx, is_bot, ps, seat, None, world)
+        Self::from_player_state_ref_with_water_level(slot_idx, is_bot, &ps, seat, None, world)
+    }
+
+    /// Derive a [`BotPlayerObservation`] by reference without cloning the 728-byte [`PlayerState`].
+    #[must_use]
+    pub fn from_player_state_ref(
+        slot_idx: usize,
+        is_bot: bool,
+        ps: &PlayerState,
+        seat: Option<PlayerVehicleSeat>,
+        world: &dyn CollisionWorld,
+    ) -> Self {
+        Self::from_player_state_ref_with_water_level(slot_idx, is_bot, ps, seat, None, world)
     }
 
     /// Derive a [`BotPlayerObservation`] using an optional host-provided `water_level` (`0..=3`)
@@ -167,6 +200,28 @@ impl BotPlayerObservation {
         slot_idx: usize,
         is_bot: bool,
         ps: PlayerState,
+        seat: Option<PlayerVehicleSeat>,
+        host_water_level: Option<i32>,
+        world: &dyn CollisionWorld,
+    ) -> Self {
+        Self::from_player_state_ref_with_water_level(
+            slot_idx,
+            is_bot,
+            &ps,
+            seat,
+            host_water_level,
+            world,
+        )
+    }
+
+    /// Derive a [`BotPlayerObservation`] by reference with an optional host-provided `water_level`
+    /// (`0..=3`), avoiding both the 728-byte `PlayerState` clone and redundant `point_contents`
+    /// probes.
+    #[must_use]
+    pub fn from_player_state_ref_with_water_level(
+        slot_idx: usize,
+        is_bot: bool,
+        ps: &PlayerState,
         seat: Option<PlayerVehicleSeat>,
         host_water_level: Option<i32>,
         world: &dyn CollisionWorld,
@@ -205,10 +260,48 @@ impl BotPlayerObservation {
             .unwrap_or(0);
         let ammo_in_clip = i32::from(ps.ammoclip[clip_slot]);
         let ammo_reserve = i32::from(ps.ammo[ammo_slot]);
-        // Measure sustain ammo from the player's primary combat firearm (not utility items such as
-        // `WP_BINOCULARS` or `WP_AMMO`), so switching to a class tool never flips `ammo_fraction`
-        // to 0.0 or 1.0 and causes Field Ops weapon-change loops.
-        let ammo_fraction = primary_combat_ammo_fraction(&ps);
+        // Extract owned combat weapons + sustain ammo fraction in a single pass over
+        // `COMBAT_WEAPON_IDS` (measured from the primary combat firearm, not utility tools, so
+        // switching to binoculars/ammo pack never flips `ammo_fraction` to 0.0 or 1.0).
+        let mut owned_weapons = [CompactWeaponAmmo::default(); MAX_TRACKED_COMBAT_WEAPONS];
+        let mut owned_weapons_len = 0u8;
+        let mut ammo_fraction: Option<f32> = None;
+        for &wid in COMBAT_WEAPON_IDS {
+            if !owns_weapon(ps.weapons, wid) {
+                continue;
+            }
+            let w_entry = weapon_entry(wid);
+            let w_clip_slot = usize::try_from(w_entry.clip_index)
+                .ok()
+                .filter(|&i| i < ps.ammoclip.len())
+                .unwrap_or(0);
+            let w_ammo_slot = usize::try_from(w_entry.ammo_index)
+                .ok()
+                .filter(|&i| i < ps.ammo.len())
+                .unwrap_or(0);
+            let clip_i16 = ps.ammoclip[w_clip_slot];
+            let reserve_i16 = ps.ammo[w_ammo_slot];
+            if usize::from(owned_weapons_len) < MAX_TRACKED_COMBAT_WEAPONS {
+                owned_weapons[usize::from(owned_weapons_len)] = CompactWeaponAmmo {
+                    weapon_id: wid as u8,
+                    clip: clip_i16,
+                    reserve: reserve_i16,
+                };
+                owned_weapons_len += 1;
+            }
+            if ammo_fraction.is_none()
+                && w_entry.use_ammo
+                && (w_entry.kind & WEAPON_TYPE_GRENADE) == 0
+            {
+                let max_ammo = w_entry.max_ammo.max(w_entry.max_clip).max(1);
+                ammo_fraction = Some(
+                    ((i32::from(clip_i16) + i32::from(reserve_i16)).max(0) as f32
+                        / max_ammo as f32)
+                        .clamp(0.0, 1.0),
+                );
+            }
+        }
+        let ammo_fraction = ammo_fraction.unwrap_or(1.0);
         let delta_angles = Vec3::new(
             short2angle(ps.delta_angles[0] as i16),
             short2angle(ps.delta_angles[1] as i16),
@@ -245,8 +338,9 @@ impl BotPlayerObservation {
         // `PW_OPS_DISGUISED` is powerup index 7 in W:ET.
         let disguised_covert =
             class == BotClass::CovertOps && ps.powerups.get(7).copied().unwrap_or(0) > 0;
-        let carrying_objective = ps.powerups.get(PW_REDFLAG).copied().unwrap_or(0) > 0
-            || ps.powerups.get(PW_BLUEFLAG).copied().unwrap_or(0) > 0;
+        let carrying_red_flag = ps.powerups.get(PW_REDFLAG).copied().unwrap_or(0) > 0;
+        let carrying_blue_flag = ps.powerups.get(PW_BLUEFLAG).copied().unwrap_or(0) > 0;
+        let carrying_objective = carrying_red_flag || carrying_blue_flag;
 
         Self {
             slot_idx,
@@ -271,6 +365,8 @@ impl BotPlayerObservation {
             invulnerable,
             disguised_covert,
             carrying_objective,
+            carrying_red_flag,
+            carrying_blue_flag,
             weapon,
             weapon_heat_frac: (ps.cur_weap_heat as f32 / 255.0).clamp(0.0, 1.0),
             sprint_time_ms,
@@ -282,56 +378,42 @@ impl BotPlayerObservation {
             adrenaline_active,
             seat,
             scenario_goal: None,
-            ps,
+            e_flags: ps.e_flags,
+            weaponstate: ps.weaponstate,
+            next_weapon: ps.next_weapon,
+            weapon_delay: ps.weapon_delay,
+            class_weapon_time: ps.class_weapon_time,
+            weapons: ps.weapons,
+            owned_weapons,
+            owned_weapons_len,
         }
     }
 
     pub(super) fn owned_weapons_ammo(&self) -> Vec<OwnedWeaponAmmo> {
-        let mut out = Vec::with_capacity(8);
-        for &wid in COMBAT_WEAPON_IDS {
-            if owns_weapon(self.ps.weapons, wid) {
-                let wd = weapon_entry(wid);
-                let clip_idx = usize::try_from(wd.clip_index)
-                    .ok()
-                    .filter(|&i| i < self.ps.ammoclip.len())
-                    .unwrap_or(0);
-                let ammo_idx = usize::try_from(wd.ammo_index)
-                    .ok()
-                    .filter(|&i| i < self.ps.ammo.len())
-                    .unwrap_or(0);
-                out.push(OwnedWeaponAmmo {
-                    weapon_id: wid as u8,
-                    clip: i32::from(self.ps.ammoclip[clip_idx]),
-                    reserve: i32::from(self.ps.ammo[ammo_idx]),
-                });
-            }
+        let len = usize::from(self.owned_weapons_len);
+        let mut out = Vec::with_capacity(len);
+        for w in &self.owned_weapons[..len] {
+            out.push(OwnedWeaponAmmo {
+                weapon_id: w.weapon_id,
+                clip: i32::from(w.clip),
+                reserve: i32::from(w.reserve),
+            });
         }
         out
     }
 
     pub(super) fn usable_anti_armor_weapon_ids(&self, level_time_ms: i32) -> Vec<i32> {
-        let mut out = Vec::with_capacity(12);
-        for &wid in COMBAT_WEAPON_IDS {
-            if !owns_weapon(self.ps.weapons, wid) {
-                continue;
-            }
+        let len = usize::from(self.owned_weapons_len);
+        let mut out = Vec::with_capacity(len + 4);
+        for w in &self.owned_weapons[..len] {
+            let wid = i32::from(w.weapon_id);
             let wd = weapon_entry(wid);
-            if wd.use_ammo {
-                let clip_idx = usize::try_from(wd.clip_index)
-                    .ok()
-                    .filter(|&i| i < self.ps.ammoclip.len())
-                    .unwrap_or(0);
-                let ammo_idx = usize::try_from(wd.ammo_index)
-                    .ok()
-                    .filter(|&i| i < self.ps.ammo.len())
-                    .unwrap_or(0);
-                if i32::from(self.ps.ammoclip[clip_idx]) + i32::from(self.ps.ammo[ammo_idx]) <= 0 {
-                    continue;
-                }
+            if wd.use_ammo && i32::from(w.clip) + i32::from(w.reserve) <= 0 {
+                continue;
             }
             out.push(wid);
         }
-        let elapsed_ms = i64::from(level_time_ms) - i64::from(self.ps.class_weapon_time);
+        let elapsed_ms = i64::from(level_time_ms) - i64::from(self.class_weapon_time);
         let charge_ms = match self.class {
             BotClass::Engineer => 30_000_i64,
             BotClass::FieldOps => 40_000_i64,
@@ -340,7 +422,7 @@ impl BotPlayerObservation {
         };
         let full_charge_ready = elapsed_ms >= charge_ms;
         for wid in [WP_DYNAMITE, WP_SATCHEL, WP_SMOKE_MARKER, WP_BINOCULARS] {
-            if owns_weapon(self.ps.weapons, wid) && (wid == WP_SATCHEL || full_charge_ready) {
+            if owns_weapon(self.weapons, wid) && (wid == WP_SATCHEL || full_charge_ready) {
                 out.push(wid);
             }
         }
@@ -348,21 +430,21 @@ impl BotPlayerObservation {
     }
 
     pub(super) fn has_weapon(&self, weapon: i32) -> bool {
-        owns_weapon(self.ps.weapons, weapon)
+        owns_weapon(self.weapons, weapon)
     }
 
     /// Returns `true` if this player currently holds the Axis carryable objective (`PW_REDFLAG`).
     #[inline]
     #[must_use]
     pub fn is_carrying_red_flag(&self) -> bool {
-        self.ps.powerups.get(PW_REDFLAG).copied().unwrap_or(0) > 0
+        self.carrying_red_flag
     }
 
     /// Returns `true` if this player currently holds the Allied objective (`PW_BLUEFLAG`).
     #[inline]
     #[must_use]
     pub fn is_carrying_blue_flag(&self) -> bool {
-        self.ps.powerups.get(PW_BLUEFLAG).copied().unwrap_or(0) > 0
+        self.carrying_blue_flag
     }
 }
 
@@ -409,31 +491,6 @@ pub struct BotTickBatch {
     pub hibernating: bool,
     pub actions: Vec<BotStepAction>,
     pub fireteams_changed: bool,
-}
-
-fn primary_combat_ammo_fraction(ps: &PlayerState) -> f32 {
-    for &wid in COMBAT_WEAPON_IDS {
-        if !owns_weapon(ps.weapons, wid) {
-            continue;
-        }
-        let wd = weapon_entry(wid);
-        if !wd.use_ammo || (wd.kind & WEAPON_TYPE_GRENADE) != 0 {
-            continue;
-        }
-        let clip_slot = usize::try_from(wd.clip_index)
-            .ok()
-            .filter(|&i| i < ps.ammoclip.len())
-            .unwrap_or(0);
-        let ammo_slot = usize::try_from(wd.ammo_index)
-            .ok()
-            .filter(|&i| i < ps.ammo.len())
-            .unwrap_or(0);
-        let clip = i32::from(ps.ammoclip[clip_slot]);
-        let reserve = i32::from(ps.ammo[ammo_slot]);
-        let max_ammo = wd.max_ammo.max(wd.max_clip).max(1);
-        return ((clip + reserve).max(0) as f32 / max_ammo as f32).clamp(0.0, 1.0);
-    }
-    1.0
 }
 
 fn sample_water_level(world: &dyn CollisionWorld, origin: Vec3, posture: BotPosture) -> i32 {

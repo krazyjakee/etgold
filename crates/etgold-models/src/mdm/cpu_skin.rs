@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use glam::{Mat3, Vec2, Vec3};
 
 use crate::error::ModelError;
@@ -249,6 +251,11 @@ pub fn skin_surface_lod(
     })
 }
 
+thread_local! {
+    static COLLAPSE_SCRATCH: RefCell<(Vec<u32>, Vec<usize>)> =
+        const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
 /// Write the triangle indices of `surface` for the continuous-LOD vertex prefix `render_count`
 /// into `out` (reusing its allocation), the `R_MDM` collapse pass: every index at or past
 /// `render_count` follows `collapse_map` into the prefix and degenerate triangles are dropped.
@@ -263,43 +270,56 @@ pub fn lod_indices_into(surface: &MdmSurface, render_count: usize, out: &mut Vec
         out.extend_from_slice(surface.triangles.as_flattened());
         return;
     }
-    let resolved = build_collapse_lut(render_count, &surface.collapse_map);
-    let fallback = render_count.saturating_sub(1) as u32;
-    let map_vert = |idx: u32| -> u32 {
-        let u = idx as usize;
-        if u < render_count {
-            idx
-        } else {
-            resolved.get(u).copied().unwrap_or(fallback)
+    COLLAPSE_SCRATCH.with(|cell| {
+        let (resolved, path) = &mut *cell.borrow_mut();
+        build_collapse_lut(render_count, &surface.collapse_map, resolved, path);
+        let fallback = render_count.saturating_sub(1) as u32;
+        let map_vert = |idx: u32| -> u32 {
+            let u = idx as usize;
+            if u < render_count {
+                idx
+            } else {
+                resolved
+                    .get(u - render_count)
+                    .copied()
+                    .unwrap_or(fallback)
+            }
+        };
+        for &[i0, i1, i2] in &surface.triangles {
+            let i0 = map_vert(i0);
+            let i1 = map_vert(i1);
+            let i2 = map_vert(i2);
+            if i0 != i1 && i1 != i2 && i0 != i2 {
+                out.extend_from_slice(&[i0, i1, i2]);
+            }
         }
-    };
-    for &[i0, i1, i2] in &surface.triangles {
-        let i0 = map_vert(i0);
-        let i1 = map_vert(i1);
-        let i2 = map_vert(i2);
-        if i0 != i1 && i1 != i2 && i0 != i2 {
-            out.extend_from_slice(&[i0, i1, i2]);
-        }
-    }
+    });
 }
 
-/// Resolves every vertex in `collapse_map` to its final target `< max_verts` in strict `O(V)`
-/// time with cycle detection, preventing `O(T * V)` CPU DoS on cyclic collapse maps.
-fn build_collapse_lut(max_verts: usize, collapse_map: &[u32]) -> Vec<u32> {
+/// Resolves every vertex `>= max_verts` in `collapse_map` to its final target `< max_verts` in
+/// strict `O(V)` time with cycle detection, writing into caller-provided `resolved` (indexed by
+/// `v - max_verts`) and `path` scratch buffers to avoid per-call heap allocations.
+fn build_collapse_lut(
+    max_verts: usize,
+    collapse_map: &[u32],
+    resolved: &mut Vec<u32>,
+    path: &mut Vec<usize>,
+) {
     const UNVISITED: u32 = u32::MAX;
     const IN_PROGRESS: u32 = u32::MAX - 1;
 
     let n = collapse_map.len();
-    let fallback = max_verts.saturating_sub(1) as u32;
-    let mut resolved = vec![UNVISITED; n];
-    let mut path = Vec::new();
+    let tail_len = n.saturating_sub(max_verts);
+    resolved.clear();
+    resolved.resize(tail_len, UNVISITED);
+    if tail_len == 0 {
+        return;
+    }
 
-    for start in 0..n {
-        if resolved[start] != UNVISITED {
-            continue;
-        }
-        if start < max_verts {
-            resolved[start] = start as u32;
+    let fallback = max_verts.saturating_sub(1) as u32;
+
+    for start in max_verts..n {
+        if resolved[start - max_verts] != UNVISITED {
             continue;
         }
         path.clear();
@@ -311,7 +331,8 @@ fn build_collapse_lut(max_verts: usize, collapse_map: &[u32]) -> Vec<u32> {
             if cur >= n {
                 break fallback;
             }
-            let state = resolved[cur];
+            let slot = cur - max_verts;
+            let state = resolved[slot];
             if state == IN_PROGRESS {
                 // Malformed cycle in collapse_map.
                 break fallback;
@@ -319,19 +340,18 @@ fn build_collapse_lut(max_verts: usize, collapse_map: &[u32]) -> Vec<u32> {
             if state != UNVISITED {
                 break state;
             }
-            resolved[cur] = IN_PROGRESS;
-            path.push(cur);
+            resolved[slot] = IN_PROGRESS;
+            path.push(slot);
             let next = collapse_map[cur] as usize;
             if next == cur {
                 break fallback;
             }
             cur = next;
         };
-        for &node in &path {
-            resolved[node] = target;
+        for &slot in path.iter() {
+            resolved[slot] = target;
         }
     }
-    resolved
 }
 
 /// Evaluate a bone-attached [`MdmTag`] into an allocation-free [`TagPose`] using `pose`.

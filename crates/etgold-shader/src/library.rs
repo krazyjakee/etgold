@@ -66,6 +66,9 @@ pub fn normalize_shader_name(name: &str) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct ShaderLibrary {
     shaders: HashMap<String, ShaderDef>,
+    /// Conservative flag set whenever any shader with `q3map_baseshader` is inserted, allowing
+    /// incremental [`Self::add_script`] calls to skip base-shader scanning when none exist.
+    has_base_shaders: bool,
 }
 
 impl ShaderLibrary {
@@ -74,6 +77,7 @@ impl ShaderLibrary {
     pub fn new() -> Self {
         Self {
             shaders: HashMap::new(),
+            has_base_shaders: false,
         }
     }
 
@@ -83,6 +87,7 @@ impl ShaderLibrary {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             shaders: HashMap::with_capacity(capacity),
+            has_base_shaders: false,
         }
     }
 
@@ -169,16 +174,28 @@ impl ShaderLibrary {
     /// override); duplicates inside `source` keep the first block, like `FindShaderInShaderText`.
     /// Returns the number of shader definitions parsed from `source`.
     pub fn add_script(&mut self, source: &str) -> usize {
+        const MAX_LIBRARY_SHADERS: usize = 32_768;
         let mut warned = HashSet::new();
         let defs = parse_shader_script_for_library(source, &mut warned);
         let count = defs.len();
+        if count == 0 {
+            return 0;
+        }
         let mut seen = HashSet::with_capacity(count);
         for def in defs {
-            if seen.insert(normalize_shader_name(&def.name)) {
-                self.insert(def);
+            let key = normalize_shader_name(&def.name);
+            if seen.insert(key.clone())
+                && (self.shaders.len() < MAX_LIBRARY_SHADERS || self.shaders.contains_key(&key))
+            {
+                if def.base_shader.is_some() {
+                    self.has_base_shaders = true;
+                }
+                self.shaders.insert(key, def);
             }
         }
-        self.resolve_base_shaders();
+        if self.has_base_shaders {
+            self.resolve_base_shaders_affected(&seen);
+        }
         count
     }
 
@@ -197,15 +214,72 @@ impl ShaderLibrary {
     /// Missing bases and cyclic chains are ignored (graceful degradation). Resolution only fills
     /// unset values, so calling it repeatedly is idempotent.
     pub fn resolve_base_shaders(&mut self) {
-        const MAX_CHAIN_DEPTH: usize = 8;
-        const MAX_INHERITED_STAGES_TOTAL: usize = 131_072;
-
+        if !self.has_base_shaders {
+            return;
+        }
         let derived: Vec<String> = self
             .shaders
             .iter()
             .filter(|(_, def)| def.base_shader.is_some())
             .map(|(key, _)| key.clone())
             .collect();
+        self.resolve_base_shaders_for(derived);
+    }
+
+    /// Scoped `q3map_baseshader` resolution for incremental [`Self::add_script`]: only resolves
+    /// newly inserted/updated derived shaders and existing shaders whose base chain references an
+    /// updated shader key.
+    fn resolve_base_shaders_affected(&mut self, updated: &HashSet<String>) {
+        const MAX_CHAIN_DEPTH: usize = 8;
+
+        let mut targets = Vec::new();
+        for (key, def) in &self.shaders {
+            let Some(first_base) = def.base_shader.as_deref() else {
+                continue;
+            };
+            if updated.contains(key) {
+                targets.push(key.clone());
+                continue;
+            }
+            let mut next = Some(first_base);
+            let mut depth = 0usize;
+            let mut hit = false;
+            while let Some(base_name) = next {
+                if depth >= MAX_CHAIN_DEPTH {
+                    break;
+                }
+                depth += 1;
+                let core = strip_image_ext(base_name.trim().trim_start_matches(['/', '\\']));
+                let mut buf = [0u8; 256];
+                let base_key: Cow<'_, str> =
+                    if !core.bytes().any(|b| b == b'\\' || b.is_ascii_uppercase()) {
+                        Cow::Borrowed(core)
+                    } else if let Some(s) = normalize_shader_name_stack_core(core, &mut buf) {
+                        Cow::Borrowed(s)
+                    } else {
+                        Cow::Owned(normalize_shader_name_core(core))
+                    };
+                if updated.contains(base_key.as_ref()) {
+                    hit = true;
+                    break;
+                }
+                next = self
+                    .shaders
+                    .get(base_key.as_ref())
+                    .and_then(|b| b.base_shader.as_deref());
+            }
+            if hit {
+                targets.push(key.clone());
+            }
+        }
+        if !targets.is_empty() {
+            self.resolve_base_shaders_for(targets);
+        }
+    }
+
+    fn resolve_base_shaders_for(&mut self, derived: Vec<String>) {
+        const MAX_CHAIN_DEPTH: usize = 8;
+        const MAX_INHERITED_STAGES_TOTAL: usize = 131_072;
 
         let mut chain_keys: Vec<String> = Vec::with_capacity(MAX_CHAIN_DEPTH);
         let mut inherited_stages_total = 0usize;
@@ -261,6 +335,9 @@ impl ShaderLibrary {
         if self.shaders.len() >= MAX_LIBRARY_SHADERS && !self.shaders.contains_key(&key) {
             return;
         }
+        if shader.base_shader.is_some() {
+            self.has_base_shaders = true;
+        }
         self.shaders.insert(key, shader);
     }
 
@@ -271,10 +348,35 @@ impl ShaderLibrary {
         if self.shaders.len() >= MAX_LIBRARY_SHADERS {
             return false;
         }
-        let key = normalize_shader_name(&shader.name);
+        let core = strip_image_ext(shader.name.trim().trim_start_matches(['/', '\\']));
+        if !core.bytes().any(|b| b == b'\\' || b.is_ascii_uppercase()) {
+            if self.shaders.contains_key(core) {
+                return false;
+            }
+            if shader.base_shader.is_some() {
+                self.has_base_shaders = true;
+            }
+            self.shaders.insert(core.to_owned(), shader);
+            return true;
+        }
+        let mut buf = [0u8; 256];
+        if let Some(key) = normalize_shader_name_stack_core(core, &mut buf) {
+            if self.shaders.contains_key(key) {
+                return false;
+            }
+            if shader.base_shader.is_some() {
+                self.has_base_shaders = true;
+            }
+            self.shaders.insert(key.to_owned(), shader);
+            return true;
+        }
+        let key = normalize_shader_name_core(core);
         match self.shaders.entry(key) {
             std::collections::hash_map::Entry::Occupied(_) => false,
             std::collections::hash_map::Entry::Vacant(slot) => {
+                if shader.base_shader.is_some() {
+                    self.has_base_shaders = true;
+                }
                 slot.insert(shader);
                 true
             }

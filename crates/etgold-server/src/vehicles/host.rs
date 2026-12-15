@@ -92,6 +92,120 @@ fn charge_times_configstring() -> String {
     out
 }
 
+/// Per-viewer sorted `(entity_num, extra_delay_ms)` storage indexed directly by client slot
+/// (`0..NATIVE_MAX_CLIENTS`) with an overflow map fallback for out-of-range test client IDs.
+/// Reuses per-viewer `Vec` buffers across ticks with zero per-tick `HashMap` allocations.
+#[derive(Debug, Default)]
+pub(in crate::vehicles) struct SparseInterpDelayTable {
+    dense: Vec<Vec<(i32, i32)>>,
+    overflow: HashMap<i32, Vec<(i32, i32)>>,
+}
+
+impl SparseInterpDelayTable {
+    fn set(&mut self, viewer_client: i32, delays: &[(i32, i32)]) {
+        let has_nonzero = delays.iter().any(|&(_, ms)| ms > 0);
+        if !has_nonzero {
+            if let Ok(slot) = usize::try_from(viewer_client)
+                && let Some(buf) = self.dense.get_mut(slot)
+            {
+                buf.clear();
+            } else if !self.overflow.is_empty() {
+                self.overflow.remove(&viewer_client);
+            }
+            return;
+        }
+        let buf = if let Ok(slot) = usize::try_from(viewer_client)
+            && slot < crate::config::NATIVE_MAX_CLIENTS
+        {
+            if self.dense.len() <= slot {
+                self.dense.resize_with(crate::config::NATIVE_MAX_CLIENTS, Vec::new);
+            }
+            &mut self.dense[slot]
+        } else {
+            self.overflow.entry(viewer_client).or_default()
+        };
+        buf.clear();
+        let mut sorted = true;
+        let mut prev_ent = i32::MIN;
+        for &(entity_num, delay_ms) in delays.iter().take(MAX_SPARSE_INTERP_ENTITIES_PER_VIEWER) {
+            let clamped = delay_ms.clamp(0, ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS);
+            if clamped > 0 {
+                if !buf.is_empty() && entity_num <= prev_ent {
+                    sorted = false;
+                }
+                prev_ent = entity_num;
+                buf.push((entity_num, clamped));
+            }
+        }
+        if !sorted {
+            // Preserve last-write-wins semantics matching `HashMap::insert` for duplicate keys.
+            buf.sort_by_key(|&(entity_num, _)| entity_num);
+            let mut write = 0usize;
+            for read in 0..buf.len() {
+                if write > 0 && buf[write - 1].0 == buf[read].0 {
+                    buf[write - 1].1 = buf[read].1;
+                } else {
+                    buf[write] = buf[read];
+                    write += 1;
+                }
+            }
+            buf.truncate(write);
+        }
+    }
+
+    fn slice_for(&self, client: i32) -> &[(i32, i32)] {
+        if let Ok(slot) = usize::try_from(client)
+            && let Some(buf) = self.dense.get(slot)
+        {
+            return buf.as_slice();
+        }
+        self.overflow.get(&client).map_or(&[], Vec::as_slice)
+    }
+
+    #[inline]
+    fn get(&self, shooter_client: i32, target_entity_num: i32) -> i32 {
+        let slice = self.slice_for(shooter_client);
+        slice
+            .binary_search_by_key(&target_entity_num, |&(ent, _)| ent)
+            .map_or(0, |idx| slice[idx].1)
+            .clamp(0, ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS)
+    }
+
+    #[inline]
+    fn has_any(&self, shooter_client: i32) -> bool {
+        !self.slice_for(shooter_client).is_empty()
+    }
+
+    fn clear_client(&mut self, client_num: i32) {
+        if let Ok(slot) = usize::try_from(client_num)
+            && let Some(buf) = self.dense.get_mut(slot)
+        {
+            buf.clear();
+        }
+        self.overflow.remove(&client_num);
+        for buf in &mut self.dense {
+            if !buf.is_empty()
+                && let Ok(idx) = buf.binary_search_by_key(&client_num, |&(ent, _)| ent)
+            {
+                buf.remove(idx);
+            }
+        }
+        self.overflow.retain(|_, buf| {
+            if let Ok(idx) = buf.binary_search_by_key(&client_num, |&(ent, _)| ent) {
+                buf.remove(idx);
+            }
+            !buf.is_empty()
+        });
+    }
+
+    fn clear_all(&mut self) {
+        for buf in &mut self.dense {
+            buf.clear();
+        }
+        self.overflow.clear();
+    }
+}
+
 /// Pure-Rust Native game host with multi-crew drivable vehicles.
 #[derive(Debug)]
 pub struct NativeVehicleGameHost {
@@ -119,7 +233,7 @@ pub struct NativeVehicleGameHost {
     /// `0..=ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS`) mirrored from Native interest
     /// cadence so hitscan antilag rewinds throttled distant targets to where the shooter rendered
     /// them (#196). Empty for Classic clients and unthrottled close targets.
-    pub(in crate::vehicles) sparse_interp_delays: HashMap<i32, HashMap<i32, i32>>,
+    pub(in crate::vehicles) sparse_interp_delays: SparseInterpDelayTable,
     pub(in crate::vehicles) ordnance: OrdnanceState,
     pub(in crate::vehicles) spawn_shield_ms: i32,
     pub(in crate::vehicles) next_regen_ms: i32,
@@ -154,6 +268,10 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) xp_stats: xp_stats::XpStatsState,
     /// Reusable scratch buffer populated per `client_think` for `PlayerSolidPmoveWorld`.
     pub(in crate::vehicles) solid_bodies_scratch: Vec<player_solid::PlayerBody>,
+    /// Reusable scratch buffer populated per `run_ordnance` for projectile-vs-player traces.
+    pub(in crate::vehicles) player_bodies_scratch: Vec<ordnance::ProjectileHitBody>,
+    /// Reusable scratch buffer populated per `player_world_effects` for submerged clients.
+    pub(in crate::vehicles) world_effects_scratch: Vec<i32>,
     /// L1-resident cache of living on-foot solid player bodies rebuilt at most once per tick.
     pub(in crate::vehicles) solid_cache: player_solid::PlayerSolidCache,
 }
@@ -190,7 +308,7 @@ impl NativeVehicleGameHost {
             rng_state: 0x9e37_79b9,
             bullet_spread: true,
             infantry_antilag: true,
-            sparse_interp_delays: HashMap::new(),
+            sparse_interp_delays: SparseInterpDelayTable::default(),
             ordnance: OrdnanceState::default(),
             spawn_shield_ms: SPAWN_SHIELD_MS,
             next_regen_ms: 0,
@@ -208,6 +326,8 @@ impl NativeVehicleGameHost {
             round: round::RoundState::default(),
             xp_stats: xp_stats::XpStatsState::default(),
             solid_bodies_scratch: Vec::new(),
+            player_bodies_scratch: Vec::new(),
+            world_effects_scratch: Vec::new(),
             solid_cache: player_solid::PlayerSolidCache::default(),
         }
     }
@@ -418,21 +538,7 @@ impl NativeVehicleGameHost {
     /// zero-delay entries are omitted so unthrottled close targets and Classic clients incur no
     /// extra rewind or storage.
     pub fn set_client_sparse_interp_delays(&mut self, viewer_client: i32, delays: &[(i32, i32)]) {
-        let has_nonzero = delays.iter().any(|&(_, ms)| ms > 0);
-        if !has_nonzero {
-            if !self.sparse_interp_delays.is_empty() {
-                self.sparse_interp_delays.remove(&viewer_client);
-            }
-            return;
-        }
-        let entry = self.sparse_interp_delays.entry(viewer_client).or_default();
-        entry.clear();
-        for &(entity_num, delay_ms) in delays.iter().take(MAX_SPARSE_INTERP_ENTITIES_PER_VIEWER) {
-            let clamped = delay_ms.clamp(0, ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS);
-            if clamped > 0 {
-                entry.insert(entity_num, clamped);
-            }
-        }
+        self.sparse_interp_delays.set(viewer_client, delays);
     }
 
     /// Synchronize `viewer_client`'s per-entity sparse interpolation delays directly from its
@@ -450,16 +556,12 @@ impl NativeVehicleGameHost {
     /// Forget all sparse interpolation delays associated with disconnecting `client_num` (both as
     /// a viewer and as a target rendered by other viewers).
     pub fn clear_client_sparse_interp_delays(&mut self, client_num: i32) {
-        self.sparse_interp_delays.remove(&client_num);
-        self.sparse_interp_delays.retain(|_, map| {
-            map.remove(&client_num);
-            !map.is_empty()
-        });
+        self.sparse_interp_delays.clear_client(client_num);
     }
 
     /// Clear all per-viewer sparse interpolation delays (e.g. on map init / shutdown).
     pub fn clear_all_sparse_interp_delays(&mut self) {
-        self.sparse_interp_delays.clear();
+        self.sparse_interp_delays.clear_all();
     }
 
     /// Extra interpolation delay (ms, in `0..=ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS`)
@@ -467,19 +569,14 @@ impl NativeVehicleGameHost {
     #[must_use]
     pub fn sparse_interp_delay_ms(&self, shooter_client: i32, target_entity_num: i32) -> i32 {
         self.sparse_interp_delays
-            .get(&shooter_client)
-            .and_then(|map| map.get(&target_entity_num).copied())
-            .unwrap_or(0)
-            .clamp(0, ClientInterestState::MAX_SPARSE_INTERP_DELAY_MS)
+            .get(shooter_client, target_entity_num)
     }
 
     pub(in crate::vehicles) fn shooter_has_sparse_interp_delays(
         &self,
         shooter_client: i32,
     ) -> bool {
-        self.sparse_interp_delays
-            .get(&shooter_client)
-            .is_some_and(|m| !m.is_empty())
+        self.sparse_interp_delays.has_any(shooter_client)
     }
 
     fn shooter_antilag_target(&self, shooter_client: i32, now_ms: i32) -> (i32, i32) {
@@ -609,9 +706,21 @@ impl NativeVehicleGameHost {
         &self.sound_events
     }
 
-    #[must_use]
-    pub fn tracked_entities(&self, level_time: i32) -> Vec<TrackedEntity> {
-        let mut out = Vec::with_capacity(self.players.len() + self.vehicles.len());
+    /// Populate `out` with all tracked snapshot entities sorted by ascending entity number,
+    /// reusing `out`'s allocation and appending ordnance / MG42 entities directly without
+    /// intermediate `Vec` allocations.
+    pub fn tracked_entities_into(&self, level_time: i32, out: &mut Vec<TrackedEntity>) {
+        out.clear();
+        let estimated = self.players.len()
+            + self.vehicles.len()
+            + self.ordnance.live.len()
+            + self.ordnance.packs.len()
+            + self.ordnance.weapon_drops.len()
+            + self.ordnance.planes.len()
+            + self.ordnance.temp_events.len();
+        if out.capacity() < estimated {
+            out.reserve(estimated - out.len());
+        }
 
         for (&client_num, player) in &self.players {
             // Gibbed bodies are gone (`GibEntity`: `ET_INVISIBLE`, then unlinked by `limbo`),
@@ -649,57 +758,38 @@ impl NativeVehicleGameHost {
         }
 
         // Ordnance and temp events bypass LOS culling and remain distance/single-client filtered.
-        // Lazily collect zoomed Covert Ops once per tick only if any hidden landmine is active.
-        let mut zoomed_covertops: Option<(Vec<i32>, Vec<i32>)> = None;
-        for (es, team, single_client, broadcast, hidden_landmine) in self.ordnance_entities() {
-            let mut tracked = TrackedEntity::new(
-                es,
-                team,
-                false,
-                ordnance::GRENADE_MINS,
-                ordnance::GRENADE_MAXS,
-            );
-            if let Some(recipient) = single_client {
-                tracked = tracked.with_single_client(recipient);
-            }
-            if broadcast {
-                tracked = tracked.with_broadcast();
-            }
-            // Unspotted armed landmines stay off enemy snapshots (`G_LandmineSnapshotCallback`).
-            if hidden_landmine {
-                let (axis_zoomed, allies_zoomed) =
-                    zoomed_covertops.get_or_insert_with(|| self.zoomed_covertops_by_team());
-                let reveal = match team {
-                    EntityTeam::Axis => allies_zoomed.clone(),
-                    EntityTeam::Allies => axis_zoomed.clone(),
-                    EntityTeam::Neutral => Vec::new(),
-                };
-                tracked = tracked.with_enemy_secret(reveal);
-            }
-            out.push(tracked);
-        }
+        self.append_ordnance_tracked_entities(out);
         // `misc_mg42` guns and tripods (S3).
-        out.extend(self.mg42_tracked_entities());
+        self.append_mg42_tracked_entities(out);
         // Game manager and `target_speaker`s (#194).
         out.extend(self.world_ent_tracked());
         // Map objective models and solid-box colliders (S2).
         // Objective render models (non-zero `modelindex`) are broadcast so landmarks such as the
         // radar dish or a blown bridge read from anywhere; collider boxes stay distance-culled.
-        out.extend(
-            self.objective_entities()
-                .into_iter()
-                .map(|(es, mins, maxs)| {
-                    let render = es.modelindex > 0;
-                    let tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
-                    if render {
-                        tracked.with_broadcast()
-                    } else {
-                        tracked
-                    }
-                }),
-        );
+        if !self.objectives.is_empty() {
+            out.extend(
+                self.objective_entities()
+                    .into_iter()
+                    .map(|(es, mins, maxs)| {
+                        let render = es.modelindex > 0;
+                        let tracked =
+                            TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
+                        if render {
+                            tracked.with_broadcast()
+                        } else {
+                            tracked
+                        }
+                    }),
+            );
+        }
 
         out.sort_by_key(|t| t.state.number);
+    }
+
+    #[must_use]
+    pub fn tracked_entities(&self, level_time: i32) -> Vec<TrackedEntity> {
+        let mut out = Vec::new();
+        self.tracked_entities_into(level_time, &mut out);
         out
     }
 

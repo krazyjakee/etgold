@@ -1,12 +1,13 @@
 //! Loader and skeletal pose evaluator for Wolfenstein: Enemy Territory `.mdx` skeletons.
 
+use std::sync::LazyLock;
+
 use etgold_vfs::Vfs;
 use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::error::ModelError;
 use crate::types::{
-    BinReader, MAX_QPATH, SkeletonPose, angle_forward, checked_offset, checked_span,
-    non_negative_count, short_to_angle_deg,
+    BinReader, MAX_QPATH, SkeletonPose, checked_offset, checked_span, non_negative_count,
 };
 
 /// `.mdx` magic identifier (`"MDXW"`).
@@ -246,8 +247,7 @@ impl MdxSkeleton {
             let translation = if info.parent < 0 {
                 root_translation
             } else {
-                let (o0, o1) = decode_compressed_angles2(b.ofs_angles);
-                let dir = angle_forward(o0, o1);
+                let dir = bone_ofs_forward(b.ofs_angles);
                 let parent_origin = out_matrices[info.parent as usize].w_axis.truncate();
                 parent_origin + dir * info.parent_dist
             };
@@ -611,22 +611,13 @@ impl FrameLerpMode {
     #[inline]
     fn eval_dir(self, old: [i16; 2], new: [i16; 2]) -> Vec3 {
         match self {
-            Self::UseNew => {
-                let (p, y) = decode_compressed_angles2(new);
-                angle_forward(p, y)
-            }
-            Self::UseOld => {
-                let (p, y) = decode_compressed_angles2(old);
-                angle_forward(p, y)
-            }
+            Self::UseNew => bone_ofs_forward(new),
+            Self::UseOld => bone_ofs_forward(old),
             Self::Blend(front) => {
                 if old == new {
-                    let (p, y) = decode_compressed_angles2(new);
-                    return angle_forward(p, y);
+                    return bone_ofs_forward(new);
                 }
-                let (op, oy) = decode_compressed_angles2(old);
-                let (np, ny) = decode_compressed_angles2(new);
-                lerp_unit_dir(angle_forward(op, oy), angle_forward(np, ny), front)
+                lerp_unit_dir(bone_ofs_forward(old), bone_ofs_forward(new), front)
             }
         }
     }
@@ -745,10 +736,62 @@ fn evaluate_skeleton_frames_into(
     }
 }
 
-/// Half-angle conversion factor from compressed id Tech 3 `i16` angles (`360 / 65536` deg) to rad.
-const SHORT_TO_HALF_RAD: f32 = std::f32::consts::PI / 65536.0;
 /// Half-angle conversion factor from degrees to radians.
 const HALF_DEG_TO_RAD: f32 = std::f32::consts::PI / 360.0;
+
+/// Exact 16-bit compressed-angle trig table using two 256-entry L1-resident arrays (4 KiB total).
+///
+/// Mapping `u = (angle as u16) ^ 0x8000` shifts `angle: i16` in `[-32768, 32767]` bijectively to
+/// `u = angle + 32768` in `[0, 65535]`, decomposing the half-angle `π * angle / 65536` into
+/// `hi_angle = π * ((u >> 8) - 128) / 256` plus `lo_angle = π * (u & 0xff) / 65536`. Exact
+/// angle-addition yields `(sin, cos)` of the half-angle, and exact double-angle identities yield
+/// `(sin, cos)` of the full angle `2π * angle / 65536` without calling `f32::sin_cos`.
+struct ShortTrigLut {
+    half_hi: [(f32, f32); 256],
+    half_lo: [(f32, f32); 256],
+}
+
+impl ShortTrigLut {
+    fn new() -> Self {
+        let half_hi = std::array::from_fn(|i| {
+            let (s, c) = (std::f64::consts::PI * (i as f64 - 128.0) / 256.0).sin_cos();
+            (s as f32, c as f32)
+        });
+        let half_lo = std::array::from_fn(|i| {
+            let (s, c) = (std::f64::consts::PI * (i as f64) / 65536.0).sin_cos();
+            (s as f32, c as f32)
+        });
+        Self { half_hi, half_lo }
+    }
+
+    #[inline]
+    fn half_sin_cos(&self, angle: i16) -> (f32, f32) {
+        let u = (angle as u16) ^ 0x8000;
+        let (sh, ch) = self.half_hi[(u >> 8) as usize];
+        let (sl, cl) = self.half_lo[(u & 0xff) as usize];
+        (sh * cl + ch * sl, ch * cl - sh * sl)
+    }
+
+    #[inline]
+    fn full_sin_cos(&self, angle: i16) -> (f32, f32) {
+        let (s, c) = self.half_sin_cos(angle);
+        (2.0 * s * c, c * c - s * s)
+    }
+}
+
+static SHORT_TRIG_LUT: LazyLock<ShortTrigLut> = LazyLock::new(ShortTrigLut::new);
+
+/// Build a unit [`Quat`] matching [`crate::types::angles_to_axis`] (`R_z(yaw) * R_y(pitch) *
+/// R_x(roll)`) from precomputed Euler half-angle `(sin, cos)` pairs.
+#[inline]
+fn quat_from_half_sin_cos(sp: f32, cp: f32, sy: f32, cy: f32, sr: f32, cr: f32) -> Quat {
+    Quat::from_xyzw(
+        cy * cp * sr - sy * sp * cr,
+        cy * sp * cr + sy * cp * sr,
+        sy * cp * cr - cy * sp * sr,
+        cy * cp * cr + sy * sp * sr,
+    )
+}
 
 /// Convert id Tech 3 Euler half-angles `(pitch/2, yaw/2, roll/2)` in radians directly into a unit
 /// [`Quat`] matching [`crate::types::angles_to_axis`] (`R_z(yaw) * R_y(pitch) * R_x(roll)`).
@@ -757,13 +800,7 @@ fn euler_half_rad_to_quat(half_pitch: f32, half_yaw: f32, half_roll: f32) -> Qua
     let (sp, cp) = half_pitch.sin_cos();
     let (sy, cy) = half_yaw.sin_cos();
     let (sr, cr) = half_roll.sin_cos();
-
-    Quat::from_xyzw(
-        cy * cp * sr - sy * sp * cr,
-        cy * sp * cr + sy * cp * sr,
-        sy * cp * cr - cy * sp * sr,
-        cy * cp * cr + sy * sp * sr,
-    )
+    quat_from_half_sin_cos(sp, cp, sy, cy, sr, cr)
 }
 
 /// Convert id Tech 3 Euler angles `(pitch, yaw, roll)` in degrees into a unit [`Quat`] equivalent
@@ -788,12 +825,21 @@ fn angles_to_quat(angles_deg: Vec3) -> Quat {
 /// transpose (inverse), which for a unit quaternion is its conjugate.
 #[inline]
 fn bone_angles_to_quat(angles: [i16; 3]) -> Quat {
-    euler_half_rad_to_quat(
-        f32::from(angles[0]) * SHORT_TO_HALF_RAD,
-        f32::from(angles[1]) * SHORT_TO_HALF_RAD,
-        f32::from(angles[2]) * SHORT_TO_HALF_RAD,
-    )
-    .conjugate()
+    let lut = &*SHORT_TRIG_LUT;
+    let (sp, cp) = lut.half_sin_cos(angles[0]);
+    let (sy, cy) = lut.half_sin_cos(angles[1]);
+    let (sr, cr) = lut.half_sin_cos(angles[2]);
+    quat_from_half_sin_cos(sp, cp, sy, cy, sr, cr).conjugate()
+}
+
+/// Convert `.mdx`/`.mds` compressed `[pitch, yaw]` parent-offset angles into a unit forward
+/// direction matching [`crate::types::angle_forward`].
+#[inline]
+fn bone_ofs_forward(ofs_angles: [i16; 2]) -> Vec3 {
+    let lut = &*SHORT_TRIG_LUT;
+    let (sp, cp) = lut.full_sin_cos(ofs_angles[0]);
+    let (sy, cy) = lut.full_sin_cos(ofs_angles[1]);
+    Vec3::new(cp * cy, cp * sy, -sp)
 }
 
 #[inline]
@@ -815,15 +861,49 @@ fn lerp_unit_dir(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     }
 }
 
-#[inline]
-fn decode_compressed_angles2(b: [i16; 2]) -> (f32, f32) {
-    (short_to_angle_deg(b[0]), short_to_angle_deg(b[1]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::angles_to_axis;
+    use crate::types::{angle_forward, angles_to_axis, short_to_angle_deg};
+
+    #[test]
+    fn short_trig_lut_matches_exact_sin_cos_for_all_i16() {
+        let lut = &*SHORT_TRIG_LUT;
+        for raw in i16::MIN..=i16::MAX {
+            let half_rad = f64::from(raw) * std::f64::consts::PI / 65536.0;
+            let (hs_exp, hc_exp) = half_rad.sin_cos();
+            let (hs_got, hc_got) = lut.half_sin_cos(raw);
+            assert!(
+                (hs_got - hs_exp as f32).abs() < 1e-6 && (hc_got - hc_exp as f32).abs() < 1e-6,
+                "half_sin_cos mismatch for {raw}: got ({hs_got}, {hc_got}), \
+                 expected ({hs_exp}, {hc_exp})"
+            );
+
+            let full_rad = f64::from(raw) * std::f64::consts::TAU / 65536.0;
+            let (fs_exp, fc_exp) = full_rad.sin_cos();
+            let (fs_got, fc_got) = lut.full_sin_cos(raw);
+            assert!(
+                (fs_got - fs_exp as f32).abs() < 1e-6 && (fc_got - fc_exp as f32).abs() < 1e-6,
+                "full_sin_cos mismatch for {raw}: got ({fs_got}, {fc_got}), \
+                 expected ({fs_exp}, {fc_exp})"
+            );
+        }
+
+        for &(p, y) in &[
+            (0i16, 0i16),
+            (i16::MIN, i16::MAX),
+            (-16384, 16384),
+            (-1, -1),
+            (12345, -23456),
+        ] {
+            let got = bone_ofs_forward([p, y]);
+            let exp = angle_forward(short_to_angle_deg(p), short_to_angle_deg(y));
+            assert!(
+                got.abs_diff_eq(exp, 1e-5),
+                "bone_ofs_forward mismatch for ({p}, {y}): got {got:?}, expected {exp:?}"
+            );
+        }
+    }
 
     #[test]
     fn direct_euler_quats_match_angles_to_axis_and_transpose() {

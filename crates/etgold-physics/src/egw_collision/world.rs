@@ -10,12 +10,12 @@ use glam::Vec3;
 
 use portals::EgwPortalVolume;
 
-use super::brush::{EgwBrush, EgwClipModel};
+use super::brush::{EgwBrush, EgwBrushSide, EgwClipModel};
 use super::grid::SpatialGrid2D;
 use super::heightfield::{EgwHeightfieldCollider, EgwHeightfieldData};
 use super::prefab::EgwBspPrefabCollider;
 use super::splat::EgwTileSplatLayers;
-use crate::clipmap::{SphereMode, TraceResult};
+use crate::clipmap::{SphereMode, TraceResult, TransformRotation};
 use crate::collision_world::{
     AreaPortalGraph, CollisionWorld, LinkedEntity, LinkedEntityIndex, MAX_AREA_PORTALS,
     point_contents_world_and_linked_entities, trace_world_and_linked_entities,
@@ -32,6 +32,7 @@ pub struct EgwCollisionWorld {
     world_mins: Vec3,
     world_maxs: Vec3,
     brushes: Vec<EgwBrush>,
+    brush_sides: Vec<EgwBrushSide>,
     heightfields: Vec<EgwHeightfieldCollider>,
     bsp_prefabs: Vec<EgwBspPrefabCollider>,
     grid: SpatialGrid2D,
@@ -50,6 +51,7 @@ impl EgwCollisionWorld {
             world_mins: Vec3::splat(f32::INFINITY),
             world_maxs: Vec3::splat(f32::NEG_INFINITY),
             brushes: Vec::new(),
+            brush_sides: Vec::new(),
             heightfields: Vec::new(),
             bsp_prefabs: Vec::new(),
             grid: SpatialGrid2D::default(),
@@ -68,10 +70,25 @@ impl EgwCollisionWorld {
         let world_mins = Vec3::from_array(manifest.world_mins);
         let world_maxs = Vec3::from_array(manifest.world_maxs);
 
+        let total_planes: usize = manifest
+            .collision_brushes
+            .iter()
+            .map(|b| b.planes.len())
+            .sum::<usize>()
+            .saturating_add(
+                manifest
+                    .inline_models
+                    .iter()
+                    .flat_map(|m| &m.brushes)
+                    .map(|b| b.planes.len())
+                    .sum(),
+            );
+        let mut brush_sides = Vec::with_capacity(total_planes);
+
         let brushes: Vec<EgwBrush> = manifest
             .collision_brushes
             .iter()
-            .map(EgwBrush::from_manifest)
+            .map(|b| EgwBrush::from_manifest(b, &mut brush_sides))
             .collect();
 
         let heightfields: Vec<EgwHeightfieldCollider> = tile_data
@@ -89,7 +106,11 @@ impl EgwCollisionWorld {
         for inline in &manifest.inline_models {
             let lo = Vec3::from_array(inline.mins);
             let hi = Vec3::from_array(inline.maxs);
-            let sub_brushes = inline.brushes.iter().map(EgwBrush::from_manifest).collect();
+            let sub_brushes = inline
+                .brushes
+                .iter()
+                .map(|b| EgwBrush::from_manifest(b, &mut brush_sides))
+                .collect();
             models.push(EgwClipModel::new(lo.min(hi), lo.max(hi), sub_brushes));
         }
 
@@ -139,6 +160,7 @@ impl EgwCollisionWorld {
             world_mins,
             world_maxs,
             brushes,
+            brush_sides,
             heightfields,
             bsp_prefabs: Vec::new(),
             grid,
@@ -315,7 +337,7 @@ impl CollisionWorld for EgwCollisionWorld {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> TraceResult {
-        self.transformed_trace_internal(
+        self.transformed_trace_with_rotation(
             start,
             end,
             mins,
@@ -323,7 +345,34 @@ impl CollisionWorld for EgwCollisionWorld {
             model_idx,
             content_mask,
             origin,
-            angles_deg,
+            TransformRotation::from_angles(angles_deg),
+            false,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transformed_box_trace_with_basis(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> TraceResult {
+        self.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            TransformRotation::from_angles_and_basis(angles_deg, basis),
             false,
             true,
         )
@@ -341,7 +390,7 @@ impl CollisionWorld for EgwCollisionWorld {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> TraceResult {
-        self.transformed_trace_internal(
+        self.transformed_trace_with_rotation(
             start,
             end,
             mins,
@@ -349,7 +398,34 @@ impl CollisionWorld for EgwCollisionWorld {
             model_idx,
             content_mask,
             origin,
-            angles_deg,
+            TransformRotation::from_angles(angles_deg),
+            true,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transformed_capsule_trace_with_basis(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> TraceResult {
+        self.transformed_trace_with_rotation(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            TransformRotation::from_angles_and_basis(angles_deg, basis),
             true,
             true,
         )
@@ -366,7 +442,28 @@ impl CollisionWorld for EgwCollisionWorld {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> u32 {
-        self.transformed_point_contents_internal(point, model_idx, origin, angles_deg)
+        self.transformed_point_contents_with_rotation(
+            point,
+            model_idx,
+            origin,
+            TransformRotation::from_angles(angles_deg),
+        )
+    }
+
+    fn transformed_point_contents_with_basis(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+        basis: Option<[Vec3; 3]>,
+    ) -> u32 {
+        self.transformed_point_contents_with_rotation(
+            point,
+            model_idx,
+            origin,
+            TransformRotation::from_angles_and_basis(angles_deg, basis),
+        )
     }
 
     fn num_inline_models(&self) -> usize {

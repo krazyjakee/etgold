@@ -80,8 +80,11 @@ pub(super) fn has_native_signature(snap: &Snapshot) -> bool {
     })
 }
 
+/// Number of direct-indexed track slots covering all Native client entity numbers (`0..128`).
+const DIRECT_TRACK_SLOTS: usize = NATIVE_MAX_CLIENTS as usize;
+
 /// One distinct received state of a tracked entity.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct MotionSample {
     /// Server time (ms) the state describes.
     time: i32,
@@ -157,8 +160,9 @@ pub(super) struct RemotePose {
 
 #[derive(Debug, Clone)]
 struct MotionTrack {
-    /// Ascending by `time`, at most [`MAX_SAMPLES`].
-    samples: Vec<MotionSample>,
+    /// Ascending by `time`, active prefix `samples[..sample_len as usize]`.
+    samples: [MotionSample; MAX_SAMPLES],
+    sample_len: u8,
     /// Moving average of the gap between received states (ms).
     interval_ms: f32,
     e_type: i32,
@@ -178,7 +182,8 @@ struct MotionTrack {
 impl Default for MotionTrack {
     fn default() -> Self {
         Self {
-            samples: Vec::with_capacity(MAX_SAMPLES),
+            samples: [MotionSample::default(); MAX_SAMPLES],
+            sample_len: 0,
             interval_ms: DEFAULT_INTERVAL_MS,
             e_type: 0,
             teleport_bit: 0,
@@ -193,8 +198,36 @@ impl Default for MotionTrack {
 }
 
 impl MotionTrack {
+    #[inline]
+    fn samples_slice(&self) -> &[MotionSample] {
+        &self.samples[..usize::from(self.sample_len)]
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.sample_len == 0
+    }
+
+    #[inline]
+    fn last_sample(&self) -> Option<MotionSample> {
+        let len = usize::from(self.sample_len);
+        (len > 0).then(|| self.samples[len - 1])
+    }
+
+    #[inline]
+    fn push_sample(&mut self, sample: MotionSample) {
+        let len = usize::from(self.sample_len);
+        if len < MAX_SAMPLES {
+            self.samples[len] = sample;
+            self.sample_len += 1;
+        } else {
+            self.samples.copy_within(1..MAX_SAMPLES, 0);
+            self.samples[MAX_SAMPLES - 1] = sample;
+        }
+    }
+
     fn reset(&mut self, e_type: i32, teleport_bit: i32) {
-        self.samples.clear();
+        self.sample_len = 0;
         self.interval_ms = DEFAULT_INTERVAL_MS;
         self.e_type = e_type;
         self.teleport_bit = teleport_bit;
@@ -221,12 +254,12 @@ impl MotionTrack {
     }
 
     fn push(&mut self, sample: MotionSample) -> PushOutcome {
-        if let Some(last) = self.samples.last().copied() {
+        if let Some(last) = self.last_sample() {
             if sample.time < last.time {
                 return PushOutcome::Ignored;
             }
             if sample.time == last.time {
-                self.samples.pop();
+                self.sample_len = self.sample_len.saturating_sub(1);
             } else {
                 let gap = sample.time - last.time;
                 let max_speed = last.velocity.length().max(sample.velocity.length());
@@ -235,9 +268,9 @@ impl MotionTrack {
                 if sample.origin.distance(last.origin) > warp_limit {
                     // Moved further than it possibly could (respawn, teleport without
                     // `EF_TELEPORT_BIT`): cut instead of sliding across the map.
-                    self.samples.clear();
+                    self.sample_len = 0;
                     self.correction = None;
-                    self.samples.push(sample);
+                    self.push_sample(sample);
                     return PushOutcome::Warped;
                 }
                 if gap <= MAX_CADENCE_GAP_MS {
@@ -247,7 +280,7 @@ impl MotionTrack {
                     // interval ago, not for the whole idle gap.
                     let hold_time = sample.time - (self.interval_ms.round() as i32).max(1);
                     if hold_time > last.time {
-                        self.samples.push(MotionSample {
+                        self.push_sample(MotionSample {
                             time: hold_time,
                             ..last
                         });
@@ -255,26 +288,22 @@ impl MotionTrack {
                 }
             }
         }
-        self.samples.push(sample);
-        if self.samples.len() > MAX_SAMPLES {
-            let excess = self.samples.len() - MAX_SAMPLES;
-            self.samples.drain(..excess);
-        }
+        self.push_sample(sample);
         PushOutcome::Pushed
     }
 
     fn evaluate_raw(&self, render_ms: f64) -> Option<RemotePose> {
-        let newest = self.samples.last()?;
+        let samples = self.samples_slice();
+        let newest = samples.last()?;
         let pose = if render_ms >= f64::from(newest.time) {
             extrapolate(newest, render_ms)
-        } else if render_ms <= f64::from(self.samples[0].time) {
-            extrapolate(&self.samples[0], render_ms)
+        } else if render_ms <= f64::from(samples[0].time) {
+            extrapolate(&samples[0], render_ms)
         } else {
-            let idx = self
-                .samples
+            let idx = samples
                 .windows(2)
                 .position(|w| render_ms < f64::from(w[1].time))?;
-            interpolate(&self.samples[idx], &self.samples[idx + 1], render_ms)
+            interpolate(&samples[idx], &samples[idx + 1], render_ms)
         };
         let finite = pose.origin.is_finite()
             && pose.velocity.is_finite()
@@ -425,7 +454,11 @@ fn sample_of(ent: &EntityState, snap_time: i32) -> Option<(i32, Vec3, Vec3)> {
 /// Received-state tracks of remote players and vehicles, fed by every accepted snapshot.
 #[derive(Debug, Clone, Default)]
 pub(super) struct RemoteMotionTracks {
-    tracks: HashMap<i32, MotionTrack>,
+    /// Direct-indexed tracks for client entity slots `0..DIRECT_TRACK_SLOTS` (`0..128`), allocated
+    /// lazily once a Native server is detected.
+    client_tracks: Vec<Option<MotionTrack>>,
+    /// Overflow tracks for entity numbers outside `0..DIRECT_TRACK_SLOTS` (e.g. vehicles).
+    overflow_tracks: HashMap<i32, MotionTrack>,
     latest_time: Option<i32>,
     /// Moving average of the gap between accepted snapshots (ms; `0` until measured).
     snap_interval_ms: f32,
@@ -433,9 +466,17 @@ pub(super) struct RemoteMotionTracks {
 }
 
 impl RemoteMotionTracks {
+    #[inline]
+    fn direct_slot(number: i32) -> Option<usize> {
+        usize::try_from(number)
+            .ok()
+            .filter(|&i| i < DIRECT_TRACK_SLOTS)
+    }
+
     /// Drop all tracks and forget the Native signature (new server / map).
     pub(super) fn clear(&mut self) {
-        self.tracks.clear();
+        self.client_tracks.fill(None);
+        self.overflow_tracks.clear();
         self.latest_time = None;
         self.snap_interval_ms = 0.0;
         self.native = false;
@@ -444,7 +485,8 @@ impl RemoteMotionTracks {
     /// Drop all tracks after a server restart (`SNAPFLAG_SERVERCOUNT` flip), keeping the
     /// detected server kind.
     pub(super) fn restart(&mut self) {
-        self.tracks.clear();
+        self.client_tracks.fill(None);
+        self.overflow_tracks.clear();
         self.latest_time = None;
     }
 
@@ -476,6 +518,9 @@ impl RemoteMotionTracks {
         if !self.native {
             return;
         }
+        if self.client_tracks.len() < DIRECT_TRACK_SLOTS {
+            self.client_tracks.resize(DIRECT_TRACK_SLOTS, None);
+        }
         let snap_time = snap.server_time;
         let snap_interval_ms = self.snap_interval_ms;
         for ent in &snap.entities {
@@ -483,28 +528,35 @@ impl RemoteMotionTracks {
                 continue;
             }
             let Some((time, origin, velocity)) = sample_of(ent, snap_time) else {
-                self.tracks.remove(&ent.number);
+                if let Some(slot) = Self::direct_slot(ent.number) {
+                    self.client_tracks[slot] = None;
+                } else {
+                    self.overflow_tracks.remove(&ent.number);
+                }
                 continue;
             };
-            let track = self.tracks.entry(ent.number).or_default();
+            let track = if let Some(slot) = Self::direct_slot(ent.number) {
+                self.client_tracks[slot].get_or_insert_with(MotionTrack::default)
+            } else {
+                self.overflow_tracks.entry(ent.number).or_default()
+            };
             track.seen_time = snap_time;
             let teleport_bit = ent.e_flags & EF_TELEPORT_BIT;
-            if track.samples.is_empty()
+            if track.is_empty()
                 || track.e_type != ent.e_type
                 || track.teleport_bit != teleport_bit
             {
                 track.reset(ent.e_type, teleport_bit);
             }
             let key = SampleKey::of(ent);
-            if !track.samples.is_empty() && track.key == key {
+            if !track.is_empty() && track.key == key {
                 // Carried forward unchanged (or re-timed): no new information.
                 continue;
             }
             track.key = key;
             let eval_ms = render_ms - track.delay_at(render_ms);
             let was_extrapolating = track
-                .samples
-                .last()
+                .last_sample()
                 .is_some_and(|last| eval_ms > f64::from(last.time));
             let before = was_extrapolating.then(|| track.evaluate(eval_ms)).flatten();
             let outcome = track.push(MotionSample {
@@ -553,7 +605,12 @@ impl RemoteMotionTracks {
             }
             track.retarget_delay(render_ms, snap_interval_ms);
         }
-        self.tracks.retain(|_, t| t.seen_time == snap_time);
+        for slot in &mut self.client_tracks {
+            if slot.as_ref().is_some_and(|t| t.seen_time != snap_time) {
+                *slot = None;
+            }
+        }
+        self.overflow_tracks.retain(|_, t| t.seen_time == snap_time);
     }
 
     /// Pose of entity `number` at client render time `render_ms` (its extra delay applied), or
@@ -563,7 +620,11 @@ impl RemoteMotionTracks {
         if !self.native {
             return None;
         }
-        let track = self.tracks.get(&number)?;
+        let track = if let Some(slot) = Self::direct_slot(number) {
+            self.client_tracks.get(slot)?.as_ref()?
+        } else {
+            self.overflow_tracks.get(&number)?
+        };
         track.evaluate(render_ms - track.delay_at(render_ms))
     }
 }

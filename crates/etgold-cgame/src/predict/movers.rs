@@ -132,7 +132,7 @@ impl PredictionState {
     /// Active mover `(entity_num, apply_yaw)` carrying `pm_state`: the ground entity when standing
     /// on a mover, or the tank's root mover when `EF_MOUNTEDTANK` leaves `ground_entity_num` as
     /// `ENTITYNUM_NONE` (tank gunners aim in world yaw, so `apply_yaw` is `false`).
-    fn active_rider_mover(
+    pub(super) fn active_rider_mover(
         &self,
         eflags: EntityFlags,
         ground_entity_num: i32,

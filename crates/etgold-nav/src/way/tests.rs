@@ -1,4 +1,4 @@
-use etgold_bsp::navmesh::{ENAV_FORMAT_VERSION, NAV_AREA_WALKABLE, NavPoly, NavTile};
+use etgold_bsp::navmesh::{ENAV_FORMAT_VERSION, NAV_AREA_WALKABLE, NavPoly, NavPolyVerts, NavTile};
 
 use super::codec::{WAY_HEADER_BYTES, push_len8_str, push_vec3};
 use super::*;
@@ -109,7 +109,7 @@ fn flat_navmesh_for_way_tests() -> etgold_bsp::navmesh::EgwNavMesh {
             Vec3::new(0.0, 512.0, 0.0),
         ],
         polys: vec![NavPoly {
-            verts: vec![0, 1, 2, 3],
+            verts: NavPolyVerts::from([0, 1, 2, 3]),
             mins: Vec3::new(0.0, 0.0, 0.0),
             maxs: Vec3::new(512.0, 512.0, 0.0),
             center: Vec3::new(256.0, 256.0, 0.0),

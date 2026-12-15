@@ -5,7 +5,7 @@ use std::sync::Arc;
 use etgold_bsp::EgwBspPrefab;
 use glam::Vec3;
 
-use crate::clipmap::{RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors};
+use crate::clipmap::{RADIUS_EPSILON, TraceResult, TraceSphere, rotation_basis_for_angles};
 use crate::collision_world::{CollisionWorld, IbspCollisionWorld};
 use crate::contents::ENTITYNUM_WORLD;
 
@@ -123,6 +123,7 @@ pub struct EgwBspPrefabCollider {
     pub(super) world_maxs: Vec3,
     pub(super) has_bounds: bool,
     pub(super) is_rotated: bool,
+    pub(super) basis: Option<[Vec3; 3]>,
 }
 
 impl EgwBspPrefabCollider {
@@ -135,8 +136,9 @@ impl EgwBspPrefabCollider {
         world: impl Into<Arc<IbspCollisionWorld>>,
     ) -> Self {
         let world = world.into();
+        let basis = rotation_basis_for_angles(angles_deg);
         let (world_mins, world_maxs, has_bounds) =
-            compute_prefab_world_bounds(&world, origin, angles_deg);
+            compute_prefab_world_bounds(&world, origin, angles_deg, basis);
         Self {
             origin,
             angles_deg,
@@ -145,7 +147,8 @@ impl EgwBspPrefabCollider {
             world_mins,
             world_maxs,
             has_bounds,
-            is_rotated: angles_deg != Vec3::ZERO,
+            is_rotated: basis.is_some(),
+            basis,
         }
     }
 
@@ -241,7 +244,7 @@ impl EgwBspPrefabCollider {
         capsule: bool,
     ) -> TraceResult {
         if capsule {
-            self.world.transformed_capsule_trace(
+            self.world.transformed_capsule_trace_with_basis(
                 start,
                 end,
                 mins,
@@ -250,9 +253,10 @@ impl EgwBspPrefabCollider {
                 content_mask,
                 self.origin,
                 self.angles_deg,
+                self.basis,
             )
         } else {
-            self.world.transformed_box_trace(
+            self.world.transformed_box_trace_with_basis(
                 start,
                 end,
                 mins,
@@ -261,6 +265,7 @@ impl EgwBspPrefabCollider {
                 content_mask,
                 self.origin,
                 self.angles_deg,
+                self.basis,
             )
         }
     }
@@ -278,8 +283,13 @@ impl EgwBspPrefabCollider {
         {
             return 0;
         }
-        self.world
-            .transformed_point_contents(point, 0, self.origin, self.angles_deg)
+        self.world.transformed_point_contents_with_basis(
+            point,
+            0,
+            self.origin,
+            self.angles_deg,
+            self.basis,
+        )
     }
 }
 
@@ -287,6 +297,7 @@ fn compute_prefab_world_bounds(
     world: &IbspCollisionWorld,
     origin: Vec3,
     angles_deg: Vec3,
+    basis: Option<[Vec3; 3]>,
 ) -> (Vec3, Vec3, bool) {
     let Some((raw_mins, raw_maxs)) = world.inline_model_bounds(0) else {
         return (Vec3::ZERO, Vec3::ZERO, false);
@@ -300,11 +311,9 @@ fn compute_prefab_world_bounds(
     }
     let lo = raw_mins.min(raw_maxs);
     let hi = raw_mins.max(raw_maxs);
-    if angles_deg == Vec3::ZERO {
+    let Some([fwd, left, up]) = basis else {
         return (origin + lo, origin + hi, true);
-    }
-    let (fwd, right, up) = angle_vectors(angles_deg);
-    let left = -right;
+    };
     let mut wmin = Vec3::splat(f32::INFINITY);
     let mut wmax = Vec3::splat(f32::NEG_INFINITY);
     for sx in [lo.x, hi.x] {

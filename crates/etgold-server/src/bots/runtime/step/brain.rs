@@ -102,7 +102,7 @@ impl BotRuntime {
                         && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
                 });
                 let pack_charge_ready = class_charge_ready(
-                    obs.ps.class_weapon_time,
+                    obs.class_weapon_time,
                     ctx.level_time_ms,
                     MEDIC_CHARGE_MS,
                     0.25,
@@ -182,7 +182,7 @@ impl BotRuntime {
                 self.tick_scratch.fill_field_ops_allies(team, slot);
                 let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
                 let charge_ready = class_charge_ready(
-                    obs.ps.class_weapon_time,
+                    obs.class_weapon_time,
                     ctx.level_time_ms,
                     FIELDOPS_CHARGE_MS,
                     1.0,
@@ -243,7 +243,7 @@ impl BotRuntime {
                     self_ammo_low: obs.ammo_fraction < 0.25 && !nearby_ammo_pack,
                     pack_charge_ready: can_supply
                         && class_charge_ready(
-                            obs.ps.class_weapon_time,
+                            obs.class_weapon_time,
                             ctx.level_time_ms,
                             FIELDOPS_CHARGE_MS,
                             0.25,
@@ -523,7 +523,7 @@ impl BotRuntime {
                 let input = EngineerTickInput {
                     origin: obs.origin,
                     charge_ready: class_charge_ready(
-                        obs.ps.class_weapon_time,
+                        obs.class_weapon_time,
                         ctx.level_time_ms,
                         ENGINEER_CHARGE_MS,
                         1.0,
@@ -690,7 +690,7 @@ impl BotRuntime {
                         .is_some_and(|t| t.currently_visible && t.distance <= 450.0),
                     smoke_charge_ready: obs.has_weapon(WP_SMOKE_BOMB)
                         && class_charge_ready(
-                            obs.ps.class_weapon_time,
+                            obs.class_weapon_time,
                             ctx.level_time_ms,
                             COVERTOPS_CHARGE_MS,
                             1.0,

@@ -110,6 +110,11 @@ impl NativeVehicleGameHost {
             .filter(|(_, seat)| seat.role.is_driver())
             .find_map(|(idx, _)| v.occupants.get(idx).copied().flatten());
 
+        let hull_radius = mins.abs().max(maxs.abs()).length();
+        // Conservative radius bounding the standard standing/crouching/prone player box
+        // (`(-18,-18,-24)..(18,18,48)` has corner distance ~54.33u).
+        const STAND_PLAYER_RADIUS: f32 = 56.0;
+
         let mut hits: Vec<(i32, Vec3)> = Vec::new();
         for (&cid, p) in &self.players {
             if p.spectator || p.health <= GIB_HEALTH || p.seat.is_some() {
@@ -120,13 +125,24 @@ impl NativeVehicleGameHost {
                 continue;
             }
             let origin = p.pm_ps.origin;
+            if !origin.is_finite() {
+                continue;
+            }
             let (p_mins, p_maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
                 (p.pm_ps.mins, p.pm_ps.maxs)
             } else {
                 (STAND_MINS, STAND_MAXS)
             };
-            if !origin.is_finite()
-                || !penetrates(&hull_after, origin, p_mins, p_maxs)
+            let p_radius = if p_mins.cmpge(STAND_MINS).all() && p_maxs.cmple(STAND_MAXS).all() {
+                STAND_PLAYER_RADIUS
+            } else {
+                p_mins.abs().max(p_maxs.abs()).length()
+            };
+            let broad_r = hull_radius + p_radius;
+            if origin.distance_squared(after.origin) > broad_r * broad_r {
+                continue;
+            }
+            if !penetrates(&hull_after, origin, p_mins, p_maxs)
                 || penetrates(&hull_before, origin, p_mins, p_maxs)
             {
                 continue;

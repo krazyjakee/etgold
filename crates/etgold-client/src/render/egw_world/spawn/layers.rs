@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
@@ -311,7 +311,7 @@ pub(super) fn spawn_instances_and_layers(
     commands: &mut Commands,
     manifest: &EgwManifest,
     tier: Option<HardwareTier>,
-    prepared: Option<&PreparedEgwAssets>,
+    mut prepared: Option<&mut PreparedEgwAssets>,
     vfs_res: Option<&crate::render::MapVfsResource>,
     loaded_probe_grid: Option<&etgold_bsp::EgwProbeGrid>,
     mut stock_assets: Option<&mut stock::EgwStockAssets>,
@@ -398,6 +398,143 @@ pub(super) fn spawn_instances_and_layers(
         max_prop_cull,
     );
 
+    if use_octahedral && let Some(imp_mats) = impostor_materials.as_deref_mut() {
+        let mut seen_imp: HashSet<&str> = HashSet::new();
+        type ImpostorBakeItem<'a> = (
+            &'a str,
+            &'a str,
+            Arc<etgold_models::GlbScene>,
+            Option<props::EgwPropModelInfo>,
+        );
+        let mut to_bake: Vec<ImpostorBakeItem<'_>> = Vec::new();
+        for inst in &manifest.instances {
+            if inst.gameplay_occluder
+                || inst.hlod_cluster.is_some()
+                || stock::is_q3_model_path(&inst.model_path)
+            {
+                continue;
+            }
+            if !seen_imp.insert(inst.model_path.as_str()) {
+                continue;
+            }
+            let Some(primary) = models.get(&inst.model_path).filter(|m| !m.parts.is_empty()) else {
+                continue;
+            };
+            if let Some(prebaked) = prepared
+                .as_deref_mut()
+                .and_then(|p| p.baked_impostors.remove(&inst.model_path))
+            {
+                let archetype = prebaked.map(|atlas| {
+                    let sphere_center_bevy = atlas.sphere_center_bevy;
+                    let sphere_radius = atlas.sphere_radius;
+                    let material = impostor::create_impostor_material_owned(
+                        atlas,
+                        chunk_fade_range,
+                        images,
+                        imp_mats,
+                    );
+                    BakedArchetype {
+                        sphere_center_bevy,
+                        sphere_radius,
+                        material,
+                    }
+                });
+                baked_impostors.insert(inst.model_path.clone(), archetype);
+                continue;
+            }
+            let coarsest_path = instance_level_model_path(inst, lod::coarsest_lod_level(inst));
+            // Prefer LOD0 (`inst.model_path`) when baking the archetype atlas once at load so
+            // distant foliage/tree impostors preserve the full canopy silhouette rather than
+            // baking a sparser LOD1 approximation.
+            let Some((chosen_path, scene)) = [inst.model_path.as_str(), coarsest_path]
+                .into_iter()
+                .filter_map(|p| models.get(p).and_then(|m| m.scene.as_ref()).map(|s| (p, s)))
+                .next()
+            else {
+                baked_impostors.insert(inst.model_path.clone(), None);
+                continue;
+            };
+            to_bake.push((
+                inst.model_path.as_str(),
+                chosen_path,
+                Arc::clone(scene),
+                primary.info,
+            ));
+        }
+
+        let vfs_shaders = vfs_res.map(|v| (v.vfs.as_ref(), v.shaders.as_ref()));
+        let bake_one = |chosen_path: &str,
+                        scene: &etgold_models::GlbScene,
+                        info: Option<props::EgwPropModelInfo>| {
+            let reloaded_scene = if scene_needs_embedded_alpha_images(scene) {
+                vfs_res.and_then(|v| read_glb_scene(&v.vfs, chosen_path))
+            } else {
+                None
+            };
+            let bake_scene = reloaded_scene.as_ref().unwrap_or(scene);
+            impostor::bake_hemi_octahedral_atlas_from_vfs(
+                bake_scene,
+                info.as_ref(),
+                impostor::IMPOSTOR_ATLAS_GRID,
+                impostor::IMPOSTOR_CELL_PIXELS,
+                vfs_shaders,
+            )
+        };
+        let bake_one_ref = &bake_one;
+        let baked_results: Vec<(&str, Option<impostor::BakedImpostorAtlas>)> = if to_bake.len() <= 1
+        {
+            to_bake
+                .iter()
+                .map(|(model_path, chosen_path, scene, info)| {
+                    (*model_path, bake_one_ref(chosen_path, scene, *info))
+                })
+                .collect()
+        } else {
+            let worker_count = std::thread::available_parallelism()
+                .map_or(2, usize::from)
+                .min(to_bake.len())
+                .max(1);
+            let chunk_size = to_bake.len().div_ceil(worker_count);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(worker_count);
+                for chunk in to_bake.chunks(chunk_size) {
+                    handles.push(scope.spawn(move || {
+                        let mut local = Vec::with_capacity(chunk.len());
+                        for (model_path, chosen_path, scene, info) in chunk {
+                            local.push((*model_path, bake_one_ref(chosen_path, scene, *info)));
+                        }
+                        local
+                    }));
+                }
+                let mut out = Vec::with_capacity(to_bake.len());
+                for handle in handles {
+                    if let Ok(local) = handle.join() {
+                        out.extend(local);
+                    }
+                }
+                out
+            })
+        };
+        for (model_path, opt_atlas) in baked_results {
+            let archetype = opt_atlas.map(|atlas| {
+                let sphere_center_bevy = atlas.sphere_center_bevy;
+                let sphere_radius = atlas.sphere_radius;
+                let material = impostor::create_impostor_material_owned(
+                    atlas,
+                    chunk_fade_range,
+                    images,
+                    imp_mats,
+                );
+                BakedArchetype {
+                    sphere_center_bevy,
+                    sphere_radius,
+                    material,
+                }
+            });
+            baked_impostors.insert(model_path.to_owned(), archetype);
+        }
+    }
+
     // Pre-count qualifying outdoor scatter props per `(archetype, chunk)` so dense foliage/rock
     // clusters collapse into GPU-culled, `VisibilityRange`-switched chunk batches.
     let mut scatter_chunk_counts: HashMap<(&str, (i32, i32)), usize> = HashMap::new();
@@ -461,60 +598,21 @@ pub(super) fn spawn_instances_and_layers(
 
         let stock_md3 = stock::is_q3_model_path(&inst.model_path);
         let mut chunked_impostor = false;
-        if use_octahedral && !inst.gameplay_occluder && inst.hlod_cluster.is_none() && !stock_md3 {
-            let entry = baked_impostors
-                .entry(inst.model_path.clone())
-                .or_insert_with(|| {
-                    let coarsest_path =
-                        instance_level_model_path(inst, lod::coarsest_lod_level(inst));
-                    // Prefer LOD0 (`inst.model_path`) when baking the archetype atlas once at load
-                    // so distant foliage/tree impostors preserve the full canopy silhouette rather
-                    // than baking a sparser LOD1 approximation.
-                    let (chosen_path, scene) = [inst.model_path.as_str(), coarsest_path]
-                        .into_iter()
-                        .filter_map(|p| {
-                            models.get(p).and_then(|m| m.scene.as_ref()).map(|s| (p, s))
-                        })
-                        .next()?;
-                    // Re-read embedded glTF images once per masked archetype when stripped.
-                    let reloaded_scene = if scene_needs_embedded_alpha_images(scene) {
-                        vfs_res.and_then(|v| read_glb_scene(&v.vfs, chosen_path))
-                    } else {
-                        None
-                    };
-                    let bake_scene = reloaded_scene.as_ref().unwrap_or(scene.as_ref());
-                    let vfs_shaders = vfs_res.map(|v| (v.vfs.as_ref(), v.shaders.as_ref()));
-                    let atlas = impostor::bake_hemi_octahedral_atlas_from_vfs(
-                        bake_scene,
-                        primary.info.as_ref(),
-                        impostor::IMPOSTOR_ATLAS_GRID,
-                        impostor::IMPOSTOR_CELL_PIXELS,
-                        vfs_shaders,
-                    )?;
-                    let imp_mats = impostor_materials.as_deref_mut()?;
-                    let material = impostor::create_impostor_material(
-                        &atlas,
-                        chunk_fade_range,
-                        images,
-                        imp_mats,
-                    );
-                    Some(BakedArchetype {
-                        sphere_center_bevy: atlas.sphere_center_bevy,
-                        sphere_radius: atlas.sphere_radius,
-                        material,
-                    })
-                });
-            if let Some(baked) = entry {
-                let center_world = root_tf.transform_point(baked.sphere_center_bevy);
-                let world_radius = baked.sphere_radius * root_tf.scale.x;
-                let yaw_rad = inst.angles_deg[1].to_radians();
-                let chunk_key = impostor::impostor_chunk_key([inst.origin[0], inst.origin[1]]);
-                impostor_chunks
-                    .entry((inst.model_path.clone(), chunk_key))
-                    .or_default()
-                    .push(center_world, world_radius, yaw_rad, [1.0, 1.0, 1.0, 1.0]);
-                chunked_impostor = true;
-            }
+        if use_octahedral
+            && !inst.gameplay_occluder
+            && inst.hlod_cluster.is_none()
+            && !stock_md3
+            && let Some(Some(baked)) = baked_impostors.get(&inst.model_path)
+        {
+            let center_world = root_tf.transform_point(baked.sphere_center_bevy);
+            let world_radius = baked.sphere_radius * root_tf.scale.x;
+            let yaw_rad = inst.angles_deg[1].to_radians();
+            let chunk_key = impostor::impostor_chunk_key([inst.origin[0], inst.origin[1]]);
+            impostor_chunks
+                .entry((inst.model_path.clone(), chunk_key))
+                .or_default()
+                .push(center_world, world_radius, yaw_rad, [1.0, 1.0, 1.0, 1.0]);
+            chunked_impostor = true;
         }
 
         let probe_lit = loaded_probe_grid.is_some_and(|grid| {
@@ -869,7 +967,13 @@ pub(super) fn spawn_instances_and_layers(
     drop(models);
 
     let prefabs = spawn_bsp_prefabs(
-        commands, manifest, prepared, vfs_res, meshes, materials, images,
+        commands,
+        manifest,
+        prepared.as_deref(),
+        vfs_res,
+        meshes,
+        materials,
+        images,
     );
 
     SpawnedLayerStats {

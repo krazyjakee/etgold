@@ -432,6 +432,18 @@ pub struct EgwWorldRenderState {
     tile_data_arcs: Vec<Arc<EgwHeightfieldTileData>>,
     /// Per-tile `ECM1` heightfield cutout masks preserved across CDLOD rebuilds.
     tile_cutouts: HashMap<usize, Arc<EgwHeightfieldCutoutMask>>,
+    /// `Arc::as_ptr(&egw) as usize` of the world whose shared terrain splats, cutouts, grass mask,
+    /// and spatial tile grid are populated on this resource.
+    pub(super) shared_world_key: Option<usize>,
+    /// Shared decoded per-tile splat maps reused by [`grass::update_egw_grass_system`] without
+    /// re-reading or re-decoding splat images synchronously on the main thread.
+    pub(super) tile_splats: HashMap<usize, Arc<image::RgbaImage>>,
+    /// Shared decoded world grass mask (`manifest.grass_mask_path`), if present.
+    pub(super) grass_mask: Option<Arc<image::RgbaImage>>,
+    /// Whether [`Self::grass_mask`] was already resolved for [`Self::shared_world_key`].
+    pub(super) grass_mask_loaded: bool,
+    /// Lightweight O(1) 2D spatial lookup grid over the active world's heightfield tiles.
+    pub(super) world_tile_grid: Option<Arc<terrain_normals::WorldTileGrid>>,
     /// Off-thread CDLOD terrain rebuild queue capped at [`MAX_TERRAIN_COMMITS_PER_FRAME`].
     terrain_rebuild_queue: AsyncTerrainRebuildQueue,
     /// Camera-movement gate preventing redundant terrain streaming scans when stationary.
@@ -478,6 +490,11 @@ impl EgwWorldRenderState {
         self.tile_styles.clear();
         self.tile_data_arcs.clear();
         self.tile_cutouts.clear();
+        self.shared_world_key = None;
+        self.tile_splats.clear();
+        self.grass_mask = None;
+        self.grass_mask_loaded = false;
+        self.world_tile_grid = None;
         self.terrain_rebuild_queue.clear();
         self.streaming_gate.invalidate();
         self.instance_lod_gate.invalidate();
@@ -671,14 +688,18 @@ fn load_tile_cutout_mask(
 /// [`spawn_egw_world_system`] so map entry does not stall the main thread.
 struct PreparedEgwAssets {
     tile_cutouts: HashMap<usize, Arc<EgwHeightfieldCutoutMask>>,
-    tile_splats: HashMap<usize, image::RgbaImage>,
+    tile_splats: HashMap<usize, Arc<image::RgbaImage>>,
+    tile_height_data_images: HashMap<usize, Image>,
+    world_tile_grid: Arc<terrain_normals::WorldTileGrid>,
+    grass_mask: Option<Arc<image::RgbaImage>>,
     decoded_materials: HashMap<String, DecodedEgwMaterialRgba>,
     prefab_bsps: HashMap<String, Arc<BspMap>>,
-    surface_table: Option<EgwSurfaceTable>,
+    surface_table: Option<Arc<EgwSurfaceTable>>,
     skybox_3d: Option<EgwSkybox3d>,
     probe_grid: Option<etgold_bsp::EgwProbeGrid>,
     cover_brush_chunks: Option<Vec<props::ChunkedCoverBrushMesh>>,
     cover_brush_skipped: HashSet<usize>,
+    baked_impostors: HashMap<String, Option<impostor::BakedImpostorAtlas>>,
 }
 
 impl PreparedEgwAssets {
@@ -752,6 +773,17 @@ fn take_prepared_egw_assets(fingerprint: u64) -> Option<PreparedEgwAssets> {
         .and_then(|mut guard| guard.remove(&fingerprint))
 }
 
+/// Share the off-thread parsed `.egwsurf` surface table with
+/// [`stock::prepare_egw_stock_assets_system`] (which runs right before
+/// [`spawn_egw_world_system`]) without consuming the staged assets.
+pub(super) fn peek_prepared_surface_table(fingerprint: u64) -> Option<Arc<EgwSurfaceTable>> {
+    prepared_egw_cache().lock().ok().and_then(|guard| {
+        guard
+            .get(&fingerprint)
+            .and_then(|p| p.surface_table.as_ref().map(Arc::clone))
+    })
+}
+
 /// Drop any off-thread prepared `.egw` render assets cached by [`load_egw_world`] (called on
 /// cancelled map loads).
 pub fn clear_prepared_egw_cache() {
@@ -786,7 +818,7 @@ pub fn load_egw_world(
     let mut tiles = Vec::with_capacity(manifest.tiles.len());
     let mut colliders = Vec::with_capacity(manifest.tiles.len());
     let mut tile_cutouts: HashMap<usize, Arc<EgwHeightfieldCutoutMask>> = HashMap::new();
-    let mut tile_splats: HashMap<usize, image::RgbaImage> = HashMap::new();
+    let mut tile_splats: HashMap<usize, Arc<image::RgbaImage>> = HashMap::new();
     for tile in &manifest.tiles {
         let decoded = vfs
             .read_bytes(&tile.height_path)
@@ -819,7 +851,7 @@ pub fn load_egw_world(
                             active_layers,
                         );
                     }
-                    tile_splats.insert(tile_idx, splat);
+                    tile_splats.insert(tile_idx, Arc::new(splat));
                 }
                 colliders.push(entry);
                 tiles.push((tile.clone(), data));
@@ -841,7 +873,147 @@ pub fn load_egw_world(
     }
 
     let decoded_materials = prepare_egw_materials_off_thread(vfs, &manifest.materials);
-    let surface_table = EgwSurfaceTable::load_from_vfs(vfs, map_name).and_then(Result::ok);
+    let surface_table = EgwSurfaceTable::load_from_vfs(vfs, map_name)
+        .and_then(Result::ok)
+        .map(Arc::new);
+    let grass_mask = manifest
+        .grass_mask_path
+        .as_deref()
+        .and_then(|p| load_egw_rgba_image(vfs, p))
+        .map(Arc::new);
+    let world_tile_grid = Arc::new(terrain_normals::WorldTileGrid::build(&tiles));
+    let gpu_terrain_env = std::env::var(terrain_material::EGW_TERRAIN_SHADER_ENV).ok();
+    let tile_height_data_images =
+        if terrain_material::gpu_terrain_enabled(None, gpu_terrain_env.as_deref()) {
+            let splat_indices: Vec<usize> = (0..tiles.len())
+                .filter(|idx| tile_splats.contains_key(idx))
+                .collect();
+            if splat_indices.len() <= 1 {
+                let mut out = HashMap::with_capacity(splat_indices.len());
+                for idx in splat_indices {
+                    let (tile, data) = &tiles[idx];
+                    out.insert(
+                        idx,
+                        terrain_quadtree::build_tile_terrain_data_image_indexed(
+                            tile,
+                            data,
+                            &manifest.sun,
+                            &tiles,
+                            &world_tile_grid,
+                            Some(idx),
+                        ),
+                    );
+                }
+                out
+            } else {
+                let worker_count = std::thread::available_parallelism()
+                    .map_or(2, usize::from)
+                    .min(splat_indices.len())
+                    .max(1);
+                let chunk_size = splat_indices.len().div_ceil(worker_count);
+                let sun = &manifest.sun;
+                let tiles_ref = &tiles;
+                let grid_ref = world_tile_grid.as_ref();
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(worker_count);
+                    for chunk in splat_indices.chunks(chunk_size) {
+                        handles.push(scope.spawn(move || {
+                            let mut local = Vec::with_capacity(chunk.len());
+                            for &idx in chunk {
+                                let (tile, data) = &tiles_ref[idx];
+                                let img = terrain_quadtree::build_tile_terrain_data_image_indexed(
+                                    tile,
+                                    data,
+                                    sun,
+                                    tiles_ref,
+                                    grid_ref,
+                                    Some(idx),
+                                );
+                                local.push((idx, img));
+                            }
+                            local
+                        }));
+                    }
+                    let mut out = HashMap::with_capacity(splat_indices.len());
+                    for handle in handles {
+                        if let Ok(local) = handle.join() {
+                            for (idx, img) in local {
+                                out.insert(idx, img);
+                            }
+                        }
+                    }
+                    out
+                })
+            }
+        } else {
+            HashMap::new()
+        };
+    let impostor_env = std::env::var(impostor::EGW_OCTAHEDRAL_IMPOSTORS_ENV).ok();
+    let baked_impostors = if impostor::octahedral_impostors_enabled(None, impostor_env.as_deref()) {
+        let mut seen_imp: HashSet<&str> = HashSet::new();
+        let imp_paths: Vec<&str> = manifest
+            .instances
+            .iter()
+            .filter(|inst| {
+                !inst.gameplay_occluder
+                    && inst.hlod_cluster.is_none()
+                    && !stock::is_q3_model_path(&inst.model_path)
+            })
+            .map(|inst| inst.model_path.as_str())
+            .filter(|p| seen_imp.insert(*p))
+            .collect();
+        if imp_paths.is_empty() {
+            HashMap::new()
+        } else {
+            let worker_count = std::thread::available_parallelism()
+                .map_or(2, usize::from)
+                .min(imp_paths.len())
+                .max(1);
+            let chunk_size = imp_paths.len().div_ceil(worker_count);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(worker_count);
+                for chunk in imp_paths.chunks(chunk_size) {
+                    handles.push(scope.spawn(move || {
+                        let mut local: Vec<(String, Option<impostor::BakedImpostorAtlas>)> =
+                            Vec::new();
+                        for &path in chunk {
+                            let Some(scene) = read_glb_scene(vfs, path) else {
+                                continue;
+                            };
+                            let has_q3_mat = scene.materials.iter().any(|m| {
+                                m.name.as_deref().is_some_and(stock::is_q3_material_name)
+                            });
+                            if has_q3_mat {
+                                // Q3-shader materials need `ShaderLibrary`, baked during spawn.
+                                continue;
+                            }
+                            let info = props::EgwPropModelInfo::from_scene(&scene);
+                            let atlas = impostor::bake_hemi_octahedral_atlas_from_vfs(
+                                &scene,
+                                info.as_ref(),
+                                impostor::IMPOSTOR_ATLAS_GRID,
+                                impostor::IMPOSTOR_CELL_PIXELS,
+                                None,
+                            );
+                            local.push((path.to_owned(), atlas));
+                        }
+                        local
+                    }));
+                }
+                let mut out = HashMap::new();
+                for handle in handles {
+                    if let Ok(local) = handle.join() {
+                        for (path, atlas) in local {
+                            out.insert(path, atlas);
+                        }
+                    }
+                }
+                out
+            })
+        }
+    } else {
+        HashMap::new()
+    };
     let skybox_3d = match EgwSkybox3d::load_from_vfs(vfs, map_name) {
         Some(Ok(sky)) => Some(sky),
         Some(Err(err)) => {
@@ -856,7 +1028,7 @@ pub fn load_egw_world(
     };
     let probe_grid = probes::load_egw_probe_grid(vfs, &manifest, map_name);
     let mut cover_brush_skipped: HashSet<usize> = HashSet::new();
-    if let Some(table) = surface_table.as_ref() {
+    if let Some(table) = surface_table.as_deref() {
         for face in table.faces_for(&manifest) {
             let idx = face.brush as usize;
             if idx < manifest.collision_brushes.len() {
@@ -876,6 +1048,9 @@ pub fn load_egw_world(
         PreparedEgwAssets {
             tile_cutouts,
             tile_splats,
+            tile_height_data_images,
+            world_tile_grid,
+            grass_mask,
             decoded_materials,
             prefab_bsps,
             surface_table,
@@ -883,6 +1058,7 @@ pub fn load_egw_world(
             probe_grid,
             cover_brush_chunks,
             cover_brush_skipped,
+            baked_impostors,
         },
     );
 

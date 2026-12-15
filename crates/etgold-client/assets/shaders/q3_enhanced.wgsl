@@ -376,6 +376,28 @@ fn q3_scene_header1() -> vec4<f32> {
     return textureLoad(scene_tex, vec2<i32>(1, 0), 0);
 }
 
+// Cols 50..51: active SkyCeilingMap bounds `(origin_x, origin_z, inv_world_width, inv_world_depth)`
+// encoded as double-f16 pairs (inv spans scaled by 4096.0) so `.egw` sky-ceiling recenters never
+// rewrite per-material uniforms.
+@if(!Q3_CLASSIC)
+fn q3_scene_ceiling_bounds() -> vec4<f32> {
+@if(BINDLESS)
+    let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
+@else
+    let scene_tex = q3_global_scene_texture;
+    if textureDimensions(scene_tex).x < 64u {
+        return vec4<f32>(0.0);
+    }
+    let c0 = textureLoad(scene_tex, vec2<i32>(50, 0), 0);
+    let c1 = textureLoad(scene_tex, vec2<i32>(51, 0), 0);
+    return vec4<f32>(
+        c0.x + c0.y,
+        c0.z + c0.w,
+        (c1.x + c1.y) * (1.0 / 4096.0),
+        (c1.z + c1.w) * (1.0 / 4096.0),
+    );
+}
+
 // Unpacks localized BSP fog volume `index` from cols `2 + index * 6 .. +5` (double-f16 world
 // coordinates for 21-bit mantissa precision across +-65504 Quake units).
 @if(Q3_FOG_VOLUMES)
@@ -2201,6 +2223,7 @@ fn q3_water_ssr(
     frag_xy: vec2<f32>,
     full_size: vec2<f32>,
     water_view_z: f32,
+    cam_dist: f32,
 ) -> vec4<f32> {
     let vp_origin = view.viewport.xy;
     let vp_size = max(view.viewport.zw, vec2<f32>(1.0));
@@ -2218,14 +2241,17 @@ fn q3_water_ssr(
     let clip_origin = view.clip_from_world * vec4<f32>(world_pos, 1.0);
     let clip_dir = view.clip_from_world * vec4<f32>(refl_dir, 0.0);
 
+    let step_t = smoothstep(600.0, 2600.0, cam_dist);
+    let max_steps = u32(round(mix(32.0, 16.0, step_t)));
+
     var t = 4.0 + ign * 6.0;
     var prev_t = 0.0;
-    var step_len = max(8.0, water_view_z * 0.014);
+    var step_len = max(8.0, water_view_z * 0.014) * mix(1.0, 1.35, step_t);
     var hit = false;
     var hit_uv = vec2<f32>(0.0);
     var hit_thick_fade = 0.0;
 
-    for (var i = 0u; i < 32u; i = i + 1u) {
+    for (var i = 0u; i < max_steps; i = i + 1u) {
         let clip = clip_origin + clip_dir * t;
         if clip.w <= 0.001 {
             break;
@@ -2328,12 +2354,18 @@ fn q3_ceiling_taps(world_xz: vec2<f32>) -> Q3CeilingTaps {
     let ceil_tex = bindless_textures_2d[q3_indices[q3_slot].ceiling_texture];
 @else
     let ceil_tex = q3_ceiling_texture;
+    let scene_bounds = q3_scene_ceiling_bounds();
+    let ceil_bounds = select(
+        (*q3).exp_ceiling_bounds,
+        scene_bounds,
+        scene_bounds.z > 1e-6 && scene_bounds.w > 1e-6,
+    );
     let ceil_dims = vec2<i32>(textureDimensions(ceil_tex));
     let ceil_dims_f = max(vec2<f32>(ceil_dims), vec2<f32>(1.0));
     let ceil_uv = clamp(
         vec2<f32>(
-            (world_xz.x - (*q3).exp_ceiling_bounds.x) * (*q3).exp_ceiling_bounds.z,
-            (world_xz.y - (*q3).exp_ceiling_bounds.y) * (*q3).exp_ceiling_bounds.w,
+            (world_xz.x - ceil_bounds.x) * ceil_bounds.z,
+            (world_xz.y - ceil_bounds.y) * ceil_bounds.w,
         ),
         vec2<f32>(0.0),
         vec2<f32>(1.0),
@@ -2348,13 +2380,13 @@ fn q3_ceiling_taps(world_xz: vec2<f32>) -> Q3CeilingTaps {
     let s11 = textureLoad(ceil_tex, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_c), 0);
     let cell_w = select(
         32.0,
-        1.0 / (ceil_dims_f.x * (*q3).exp_ceiling_bounds.z),
-        (*q3).exp_ceiling_bounds.z > 1e-6,
+        1.0 / (ceil_dims_f.x * ceil_bounds.z),
+        ceil_bounds.z > 1e-6,
     );
     let cell_d = select(
         32.0,
-        1.0 / (ceil_dims_f.y * (*q3).exp_ceiling_bounds.w),
-        (*q3).exp_ceiling_bounds.w > 1e-6,
+        1.0 / (ceil_dims_f.y * ceil_bounds.w),
+        ceil_bounds.w > 1e-6,
     );
     return Q3CeilingTaps(
         vec4<f32>(s00.r, s10.r, s01.r, s11.r),
@@ -2362,6 +2394,30 @@ fn q3_ceiling_taps(world_xz: vec2<f32>) -> Q3CeilingTaps {
         vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y),
         max(cell_w, cell_d),
     );
+}
+
+// Lazily computes the rigid local frame (`surface_axes`, `surface_pos`) for dynamic models only
+// when micro-detail, rain puddles, material realism, or night dew actually consume it.
+@if(!Q3_CLASSIC && VERTEX_OUTPUT_INSTANCE_INDEX)
+fn q3_ensure_dynamic_surface_frame(
+    instance_index: u32,
+    is_dyn_model: bool,
+    ready: ptr<function, bool>,
+    surface_axes: ptr<function, mat3x3<f32>>,
+    surface_pos: ptr<function, vec3<f32>>,
+) {
+    if *ready || !is_dyn_model {
+        return;
+    }
+    *ready = true;
+    let model = mesh_functions::get_world_from_local(instance_index);
+    let axes = mat3x3<f32>(
+        q3_safe_normalize(model[0].xyz, (*surface_axes)[0]),
+        q3_safe_normalize(model[1].xyz, (*surface_axes)[1]),
+        q3_safe_normalize(model[2].xyz, (*surface_axes)[2]),
+    );
+    *surface_axes = axes;
+    *surface_pos = transpose(axes) * (*surface_pos - model[3].xyz);
 }
 
 // Lazily loads the fragment's shared 2x2 `SkyCeilingMap` taps once per fragment so IBL shelter,
@@ -3170,24 +3226,15 @@ fn fragment(
 @if(!Q3_CLASSIC)
     var surface_pos = in.world_position.xyz;
 @if(!Q3_CLASSIC) {
-    // Project grain and surface wear in the rigid model's frame. Keep world-unit
-    // texel density on scaled meshes and leave light, shelter and fog in world space.
+    // Project grain and surface wear in the rigid model's frame lazily only when micro-detail,
+    // rain puddles, material realism, or night dew actually consume `surface_axes` / `surface_pos`.
     var surface_axes = mat3x3<f32>(
         vec3<f32>(1.0, 0.0, 0.0),
         vec3<f32>(0.0, 1.0, 0.0),
         vec3<f32>(0.0, 0.0, 1.0),
     );
-@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
-    if ((*q3).exp_info.z & Q3_META_IS_DYNAMIC_MODEL) != 0u {
-        let model = mesh_functions::get_world_from_local(in.instance_index);
-        surface_axes = mat3x3<f32>(
-            q3_safe_normalize(model[0].xyz, surface_axes[0]),
-            q3_safe_normalize(model[1].xyz, surface_axes[1]),
-            q3_safe_normalize(model[2].xyz, surface_axes[2]),
-        );
-        surface_pos = transpose(surface_axes) * (surface_pos - model[3].xyz);
-    }
-}
+    let is_dyn_surface = ((*q3).exp_info.z & Q3_META_IS_DYNAMIC_MODEL) != 0u;
+    var surface_frame_ready = false;
     if exp_flags != 0u {
         // #192 / #18 Smooth triplanar world-space micro-detail: screen-space derivative AA +
         // multi-octave distance rolloff keep point-blank bark/rock/wall/snow surfaces crisp
@@ -3208,6 +3255,15 @@ fn fragment(
             let arch_scale = select(1.0, 0.58, ((*q3).exp_info.z & Q3_META_SUBTLE_MICRO_DETAIL) != 0u);
             let dist_fade = base_fade * ndotv_fade * (*q3).exp_params.x * arch_scale;
             if dist_fade > 0.005 {
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+                q3_ensure_dynamic_surface_frame(
+                    in.instance_index,
+                    is_dyn_surface,
+                    &surface_frame_ready,
+                    &surface_axes,
+                    &surface_pos,
+                );
+}
                 let md = q3_micro_detail(
                     surface_pos,
                     transpose(surface_axes) * world_dx,
@@ -3297,6 +3353,15 @@ fn fragment(
                         pbr_input.material.base_color.a,
                     );
                     if is_pbr_lit {
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+                        q3_ensure_dynamic_surface_frame(
+                            in.instance_index,
+                            is_dyn_surface,
+                            &surface_frame_ready,
+                            &surface_axes,
+                            &surface_pos,
+                        );
+}
                         let puddle = smoothstep(0.42, 0.68, q3_noise2(surface_pos.xz * 0.012));
                         let target_rough = mix(0.24, 0.09, puddle);
                         let dry_rough = pbr_input.material.perceptual_roughness;
@@ -3346,6 +3411,15 @@ fn fragment(
             && is_pbr_lit
             && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
         {
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+            q3_ensure_dynamic_surface_frame(
+                in.instance_index,
+                is_dyn_surface,
+                &surface_frame_ready,
+                &surface_axes,
+                &surface_pos,
+            );
+}
             let surf_cat = (*q3).exp_info.y;
             let wp = surface_pos;
             if surf_cat == Q3_SURF_SNOW {
@@ -3643,7 +3717,12 @@ fn fragment(
                 // Compute SSR before `apply_pbr_lighting` so `specular_occlusion` can attenuate
                 // IBL cubemap reflections wherever screen-space geometry is reflected cleanly.
 @if(DEPTH_PREPASS) {
-                if water_horiz_mask > 0.2 && pbr_input.N.y > 0.0 && (exp_flags & Q3_EXP_WATER_SSR) != 0u {
+                if water_horiz_mask > 0.2
+                    && pbr_input.N.y > 0.0
+                    && (exp_flags & Q3_EXP_WATER_SSR) != 0u
+                    && cam_dist < 4096.0
+                    && fresnel > 0.03
+                {
                     let full_size = vec2<f32>(textureDimensions(view_transmission_texture));
                     var refl_dir = reflect(-pbr_input.V, pbr_input.N);
                     refl_dir.y = max(refl_dir.y, 0.015);
@@ -3654,9 +3733,12 @@ fn fragment(
                         in.position.xy,
                         full_size,
                         water_view_z,
+                        cam_dist,
                     );
+                    let ssr_dist_fade = 1.0 - smoothstep(2800.0, 4096.0, cam_dist);
+                    let ssr_fresnel_fade = smoothstep(0.03, 0.08, fresnel);
                     water_ssr_col = ssr.rgb;
-                    water_ssr_conf = ssr.a * water_horiz_mask;
+                    water_ssr_conf = ssr.a * water_horiz_mask * ssr_dist_fade * ssr_fresnel_fade;
                     pbr_input.specular_occlusion *= (1.0 - water_ssr_conf * 0.85);
                 }
 }
@@ -3764,6 +3846,15 @@ fn fragment(
             || surf == Q3_SURF_METAL;
         let up = smoothstep(0.62, 0.90, pbr_input.N.y);
         if damp_cat && up > 0.01 {
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+            q3_ensure_dynamic_surface_frame(
+                in.instance_index,
+                is_dyn_surface,
+                &surface_frame_ready,
+                &surface_axes,
+                &surface_pos,
+            );
+}
             let breakup = smoothstep(0.30, 0.75, q3_noise2(surface_pos.xz * 0.009));
             let damp = up * scene_night * mix(0.45, 0.85, breakup);
             let rough = pbr_input.material.perceptual_roughness;

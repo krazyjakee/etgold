@@ -63,7 +63,7 @@ impl BotRuntime {
         });
         if !track
             || obs.deployed_heavy
-            || EntityFlags::from_bits_truncate(obs.ps.e_flags as u32)
+            || EntityFlags::from_bits_truncate(obs.e_flags as u32)
                 .contains(EntityFlags::MG42_ACTIVE)
             || (native_goal.is_none() && classic.is_none())
             || (at_post && !supplying)

@@ -10,7 +10,7 @@ use etgold_bsp::{EgwManifest, EgwSkybox3d, EgwSunLight, EgwSurfaceTable};
 
 use super::super::materials::{
     TerrainGpuContext, TileMaterial, build_egw_detail_texture, build_egw_image, load_egw_materials,
-    resolve_tile_material, resolve_water_textures,
+    load_egw_rgba_image, resolve_tile_material, resolve_water_textures,
 };
 use super::super::prefabs::load_glb_textured_parts;
 use super::super::terrain_mesh::{build_styled_terrain_tile_mesh, empty_placeholder_mesh};
@@ -482,14 +482,33 @@ pub(super) fn spawn_terrain_tiles(
         }
         let preloaded_splat = prepared
             .as_deref_mut()
-            .and_then(|p| p.tile_splats.remove(&idx));
+            .and_then(|p| p.tile_splats.remove(&idx))
+            .or_else(|| {
+                vfs_res.and_then(|vfs| {
+                    tile.splat_path
+                        .as_deref()
+                        .and_then(|p| load_egw_rgba_image(&vfs.vfs, p))
+                        .map(Arc::new)
+                })
+            });
+        if let Some(ref splat) = preloaded_splat {
+            state.tile_splats.insert(idx, Arc::clone(splat));
+        }
+        let preloaded_height_data = if gpu_ctx.is_some() {
+            prepared
+                .as_deref_mut()
+                .and_then(|p| p.tile_height_data_images.remove(&idx))
+        } else {
+            None
+        };
         let (tile_mat, style) = resolve_tile_material(
             tile,
             data,
             &egw.tiles,
             &egw.manifest,
             vfs_res.map(|v| v.vfs.as_ref()),
-            preloaded_splat,
+            preloaded_splat.as_deref(),
+            preloaded_height_data,
             &loaded_materials,
             &default_terrain_mat,
             &terrain_detail,

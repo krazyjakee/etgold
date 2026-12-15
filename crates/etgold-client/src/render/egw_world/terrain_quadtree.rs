@@ -26,7 +26,7 @@ use etgold_bsp::{
 };
 
 use super::EgwRenderBudget;
-use super::terrain_normals::{sample_world_height, world_terrain_normal};
+use super::terrain_normals::{WorldTileGrid, world_terrain_normal_at_grid};
 use crate::render::coords::et_to_bevy_pos;
 
 /// Grid quads per axis of the shared CDLOD unit patch mesh (`33 × 33` vertices, `2,048` tris).
@@ -522,6 +522,24 @@ pub fn build_tile_terrain_data_image(
     sun: &EgwSunLight,
     world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
 ) -> Image {
+    let grid = WorldTileGrid::build(world_tiles);
+    let hint_tile = world_tiles
+        .iter()
+        .position(|(t, _)| std::ptr::eq(t, tile));
+    build_tile_terrain_data_image_indexed(tile, data, sun, world_tiles, &grid, hint_tile)
+}
+
+/// [`build_tile_terrain_data_image`] reusing a prebuilt [`WorldTileGrid`] (for parallel off-thread
+/// map-load baking across all terrain tiles).
+#[must_use]
+pub fn build_tile_terrain_data_image_indexed(
+    tile: &EgwHeightfieldTile,
+    data: &EgwHeightfieldTileData,
+    sun: &EgwSunLight,
+    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    grid: &WorldTileGrid,
+    hint_tile: Option<usize>,
+) -> Image {
     let w = data.width.max(2) as usize;
     let h = data.height.max(2) as usize;
 
@@ -547,6 +565,12 @@ pub fn build_tile_terrain_data_image(
     let mut bytes = Vec::with_capacity(w * h * 16);
     let inv_w = 1.0 / (w - 1) as f32;
     let inv_h = 1.0 / (h - 1) as f32;
+    let base_step = HORIZON_TRACE_DISTANCE / (HORIZON_TRACE_STEPS as f32);
+    let horizon_steps: [(f32, f32, f32); HORIZON_TRACE_STEPS] = std::array::from_fn(|i| {
+        let frac = (i + 1) as f32 / HORIZON_TRACE_STEPS as f32;
+        let dist = (frac * frac) * HORIZON_TRACE_DISTANCE + base_step * 0.15;
+        (sun_step_dir.x * dist, sun_step_dir.y * dist, 1.0 / dist)
+    });
 
     for iy in 0..h {
         let v = iy as f32 * inv_h;
@@ -555,22 +579,22 @@ pub fn build_tile_terrain_data_image(
             let u = ix as f32 * inv_w;
             let wx = tile.origin_xy[0] + u * tile.tile_size;
             let wz = data.grid_height(ix, iy);
-            let n = world_terrain_normal(tile, data, u, v, world_tiles);
+            let n = world_terrain_normal_at_grid(tile, data, ix, iy, grid, world_tiles);
 
             // Coarse horizon raymarch toward the sun for fog-free distant ridge self-shadowing.
             let horizon = if toward_sun.z <= 0.02 || sun_horiz_len <= 1e-4 {
                 1.0_f32
             } else {
                 let mut max_slope = 0.0_f32;
-                let base_step = HORIZON_TRACE_DISTANCE / (HORIZON_TRACE_STEPS as f32);
-                for s in 1..=HORIZON_TRACE_STEPS {
-                    // Quadratic spacing samples near hills tightly and far ridges out to 12k.
-                    let frac = s as f32 / HORIZON_TRACE_STEPS as f32;
-                    let dist = (frac * frac) * HORIZON_TRACE_DISTANCE + base_step * 0.15;
-                    let sx = wx + sun_step_dir.x * dist;
-                    let sy = wy + sun_step_dir.y * dist;
-                    if let Some(sh) = sample_world_height(world_tiles, sx, sy) {
-                        max_slope = max_slope.max((sh - wz) / dist);
+                let mut cur_hint = hint_tile;
+                for &(dx, dy, inv_dist) in &horizon_steps {
+                    let sx = wx + dx;
+                    let sy = wy + dy;
+                    if let Some((hit_tile, sh)) =
+                        grid.sample_height_with_tile(world_tiles, sx, sy, cur_hint)
+                    {
+                        cur_hint = Some(hit_tile);
+                        max_slope = max_slope.max((sh - wz) * inv_dist);
                     }
                 }
                 let excess = (max_slope - sun_tan).max(0.0);

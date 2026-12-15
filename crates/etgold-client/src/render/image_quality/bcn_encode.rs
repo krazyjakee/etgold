@@ -114,6 +114,9 @@ fn encode_bc1_block(pixels: &[[u8; 4]; 16]) -> [u8; 8] {
     out
 }
 
+/// Maps monotonic ramp stop `k in 0..=7` (`0 = a0`, `7 = a1`, `1..=6` interpolated) to BC4 index.
+const BC4_RAMP_TO_IDX: [u64; 8] = [0, 2, 3, 4, 5, 6, 7, 1];
+
 /// Encodes one 4×4 single-channel block as 8-byte BC4 (used by BC3 alpha and BC5 R/G).
 fn encode_bc4_block(values: &[u8; 16]) -> [u8; 8] {
     let mut min_v = 255u8;
@@ -133,41 +136,42 @@ fn encode_bc4_block(values: &[u8; 16]) -> [u8; 8] {
         return out;
     }
 
-    // 8-value linear ramp (`a0 > a1`).
-    let a0 = i32::from(max_v);
-    let a1 = i32::from(min_v);
-    let palette = [
-        a0,
-        a1,
-        (6 * a0 + a1 + 3) / 7,
-        (5 * a0 + 2 * a1 + 3) / 7,
-        (4 * a0 + 3 * a1 + 3) / 7,
-        (3 * a0 + 4 * a1 + 3) / 7,
-        (2 * a0 + 5 * a1 + 3) / 7,
-        (a0 + 6 * a1 + 3) / 7,
-    ];
+    // O(1) ramp quantization for the 8-value linear ramp (`a0 > a1`):
+    // `ramp[k] = ((7 - k) * a0 + k * a1 + 3) / 7 = a0 - (k * range + 3) / 7`.
+    // Nearest ramp stop is `k = ((a0 - v) * 14 + range) / (2 * range)`, computed with one
+    // 21-bit fixed-point reciprocal per block (exact for all `range in 1..=255`, since
+    // `max_n * (denom - 1) = (15 * 255) * 509 = 1_946_925 < 2^21`).
+    let a0 = u32::from(max_v);
+    let range = u32::from(max_v - min_v);
+    let denom = range * 2;
+    let mul = ((1u32 << 21) + denom - 1) / denom;
 
     let mut bits = 0u64;
     for (i, &v) in values.iter().enumerate() {
-        let vi = i32::from(v);
-        let mut best_idx = 0u64;
-        let mut best_err = i32::MAX;
-        for (idx, &p) in palette.iter().enumerate() {
-            let err = (vi - p).abs();
-            if err < best_err {
-                best_err = err;
-                best_idx = idx as u64;
-            }
-        }
-        bits |= best_idx << (i * 3);
+        let d = a0 - u32::from(v);
+        let k = (((d * 14 + range) * mul) >> 21) as usize;
+        bits |= BC4_RAMP_TO_IDX[k & 7] << (i * 3);
     }
     let packed = bits.to_le_bytes();
     out[2..8].copy_from_slice(&packed[0..6]);
     out
 }
 
+#[inline]
 fn gather_4x4_block(src: &[u8], w: usize, h: usize, bx: usize, by: usize) -> [[u8; 4]; 16] {
     let mut block = [[0u8; 4]; 16];
+    if bx + 4 <= w && by + 4 <= h {
+        for dy in 0..4 {
+            let row_start = ((by + dy) * w + bx) * 4;
+            let row = &src[row_start..row_start + 16];
+            let dst = dy * 4;
+            block[dst] = [row[0], row[1], row[2], row[3]];
+            block[dst + 1] = [row[4], row[5], row[6], row[7]];
+            block[dst + 2] = [row[8], row[9], row[10], row[11]];
+            block[dst + 3] = [row[12], row[13], row[14], row[15]];
+        }
+        return block;
+    }
     for dy in 0..4 {
         let y = (by + dy).min(h - 1);
         let row = y * w;
@@ -475,5 +479,91 @@ mod tests {
         assert_eq!(bc1.texture_descriptor.format, TextureFormat::Bc1RgbaUnorm);
         // (4 + 1) blocks * 8 bytes = 40 bytes
         assert_eq!(bc1.data.as_ref().unwrap().len(), 40);
+    }
+
+    #[test]
+    fn bc4_o1_quantizer_achieves_optimal_error_across_all_ranges() {
+        for range in 0u16..=255 {
+            let a1 = 255u16.saturating_sub(range) / 2;
+            let a0 = a1 + range;
+            let a0_i = i32::from(a0 as u8);
+            let a1_i = i32::from(a1 as u8);
+            let palette = [
+                a0_i,
+                a1_i,
+                (6 * a0_i + a1_i + 3) / 7,
+                (5 * a0_i + 2 * a1_i + 3) / 7,
+                (4 * a0_i + 3 * a1_i + 3) / 7,
+                (3 * a0_i + 4 * a1_i + 3) / 7,
+                (2 * a0_i + 5 * a1_i + 3) / 7,
+                (a0_i + 6 * a1_i + 3) / 7,
+            ];
+
+            // Test every value in `a1..=a0` in 14-sample batches anchored by `(a0, a1)`.
+            let mut v = a1;
+            while v <= a0 {
+                let mut block = [a0 as u8; 16];
+                block[0] = a0 as u8;
+                block[1] = a1 as u8;
+                let mut filled = 2usize;
+                while filled < 16 && v <= a0 {
+                    block[filled] = v as u8;
+                    filled += 1;
+                    v += 1;
+                }
+                let encoded = encode_bc4_block(&block);
+                assert_eq!(encoded[0], a0 as u8);
+                assert_eq!(encoded[1], a1 as u8);
+                let mut packed = [0u8; 8];
+                packed[0..6].copy_from_slice(&encoded[2..8]);
+                let bits = u64::from_le_bytes(packed);
+                for (i, &sample) in block.iter().enumerate() {
+                    let idx = ((bits >> (i * 3)) & 7) as usize;
+                    let decoded = if a0 == a1 { a0_i } else { palette[idx] };
+                    let got_err = (i32::from(sample) - decoded).abs();
+                    let min_err = if a0 == a1 {
+                        0
+                    } else {
+                        palette
+                            .iter()
+                            .map(|&p| (i32::from(sample) - p).abs())
+                            .min()
+                            .unwrap()
+                    };
+                    assert_eq!(
+                        got_err, min_err,
+                        "range={range} a1={a1} a0={a0} sample={sample} idx={idx}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gather_4x4_block_matches_for_interior_and_edge_blocks() {
+        let w = 6usize;
+        let h = 5usize;
+        let mut src = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                src.extend_from_slice(&[x as u8, y as u8, (x + y) as u8, 255]);
+            }
+        }
+        // Interior fast path: (0, 0) fits within 6x5.
+        let interior = gather_4x4_block(&src, w, h, 0, 0);
+        for dy in 0..4 {
+            for dx in 0..4 {
+                assert_eq!(interior[dy * 4 + dx], [dx as u8, dy as u8, (dx + dy) as u8, 255]);
+            }
+        }
+        // Edge clamped path: (4, 4) clamps to x=5, y=4.
+        let edge = gather_4x4_block(&src, w, h, 4, 4);
+        for dy in 0..4 {
+            for dx in 0..4 {
+                let x = (4 + dx).min(w - 1) as u8;
+                let y = (4 + dy).min(h - 1) as u8;
+                assert_eq!(edge[dy * 4 + dx], [x, y, x + y, 255]);
+            }
+        }
     }
 }
