@@ -19,8 +19,9 @@ use etgold_physics::{
     pm_update_view_angles, pm_update_view_angles_with_world, pmove, pmove_final_time, weapon_entry,
 };
 use etgold_physics::{
-    ForcedWeaponSelect, GameProfile, GroundState, PmoveLocals, STAT_SPRINTTIME, SURF_SLICK,
-    pm_check_prone, pm_weapon, weapon_entry_for,
+    ForcedWeaponSelect, GameProfile, GroundState, PM_JUMP_DELAY, PRONE_JUMP_DELAY_TIME,
+    PmoveLocals, STAT_SPRINTTIME, SURF_NOJUMPDELAY, SURF_SLICK, pm_check_prone, pm_weapon,
+    weapon_entry_for,
 };
 use glam::Vec3;
 
@@ -2059,4 +2060,83 @@ fn mod_weapon_tables_expose_custom_weapons_only_for_supporting_mods() {
         GameProfile::Nitmod,
         WP_MOD_POISON_SYRINGE
     ));
+}
+
+#[test]
+fn etjump_rapid_rejump_surface_stamina_and_prone_rules_match_3_7_1() {
+    let normal_floor = floor_map(0);
+    let nodelay_floor = floor_map(SURF_NOJUMPDELAY);
+    let mut cfg = PmoveConfig {
+        game: GameProfile::Etjump,
+        etjump_surface_jump_delay: true,
+        ..fixed_config()
+    };
+
+    let jump_input = |server_time: i32| PmoveInput {
+        server_time,
+        up_move: 127,
+        ..PmoveInput::default()
+    };
+
+    // Normal floor blocks a rapid rejump (< 850 ms), while `SURF_NOJUMPDELAY` allows it without
+    // deducting 2500 sprint stamina and refreshes `pmext.jump_time`.
+    let mut ps_normal = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps_normal.ext.jump_time = BASE_TIME;
+    ps_normal.command_time = BASE_TIME + 704;
+    pmove(&mut ps_normal, &jump_input(BASE_TIME + 712), &normal_floor, &cfg);
+    assert!(ps_normal.velocity.z <= 0.0);
+
+    let mut ps_pad = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps_pad.ext.jump_time = BASE_TIME;
+    ps_pad.ext.sprint_time = MAX_SPRINT_TIME as f32;
+    ps_pad.command_time = BASE_TIME + 704;
+    pmove(&mut ps_pad, &jump_input(BASE_TIME + 712), &nodelay_floor, &cfg);
+    assert!(ps_pad.velocity.z > 200.0);
+    assert_eq!(ps_pad.ext.jump_time, BASE_TIME + 712);
+    assert_eq!(ps_pad.ext.sprint_time, MAX_SPRINT_TIME as f32);
+
+    // `jump_delay_bug` (`solstice` / `stonehalls2`) leaves `pmext.jump_time` unchanged < 850 ms.
+    cfg.jump_delay_bug = true;
+    let mut ps_bug = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps_bug.ext.jump_time = BASE_TIME;
+    ps_bug.ext.sprint_time = MAX_SPRINT_TIME as f32;
+    ps_bug.command_time = BASE_TIME + 704;
+    pmove(&mut ps_bug, &jump_input(BASE_TIME + 712), &nodelay_floor, &cfg);
+    assert!(ps_bug.velocity.z > 200.0);
+    assert_eq!(ps_bug.ext.jump_time, BASE_TIME);
+    assert_eq!(ps_bug.ext.sprint_time, MAX_SPRINT_TIME as f32);
+    cfg.jump_delay_bug = false;
+
+    // `worldspawn_no_jump_delay` inverts the rule: normal floors allow rapid rejumps and
+    // `SURF_NOJUMPDELAY` enforces the 850 ms delay.
+    cfg.worldspawn_no_jump_delay = true;
+    let mut ps_inv_normal = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps_inv_normal.ext.jump_time = BASE_TIME;
+    ps_inv_normal.command_time = BASE_TIME + 704;
+    pmove(&mut ps_inv_normal, &jump_input(BASE_TIME + 712), &normal_floor, &cfg);
+    assert!(ps_inv_normal.velocity.z > 200.0);
+
+    let mut ps_inv_pad = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps_inv_pad.ext.jump_time = BASE_TIME;
+    ps_inv_pad.command_time = BASE_TIME + 704;
+    pmove(&mut ps_inv_pad, &jump_input(BASE_TIME + 712), &nodelay_floor, &cfg);
+    assert!(ps_inv_pad.velocity.z <= 0.0);
+
+    // Standing up from prone (`prone_time = -stand_time`, `jump_time = stand_time - 650`) still
+    // enforces the 200 ms post-prone jump block even on a no-jump-delay surface.
+    let mut ps_prone = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps_prone.ext.prone_time = -BASE_TIME;
+    ps_prone.ext.jump_time = BASE_TIME - PRONE_JUMP_DELAY_TIME;
+    ps_prone.command_time = BASE_TIME + 92;
+    pmove(&mut ps_prone, &jump_input(BASE_TIME + 100), &normal_floor, &cfg);
+    assert!(ps_prone.velocity.z <= 0.0);
+
+    // Once the remaining 200 ms elapses (`850 ms` since `jump_time`), jumping succeeds and drains
+    // the standard 2500 sprint stamina.
+    let after_prone = BASE_TIME + (PM_JUMP_DELAY - PRONE_JUMP_DELAY_TIME);
+    ps_prone.command_time = after_prone - 8;
+    ps_prone.ext.sprint_time = MAX_SPRINT_TIME as f32;
+    pmove(&mut ps_prone, &jump_input(after_prone), &normal_floor, &cfg);
+    assert!(ps_prone.velocity.z > 200.0);
+    assert!(ps_prone.ext.sprint_time <= (MAX_SPRINT_TIME - 2500) as f32);
 }

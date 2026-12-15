@@ -547,9 +547,18 @@ fn offline_pmove_config_reads_lean_and_fixed_physics() {
     let _ = reg.set("g_fixedphysics", "0");
     assert!(!offline_pmove_config(Some(&reg)).fixed_physics);
     let defaults = offline_pmove_config(None);
-    assert!(!defaults.activate_lean && defaults.fixed_physics);
+    assert!(!defaults.activate_lean && !defaults.fixed_physics);
+    assert!(defaults.etjump_surface_jump_delay);
     assert_eq!(defaults.fixed_physics_fps, 125);
     assert_eq!(defaults.jump_delay_ms, PM_JUMP_DELAY);
+
+    let mut bsp = floor_and_wall();
+    assert!(!bsp_worldspawn_no_jump_delay(&bsp));
+    let mut ws = HashMap::new();
+    ws.insert("classname".to_owned(), "worldspawn".to_owned());
+    ws.insert("noJumpDelay".to_owned(), "1".to_owned());
+    bsp.entities.insert(0, BspEntity { properties: ws });
+    assert!(bsp_worldspawn_no_jump_delay(&bsp));
 }
 
 #[test]

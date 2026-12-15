@@ -11,8 +11,8 @@ use crate::clipmap::TraceResult;
 use crate::contents::{CONTENTS_BODY, CONTENTS_CORPSE, ENTITYNUM_NONE};
 use crate::pmove::{
     DT_BACK, DT_FORWARD, EntityFlags, ForcedWeaponSelect, PM_JUMP_DELAY, PRONEDELAY_JUMP,
-    PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState,
-    PmoveWorld,
+    PRONEDELAY_TOGGLE, PRONE_JUMP_DELAY_TIME, PmFlags, PmType, PmoveConfig, PmoveInput,
+    PmoveLocals, PmovePlayerState, PmoveWorld,
 };
 use crate::slide::{DEAD_SQUARE_MAXS, pm_step_slide_move};
 use crate::weapon::{
@@ -417,7 +417,8 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
                 .remove(EntityFlags::PRONE | EntityFlags::PRONE_MOVING);
             ps.ext.prone_time = -now;
             ps.ext.extend_prone_time = crate::pmove::EXTENDEDPRONE_TIME;
-            ps.ext.jump_time = now - 650;
+            ps.ext.jump_time = now - PRONE_JUMP_DELAY_TIME;
+            ps.jump_time = now - PRONE_JUMP_DELAY_TIME;
             if !config.game.is_legacy()
                 && weapon_has_all_types(ps.weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SET)
             {

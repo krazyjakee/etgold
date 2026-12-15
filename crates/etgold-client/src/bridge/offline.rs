@@ -24,7 +24,7 @@ use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use etgold_physics::{
     ClipMap, CompositeWorld, DynamicEntityCollider, MASK_PLAYERSOLID, MAX_PS_EVENTS, PM_JUMP_DELAY,
     PmType, PmoveConfig, PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, angle_vectors,
-    pmove,
+    etjump_map_has_jump_delay_bug, pmove,
 };
 use tracing::{info, warn};
 
@@ -101,6 +101,10 @@ struct SpawnedPlayer {
     /// `CG_CheckPlayerstateEvents` -> `CG_EntityEvent` for the local player's movement
     /// events (footsteps, landings, water), #295.
     events: EventDispatcher,
+    /// BSP `worldspawn` `"nojumpdelay"` flag (inverts `SURF_NOJUMPDELAY` on ETJump maps).
+    worldspawn_no_jump_delay: bool,
+    /// ETJump `jumpDelayBug` map flag (`solstice` / `stonehalls2`).
+    jump_delay_bug: bool,
 }
 
 /// First entity number given to the offline brush colliders (after the client slots).
@@ -250,7 +254,7 @@ pub fn register_offline_commands_system(
         );
     }
     if let Some(mut cvars) = cvars {
-        let _ = cvars.0.register("g_fixedphysics", "1", CvarFlags::empty());
+        let _ = cvars.0.register("g_fixedphysics", "0", CvarFlags::empty());
         let _ = cvars
             .0
             .register("g_fixedphysicsfps", "125", CvarFlags::empty());
@@ -371,12 +375,29 @@ fn spawn_player_state(
     ps
 }
 
+/// Reads the BSP `worldspawn` entity's ETJump `"nojumpdelay"` key (non-zero -> `true`).
+fn bsp_worldspawn_no_jump_delay(bsp: &BspMap) -> bool {
+    bsp.entities
+        .iter()
+        .find(|ent| has_class(ent, "worldspawn"))
+        .and_then(|ent| {
+            ent.properties
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("nojumpdelay"))
+                .map(|(_, v)| v.trim().parse::<i32>().unwrap_or(0) != 0)
+        })
+        .unwrap_or(false)
+}
+
 /// `pmove_fixed` / `pmove_msec`, `cg_activateLean` and the local game's `g_fixedphysics` /
-/// `g_fixedphysicsfps` / `g_jumpDelay` from the cvar store (defaults to ET:Legacy's local server
-/// `g_fixedphysics 1` @ `125` fps so jumping and strafing aren't penalized at non-125 FPS).
+/// `g_fixedphysicsfps` / `g_jumpDelay` from the cvar store.
+///
+/// Defaults to `g_fixedphysics 0` (`SnapVector` velocity rounding every decoupled `com_maxfps`
+/// step, matching vanilla W:ET 2.60b, ETJump 3.7.1, and ETGold Native) with ETJump's
+/// `SURF_NOJUMPDELAY` surface toggle enabled.
 fn offline_pmove_config(cvars: Option<&CvarRegistry>) -> PmoveConfig {
     let mut config = PmoveConfig {
-        fixed_physics: true,
+        etjump_surface_jump_delay: true,
         ..PmoveConfig::default()
     };
     if let Some(reg) = cvars {
@@ -399,6 +420,16 @@ fn offline_pmove_config(cvars: Option<&CvarRegistry>) -> PmoveConfig {
             config.jump_delay_ms = delay.max(0);
         }
     }
+    config
+}
+
+fn offline_pmove_config_for_player(
+    cvars: Option<&CvarRegistry>,
+    player: &SpawnedPlayer,
+) -> PmoveConfig {
+    let mut config = offline_pmove_config(cvars);
+    config.worldspawn_no_jump_delay = player.worldspawn_no_jump_delay;
+    config.jump_delay_bug = player.jump_delay_bug;
     config
 }
 
@@ -634,6 +665,8 @@ fn drive_player(
         let init_origin = ps.origin;
         let init_lean = ps.leanf;
         let spawn_time = ps.command_time;
+        let worldspawn_no_jump_delay = bsp_worldspawn_no_jump_delay(bsp);
+        let jump_delay_bug = etjump_map_has_jump_delay_bug(&session.map);
         let mut player = SpawnedPlayer {
             ps,
             prev_origin: init_origin,
@@ -645,6 +678,8 @@ fn drive_player(
             view: ViewState::default(),
             camera: None,
             events: EventDispatcher::new(),
+            worldspawn_no_jump_delay,
+            jump_delay_bug,
         };
         // Start tracking the event ring at the spawn sequence (`CG_ResetEntity`): a first-seen
         // entity only primes the dispatcher, so the first `pmove` tick's events count as new.
@@ -688,7 +723,7 @@ fn drive_player(
         // Decoupled fixed-tick offline physics: step `pmove` in exact `tick_msec` increments
         // (`com_maxfps`) and interpolate translation smoothly across intermediate render frames.
         player.tick_accum_secs = (player.tick_accum_secs + dt).min(0.2);
-        let pmove_cfg = offline_pmove_config(cvars);
+        let pmove_cfg = offline_pmove_config_for_player(cvars, player);
         let mut steps = 0usize;
         while player.tick_accum_secs >= tick_secs && steps < etgold_net::MAX_USERCMDS_PER_FRAME {
             player.tick_accum_secs -= tick_secs;
@@ -724,12 +759,13 @@ fn drive_player(
         let prev_view_height = player.ps.view_height;
         let mut cmd = cmd;
         cmd.weapon = player.ps.weapon;
+        let pmove_cfg = offline_pmove_config_for_player(cvars, player);
         let world = CompositeWorld {
             clipmap: player.clip.as_ref(),
             entities: &player.brushes,
         };
         let event_sequence = player.ps.event_sequence;
-        pmove(&mut player.ps, &cmd, &world, &offline_pmove_config(cvars));
+        pmove(&mut player.ps, &cmd, &world, &pmove_cfg);
         let _ = smooth_view_height(
             &mut player.view,
             prev_view_height,

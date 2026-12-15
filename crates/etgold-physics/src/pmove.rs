@@ -54,6 +54,17 @@ pub const TEAM_SPECTATOR: i32 = 3;
 pub const HOLDBREATHTIME: i32 = 12_000;
 /// `PM_JUMP_DELAY`: minimum milliseconds between two jumps.
 pub const PM_JUMP_DELAY: i32 = 850;
+/// `PRONE_JUMP_DELAY_TIME`: offset subtracted from `server_time` when standing from prone, leaving
+/// `PM_JUMP_DELAY - PRONE_JUMP_DELAY_TIME` (`200` ms) before jumping is allowed again.
+pub const PRONE_JUMP_DELAY_TIME: i32 = 650;
+
+/// Returns `true` for the two maps (`solstice`, `stonehalls2`) on which ETJump enables its
+/// legacy `jumpDelayBug` compatibility quirk (`CG_Init` in ETJump 3.7.1).
+#[must_use]
+pub fn etjump_map_has_jump_delay_bug(map_name: &str) -> bool {
+    let trimmed = map_name.trim();
+    trimmed.eq_ignore_ascii_case("solstice") || trimmed.eq_ignore_ascii_case("stonehalls2")
+}
 /// `EXTENDEDPRONE_TIME`.
 pub const EXTENDEDPRONE_TIME: i32 = 400;
 /// `g_pronedelay` / `cgs.pronedelay` bit: prone toggle uses the long delay and resets spread.
@@ -764,9 +775,26 @@ pub struct PmoveConfig {
     #[serde(default)]
     pub game: GameProfile,
     /// Minimum milliseconds between consecutive jumps (`PM_JUMP_DELAY`, default `850`).
-    /// Mods such as ETJump set this to `0` to allow continuous bunny hopping.
+    /// Setting this to `0` disables the delay unconditionally (e.g. `g_jumpDelay 0` /
+    /// `g_noJumpDelay 1`).
     #[serde(default = "default_jump_delay_ms")]
     pub jump_delay_ms: i32,
+    /// Honor ETJump's `SURF_NOJUMPDELAY` (`0x1000_0000`) per-surface jump-delay toggle and
+    /// [`Self::worldspawn_no_jump_delay`] map-wide inversion (ETJump servers and offline BSP
+    /// exploration). Stock `etmain` / `legacy` multiplayer servers keep this `false`.
+    #[serde(default)]
+    pub etjump_surface_jump_delay: bool,
+    /// Map-wide `worldspawn` `"nojumpdelay"` inversion (ETJump `CS_ETJUMP_WS_KEYS` `njd`,
+    /// pre-3.5 `CS_SYSTEMINFO` `shared & BG_LEVEL_NO_JUMPDELAY`, or offline BSP worldspawn).
+    /// When `true` alongside [`Self::etjump_surface_jump_delay`], normal surfaces skip the jump
+    /// delay and `SURF_NOJUMPDELAY` surfaces enforce it.
+    #[serde(default)]
+    pub worldspawn_no_jump_delay: bool,
+    /// ETJump `jumpDelayBug` compatibility mode (`solstice`, `stonehalls2`): preserves the legacy
+    /// quirk where `pmext.jump_time` is only refreshed when `server_time - jump_time >= 850`.
+    /// When `false` (standard ETJump 3.7.1), every jump refreshes `pmext.jump_time`.
+    #[serde(default)]
+    pub jump_delay_bug: bool,
     /// Revision of [`Self::game`]'s wire enums ([`PmoveConfig::dialect`]): which stats that
     /// release networks.
     #[serde(default)]
@@ -845,6 +873,9 @@ impl Default for PmoveConfig {
             activate_lean: false,
             game: GameProfile::Legacy,
             jump_delay_ms: PM_JUMP_DELAY,
+            etjump_surface_jump_delay: false,
+            worldspawn_no_jump_delay: false,
+            jump_delay_bug: false,
             layout: WireLayout::Reference,
         }
     }

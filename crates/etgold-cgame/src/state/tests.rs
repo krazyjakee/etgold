@@ -1393,3 +1393,53 @@ fn noquarter_models_sounds_and_low_configstrings_use_its_own_numbering() {
     assert_eq!(state.model_path(1), Some(TANK));
     assert_eq!(state.game_sound(2), Some(ENGINE));
 }
+
+#[test]
+fn etjump_prediction_syncs_worldspawn_jump_delay_and_resets_cleanly() {
+    use crate::objectives::{CS_ETJUMP_WS_KEYS, CS_SERVERINFO, CS_SYSTEMINFO};
+
+    let mut rt = CGameRuntime::default();
+    let mut gs = Gamestate::default();
+    gs.configstrings.insert(
+        CS_SERVERINFO,
+        r"\gamename\etjump\mod_version\3.7.1\mapname\verihard".to_owned(),
+    );
+    gs.configstrings
+        .insert(CS_ETJUMP_WS_KEYS, r"\ob\0\njd\1\drop\0".to_owned());
+    rt.on_gamestate(&gs).unwrap();
+    let cfg = rt.prediction.pmove_config;
+    assert_eq!(cfg.game, GameProfile::Etjump);
+    assert!(!cfg.fixed_physics);
+    assert_eq!(cfg.jump_delay_ms, etgold_physics::PM_JUMP_DELAY);
+    assert!(cfg.etjump_surface_jump_delay);
+    assert!(cfg.worldspawn_no_jump_delay);
+    assert!(!cfg.jump_delay_bug);
+
+    // Pre-3.5 ETJump servers advertise `nojumpdelay` via `CS_SYSTEMINFO` `shared` bit 1 (`2`),
+    // and `solstice` / `stonehalls2` enable `jump_delay_bug`.
+    let mut legacy_ej = Gamestate::default();
+    legacy_ej.configstrings.insert(
+        CS_SERVERINFO,
+        r"\gamename\etjump\mod_version\3.4.2\mapname\solstice".to_owned(),
+    );
+    legacy_ej
+        .configstrings
+        .insert(CS_SYSTEMINFO, r"\fs_game\etjump\shared\2".to_owned());
+    rt.on_gamestate(&legacy_ej).unwrap();
+    let cfg = rt.prediction.pmove_config;
+    assert!(cfg.etjump_surface_jump_delay);
+    assert!(cfg.worldspawn_no_jump_delay);
+    assert!(cfg.jump_delay_bug);
+
+    // Switching to a stock server clears ETJump jump-delay flags.
+    let mut stock = Gamestate::default();
+    stock
+        .configstrings
+        .insert(CS_SERVERINFO, r"\gamename\etmain\mapname\oasis".to_owned());
+    rt.on_gamestate(&stock).unwrap();
+    let cfg = rt.prediction.pmove_config;
+    assert!(!cfg.etjump_surface_jump_delay);
+    assert!(!cfg.worldspawn_no_jump_delay);
+    assert!(!cfg.jump_delay_bug);
+    assert_eq!(cfg.jump_delay_ms, etgold_physics::PM_JUMP_DELAY);
+}

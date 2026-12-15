@@ -120,6 +120,9 @@ pub const CS_CONFIGNAME: u16 = 42;
 pub const CS_TEAMRESTRICTIONS: u16 = 43;
 /// `CS_UPGRADERANGE` (`44`): upgrade range levels changed.
 pub const CS_UPGRADERANGE: u16 = 44;
+/// ETJump `CS_ETJUMP_WS_KEYS` (`41`, raw wire index): worldspawn physics flags infostring
+/// (`\njd\...\ob\...`).
+pub const CS_ETJUMP_WS_KEYS: u16 = 41;
 /// ETPro `CS_ETPRO_FORCECVAR` (`49`): pipe-delimited forced client cvar rules.
 pub const CS_ETPRO_FORCECVAR: u16 = 49;
 /// ETPro `CS_ETPRO_CLASSLIMITS` (`54`): per-class team limit infostring (`S\...\M\...\E\...\F\...\C\...`).

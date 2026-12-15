@@ -20,13 +20,15 @@ use glam::Vec3;
 use crate::body::{pm_correct_all_solid, pm_trace_all, pm_trace_all_parts};
 use crate::clipmap::{TraceResult, angle_vectors};
 use crate::contents::{
-    CONTENTS_SLIME, CONTENTS_SOLID, ENTITYNUM_NONE, MASK_WATER, SURF_LADDER, SURF_SLICK, SURF_SNOW,
+    CONTENTS_SLIME, CONTENTS_SOLID, ENTITYNUM_NONE, MASK_WATER, SURF_LADDER, SURF_NOJUMPDELAY,
+    SURF_SLICK, SURF_SNOW,
 };
 use crate::pm_debug::print as dbg;
 use crate::pm_events::{EV_JUMP, bg_add_predictable_event, pm_crash_land, pm_set_movement_dir};
 use crate::pmove::{
-    Buttons, EXTENDEDPRONE_TIME, EntityFlags, GroundState, PmFlags, PmType, PmoveConfig,
-    PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld, snap_vector,
+    Buttons, EXTENDEDPRONE_TIME, EntityFlags, GroundState, PM_JUMP_DELAY, PRONE_JUMP_DELAY_TIME,
+    PmFlags, PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld,
+    snap_vector,
 };
 use crate::slide::{OVERCLIP, pm_clip_velocity, pm_slide_move, pm_step_slide_move};
 use crate::weapon::{
@@ -452,7 +454,33 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         if self.config.jump_delay_ms > 0
             && self.cmd.server_time - self.ps.ext.jump_time < self.config.jump_delay_ms
         {
-            return false;
+            if self.config.etjump_surface_jump_delay {
+                // ETJump `hasJustStoodUp()`: standing from prone sets `prone_time = -now` and
+                // `jump_time = now - PRONE_JUMP_DELAY_TIME`, enforcing the 200 ms post-prone
+                // jump block even on `SURF_NOJUMPDELAY` surfaces or `nojumpdelay` maps.
+                let just_stood_up = self.ps.ext.prone_time < 0
+                    && self
+                        .ps
+                        .ext
+                        .prone_time
+                        .wrapping_neg()
+                        .wrapping_sub(self.ps.ext.jump_time)
+                        == PRONE_JUMP_DELAY_TIME;
+                if just_stood_up {
+                    return false;
+                }
+                let surf_no_delay = self.pml.ground_trace.surface_flags & SURF_NOJUMPDELAY != 0;
+                let blocked = if self.config.worldspawn_no_jump_delay {
+                    surf_no_delay
+                } else {
+                    !surf_no_delay
+                };
+                if blocked {
+                    return false;
+                }
+            } else {
+                return false;
+            }
         }
         if self.ps.pm_flags.contains(PmFlags::RESPAWNED) {
             return false;
@@ -695,13 +723,18 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
             } else {
                 self.air_move();
             }
-            if self.config.jump_delay_ms <= 0
-                || self.cmd.server_time - self.ps.ext.jump_time >= self.config.jump_delay_ms
-            {
+            // Both vanilla W:ET and ETJump only deduct jump stamina when at least `PM_JUMP_DELAY`
+            // (850 ms) has elapsed since `pmext->jumpTime`; rapid rejumps under 850 ms cost no
+            // stamina. ETJump updates `pmext->jumpTime` on every jump unless `jump_delay_bug` is
+            // enabled (`solstice` / `stonehalls2`).
+            let past_delay = self.cmd.server_time - self.ps.ext.jump_time >= PM_JUMP_DELAY;
+            if past_delay {
                 self.sprint_time -= 2500.0;
                 if self.sprint_time < 0.0 {
                     self.sprint_time = 0.0;
                 }
+            }
+            if past_delay || !self.config.jump_delay_bug {
                 self.ps.ext.jump_time = self.cmd.server_time;
             }
             self.ps.jump_time = self.cmd.server_time;

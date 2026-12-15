@@ -33,8 +33,9 @@ use etgold_physics::{
     ForcedWeaponSelect, GameProfile, HOLDBREATHTIME, MAX_PERSISTANT, MAX_SPRINT_TIME, MAX_STATS,
     MAX_WEAPONS, PERS_TEAM, PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput,
     PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_AIRLEFT, STAT_HEALTH,
-    STAT_PLAYER_CLASS, STAT_SPRINTTIME, TEAM_SPECTATOR, WButtons, WP_NUM_WEAPONS, owns_weapon,
-    pmove, pmove_final_time, weapon_entry_for, weapon_has_type,
+    STAT_PLAYER_CLASS, STAT_SPRINTTIME, TEAM_SPECTATOR, WButtons, WP_NUM_WEAPONS,
+    etjump_map_has_jump_delay_bug, owns_weapon, pmove, pmove_final_time, weapon_entry_for,
+    weapon_has_type,
 };
 use glam::Vec3;
 use tracing::info;
@@ -265,6 +266,9 @@ pub struct PredictionState {
     /// Whether `CS_MODINFO` explicitly supplied `fp` (`g_fixedphysics`), taking precedence over
     /// `CS_SERVERINFO` mod keys (`b_fixedphysics` / `g_fixedphysics`).
     modinfo_sets_fixed_physics: bool,
+    /// Whether ETJump `CS_ETJUMP_WS_KEYS` explicitly supplied `njd`, taking precedence over the
+    /// legacy pre-3.5 `CS_SYSTEMINFO` `shared` bitmask.
+    etjump_ws_keys_sets_njd: bool,
     /// Native drivable-vehicle driver prediction (`bg_vmove` replay, #58).
     vehicle_predictor: crate::vehicles::ClientVehiclePredictor,
     /// The vehicle seat the local player occupied on the latest prediction pass.
@@ -325,6 +329,7 @@ impl PredictionState {
             last_spawn_count: None,
             last_player_class: None,
             modinfo_sets_fixed_physics: false,
+            etjump_ws_keys_sets_njd: false,
             vehicle_predictor: crate::vehicles::ClientVehiclePredictor::new(),
             seated_vehicle: None,
         }
@@ -373,8 +378,9 @@ impl PredictionState {
     }
 
     /// Apply mod-specific movement physics hints from `CS_SERVERINFO` (`b_fixedphysics` /
-    /// `g_fixedphysics` / `g_fixedphysicsfps`, ETJump no-jump-delay, and explicit `g_jumpDelay` /
-    /// `b_jumpDelay`) without altering stock `etmain` or ET:Legacy (`CS_MODINFO` `fp`) behavior.
+    /// `g_fixedphysics` / `g_fixedphysicsfps`, ETJump surface jump-delay rules and `jumpDelayBug`
+    /// map list, and explicit `g_jumpDelay` / `b_jumpDelay`) without altering stock `etmain` or
+    /// ET:Legacy (`CS_MODINFO` `fp`) behavior.
     pub fn apply_serverinfo(&mut self, info: &str, gamename: Option<&str>, fs_game: Option<&str>) {
         let find = |key: &str| info_value(info, key);
         if !self.modinfo_sets_fixed_physics
@@ -396,18 +402,54 @@ impl PredictionState {
                 .into_iter()
                 .chain(fs_game)
                 .any(|g| g.trim().to_ascii_lowercase().starts_with("etjump"));
+        self.pmove_config.etjump_surface_jump_delay = is_etjump;
+        self.pmove_config.jump_delay_bug =
+            is_etjump && find("mapname").is_some_and(etjump_map_has_jump_delay_bug);
+        if !is_etjump {
+            self.pmove_config.worldspawn_no_jump_delay = false;
+            self.etjump_ws_keys_sets_njd = false;
+        }
         self.pmove_config.jump_delay_ms =
             if let Some(delay) = find("g_jumpDelay").or_else(|| find("b_jumpDelay")) {
                 atoi(delay).max(0)
-            } else if is_etjump
-                || find("g_noJumpDelay")
-                    .or_else(|| find("b_noJumpDelay"))
-                    .is_some_and(|v| atoi(v) != 0)
+            } else if find("g_noJumpDelay")
+                .or_else(|| find("b_noJumpDelay"))
+                .is_some_and(|v| atoi(v) != 0)
             {
                 0
             } else {
                 PM_JUMP_DELAY
             };
+    }
+
+    /// Clear ETJump worldspawn jump-delay state before applying a new gamestate.
+    pub fn reset_etjump_worldspawn(&mut self) {
+        self.pmove_config.worldspawn_no_jump_delay = false;
+        self.etjump_ws_keys_sets_njd = false;
+    }
+
+    /// Apply ETJump 3.7+ `CS_ETJUMP_WS_KEYS` (wire configstring `41`): parses `njd`
+    /// (`worldspawn` `nojumpdelay`).
+    pub fn apply_etjump_ws_keys(&mut self, info: &str) {
+        if let Some(njd) = info_value(info, "njd") {
+            self.etjump_ws_keys_sets_njd = true;
+            self.pmove_config.worldspawn_no_jump_delay = atoi(njd) != 0;
+        } else {
+            self.etjump_ws_keys_sets_njd = false;
+            self.pmove_config.worldspawn_no_jump_delay = false;
+        }
+    }
+
+    /// Apply pre-3.5 ETJump `CS_SYSTEMINFO` `shared` bitmask (`BG_LEVEL_NO_JUMPDELAY = 1 << 1`)
+    /// when `CS_ETJUMP_WS_KEYS` has not supplied `njd`.
+    pub fn apply_etjump_systeminfo(&mut self, info: &str) {
+        const BG_LEVEL_NO_JUMPDELAY: i32 = 1 << 1;
+        if !self.etjump_ws_keys_sets_njd
+            && let Some(shared) = info_value(info, "shared")
+        {
+            self.pmove_config.worldspawn_no_jump_delay =
+                (atoi(shared) & BG_LEVEL_NO_JUMPDELAY) != 0;
+        }
     }
 
     /// Record a locally generated [`UserCmd`] into the 64-slot ring buffer, returning its

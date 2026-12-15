@@ -762,11 +762,26 @@ impl CGameModule for CGameRuntime {
             .configstrings
             .get(&crate::objectives::CS_SERVERINFO)
             .map_or("", String::as_str);
+        self.prediction.reset_etjump_worldspawn();
         self.prediction.apply_serverinfo(
             serverinfo,
             self.state.server_gamename.as_deref(),
             self.state.server_fs_game.as_deref(),
         );
+        if self.state.game_profile == GameProfile::Etjump {
+            if let Some(ws) = gamestate
+                .configstrings
+                .get(&crate::objectives::CS_ETJUMP_WS_KEYS)
+            {
+                self.prediction.apply_etjump_ws_keys(ws);
+            }
+            if let Some(sys) = gamestate
+                .configstrings
+                .get(&crate::objectives::CS_SYSTEMINFO)
+            {
+                self.prediction.apply_etjump_systeminfo(sys);
+            }
+        }
         Ok(())
     }
 
@@ -790,6 +805,14 @@ impl CGameModule for CGameRuntime {
                 self.state.server_gamename.as_deref(),
                 self.state.server_fs_game.as_deref(),
             );
+        } else if self.state.game_profile == GameProfile::Etjump
+            && index == crate::objectives::CS_ETJUMP_WS_KEYS
+        {
+            self.prediction.apply_etjump_ws_keys(value);
+        } else if self.state.game_profile == GameProfile::Etjump
+            && index == crate::objectives::CS_SYSTEMINFO
+        {
+            self.prediction.apply_etjump_systeminfo(value);
         }
         Ok(())
     }
@@ -811,6 +834,15 @@ impl CGameModule for CGameRuntime {
                 // Scalar strings are numbered per mod; territory and player strings are not.
                 let dialect = self.state.dialect();
                 let wire = args.argv(1).parse::<u16>().ok();
+                if self.state.game_profile == GameProfile::Etjump
+                    && wire == Some(crate::objectives::CS_ETJUMP_WS_KEYS)
+                {
+                    self.prediction.apply_etjump_ws_keys(&args.args_from(2));
+                } else if self.state.game_profile == GameProfile::Etjump
+                    && wire == Some(crate::objectives::CS_SYSTEMINFO)
+                {
+                    self.prediction.apply_etjump_systeminfo(&args.args_from(2));
+                }
                 match wire.and_then(|index| dialect.configstring_from_wire(index)) {
                     Some(crate::objectives::CS_MODINFO) => {
                         self.prediction.apply_modinfo(&args.args_from(2));

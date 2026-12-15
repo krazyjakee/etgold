@@ -142,6 +142,8 @@ pub const SURF_MONSTERSLICK: u32 = 0x0400_0000;
 pub const SURF_MONSLICK_W: u32 = 0x0800_0000;
 /// AI slick north.
 pub const SURF_MONSLICK_N: u32 = 0x1000_0000;
+/// ETJump no-jump-delay surface flag (repurposes `SURF_MONSLICK_N`, `surfaceparm monsterslicknorth`).
+pub const SURF_NOJUMPDELAY: u32 = SURF_MONSLICK_N;
 /// AI slick east.
 pub const SURF_MONSLICK_E: u32 = 0x2000_0000;
 /// AI slick south.
