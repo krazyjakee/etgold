@@ -601,6 +601,17 @@ fn drain_warmup_queue(
         let Some(item) = state.startup_queue.pop_front() else {
             break;
         };
+        // During a Metal map load, avoid submitting speculative material variants
+        // ahead of the first view. Phase 2 covers the actual layouts and effects.
+        if cfg!(all(target_os = "macos", debug_assertions))
+            && state.canonical_active
+            && matches!(
+                &item,
+                StartupWarmupItem::Q3(_) | StartupWarmupItem::Hanabi(_)
+            )
+        {
+            continue;
+        }
         spawn_warmup_item(
             item,
             commands,
@@ -707,6 +718,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
         // draining any remaining queued items immediately in parallel with CPU map loading.
         if state.startup_active {
             if state.startup_active_preset == Some(ctx.settings.preset) {
+                state.canonical_active = true;
                 let remaining = state.startup_queue.len();
                 drain_warmup_queue(
                     remaining,
@@ -719,7 +731,6 @@ pub fn prepare_canonical_pipeline_warmup_system(
                     water_quality,
                 );
                 state.reset_startup_warmup();
-                state.canonical_active = true;
                 return;
             }
             for entity in &existing_proxies {
@@ -733,8 +744,9 @@ pub fn prepare_canonical_pipeline_warmup_system(
                 HardwareTier::Low | HardwareTier::Software
             ) || hp.snapshot.host.cpu_threads <= 4
         });
-        let warm_hanabi_on_map_load =
-            !low_tier_or_few_cores && ctx.settings.preset == VisualPreset::EtGold;
+        let warm_hanabi_on_map_load = !cfg!(all(target_os = "macos", debug_assertions))
+            && !low_tier_or_few_cores
+            && ctx.settings.preset == VisualPreset::EtGold;
         state.canonical_active = true;
         populate_canonical_warmup_queue(
             &mut state,

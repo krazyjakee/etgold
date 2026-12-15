@@ -1793,6 +1793,31 @@ fn opaque_world_batches_cast_sun_shadows_through_merged_depth_only_casters() {
 }
 
 #[test]
+fn shadow_caster_shares_seam_vertices_without_changing_winding() {
+    let mut caster = ShadowCasterBuilder::default();
+    for (positions, indices) in [
+        (
+            vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![0, 1, 2],
+        ),
+        (
+            vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            vec![2, 1, 0],
+        ),
+    ] {
+        caster.append_batch(&MeshBatchBuilder {
+            positions,
+            indices,
+            ..Default::default()
+        });
+    }
+    let mesh = caster.build_mesh();
+    assert_eq!(mesh.count_vertices(), 4);
+    let indices: Vec<_> = mesh.indices().expect("indices").iter().collect();
+    assert_eq!(indices, [0, 1, 2, 3, 1, 0]);
+}
+
+#[test]
 fn shadow_caster_builder_rebases_indices() {
     let a = MeshBatchBuilder {
         positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],

@@ -590,6 +590,49 @@ impl BenchmarkSummary {
                 p.render_rg_submit_ms
             );
             let _ = writeln!(s, "    \"render_present_ms\": {:.3},", p.render_present_ms);
+            let _ = writeln!(
+                s,
+                "    \"render_prep_res_ms\": {:.3},",
+                p.render_prep_res_ms
+            );
+            let _ = writeln!(s, "    \"render_prep_bg_ms\": {:.3},", p.render_prep_bg_ms);
+            let _ = writeln!(s, "    \"render_window_ms\": {:.3},", p.render_window_ms);
+            let peak = p.slowest_render;
+            let _ = writeln!(
+                s,
+                "    \"slowest_render_prep_assets_ms\": {:.3},",
+                peak.prep_assets_ms
+            );
+            let _ = writeln!(
+                s,
+                "    \"slowest_render_window_ms\": {:.3},",
+                peak.window_ms
+            );
+            let _ = writeln!(
+                s,
+                "    \"slowest_render_resources_ms\": {:.3},",
+                peak.prepare_res_ms
+            );
+            let _ = writeln!(
+                s,
+                "    \"slowest_render_graph_ms\": {:.3},",
+                peak.rg_render_ms
+            );
+            let _ = writeln!(
+                s,
+                "    \"slowest_render_bind_ms\": {:.3},",
+                peak.prepare_bg_ms
+            );
+            let _ = writeln!(
+                s,
+                "    \"slowest_render_submit_ms\": {:.3},",
+                peak.rg_submit_ms
+            );
+            let _ = writeln!(
+                s,
+                "    \"slowest_render_present_ms\": {:.3},",
+                peak.present_ms
+            );
             let _ = writeln!(s, "    \"max_total_ms\": {:.3},", p.max_total_ms);
             let _ = writeln!(s, "    \"max_render_ms\": {:.3}", p.max_render_ms);
             s.push_str("  },\n");
@@ -698,6 +741,12 @@ impl BenchmarkRecorder {
     #[must_use]
     pub const fn is_finished(&self) -> bool {
         self.finished
+    }
+
+    /// True when this frame is the last discarded sample before measurement.
+    #[must_use]
+    pub const fn finishes_warmup_this_frame(&self) -> bool {
+        self.warmup_remaining == 1
     }
 
     /// Feeds one frame delta in milliseconds, returning `Some(summary)` on the final frame.

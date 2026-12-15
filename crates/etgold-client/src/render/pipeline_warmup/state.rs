@@ -187,6 +187,8 @@ pub struct PipelineWarmupState {
     pub(super) hanabi_combat_warmed: Option<(VfxQuality, bool)>,
     /// Last `Arc::as_ptr` of `LoadedMapAssets::bsp` for which Phase-2 proxies were spawned.
     pub(super) last_bsp_ptr: Option<usize>,
+    /// Hidden until the first view has queued its own visible material pipelines.
+    pub(super) deferred_map_proxies: Vec<Entity>,
     /// Whether Phase-2 map-wide proxies are currently alive.
     pub(super) map_proxies_active: bool,
     /// Completed render frames observed while at least one primary `Camera3d` was active.

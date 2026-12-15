@@ -16,6 +16,9 @@ pub struct RenderPhaseTimings {
     /// `ExtractCommands` + `PrepareAssets` + `PrepareMeshes` + `CreateViews` + `Specialize` +
     /// `PrepareViews`.
     pub prep_assets_ms: f32,
+    /// Subset of preparation spanning window configuration and drawable acquisition.
+    /// Includes parallel work between the schedule marks, not a GPU timestamp.
+    pub window_ms: f32,
     /// `Queue` + `QueueMeshes` + `QueueSweep` + `PhaseSort`.
     pub queue_sort_ms: f32,
     /// `Prepare` (`PrepareResources*` + `PrepareBindGroups`).
@@ -48,6 +51,8 @@ pub struct RenderPhaseTimings {
 #[derive(Debug, Default)]
 struct RenderPhaseMarks {
     t_start: Option<Instant>,
+    t_window_start: Option<Instant>,
+    t_window_end: Option<Instant>,
     t_queue: Option<Instant>,
     t_prepare: Option<Instant>,
     t_prep_bg: Option<Instant>,
@@ -102,6 +107,7 @@ pub struct FramePhaseSummary {
     pub gap_ms: f64,
     pub render_total_ms: f64,
     pub render_prep_assets_ms: f64,
+    pub render_window_ms: f64,
     pub render_queue_ms: f64,
     pub render_prepare_gpu_ms: f64,
     pub render_prep_res_ms: f64,
@@ -117,6 +123,8 @@ pub struct FramePhaseSummary {
     pub max_total_ms: f32,
     pub max_gap_ms: f32,
     pub max_render_ms: f32,
+    /// Break down the same slowest render frame, not unrelated per-phase maxima.
+    pub slowest_render: RenderPhaseTimings,
 }
 
 /// One main-world frame split at the phase marks (ms).
@@ -148,6 +156,7 @@ impl FramePhaseSummary {
         add(&mut self.gap_ms, m.gap);
         add(&mut self.render_total_ms, r.total_ms);
         add(&mut self.render_prep_assets_ms, r.prep_assets_ms);
+        add(&mut self.render_window_ms, r.window_ms);
         add(&mut self.render_queue_ms, r.queue_sort_ms);
         add(&mut self.render_prepare_gpu_ms, r.prepare_gpu_ms);
         add(&mut self.render_prep_res_ms, r.prepare_res_ms);
@@ -162,7 +171,10 @@ impl FramePhaseSummary {
         add(&mut self.render_cleanup_ms, r.cleanup_ms);
         self.max_total_ms = self.max_total_ms.max(m.total);
         self.max_gap_ms = self.max_gap_ms.max(m.gap);
-        self.max_render_ms = self.max_render_ms.max(r.total_ms);
+        if r.total_ms > self.max_render_ms {
+            self.max_render_ms = r.total_ms;
+            self.slowest_render = *r;
+        }
     }
 
     /// These sums divided by the sample count (peaks unchanged).
@@ -181,6 +193,7 @@ impl FramePhaseSummary {
             gap_ms: self.gap_ms / n,
             render_total_ms: self.render_total_ms / n,
             render_prep_assets_ms: self.render_prep_assets_ms / n,
+            render_window_ms: self.render_window_ms / n,
             render_queue_ms: self.render_queue_ms / n,
             render_prepare_gpu_ms: self.render_prepare_gpu_ms / n,
             render_prep_res_ms: self.render_prep_res_ms / n,
@@ -317,6 +330,12 @@ pub(super) fn add_phase_mark_systems(app: &mut App, telemetry: &FramePhaseTeleme
             Render,
             (
                 render_phase_mark_start.before(RenderSystems::ExtractCommands),
+                mark(|m| &mut m.t_window_start)
+                    .in_set(RenderSystems::PrepareViews)
+                    .before(bevy::render::view::window::prepare_windows),
+                mark(|m| &mut m.t_window_end)
+                    .in_set(RenderSystems::PrepareViews)
+                    .after(bevy::render::view::window::prepare_windows),
                 mark(|m| &mut m.t_queue)
                     .after(RenderSystems::PrepareViews)
                     .before(RenderSystems::Queue),
@@ -467,6 +486,8 @@ fn render_phase_mark_end(shared: Res<RenderPhaseShared>) {
     let Some(t0) = m.t_start.take() else {
         return;
     };
+    let window_start = m.t_window_start.take();
+    let window_end = m.t_window_end.take();
     let t1 = m.t_queue.take().unwrap_or(now);
     let t2 = m.t_prepare.take().unwrap_or(now);
     let t2b = m.t_prep_bg.take().unwrap_or(t2);
@@ -476,6 +497,9 @@ fn render_phase_mark_end(shared: Res<RenderPhaseShared>) {
     let t4 = m.t_after_render.take().unwrap_or(now);
     m.last = RenderPhaseTimings {
         prep_assets_ms: ms_between(t0, t1),
+        window_ms: window_start
+            .zip(window_end)
+            .map_or(0.0, |(a, b)| ms_between(a, b)),
         queue_sort_ms: ms_between(t1, t2),
         prepare_gpu_ms: ms_between(t2, t3),
         prepare_res_ms: ms_between(t2, t2b),

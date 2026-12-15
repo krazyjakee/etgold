@@ -553,6 +553,7 @@ fn benchmark_frames_system(
             bench.map_commit_ms = elapsed_ms;
         }
     }
+    let start_without_warmup = !bench.ready && launch.benchmark_warmup == Some(0);
     if !bench.ready {
         if pipelines_idle.0.load(std::sync::atomic::Ordering::Relaxed) {
             bench.idle_frames += 1;
@@ -569,11 +570,19 @@ fn benchmark_frames_system(
             (Some(now), None) => Some(now),
             _ => None,
         };
+    }
+
+    // Last records phase timings after this system runs. Discard the same
+    // warmup frames as the FPS recorder, including any pipeline setup stalls.
+    if bench.recorder.finishes_warmup_this_frame() || start_without_warmup {
         if let Some(workload) = workload.as_deref_mut() {
             workload.reset_peak();
         }
         if let Some(pt) = phase_telemetry.as_deref_mut() {
             pt.reset_window();
+        }
+        if start_without_warmup {
+            return;
         }
     }
 

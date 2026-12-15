@@ -2,7 +2,7 @@
 //! tessellation), triangle soup and foliage faces, lightmap atlas UVs, shader-driven vertex
 //! colours, and merged depth-only sun shadow casters.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -708,8 +708,36 @@ impl ShadowCasterBuilder {
         }
     }
 
+    // The depth pass only reads positions. Weld exact duplicates across UV, normal and
+    // material seams once at load time so every cascade can reuse the compact geometry.
+    fn weld_positions(&mut self) {
+        let count = self.positions.len();
+        // Bound scratch space even for pathological community meshes. Preserve the
+        // original geometry if the optional optimization cannot be applied.
+        if count > 262_144 || self.indices.iter().any(|&i| i as usize >= count) {
+            return;
+        }
+        let mut first = HashMap::new();
+        let mut remap = Vec::new();
+        if first.try_reserve(count).is_err() || remap.try_reserve_exact(count).is_err() {
+            return;
+        }
+        let mut next = 0_u32;
+        self.positions.retain(|position| {
+            let index = *first.entry(position.map(f32::to_bits)).or_insert(next);
+            remap.push(index);
+            let unique = index == next;
+            next += u32::from(unique);
+            unique
+        });
+        for index in &mut self.indices {
+            *index = remap[*index as usize];
+        }
+    }
+
     /// Position-only triangle mesh (U16 indices when they fit), GPU-only after upload.
-    pub(super) fn build_mesh(self) -> Mesh {
+    pub(super) fn build_mesh(mut self) -> Mesh {
+        self.weld_positions();
         let vertex_count = self.positions.len();
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,

@@ -109,7 +109,10 @@ fn abort_cleans_up_placeholder_ibl_and_inactive_camera_does_not_finish_warmup() 
 
     // With an active Phase-2 proxy and an inactive Camera3d, render frames advancing must not
     // despawn warmup proxies until a primary Camera3d is actually active.
-    let proxy = app.world_mut().spawn(PipelineWarmupProxy).id();
+    let proxy = app
+        .world_mut()
+        .spawn((PipelineWarmupProxy, Visibility::Hidden))
+        .id();
     let bsp = Arc::new(etgold_bsp::BspMap {
         header: etgold_bsp::BspHeader {
             magic: etgold_bsp::BSP_MAGIC,
@@ -147,6 +150,7 @@ fn abort_cleans_up_placeholder_ibl_and_inactive_camera_does_not_finish_warmup() 
     {
         let mut st = app.world_mut().resource_mut::<PipelineWarmupState>();
         st.last_bsp_ptr = Some(ptr);
+        st.deferred_map_proxies.push(proxy);
         st.map_proxies_active = true;
         st.active_3d_frames = 0;
         st.last_counted_render_frame = 0;
@@ -161,9 +165,21 @@ fn abort_cleans_up_placeholder_ibl_and_inactive_camera_does_not_finish_warmup() 
             .map_proxies_active
     );
 
-    // Activating the primary Camera3d lets active_3d_frames count and finish warmup cleanly.
+    // The first active view queues visible materials before exposing deferred proxies.
+    assert_eq!(
+        app.world().get::<Visibility>(proxy),
+        Some(&Visibility::Hidden)
+    );
     app.world_mut().get_mut::<Camera>(cam).unwrap().is_active = true;
     ready.frames_rendered.store(12, Ordering::Relaxed);
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(proxy),
+        Some(&Visibility::Inherited)
+    );
+
+    // Wait for extraction of the deferred proxies before retiring them.
+    ready.frames_rendered.store(14, Ordering::Relaxed);
     app.update();
     assert!(app.world().get_entity(proxy).is_err());
     assert!(

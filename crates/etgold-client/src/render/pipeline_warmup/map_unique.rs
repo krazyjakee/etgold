@@ -144,16 +144,26 @@ fn spawn_unique_map_warmup_proxy(
         return false;
     }
     let proxy_mesh = state.degenerate_mesh(meshes, has_uv1, has_color, has_tangent, has_sway);
+    // Capture the layout now, before GPU-only meshes release their CPU data. On
+    // Metal, let the visible scene get into the serial compiler queue first.
+    let defer = cfg!(all(target_os = "macos", debug_assertions));
     let mut ec = commands.spawn((
         Name::new("PipelineWarmupMap"),
         PipelineWarmupProxy,
         Mesh3d(proxy_mesh),
         MeshMaterial3d(mat_handle.clone()),
         Transform::IDENTITY,
-        Visibility::Inherited,
+        if defer {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        },
         NoFrustumCulling,
         RenderLayers::layer(0),
     ));
+    if defer {
+        state.deferred_map_proxies.push(ec.id());
+    }
     if not_shadow_caster {
         ec.insert(NotShadowCaster);
     }
@@ -215,6 +225,7 @@ fn handle_no_map_warmup(
         }
         state.canonical_active = false;
         state.map_proxies_active = false;
+        state.deferred_map_proxies.clear();
         state.last_bsp_ptr = None;
         state.active_3d_frames = 0;
         state.map_proxy_age_frames = 0;
@@ -358,6 +369,7 @@ pub fn spawn_map_pipeline_warmup_system(
 
     // New map committed: replace Phase-1 / startup proxies with Phase-2 exact map-wide proxies.
     if bsp_ptr.is_some() && bsp_ptr != state.last_bsp_ptr {
+        state.deferred_map_proxies.clear();
         state.last_bsp_ptr = bsp_ptr;
         state.canonical_active = false;
         state.reset_startup_warmup();
@@ -525,13 +537,28 @@ pub fn spawn_map_pipeline_warmup_system(
     if state.map_proxies_active {
         let state = &mut *state;
         let has_active_3d_camera = cameras.primary.iter().any(|(_, cam, _)| cam.is_active);
-        if should_retire_warmup_proxies(
+        let retire = should_retire_warmup_proxies(
             has_active_3d_camera,
             &pipelines_ready,
             &mut state.map_proxy_age_frames,
             &mut state.active_3d_frames,
             &mut state.last_counted_render_frame,
-        ) {
+        );
+        if !state.deferred_map_proxies.is_empty() {
+            // Queue the second batch after two visible frames, even when the
+            // pipeline queue is still busy. Respect the normal safety timeout.
+            if !retire
+                && u64::from(state.active_3d_frames)
+                    < super::state::MIN_RENDER_FRAMES_BEFORE_CLEANUP
+            {
+                return;
+            }
+            for entity in state.deferred_map_proxies.drain(..) {
+                commands.entity(entity).try_insert(Visibility::Inherited);
+            }
+            state.active_3d_frames = 0;
+            state.map_proxy_age_frames = 0;
+        } else if retire {
             for entity in &existing_proxies {
                 commands.entity(entity).try_despawn();
             }

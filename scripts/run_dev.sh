@@ -61,6 +61,8 @@ Environment variables:
   ETGOLD_PORT          Local etlded UDP port with --server (default: 27969)
   ETGOLD_MOD           Local etlded fs_game mod with --server (default: legacy)
   ETGOLD_SHADER_DIR    Override watched shader folder when --hot-reload is active
+  ETGOLD_OBJC_CHECKS   Set to 1 to retain objc2 debug message checks in macOS dev builds
+  ETGOLD_CPU_MESHES    Set to 1 for shared CPU mesh bindings on macOS (may increase stutter)
   RUST_LOG             Tracing filter (default: info,wgpu=warn,naga=warn)
   RUST_BACKTRACE       Backtrace level (default: 1)
   CARGO_TARGET_DIR     Cargo target directory (default: <repo>/target)
@@ -220,8 +222,15 @@ fi
 # Optional fast linker auto-detection for --fast / --cranelift on Linux x86_64.
 EXTRA_RUSTFLAGS=()
 EXTRA_CARGO_ENV=()
-CARGO_TOOLCHAIN=()
+# Bash 3.2 treats empty array expansions as unbound under set -u.
+CARGO_CMD=(cargo)
 EXTRA_CARGO_ARGS=()
+
+# Metal submits thousands of Objective-C messages per frame. Keep Rust's dev
+# assertions, but skip objc2's per-message signature parsing on the Metal path.
+if [[ "$PROFILE" == dev && "$(uname -s)" == Darwin && "${ETGOLD_OBJC_CHECKS:-0}" != 1 ]]; then
+  EXTRA_CARGO_ARGS+=(--config 'profile.dev.package."objc2@0.6.5".debug-assertions=false')
+fi
 
 if [[ "$FAST_MODE" -eq 1 && "$(uname -s)" == "Linux" && "$(uname -m)" == "x86_64" ]]; then
   if command -v clang >/dev/null 2>&1; then
@@ -244,7 +253,7 @@ if [[ "$CRANELIFT" -eq 1 ]]; then
     echo "ERROR: --cranelift requires rustc-codegen-cranelift: rustup component add --toolchain nightly rustc-codegen-cranelift" >&2
     exit 2
   fi
-  CARGO_TOOLCHAIN=(+nightly)
+  CARGO_CMD+=(+nightly)
   EXTRA_RUSTFLAGS+=("-Zthreads=${ETGOLD_RUSTC_THREADS:-8}")
   EXTRA_CARGO_ARGS+=(
     -Z codegen-backend
@@ -292,19 +301,16 @@ if [[ "${#EXTRA_CARGO_ARGS[@]}" -gt 0 ]]; then
   CARGO_FLAGS+=("${EXTRA_CARGO_ARGS[@]}")
 fi
 
-run_cargo() {
-  if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
-    env "${EXTRA_CARGO_ENV[@]}" cargo "${CARGO_TOOLCHAIN[@]}" "$@"
-  else
-    cargo "${CARGO_TOOLCHAIN[@]}" "$@"
-  fi
-}
+if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
+  CARGO_CMD=(env "${EXTRA_CARGO_ENV[@]}" "${CARGO_CMD[@]}")
+fi
+RUN_CMD=("${CARGO_CMD[@]}" run "${CARGO_FLAGS[@]}")
+if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
+  RUN_CMD+=(-- "${FINAL_CLIENT_ARGS[@]}")
+fi
 
 print_cmd() {
-  if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
-    printf '%q ' env "${EXTRA_CARGO_ENV[@]}"
-  fi
-  printf '%q ' cargo "${CARGO_TOOLCHAIN[@]}" "$@"
+  printf '%q ' "$@"
   printf '\n'
 }
 
@@ -319,14 +325,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$WITH_SERVER" -eq 1 ]]; then
     echo "Server: $ROOT_DIR/scripts/etlded/run_test_server.sh (port=$SERVER_PORT, mod=${ETGOLD_MOD:-legacy}, map=${ETGOLD_MAP:-oasis})"
     printf 'Build:  '
-    print_cmd build "${CARGO_FLAGS[@]}"
+    print_cmd "${CARGO_CMD[@]}" build "${CARGO_FLAGS[@]}"
   fi
   printf 'Run:    '
-  if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
-    print_cmd run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
-  else
-    print_cmd run "${CARGO_FLAGS[@]}"
-  fi
+  print_cmd "${RUN_CMD[@]}"
   exit 0
 fi
 
@@ -339,19 +341,7 @@ if [[ -n "$FEATURES_CSV" ]]; then
 fi
 
 if [[ "$WITH_SERVER" -eq 0 ]]; then
-  if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
-    if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
-      exec env "${EXTRA_CARGO_ENV[@]}" cargo "${CARGO_TOOLCHAIN[@]}" run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
-    else
-      exec cargo "${CARGO_TOOLCHAIN[@]}" run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
-    fi
-  else
-    if [[ "${#EXTRA_CARGO_ENV[@]}" -gt 0 ]]; then
-      exec env "${EXTRA_CARGO_ENV[@]}" cargo "${CARGO_TOOLCHAIN[@]}" run "${CARGO_FLAGS[@]}"
-    else
-      exec cargo "${CARGO_TOOLCHAIN[@]}" run "${CARGO_FLAGS[@]}"
-    fi
-  fi
+  exec "${RUN_CMD[@]}"
 fi
 
 # --server mode: build client first so etlded only runs while the client is active.
@@ -362,7 +352,7 @@ if [[ ! -x "$SERVER_SCRIPT" ]]; then
 fi
 
 echo "==> Building etgold-client ($PROFILE)..."
-run_cargo build "${CARGO_FLAGS[@]}"
+"${CARGO_CMD[@]}" build "${CARGO_FLAGS[@]}"
 
 CREATED_HOMEPATH=0
 if [[ -z "${ETGOLD_HOMEPATH:-}" ]]; then
@@ -427,8 +417,4 @@ if [[ "$ready" -eq 0 ]]; then
 fi
 
 echo "==> Launching etgold-client..."
-if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
-  run_cargo run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
-else
-  run_cargo run "${CARGO_FLAGS[@]}"
-fi
+"${RUN_CMD[@]}"

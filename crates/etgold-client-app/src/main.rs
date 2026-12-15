@@ -19,8 +19,9 @@ use etgold_client_lib::{
 
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
-use bevy::render::RenderPlugin;
+use bevy::render::batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport};
 use bevy::render::settings::RenderCreation;
+use bevy::render::{RenderApp, RenderPlugin, RenderStartup, init_gpu_resource};
 use bevy::window::{MonitorSelection, WindowMode, WindowPosition, WindowResolution};
 use etgold_vfs::VfsConfig;
 use tracing::info;
@@ -185,6 +186,18 @@ fn main() {
     } else {
         None
     };
+    // On Metal, direct draws can share one CPU-built mesh binding across the main,
+    // prepass and shadow phases. This improves throughput but can lengthen drawable
+    // waits. Prefer steadier GPU pacing by default and for explicit Hi-Z requests.
+    let cpu_meshes = cfg!(all(target_os = "macos", debug_assertions))
+        && std::env::var("ETGOLD_CPU_MESHES").as_deref() == Ok("1")
+        && !render::egw_world::gpu_culling::gpu_occlusion_supported_for_platform(
+            None,
+            true,
+            std::env::var(render::egw_world::gpu_culling::EGW_GPU_OCCLUSION_ENV)
+                .ok()
+                .as_deref(),
+        );
     let mut app = App::new();
     if let Some(channel) = watch_control {
         app.insert_resource(channel);
@@ -217,6 +230,10 @@ fn main() {
         .insert_resource(startup)
         .add_plugins(
             DefaultPlugins
+                .set(bevy::pbr::PbrPlugin {
+                    use_gpu_instance_buffer_builder: !cpu_meshes,
+                    ..default()
+                })
                 .set(RenderPlugin {
                     render_creation: RenderCreation::Manual(Box::new(startup_render_resources)),
                     ..default()
@@ -280,6 +297,18 @@ fn main() {
                 apply_launch_args_system.after(crate::ui::wizard::init_wizard_scan_system),
             ),
         );
+    if cpu_meshes {
+        // Core3d and shadow phase extraction consult the adapter capability independently
+        // of PbrPlugin. Keep the phase layout in sync, including after device recovery.
+        app.sub_app_mut(RenderApp).add_systems(
+            RenderStartup,
+            (|mut support: ResMut<GpuPreprocessingSupport>| {
+                support.max_supported_mode = GpuPreprocessingMode::None;
+                info!("Using shared CPU mesh bindings for Metal direct draws");
+            })
+            .after(init_gpu_resource::<GpuPreprocessingSupport>),
+        );
+    }
     capture::configure(&mut app);
     // `CL_Shutdown`: quit and window close disconnect from the server.
     app.add_systems(Last, crate::bridge::net_loop::disconnect_on_exit_system);
