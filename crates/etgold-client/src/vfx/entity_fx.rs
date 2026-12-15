@@ -162,6 +162,7 @@ fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<E
             fx.fire.clone()
         }
         EntityFxKind::FlamePilot => fx.flame_pilot.clone(),
+        EntityFxKind::AreaFire => fx.area_fire.clone(),
         EntityFxKind::FlameStream => fx.flame_stream.clone(),
         EntityFxKind::Bubbles => fx.bubbles.clone(),
     })
@@ -171,6 +172,10 @@ fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<E
 /// `SortedSmokeEmitter`, never `ParticleEffect`).
 fn desire_properties(d: &FxDesire, stream_life: f32) -> EffectProperties {
     let props: Vec<(String, bevy_hanabi::Value)> = match d.kind {
+        EntityFxKind::AreaFire => vec![
+            ("size".to_owned(), d.size.into()),
+            ("half_extents".to_owned(), d.spread.into()),
+        ],
         EntityFxKind::BarrelFire | EntityFxKind::FlameChunk | EntityFxKind::BodyFire => vec![
             ("size".to_owned(), d.size.into()),
             ("drift".to_owned(), d.dir.into()),
@@ -631,6 +636,12 @@ pub fn sync_entity_fx_system(
     }
 
     for (key, d) in state.wanted.drain() {
+        // The flame footprint is a gameplay warning on every graphics tier.
+        let density = if d.kind == EntityFxKind::AreaFire {
+            1.0
+        } else {
+            density
+        };
         let pulled_back = d.kind == EntityFxKind::FlameStream
             && anchors
                 .as_deref()
@@ -737,6 +748,14 @@ pub fn sync_entity_fx_system(
                 }
                 if let Some(props) = props {
                     match d.kind {
+                        EntityFxKind::AreaFire => {
+                            let props = EffectProperties::set_if_changed(
+                                props,
+                                "half_extents",
+                                d.spread.into(),
+                            );
+                            let _ = EffectProperties::set_if_changed(props, "size", d.size.into());
+                        }
                         EntityFxKind::FlamePilot => {
                             let _ =
                                 EffectProperties::set_if_changed(props, "speed", d.speed.into());
@@ -840,7 +859,13 @@ pub fn sync_entity_fx_system(
                         ec.id()
                     }
                     _ => {
-                        if state.tracked.len() >= MAX_TRACKED_ENTITY_FX {
+                        // Reserve room for hazard cues even during heavy combat.
+                        let extra = if d.kind == EntityFxKind::AreaFire {
+                            4
+                        } else {
+                            0
+                        };
+                        if state.tracked.len() >= MAX_TRACKED_ENTITY_FX + extra {
                             continue;
                         }
                         let Some(handle) = effect_for(presets, d.kind) else {
@@ -859,7 +884,8 @@ pub fn sync_entity_fx_system(
                             },
                         ));
                         let sprite = match d.kind {
-                            EntityFxKind::BarrelFire
+                            EntityFxKind::AreaFire
+                            | EntityFxKind::BarrelFire
                             | EntityFxKind::FlameChunk
                             | EntityFxKind::BodyFire
                             | EntityFxKind::FlameStream => Some(presets.sprites.flame_fire.clone()),
@@ -932,7 +958,7 @@ pub fn sync_entity_fx_system(
     }
 }
 
-/// Maximum concurrent tracked [`EntityFx`] emitters (bounds flamethrower chunk spam).
+/// Ordinary emitter budget. Area fires can use four extra slots.
 const MAX_TRACKED_ENTITY_FX: usize = 48;
 /// Maximum concurrent lingering surface-fire emitters (`spawn_lingering_fire`).
 const MAX_LINGERING_FIRE: usize = 16;
@@ -941,6 +967,7 @@ const MAX_LINGERING_FIRE: usize = 16;
 /// particle lifetime rather than lingering for 8 seconds).
 const fn retirement_secs(kind: EntityFxKind) -> f32 {
     match kind {
+        EntityFxKind::AreaFire => 0.85,
         EntityFxKind::FlameChunk | EntityFxKind::BodyFire | EntityFxKind::BarrelFire => 0.65,
         EntityFxKind::FlamePilot => 0.14,
         EntityFxKind::FlameStream => 1.7,

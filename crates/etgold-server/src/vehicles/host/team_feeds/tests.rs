@@ -282,6 +282,75 @@ fn team_sighting_requires_another_teammate_for_passive_minimap_visibility() {
 }
 
 #[test]
+fn radar_samples_linked_sectors_only_while_the_owner_has_a_working_dish() {
+    use etgold_physics::{CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity};
+
+    use super::{PlayerLosEntry, RadarSweep};
+    use crate::objectives::MapObjectives;
+    use crate::territory::{CS_TERRITORY_LINKS_BASE, CS_TERRITORY_REGIONS_BASE};
+
+    let mut objectives = MapObjectives::from_entity_string(
+        r#"{ "classname" "egw_objective" "objective_id" "dish" "origin" "0 0 0"
+        "kind" "destructible" "team" "owner" "region_id" "hill" "effect" "radar_intel"
+        "build_time_ms" "1000" }"#,
+    );
+    objectives.refresh_regions(|slot| match slot {
+        CS_TERRITORY_REGIONS_BASE => concat!(
+            "0,hill,Hill,2,0,0,0,0,0,0,200,200|",
+            "1,yard,Yard,1,0,0,0,500,0,0,200,200|",
+            "2,farm,Farm,1,0,0,0,1000,0,0,200,200"
+        )
+        .into(),
+        CS_TERRITORY_LINKS_BASE => "1-0,1-2".into(),
+        _ => String::new(),
+    });
+    let player = |cid, x: f32| PlayerLosEntry {
+        cid,
+        origin: Vec3::X * x,
+        head: Vec3::ZERO,
+        feet: Vec3::ZERO,
+        yaw: 0,
+        eye: Vec3::ZERO,
+        angles: Vec3::ZERO,
+        is_sole_human: false,
+    };
+    let mut world = etgold_physics::egw_collision::EgwCollisionWorld::empty();
+    let mut radar = RadarSweep::default();
+    let mut enemies = [player(3, 500.), player(4, 1000.)];
+    radar.update(0, EntityTeam::Axis, &objectives, &enemies, &world);
+    assert!(radar.contacts.is_empty());
+    radar.update(0, EntityTeam::Allies, &objectives, &enemies, &world);
+    assert_eq!(radar.contacts.len(), 1);
+    assert_eq!(radar.contacts[0].kind, ME_RADAR_CONTACT);
+    assert_eq!(radar.contacts[0].data, 3);
+    enemies[0].origin.x = 650.;
+    radar.update(1000, EntityTeam::Allies, &objectives, &enemies, &world);
+    assert_eq!(radar.contacts[0].org.x, 500.);
+    radar.update(2000, EntityTeam::Allies, &objectives, &enemies, &world);
+    assert_eq!(radar.contacts[0].org.x, 650.);
+    assert!(objectives.destroy(0, EntityTeam::Axis));
+    radar.update(2100, EntityTeam::Allies, &objectives, &enemies, &world);
+    assert!(radar.contacts.is_empty());
+    objectives
+        .contribute_build(0, EntityTeam::Allies, 1000, 3100)
+        .unwrap();
+    radar.update(3100, EntityTeam::Allies, &objectives, &enemies, &world);
+    assert_eq!(radar.contacts.len(), 1);
+    world.link_entity(LinkedEntity::with_world_bounds(
+        200,
+        Vec3::X * 250.,
+        Vec3::ZERO,
+        Vec3::splat(-64.),
+        Vec3::splat(64.),
+        CONTENTS_SOLID,
+        None,
+        ENTITYNUM_NONE,
+    ));
+    radar.update(5100, EntityTeam::Allies, &objectives, &enemies, &world);
+    assert!(radar.contacts.is_empty());
+}
+
+#[test]
 fn bridge_construction_icon_follows_team_and_repair_state() {
     use crate::objectives::{BuildOutcome, MapObjectives};
 

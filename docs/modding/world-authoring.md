@@ -376,6 +376,11 @@ All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and pres
   - `func_door` (`speed`, `wait`, `lip`, `dmg`, `allowteams`, `team`, `key`, `locked`, `angle`/`angles`, `spawnflags`) and `func_door_rotating` (`distance`, `speed`, `wait`, `dmg`, `allowteams`, `team`, `key`, `locked`, `spawnflags`; include a `common/origin` brush for the hinge pivot).
   - `func_explosive` (`health`, `dmg`, `radius`, `mass`, `spawnflags`, `target`, `targetname`) and `func_static` (`spawnflags` bit `1` = start invisible / trigger-toggleable).
   - `trigger_multiple` (`wait`, `random`, `spawnflags`), `trigger_once` (`spawnflags`), `trigger_push` (`target` -> `target_position` for ballistic jump pads, or `angle`/`angles` + `speed`), `trigger_hurt` (`dmg`, `sound`, `spawnflags`).
+    Add `"effect" "fire"` to a rectangular `trigger_hurt` for flames and rising smoke
+    while the trigger is active. Use one ground-level box per pool, up to 2048 units
+    per horizontal axis. Flames cover the bounding rectangle. Use `"spawnflags" "17"`
+    to start off and deal damage at one-second intervals once triggered. Fire suppresses
+    the default barbed-wire sound. An explicit custom hurt sound still works.
   - `target_relay` (`spawnflags` for team filter / random target), `target_delay` (`wait`/`delay`, `random`), `target_position` (jump-pad / camera aim target).
 - **Compiler Volumes & Stock Props:** `func_terrain_cutout` (punches `ECM1` terrain holes), `func_portal_area` (`area_id`, `connected_areas`), `func_interior_probe` (focuses `EPV1` probe baking), `misc_bsp_prefab` (`bsp_path`, `portal_area`), and `misc_gamemodel` (`.md3`/`.mdc` static/scripted prop with `model`, `skin`, `modelscale`).
 
@@ -846,9 +851,11 @@ state change (centerprint and console). Bridges also get a banner print.
 
 **Effects**
 
-- `radar_intel`: while the objective stands and its region has an owner, that team sees enemy
-  players in the regions adjacent to its own regions on the command map. The contacts are sent as
-  Native-only `entnfo` radar entries (map entity type `64`) every 2 s, at 128-unit precision.
+- `radar_intel` scans every two seconds for the owner of the intact dish's active region.
+  Enemy players must be in an active region adjacent to one the team owns and visible
+  from four units above the highest built collision box. The command map receives
+  Native `entnfo` radar entries (map entity type `64`) at 128-unit precision.
+  Teammate sightings and manual spots take priority and work even when the dish is down.
   Players who are visible in the snapshot are drawn at their exact position.
 - `command_post`: the `info_player_deathmatch` forward spawns inside `region_id` can be used by
   the region owner only while this objective is built **for the current owner**. When the region

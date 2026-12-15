@@ -3,8 +3,8 @@
 //! (`g_team.c:CheckTeamStatus` / `TeamplayInfoMessage`), and the `entnfo` command map / compass
 //! feed (`g_teammapdata.c:G_UpdateTeamMapData` / `G_SendMapEntityInfo`) with `ME_PLAYER`,
 //! `ME_PLAYER_REVIVE`, `ME_PLAYER_OBJECTIVE`, `ME_LANDMINE`, enemies & enemy vehicles currently
-//! seen by another teammate, and targets actively spotted with `+activate` / `spot`, all in one
-//! message per client.
+//! seen by another teammate, radar sweeps and targets actively spotted with `+activate` / `spot`,
+//! all in one message per client.
 //!
 //! Formats follow the ET:Legacy game module the client profile parses
 //! (`etgold-cgame` `parse_scores` / `parse_team_info` / `parse_map_entities`).
@@ -29,6 +29,7 @@ use self::wire::{
 use super::NativeVehicleGameHost;
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
+use crate::objectives::{MapObjectives, ObjectiveEffect};
 use crate::vehicles::combat::GIB_HEALTH;
 use crate::vehicles::objective_feedback::MAX_OID_TRIGGERS;
 use crate::vehicles::player::NativePlayer;
@@ -82,6 +83,7 @@ pub(in crate::vehicles) struct TeamFeedsState {
     enter_ms: HashMap<i32, i32>,
     /// `[Axis, Allies]` actively spotted enemy players / vehicles (`expires_at_ms`).
     active_spots: [HashMap<SpottedTarget, ActiveSpot>; 2],
+    radar: [RadarSweep; 2],
     /// Last successful active spot time per spotter client (anti-spam cooldown).
     last_spot_ms: HashMap<i32, i32>,
     /// Set when a fresh active spot lands so `entnfo` pushes immediately next frame.
@@ -162,6 +164,92 @@ struct PlayerLosEntry {
     eye: Vec3,
     angles: Vec3,
     is_sole_human: bool,
+}
+
+/// Sample enemy players every two seconds. Keep the previous sweep between
+/// map updates so a manual spot cannot force a fresh scan.
+#[derive(Debug, Clone, Default)]
+struct RadarSweep {
+    next_ms: i32,
+    contacts: Vec<MapEntity>,
+}
+
+impl RadarSweep {
+    fn update(
+        &mut self,
+        now: i32,
+        team: EntityTeam,
+        objectives: &MapObjectives,
+        enemies: &[PlayerLosEntry],
+        world: &dyn CollisionWorld,
+    ) {
+        let regions = objectives.regions();
+        let dishes = objectives.objectives().iter().filter_map(|o| {
+            if o.def.effect != ObjectiveEffect::RadarIntel || !o.is_built() {
+                return None;
+            }
+            let (_, region) = regions.by_id(o.def.region_id.as_deref()?)?;
+            if region.inactive || region.owner != team {
+                return None;
+            }
+            // Observe from just above the dish's own collision hull.
+            let top = o
+                .def
+                .solid_boxes
+                .iter()
+                .map(|(_, hi)| hi.z)
+                .fold(0., f32::max);
+            Some(o.def.origin + Vec3::Z * (top + 4.))
+        });
+        let mut dishes = dishes.peekable();
+        if dishes.peek().is_none() {
+            self.contacts.clear();
+            self.next_ms = now;
+            return;
+        }
+        if now < self.next_ms {
+            self.contacts
+                .retain(|c| enemies.iter().any(|p| p.cid == c.ent_num));
+            return;
+        }
+        let dishes: Vec<_> = dishes.collect();
+        self.next_ms = now.saturating_add(2_000);
+        self.contacts.clear();
+        let mut covered = vec![false; regions.regions().len()];
+        for &(a, b) in regions.links() {
+            for (from, to) in [(a, b), (b, a)] {
+                if let Some(Some(r)) = regions.regions().get(from)
+                    && !r.inactive
+                    && r.owner == team
+                    && let Some(Some(target)) = regions.regions().get(to)
+                    && !target.inactive
+                {
+                    covered[to] = true;
+                }
+            }
+        }
+        for p in enemies {
+            if regions.region_at(p.origin).is_some_and(|idx| covered[idx])
+                && dishes.iter().any(|&eye| {
+                    visible_point_player(
+                        world,
+                        etgold_physics::ENTITYNUM_NONE,
+                        p.cid,
+                        eye,
+                        p.origin,
+                    )
+                })
+            {
+                self.contacts.push(MapEntity {
+                    ent_num: p.cid,
+                    kind: ME_RADAR_CONTACT,
+                    org: p.origin,
+                    yaw: p.yaw,
+                    data: p.cid,
+                });
+            }
+        }
+    }
 }
 
 /// Precomputed enemy vehicle bounds for the per-viewer LOS pass.
@@ -609,11 +697,12 @@ impl NativeVehicleGameHost {
     /// * repairable bridges on the building team’s list, keyed by objective slot;
     /// * armed landmines on their team's list and, once spotted, on the enemy's
     ///   (`G_UpdateTeamMapData_LandMine`);
-    /// * enemy players and enemy vehicles only when actively spotted via `+activate` / `spot`
+    /// * enemy players detected by the team's operational radar,
+    /// * enemy players and enemy vehicles actively spotted via `+activate` / `spot`
     ///   (visible to the whole team) or currently within another teammate's view frustum + LOS
     ///   (visible to teammates other than the sole observer).
     fn team_map_entities(
-        &self,
+        &mut self,
         now: i32,
         world: &dyn CollisionWorld,
         cids: &[i32],
@@ -817,8 +906,16 @@ impl NativeVehicleGameHost {
 
         for (slot, team) in [(0usize, EntityTeam::Axis), (1usize, EntityTeam::Allies)] {
             if !active_slots[slot] {
+                self.team_feeds.radar[slot] = RadarSweep::default();
                 continue;
             }
+            self.team_feeds.radar[slot].update(
+                now,
+                team,
+                &self.objectives,
+                &team_players[1 - slot],
+                world,
+            );
             for (t_idx, enemy) in team_players[1 - slot].iter().enumerate() {
                 let actively_spotted = player_spotted[slot][t_idx];
                 let sighting = player_sightings[slot][t_idx];
@@ -938,6 +1035,15 @@ impl NativeVehicleGameHost {
                         || c.sighting.is_some_and(|s| s.seen_by_other_teammate(cid))
                     {
                         visible_contacts.push(c.entity);
+                    }
+                }
+                // Prefer current sightings and explicit spots over sampled radar positions.
+                for contact in &self.team_feeds.radar[slot].contacts {
+                    if !visible_contacts
+                        .iter()
+                        .any(|c| c.ent_num == contact.ent_num)
+                    {
+                        visible_contacts.push(*contact);
                     }
                 }
                 entnfo_command(p.team, &lists[slot], &visible_contacts, CC_LAYERS)

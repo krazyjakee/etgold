@@ -266,6 +266,7 @@ const fn entity_fx_lit_kind(kind: EntityFxKind) -> Option<LitParticleKind> {
         EntityFxKind::CovertSmoke
         | EntityFxKind::BurningWreck
         | EntityFxKind::BarrelFire
+        | EntityFxKind::AreaFire
         | EntityFxKind::Bubbles
         | EntityFxKind::FlameChunk
         | EntityFxKind::FlamePilot

@@ -1917,7 +1917,8 @@ def build_map() -> str:
     )
     entities.append(
         entity_block(
-            {"classname": "trigger_hurt", "targetname": "ev1_oil_fire", "dmg": "25", "spawnflags": "17"},  # Start Off (1) + Slow (16)
+            {"classname": "trigger_hurt", "targetname": "ev1_oil_fire", "effect": "fire",
+             "dmg": "25", "spawnflags": "17"},  # Start Off (1) + Slow (16)
             brushes=[box_brush(-6400, -10000, z_oil, -5600, -9200, z_oil + 160, TEX_TRIGGER)],
         )
     )
@@ -2015,16 +2016,24 @@ def build_map() -> str:
             brushes=[box_brush(-3760, 14800, z_t4, -3440, 15200, z_t4 + 124, TEX_RUBBLE)],
         )
     )
-    # Hinged Steel Radio Mast (rotates 85 deg on X-axis around origin brush to form a ramp onto HQ balcony!)
-    z_mast = ground_z(-2800, 14200, 448)
+    # Roll about X takes the upright mast due south. Aim between the north
+    # balcony posts, just over the 34 u rail. The buried pivot keeps the
+    # start of the fallen walkway within a single step of the approach road.
+    mx, my, half = -2150, 14200, 20
+    hinge = ground_z(mx, my, 384) - 8
+    run, rise = my - (13200 + 220), z_hq_actual + 144 + 34 - hinge
+    length = math.sqrt(run**2 + rise**2 - half**2)
+    roll = math.degrees(math.atan2(run, rise) + math.atan2(half, length))
     entities.append(
         entity_block(
-            {"classname": "func_door_rotating", "targetname": "ev6_mast_fall", "distance": "85", "speed": "36", "wait": "-1", "dmg": "500", "spawnflags": "64"},  # X-Axis
+            {"classname": "func_door_rotating", "targetname": "ev6_mast_fall",
+             "distance": fmt(roll), "speed": fmt(roll / 2), "wait": "-1",
+             "dmg": "500", "spawnflags": "68"},  # X-axis, crusher, 2 s after the 3 s delay
             brushes=[
-                box_brush(-2832, 14168, z_mast, -2768, 14232, z_mast + 32, TEX_ORIGIN),
-                box_brush(-2848, 14168, z_mast, -2752, 14232, z_mast + 832, TEX_METAL),
+                box_brush(mx - 8, my - 8, hinge - 8, mx + 8, my + 8, hinge + 8, TEX_ORIGIN),
+                box_brush(mx - 48, my - half, hinge, mx + 48, my + half, hinge + length, TEX_METAL),
             ],
-            comment="4th Fleet Radio Mast: topples SE onto 4th Fleet HQ 2nd-floor balcony!",
+            comment="4th Fleet Radio Mast: topples south onto the HQ balcony",
         )
     )
 

@@ -37,7 +37,7 @@ pub(super) const ME_LANDMINE: i32 = 7;
 const ME_TANK: i32 = 8;
 const ME_TANK_DEAD: i32 = 9;
 const ME_COMMANDMAP_MARKER: i32 = 10;
-/// ETGold Native: an enemy player currently seen by another teammate
+/// ETGold Native: an enemy player seen by another teammate or by the radar dish
 /// (`map_entity_type::NATIVE_RADAR_CONTACT`, `kind x y yaw client`).
 pub(super) const ME_RADAR_CONTACT: i32 = 64;
 /// ETGold Native: an enemy player actively spotted via `+activate` / `spot`

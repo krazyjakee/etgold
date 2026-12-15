@@ -118,6 +118,7 @@ pub(in crate::vehicles) struct HurtDef {
     pub damage: i32,
     pub spawnflags: i32,
     pub sound: String,
+    pub fire: bool,
 }
 
 /// `target_location` (`message` + `origin`).
@@ -519,13 +520,20 @@ pub(in crate::vehicles) fn parse_world_entities(
                     continue;
                 };
                 let damage = int_key(ent, "dmg", 0);
+                let targetname = target_key(ent, "targetname");
+                // Previously shipped Dublon packs predate the effect key.
+                let fire = ent.get("effect").map_or_else(
+                    || targetname.eq_ignore_ascii_case("ev1_oil_fire"),
+                    |value| value.trim().eq_ignore_ascii_case("fire"),
+                );
                 let sound = ent
                     .get("sound")
                     .and_then(|s| sanitize_sound_path(s))
                     .unwrap_or_else(|| HURT_DEFAULT_SOUND.to_owned());
                 out.hurts.push(HurtDef {
                     model,
-                    targetname: target_key(ent, "targetname"),
+                    targetname,
+                    fire,
                     damage: if damage == 0 {
                         HURT_DEFAULT_DAMAGE
                     } else {

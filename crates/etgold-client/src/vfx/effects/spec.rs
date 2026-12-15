@@ -105,6 +105,8 @@ pub(crate) struct FxSpec {
     pub(crate) colors: &'static [(f32, [f32; 4])],
     pub(crate) size: Size,
     pub(crate) pos_radius: f32,
+    /// Sample a box with the supplied `half_extents` property instead of a sphere.
+    pub(crate) box_position: bool,
     /// Spawn on the [`Self::pos_radius`] sphere surface instead of inside its volume.
     pub(crate) spawn_on_surface: bool,
     pub(crate) velocity: Velocity,
@@ -147,6 +149,7 @@ pub(crate) const DEFAULT_SPEC: FxSpec = FxSpec {
     colors: &[(0.0, [1.0, 1.0, 1.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 0.0])],
     size: Size::Gradient(&[(0.0, [2.0, 2.0, 1.0])]),
     pos_radius: 1.0,
+    box_position: false,
     spawn_on_surface: false,
     velocity: Velocity::Box(Vec3::ZERO, Vec3::ZERO),
     lifetime: (0.5, 1.0),
@@ -200,7 +203,12 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         .then(|| writer.add_property(WATERLINE_Y_PROP, (-1.0e6_f32).into()));
 
     let ring = matches!(spec.velocity, Velocity::Ring(..) | Velocity::Crown { .. });
-    let init_pos_sphere = (!ring).then(|| SetPositionSphereModifier {
+    let init_pos_box = spec.box_position.then(|| {
+        let half = writer.add_property("half_extents", Vec3::ONE.into());
+        let position = writer.lit(-Vec3::ONE).uniform(writer.lit(Vec3::ONE)) * writer.prop(half);
+        SetAttributeModifier::new(Attribute::POSITION, position.expr())
+    });
+    let init_pos_sphere = (!ring && !spec.box_position).then(|| SetPositionSphereModifier {
         center: writer.lit(Vec3::ZERO).expr(),
         radius: writer.lit(spec.pos_radius).expr(),
         dimension: if spec.spawn_on_surface {
@@ -352,6 +360,9 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         } else {
             HanabiAlphaMode::Blend
         });
+    if let Some(m) = init_pos_box {
+        asset = asset.init(m);
+    }
     if let Some(m) = init_pos_sphere {
         asset = asset.init(m);
     }

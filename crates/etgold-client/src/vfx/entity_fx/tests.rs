@@ -47,6 +47,27 @@ fn desires_for(ent: &InterpolatedEntity, cg_time: i32) -> Vec<FxDesire> {
 }
 
 #[test]
+fn native_fire_covers_the_hazard_floor_and_regular_smokers_stay_smoke_only() {
+    use crate::bridge::world::ET_FIRE_COLUMN_SMOKE;
+
+    let mut pool = entity(ET_FIRE_COLUMN_SMOKE, 0, |s| {
+        s.origin2 = glam::Vec3::new(800., 600., 160.);
+        s.effect1_time = etgold_net::protocol::NATIVE_FIRE_AREA;
+    });
+    let fx = desires_for(&pool, 12345);
+    assert_eq!(kinds(&fx), [EntityFxKind::AreaFire, EntityFxKind::Smoker]);
+    assert_eq!(fx[0].pos, Vec3::new(100., 58., -200.));
+    assert_eq!(fx[0].spread, Vec3::new(400., 0., 300.));
+    assert!(fx[0].light.is_some() && fx[1].dir.y > 0.);
+    pool.state.origin2.x = f32::NAN;
+    assert!(desires_for(&pool, 12345).is_empty());
+    pool.state.origin2 = glam::Vec3::splat(f32::MAX);
+    assert!(desires_for(&pool, 12345)[0].rate <= 440.);
+    pool.state.effect1_time = 0;
+    assert_eq!(kinds(&desires_for(&pool, 12345)), [EntityFxKind::Smoker]);
+}
+
+#[test]
 fn smoke_bomb_grows_a_tactical_cloud_from_effect1time() {
     let idle = entity(ET_MISSILE, WP_SMOKE_BOMB, |s| s.effect1_time = 0);
     assert!(desires_for(&idle, 0).is_empty());

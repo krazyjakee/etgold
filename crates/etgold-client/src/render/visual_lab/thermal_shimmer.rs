@@ -402,7 +402,7 @@ pub fn sync_thermal_shimmer_system(
             continue;
         }
         match fx.kind {
-            EntityFxKind::BarrelFire => candidates.push(HeatCandidate {
+            EntityFxKind::BarrelFire | EntityFxKind::AreaFire => candidates.push(HeatCandidate {
                 pos,
                 world_radius: 36.0,
                 world_height: 92.0,

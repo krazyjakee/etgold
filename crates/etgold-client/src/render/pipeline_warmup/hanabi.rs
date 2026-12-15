@@ -135,6 +135,7 @@ pub(super) fn collect_hanabi_warmup_handles(
             fx.water_blast_plume.clone(),
             fx.underwater_blast_bubbles.clone(),
             fx.underwater_shockwave.clone(),
+            fx.area_fire.clone(),
         ]);
         if soft_depth_active {
             handles.extend([

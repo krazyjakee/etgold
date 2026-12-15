@@ -208,6 +208,31 @@ const FIRE: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
+/// A burning pool needs colour even against sunlit sand. Blend the red outer
+/// tongues over the ground and keep the hot cores above white for bloom.
+const AREA_FIRE: FxSpec = FxSpec {
+    name: "et_area_fire",
+    capacity: 512,
+    box_position: true,
+    additive: false,
+    drift: false,
+    colors: &[
+        (0.0, [3.4, 1.6, 0.24, 0.0]),
+        (0.09, [3.4, 1.6, 0.24, 0.98]),
+        (0.48, [2.5, 0.62, 0.045, 0.88]),
+        (0.82, [1.1, 0.13, 0.012, 0.52]),
+        (1.0, [0.28, 0.04, 0.01, 0.0]),
+    ],
+    size: Size::Property {
+        start: 1.0,
+        end: 0.28,
+    },
+    velocity: Velocity::Box(Vec3::new(-28., 65., -36.), Vec3::new(52., 175., 36.)),
+    lifetime: (0.42, 0.85),
+    accel: Vec3::new(18., 110., 0.),
+    ..FIRE
+};
+
 /// Tight flickering blue-cyan gas pilot / ignition flame at the flamethrower nozzle
 /// (`cg_flamethrower.c`: `nozzleFlame1..8`). Runs in `SimulationSpace::Local` along emitter `+Z`
 /// so the pilot cone stays razor-locked to the barrel tip with zero lag while turning or strafing.
@@ -522,6 +547,7 @@ pub struct EffectLibrary {
     pub shockwave: Handle<EffectAsset>,
     pub blast_dirt: Handle<EffectAsset>,
     pub fire: Handle<EffectAsset>,
+    pub area_fire: Handle<EffectAsset>,
     pub fire_soft_depth: Handle<EffectAsset>,
     pub flame_pilot: Handle<EffectAsset>,
     pub flame_stream: Handle<EffectAsset>,
@@ -557,6 +583,7 @@ impl EffectLibrary {
             shockwave: add(effects, &SHOCKWAVE),
             blast_dirt: add(effects, &BLAST_DIRT),
             fire: add(effects, &FIRE),
+            area_fire: add(effects, &AREA_FIRE),
             fire_soft_depth: add_soft(effects, &FIRE),
             flame_pilot: add(effects, &FLAME_PILOT),
             flame_stream: add(effects, &FLAME_STREAM),
@@ -598,6 +625,7 @@ mod tests {
             &SHOCKWAVE,
             &BLAST_DIRT,
             &FIRE,
+            &AREA_FIRE,
             &FLAME_PILOT,
             &FLAME_STREAM,
             &BUBBLES,
@@ -627,6 +655,12 @@ mod tests {
             assert_eq!(
                 props.contains(&"drift".to_owned()),
                 spec.drift,
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                props.contains(&"half_extents".to_owned()),
+                spec.box_position,
                 "{}",
                 spec.name
             );

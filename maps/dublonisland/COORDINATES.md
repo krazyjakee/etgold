@@ -99,7 +99,7 @@ Terrain heightfields MUST grade smooth, flat build pads (within `±2 u` over the
 | --- | ---: | ---: | ---: | --- |
 | **4th Fleet Naval HQ (`[3C] cipher_books`)** | `(-2000, +13200)` | `+256` | `1200` | 2-story HQ; 2× Cipher Books on 2nd floor (`Z = +400`) |
 | **Mwanon Bay Signal Pier (`cipher_extraction`)** | `(+1400, +9800)` | `-160` seabed | `768` | Brush pier at `Z = +72`; accessible by foot, jeep, and all 3 boat classes |
-| **4th Fleet Radio Mast (Event #6)** | `(-2800, +14200)` | `+448` | `256` | Hinged steel mast topples SE onto 4th Fleet HQ 2nd-floor balcony! |
+| **4th Fleet Radio Mast (Event #6)** | `(-2150, +14200)` | `+403` | `96 × 40` | Falls south from the approach road to the north balcony rail at `(-2150, +13420, +434)` |
 | **Tunnel 4: Hilltop Bunker (`[3B] citadel_bunker_collapse`)** | `(-3600, +15000)` | `+512` | interior | Connects behind HQ up to Axis Citadel; triggers cave-in + mast topple |
 | **Axis HQ Command Citadel** | `(-4400, +17400)` | `+720` | `1500` | Upper fortified Axis bastion; north bluff drops cleanly into North Open Sea at `Y > +20200` |
 | **Axis North Pier** | `(-4600, +12400)` | `-160` seabed | `900` | Brush pier at `Z = +64` for Axis boat spawns |

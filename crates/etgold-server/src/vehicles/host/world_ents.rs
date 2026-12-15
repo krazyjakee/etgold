@@ -13,6 +13,7 @@ mod parse;
 mod tests;
 mod triggers;
 
+use etgold_net::protocol::{ET_FIRE_COLUMN_SMOKE, NATIVE_FIRE_AREA};
 use etgold_net::{EntityState, Trajectory, TrajectoryType};
 use etgold_physics::bg_classes::{
     PC_MEDIC, WP_BAZOOKA, WP_GPG40, WP_GRENADE_LAUNCHER, WP_GRENADE_PINEAPPLE, WP_LANDMINE, WP_M7,
@@ -90,6 +91,7 @@ struct Speaker {
 #[derive(Debug, Clone)]
 struct HurtTrigger {
     def: HurtDef,
+    fire_entity: Option<i32>,
     mins: Vec3,
     maxs: Vec3,
     noise_index: i32,
@@ -307,10 +309,24 @@ impl NativeVehicleGameHost {
             else {
                 continue;
             };
-            let noise_index = sound_index(engine, &def.sound);
+            let noise_index = if def.fire && def.sound == parse::HURT_DEFAULT_SOUND {
+                0 // Avoid the default barbed-wire scrape in a fire.
+            } else {
+                sound_index(engine, &def.sound)
+            };
+            let fire_entity = if def.fire {
+                let slot = self.ordnance.pool.alloc(level_time);
+                if slot.is_none() {
+                    tracing::warn!("out of entity slots for a fire volume");
+                }
+                slot
+            } else {
+                None
+            };
             let active = def.spawnflags & HURT_START_OFF == 0;
             self.world_ents.hurts.push(HurtTrigger {
                 def,
+                fire_entity,
                 mins: mins.min(maxs),
                 maxs: mins.max(maxs),
                 noise_index,
@@ -726,6 +742,7 @@ impl NativeVehicleGameHost {
     /// [`Self::world_ent_states`] with their interest flags.
     pub(in crate::vehicles) fn world_ent_tracked(&self) -> Vec<TrackedEntity> {
         let cap = self.world_ents.speakers.len()
+            + self.world_ents.hurts.len()
             + self.world_ents.doors.len()
             + self.world_ents.explosives.len()
             + self.world_ents.statics.len()
@@ -755,6 +772,36 @@ impl NativeVehicleGameHost {
             } else {
                 tracked
             });
+        }
+        // Publish the same live state used by hurt_touch, including for late joiners.
+        for hurt in &self.world_ents.hurts {
+            let Some(number) = hurt.fire_entity.filter(|_| hurt.active) else {
+                continue;
+            };
+            let size = hurt.maxs - hurt.mins;
+            let origin = hurt.mins + size * Vec3::new(0.5, 0.5, 0.0);
+            if !size.is_finite() || !origin.is_finite() {
+                continue;
+            }
+            let es = EntityState {
+                number,
+                e_type: ET_FIRE_COLUMN_SMOKE,
+                effect1_time: NATIVE_FIRE_AREA,
+                pos: stationary(origin),
+                origin,
+                origin2: size,
+                ..Default::default()
+            };
+            out.push(
+                TrackedEntity::new(
+                    es,
+                    EntityTeam::Neutral,
+                    false,
+                    hurt.mins - origin,
+                    hurt.maxs - origin,
+                )
+                .with_broadcast(),
+            );
         }
         for (idx, d) in self.world_ents.doors.iter().enumerate() {
             let es = d.to_entity_state();

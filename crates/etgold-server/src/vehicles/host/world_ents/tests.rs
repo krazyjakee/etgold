@@ -346,6 +346,42 @@ fn parses_speakers_hurts_and_locations_with_et_defaults() {
 }
 
 #[test]
+fn fire_tracks_the_delayed_hurt_volume_for_every_snapshot() {
+    let ents = r#"
+{ "classname" "target_delay" "targetname" "start" "wait" "2.5" "target" "pool" }
+{ "classname" "trigger_hurt" "targetname" "pool" "effect" "fire" "model" "*1" "spawnflags" "17" }
+{ "classname" "trigger_hurt" "model" "*2" }
+"#;
+    let models = vec![
+        inline_box_model([-400., -200., 32.], [400., 400., 192.]),
+        inline_box_model([500., 0., 0.], [600., 100., 40.]),
+    ];
+    let mut bridge = MiniBridge::new(world_with_models(vec![], models, ents));
+    let mut host = host_with_pool();
+    host.world_ents_init(ents, 0, &mut bridge);
+    let fires = |host: &NativeVehicleGameHost| {
+        host.world_ent_states()
+            .into_iter()
+            .filter(|s| s.e_type == ET_FIRE_COLUMN_SMOKE)
+            .collect::<Vec<_>>()
+    };
+    host.fire_target("start", None, 100, &bridge.world);
+    host.world_ents_frame(2599, &mut bridge);
+    assert!(fires(&host).is_empty());
+    host.world_ents_frame(2600, &mut bridge);
+    let active = fires(&host);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].effect1_time, NATIVE_FIRE_AREA);
+    assert_eq!(active[0].pos.tr_base, Vec3::new(0., 100., 32.));
+    assert_eq!(active[0].origin2, Vec3::new(800., 600., 160.));
+    assert_eq!(active[0].solid, 0);
+    host.world_ents_frame(8100, &mut bridge);
+    assert_eq!(fires(&host), active);
+    host.fire_target("pool", None, 8200, &bridge.world);
+    assert!(fires(&host).is_empty());
+}
+
+#[test]
 fn activator_flag_forced_for_client_relative_noise() {
     let ents = r#"{ "classname" "target_speaker" "origin" "0 0 0" "noise" "*falling1.wav" }"#;
     let parsed = parse_world_entities(ents, 1, &Default::default());
@@ -1164,6 +1200,88 @@ fn compiled_world(root: &std::path::Path, map: &str) -> (EgwManifest, MiniBridge
 fn compiled_dublon() -> (EgwManifest, MiniBridge) {
     let root = std::path::PathBuf::from(std::env::var_os("ETGOLD_PROBE_ROOT").unwrap());
     compiled_world(&root.join("etmain"), "dublonisland")
+}
+
+#[test]
+#[ignore = "requires ETGOLD_PROBE_ROOT with the built Dublon Island world pack"]
+fn dublon_announced_changes_follow_the_objective_chains() {
+    let (manifest, mut bridge) = compiled_dublon();
+    let mut host = host_with_pool();
+    host.objectives_init(&manifest.entity_string, 0, &mut bridge);
+    host.world_ents_init(&manifest.entity_string, 0, &mut bridge);
+    let burning = |host: &NativeVehicleGameHost| {
+        host.world_ent_states()
+            .iter()
+            .any(|s| s.e_type == ET_FIRE_COLUMN_SMOKE && s.effect1_time == NATIVE_FIRE_AREA)
+    };
+    let rubble = |host: &NativeVehicleGameHost, name: &str| {
+        host.world_ents
+            .statics
+            .iter()
+            .any(|s| s.def.targetname == name && s.visible)
+    };
+    let mut now = 0;
+    for id in [
+        "oil_tank_inferno",
+        "seawall_breach",
+        "aa_battery_sabotage",
+        "causeway_gatehouse",
+        "roro_hq_collapse",
+        "citadel_bunker_collapse",
+        "hospital_munitions_dump",
+    ] {
+        let pos = host.objectives.get(id).unwrap().def.origin;
+        assert_eq!(
+            host.objectives
+                .apply_blast(pos, EntityTeam::Allies, false)
+                .len(),
+            1,
+            "{id}"
+        );
+        host.objectives_frame(now, &mut bridge);
+        for elapsed in (0..=5000).step_by(50) {
+            host.world_ents_frame(now + elapsed, &mut bridge);
+            assert_eq!(burning(&host), id != "oil_tank_inferno" || elapsed >= 2500);
+            match id {
+                "aa_battery_sabotage" => {
+                    assert_eq!(rubble(&host, "ev3_landslide"), elapsed >= 800);
+                }
+                "roro_hq_collapse" => {
+                    assert_eq!(rubble(&host, "ev5_roro_crush"), elapsed >= 5000);
+                }
+                "hospital_munitions_dump" => {
+                    let wall = host
+                        .world_ents
+                        .explosives
+                        .iter()
+                        .find(|e| e.def.targetname == "ev7_pillbox_rear")
+                        .unwrap();
+                    assert_eq!(wall.is_solid_and_drawn(), elapsed < 1500);
+                }
+                _ => {}
+            }
+        }
+        now += 5050;
+    }
+    let boom = host
+        .world_ents
+        .doors
+        .iter()
+        .find(|d| d.def.targetname == "ev2_boom_chains")
+        .unwrap();
+    assert!(boom.cur_origin.z + boom.maxs.z < -160.);
+    let mast = host
+        .world_ents
+        .doors
+        .iter()
+        .find(|d| d.def.targetname == "ev6_mast_fall")
+        .unwrap();
+    assert_eq!(mast.state, MoverState::Pos2);
+    // The top of the walkway must reach the balcony rail without a gap.
+    let (forward, right, up) = angle_vectors(mast.cur_angles);
+    let tip = mast.cur_origin - right * mast.maxs.y + up * mast.maxs.z;
+    assert!(tip.distance(Vec3::new(-2150., 13420., 434.)) < 1.);
+    assert!(forward.x > 0.99 && -right.z > 0.99);
 }
 
 #[test]

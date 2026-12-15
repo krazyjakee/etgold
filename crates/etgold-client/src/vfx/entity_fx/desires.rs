@@ -75,6 +75,7 @@ pub enum EntityFxKind {
     MarkerSmoke,
     RocketTrail,
     BarrelFire,
+    AreaFire,
     Bubbles,
     Smoker,
     Smoking,
@@ -102,7 +103,7 @@ pub struct FxDesire {
     pub size: f32,
     /// End-of-life diameter ([`EntityFxKind::Smoker`]; `size` is the spawn diameter).
     pub size_end: f32,
-    /// Per-particle velocity jitter added to `dir` (`crandom()` half-ranges, Bevy space).
+    /// Bevy-space velocity jitter, or horizontal spawn half-extents for area fire.
     pub spread: Vec3,
     pub life: f32,
     /// Lifetime fraction after which the particle fades out ([`EntityFxKind::Smoker`]).
@@ -543,6 +544,33 @@ pub fn entity_fx_desires(
                     Some(MissileTrail::Dynamite) | None => {}
                 }
             }
+        }
+        ET_FIRE_COLUMN_SMOKE if s.effect1_time == etgold_net::protocol::NATIVE_FIRE_AREA => {
+            let size = s.origin2;
+            if !pos.is_finite() || !size.is_finite() || size.min_element() <= 0.0 {
+                return;
+            }
+            // One emitter covers the entire damaging footprint. Bound the cost independently
+            // of the dimensions supplied by a community map or server.
+            let width = size.x.min(2048.);
+            let depth = size.y.min(2048.);
+            let mut fire = FxDesire::new(EntityFxKind::AreaFire, pos + Vec3::Y * 8.);
+            fire.spread = Vec3::new(width, 0., depth) * 0.5;
+            fire.size = width.min(depth).clamp(36., 152.);
+            fire.rate = (width * depth / 1500.).clamp(28., 440.);
+            fire.light = Some(flame_light());
+            out.push(fire);
+
+            let mut smoke = FxDesire::new(EntityFxKind::Smoker, pos + Vec3::Y * 78.);
+            smoke.rate = 12.;
+            smoke.size = width.min(depth).clamp(56., 190.);
+            smoke.size_end = smoke.size * 2.6;
+            smoke.dir = Vec3::new(38., 165., 6.);
+            smoke.spread = Vec3::new(56., 22., 56.);
+            smoke.tint = Color::srgba(0.085, 0.07, 0.065, 0.78);
+            smoke.life = 5.5;
+            smoke.fade = 0.4;
+            out.push(smoke);
         }
         ET_SMOKER | ET_FIRE_COLUMN_SMOKE => out.push(smoker_desire(s, pos)),
         ET_FLAMETHROWER_CHUNK => {

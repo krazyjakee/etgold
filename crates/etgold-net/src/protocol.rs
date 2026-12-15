@@ -408,6 +408,12 @@ pub struct Trajectory {
     pub tr_delta: Vec3,
 }
 
+/// Fire column entity type, also used for Native burning volumes.
+pub const ET_FIRE_COLUMN_SMOKE: i32 = 24;
+/// With this `effect1Time` tag, `pos.tr_base` is the floor centre and
+/// `origin2` the full Z-up trigger size.
+pub const NATIVE_FIRE_AREA: i32 = i32::from_le_bytes(*b"FIRE");
+
 /// Networked entity state (`entityState_t`) matching Wolfenstein: ET 2.60b / ET:Legacy wire layout.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct EntityState {

@@ -17012,6 +17012,7 @@
 {
 "classname" "trigger_hurt"
 "targetname" "ev1_oil_fire"
+"effect" "fire"
 "dmg" "25"
 "spawnflags" "17"
 {
@@ -17783,30 +17784,30 @@
 ( -3760 14800 636 ) ( -3760 15200 636 ) ( -3440 14800 636 ) textures/rubble/debri_m01 0 0 0 1 1
 }
 }
-// 4th Fleet Radio Mast: topples SE onto 4th Fleet HQ 2nd-floor balcony!
+// 4th Fleet Radio Mast: topples south onto the HQ balcony
 {
 "classname" "func_door_rotating"
 "targetname" "ev6_mast_fall"
-"distance" "85"
-"speed" "36"
+"distance" "88.62"
+"speed" "44.31"
 "wait" "-1"
 "dmg" "500"
-"spawnflags" "64"
+"spawnflags" "68"
 {
-( -2832 14168 448.01 ) ( -2832 14232 448.01 ) ( -2832 14168 480.01 ) textures/common/origin 0 0 0 1 1
-( -2768 14168 448.01 ) ( -2768 14168 480.01 ) ( -2768 14232 448.01 ) textures/common/origin 0 0 0 1 1
-( -2832 14168 448.01 ) ( -2832 14168 480.01 ) ( -2768 14168 448.01 ) textures/common/origin 0 0 0 1 1
-( -2832 14232 448.01 ) ( -2768 14232 448.01 ) ( -2832 14232 480.01 ) textures/common/origin 0 0 0 1 1
-( -2832 14168 448.01 ) ( -2768 14168 448.01 ) ( -2832 14232 448.01 ) textures/common/origin 0 0 0 1 1
-( -2832 14168 480.01 ) ( -2832 14232 480.01 ) ( -2768 14168 480.01 ) textures/common/origin 0 0 0 1 1
+( -2158 14192 387.18 ) ( -2158 14208 387.18 ) ( -2158 14192 403.18 ) textures/common/origin 0 0 0 1 1
+( -2142 14192 387.18 ) ( -2142 14192 403.18 ) ( -2142 14208 387.18 ) textures/common/origin 0 0 0 1 1
+( -2158 14192 387.18 ) ( -2158 14192 403.18 ) ( -2142 14192 387.18 ) textures/common/origin 0 0 0 1 1
+( -2158 14208 387.18 ) ( -2142 14208 387.18 ) ( -2158 14208 403.18 ) textures/common/origin 0 0 0 1 1
+( -2158 14192 387.18 ) ( -2142 14192 387.18 ) ( -2158 14208 387.18 ) textures/common/origin 0 0 0 1 1
+( -2158 14192 403.18 ) ( -2158 14208 403.18 ) ( -2142 14192 403.18 ) textures/common/origin 0 0 0 1 1
 }
 {
-( -2848 14168 448.01 ) ( -2848 14232 448.01 ) ( -2848 14168 1280.01 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( -2752 14168 448.01 ) ( -2752 14168 1280.01 ) ( -2752 14232 448.01 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( -2848 14168 448.01 ) ( -2848 14168 1280.01 ) ( -2752 14168 448.01 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( -2848 14232 448.01 ) ( -2752 14232 448.01 ) ( -2848 14232 1280.01 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( -2848 14168 448.01 ) ( -2752 14168 448.01 ) ( -2848 14232 448.01 ) textures/metal_misc/ametal_m01 0 0 0 1 1
-( -2848 14168 1280.01 ) ( -2848 14232 1280.01 ) ( -2752 14168 1280.01 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( -2198 14180 395.18 ) ( -2198 14220 395.18 ) ( -2198 14180 1175.89 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( -2102 14180 395.18 ) ( -2102 14180 1175.89 ) ( -2102 14220 395.18 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( -2198 14180 395.18 ) ( -2198 14180 1175.89 ) ( -2102 14180 395.18 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( -2198 14220 395.18 ) ( -2102 14220 395.18 ) ( -2198 14220 1175.89 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( -2198 14180 395.18 ) ( -2102 14180 395.18 ) ( -2198 14220 395.18 ) textures/metal_misc/ametal_m01 0 0 0 1 1
+( -2198 14180 1175.89 ) ( -2198 14220 1175.89 ) ( -2102 14180 1175.89 ) textures/metal_misc/ametal_m01 0 0 0 1 1
 }
 }
 // Event #7: Hospital Munitions Rail Chain

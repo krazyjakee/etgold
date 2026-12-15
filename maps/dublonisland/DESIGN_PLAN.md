@@ -137,8 +137,7 @@ Every dynamic event uses **zero custom map scripts**—built entirely from ETGol
      - `roro_cavein_kill` (`trigger_hurt`, Start Off + Once, `dmg 999`, `spawnflags 8` No Protection) **instantly crushes every player still trapped inside the subterranean war room**;
      - `roro_cavein_rubble` (`func_static`, Start Invisible) toggles solid & visible, permanently sealing the collapsed chamber with giant basalt boulders and shattered concrete slabs while exposing a blasted hillside trench shortcut above it!
 6. **🗼 Event #6 — 4th Fleet Citadel Cave-In & Falling Steel Radio Mast Bridge (`citadel_bunker_collapse`):**
-   - Detonating the Admiral's Hilltop Air-Raid Tunnel collapses the bunker interior (`trigger_hurt` `dmg 999` + `func_static` roof slabs) AND fires `citadel_radio_mast_fall` (`func_door_rotating`, `X-Axis Hinge`, `distance 85`, `speed 36`, `wait -1`, `dmg 500` crusher):
-   - The towering **4th Fleet Steel Radio Mast** groans and **topples across the courtyard**, crashing onto the 2nd-floor balcony of the **4th Fleet Naval HQ** to create a **brand-new walkable steel truss ramp** straight into the **Cipher Books** room!
+   - Three seconds after the bunker falls, `ev6_mast_fall` exposes the rubble and starts the hinged mast. The generator computes the angle from the road height to the north balcony rail. The mast takes two seconds to fall and stays down as a ramp to the second floor of Fleet HQ.
 7. **🚂 Event #7 — Naval Hospital Narrow-Gauge Ordnance Rail Chain (`hospital_munitions_dump`):**
    - Blowing the cliff munitions bunker beside the Rock-Crushing Platform ignites four loaded narrow-gauge ordnance minecarts (`target_delay` `0.4s / 0.8s / 1.2s / 1.6s` → `func_explosive`), culminating in a massive blast that **blows the rear wall off the Northeast Shoreline Concrete Pillbox**, opening an uncontested boat beachhead directly onto Kuchua's north shore!
 
