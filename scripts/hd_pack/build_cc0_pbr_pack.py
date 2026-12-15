@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import io
 import json
-import shutil
 import sys
 import urllib.request
 import zipfile

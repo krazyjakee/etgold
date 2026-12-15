@@ -34,7 +34,6 @@ import argparse
 import math
 import sys
 from pathlib import Path
-from typing import Sequence
 
 import bmesh
 import bpy

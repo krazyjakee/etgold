@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -878,6 +879,45 @@ def separate_coplanar_faces(min_overlap: float = 0.25, max_gap: float = 0.1) -> 
     for obj in {faces[i][0] for i in moves}:
         obj.data.update()
     return len(moves)
+
+
+def ensure_glb_foliage_alpha_mask(
+    glb_path: Path,
+    matches: Callable[[dict], bool],
+    cutoff: float,
+    *,
+    override_cutoff: bool = False,
+) -> None:
+    """Restore MASK after stripping preview textures disconnects the Blender alpha socket."""
+    raw = glb_path.read_bytes()
+    magic, version, _ = struct.unpack_from("<4sII", raw)
+    if magic != b"glTF" or version != 2 or raw[16:20] != b"JSON":
+        return
+    size = struct.unpack_from("<I", raw, 12)[0]
+    gltf = json.loads(raw[20 : 20 + size].decode("utf-8"))
+    changed = False
+    for mat in gltf.get("materials", []):
+        if not matches(mat):
+            continue
+        if mat.get("alphaMode") != "MASK" or (
+            override_cutoff and mat.get("alphaCutoff") != cutoff
+        ):
+            mat["alphaMode"] = "MASK"
+            mat["alphaCutoff"] = cutoff
+            changed = True
+        if not mat.get("doubleSided"):
+            mat["doubleSided"] = True
+            changed = True
+    if not changed:
+        return
+
+    # Only the first chunk changes. Keep binary data and any extension chunks verbatim.
+    payload = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    payload += b" " * (-len(payload) % 4)
+    tail = memoryview(raw)[20 + size :]
+    total = 20 + len(payload) + len(tail)
+    header = struct.pack("<4sIII4s", magic, version, total, len(payload), b"JSON")
+    glb_path.write_bytes(b"".join((header, payload, tail)))
 
 
 def export_glb(

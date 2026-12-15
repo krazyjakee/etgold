@@ -31,7 +31,6 @@ import dublon_kit as K  # noqa: E402
 from dublon_kit import Acc, Vector, prop_lib  # noqa: E402
 
 import bpy  # noqa: E402
-from mathutils import Matrix  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 OUT_DIR = K.MAP_DIR / "src" / "models" / "vehicles"

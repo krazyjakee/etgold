@@ -21,12 +21,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import bkit as B  # noqa: E402
 import dublon_kit as K  # noqa: E402
 from bkit import (BB, SKIRT_Z, T_BOARD, T_CONC, T_CORRUGATED, T_DARK, T_FLOOR, T_LOUVER, T_RUST,  # noqa: E402
                   T_SHINGLE, T_SIDING, T_STEEL, T_STEEL_DOOR, T_STONE, T_STUCCO, T_STUCCO_CREAM,
-                  T_TILE, T_TIMBER, T_WOOD_DOOR)
-from dublon_kit import Vector, prop_lib  # noqa: E402
+                  T_TILE, T_TIMBER)
+from dublon_kit import prop_lib  # noqa: E402
 from mathutils import Matrix  # noqa: E402
 
 HERE = Path(__file__).resolve().parent

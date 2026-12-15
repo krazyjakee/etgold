@@ -5,7 +5,7 @@ dead snags, juniper bushes, frosted willow shrubs, and low alpine heather clumps
 share one cohesive Nordic winter-night palette with natural height stratification.
 """
 
-from math import cos, pi, sin, tau
+from math import cos, sin, tau
 from pathlib import Path
 from random import Random
 import sys

@@ -26,9 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import math
-import struct
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -661,49 +659,9 @@ def build_collision() -> None:
 
 
 def ensure_glb_foliage_alpha_mask(glb_path: Path, material_name: str, cutoff: float = 0.5) -> None:
-    """Guarantee glTF foliage material carries `alphaMode: MASK`, `alphaCutoff`, `doubleSided: true`."""
-    raw = glb_path.read_bytes()
-    magic, version, _total_len = struct.unpack_from("<4sII", raw, 0)
-    if magic != b"glTF" or version != 2:
-        return
-    chunks: list[tuple[bytes, bytes]] = []
-    offset = 12
-    while offset + 8 <= len(raw):
-        clen, ctype = struct.unpack_from("<I4s", raw, offset)
-        offset += 8
-        chunks.append((ctype, raw[offset : offset + clen]))
-        offset += clen
-    if not chunks or chunks[0][0] != b"JSON":
-        return
-
-    gltf = json.loads(chunks[0][1].decode("utf-8"))
-    changed = False
-    for mat in gltf.get("materials", []):
-        if mat.get("name") == material_name:
-            if mat.get("alphaMode") != "MASK":
-                mat["alphaMode"] = "MASK"
-                changed = True
-            if mat.get("alphaCutoff") != cutoff:
-                mat["alphaCutoff"] = cutoff
-                changed = True
-            if not mat.get("doubleSided"):
-                mat["doubleSided"] = True
-                changed = True
-
-    if not changed:
-        return
-
-    new_json = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    pad = (-len(new_json)) % 4
-    if pad:
-        new_json += b" " * pad
-    new_chunks = [(b"JSON", new_json)] + chunks[1:]
-    total_len = 12 + sum(8 + len(data) for _, data in new_chunks)
-    out = bytearray(struct.pack("<4sII", b"glTF", 2, total_len))
-    for ctype, data in new_chunks:
-        out.extend(struct.pack("<I4s", len(data), ctype))
-        out.extend(data)
-    glb_path.write_bytes(bytes(out))
+    prop_lib.ensure_glb_foliage_alpha_mask(
+        glb_path, lambda mat: mat.get("name") == material_name, cutoff, override_cutoff=True
+    )
 
 
 def build_scene(preview_manifest: dict[str, dict], *, lod1: bool = False) -> None:

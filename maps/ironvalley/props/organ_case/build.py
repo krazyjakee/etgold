@@ -4,7 +4,6 @@ Wall-hug, SOLID. 64 x 24 x 96u, back flush at Y = +12, faces -Y (gallery west wa
     blender --background --python maps/ironvalley/props/organ_case/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

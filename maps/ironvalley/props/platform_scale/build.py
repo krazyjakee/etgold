@@ -4,7 +4,6 @@ Wall-hug, SOLID. 30 x 24 x 44u: platform toward -Y, column + beam at the back (+
     blender --background --python maps/ironvalley/props/platform_scale/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

@@ -4,7 +4,6 @@ Wall-hug, SOLID. 30 x 16 x 40u, back flush at Y = +8, faces -Y. Generic, no make
     blender --background --python maps/ironvalley/props/telephone_switchboard/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

@@ -38,7 +38,6 @@ sys.path.insert(0, str(HERE.parent / "buildings"))
 import dublon_kit as K  # noqa: E402
 from bkit import (  # noqa: E402
     BB,
-    T_CONC,
     T_DARK,
     T_FLOOR,
     T_LOUVER,

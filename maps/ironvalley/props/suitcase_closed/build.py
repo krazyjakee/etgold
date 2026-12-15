@@ -4,7 +4,6 @@ Low floor, non-solid. 26 x 10 x 18u (suitcase 26 x 8 x 18 standing upright; hand
     blender --background --python maps/ironvalley/props/suitcase_closed/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

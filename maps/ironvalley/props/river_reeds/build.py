@@ -7,9 +7,7 @@ Cluster of riverbank cattails (`catail1`) and tall arching sedge grass (`grassfo
 
 from __future__ import annotations
 
-import json
 import math
-import struct
 import sys
 from pathlib import Path
 
@@ -203,45 +201,11 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
 
 
 def ensure_glb_foliage_alpha_mask(glb_path: Path) -> None:
-    raw = glb_path.read_bytes()
-    magic, version, _ = struct.unpack_from("<4sII", raw, 0)
-    if magic != b"glTF" or version != 2:
-        return
-    chunks: list[tuple[bytes, bytes]] = []
-    offset = 12
-    while offset + 8 <= len(raw):
-        clen, ctype = struct.unpack_from("<I4s", raw, offset)
-        offset += 8
-        chunks.append((ctype, raw[offset : offset + clen]))
-        offset += clen
-    if not chunks or chunks[0][0] != b"JSON":
-        return
-    gltf = json.loads(chunks[0][1].decode("utf-8"))
-    modified = False
-    for mat in gltf.get("materials", []):
-        mname = (mat.get("name") or "").lower()
-        extras = mat.get("extras") or {}
-        if mname in VFS_ALPHA_SET or extras.get("etgold_vfs_texture") in VFS_ALPHA_SET:
-            if mat.get("alphaMode") != "MASK":
-                mat["alphaMode"] = "MASK"
-                mat["alphaCutoff"] = 0.45
-                modified = True
-            if not mat.get("doubleSided", False):
-                mat["doubleSided"] = True
-                modified = True
-    if not modified:
-        return
-    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    pad = (-len(json_bytes)) % 4
-    if pad:
-        json_bytes += b" " * pad
-    new_chunks = [(b"JSON", json_bytes)] + chunks[1:]
-    total_len = 12 + sum(8 + len(d) for _, d in new_chunks)
-    out = bytearray(struct.pack("<4sII", b"glTF", 2, total_len))
-    for ctype, data in new_chunks:
-        out.extend(struct.pack("<I4s", len(data), ctype))
-        out.extend(data)
-    glb_path.write_bytes(bytes(out))
+    def matches(mat: dict) -> bool:
+        vfs = (mat.get("extras") or {}).get("etgold_vfs_texture")
+        return (mat.get("name") or "").lower() in VFS_ALPHA_SET or vfs in VFS_ALPHA_SET
+
+    prop_lib.ensure_glb_foliage_alpha_mask(glb_path, matches, 0.45)
 
 
 def main() -> None:

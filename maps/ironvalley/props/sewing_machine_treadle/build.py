@@ -5,7 +5,6 @@ Generic: no maker's name or decals on the head.
     blender --background --python maps/ironvalley/props/sewing_machine_treadle/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

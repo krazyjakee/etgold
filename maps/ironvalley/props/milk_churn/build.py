@@ -4,7 +4,6 @@ Low floor, non-solid (28u). 12 x 12 x 28u.
     blender --background --python maps/ironvalley/props/milk_churn/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

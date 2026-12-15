@@ -4,7 +4,6 @@ Wall-hug, SOLID (chest only; the candle rack above is open). 24 x 12 x 40u, back
     blender --background --python maps/ironvalley/props/votive_candle_stand/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 
