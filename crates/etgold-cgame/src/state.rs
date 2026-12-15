@@ -527,17 +527,7 @@ impl CGameRuntime {
         self.screen_fade = ScreenFadeState::default();
     }
 
-    /// Handle `map_restart` (`CG_MapRestart` + the engine clearing `cl.cmds`): drop stale
-    /// prediction commands, buffered snapshots, event cursors and transient HUD state while
-    /// keeping configstring-derived level state.
-    pub fn map_restart(&mut self) {
-        self.interpolator.reset();
-        self.prediction.reset();
-        self.events.reset();
-        self.viewmodel = ViewModelState::default();
-        self.weapon_selection.reset();
-        self.view.reset();
-        self.latest_entities.clear();
+    fn reset_frame_state(&mut self) {
         self.flamethrower_blow.clear();
         self.frame_flamethrower_firing.clear();
         self.frame_flame_loops.clear();
@@ -557,6 +547,20 @@ impl CGameRuntime {
         self.speaker_next_ms.clear();
         self.tank_engine.clear();
         self.prev_weapons = [0; 2];
+    }
+
+    /// Handle `map_restart` (`CG_MapRestart` + the engine clearing `cl.cmds`): drop stale
+    /// prediction commands, buffered snapshots, event cursors and transient HUD state while
+    /// keeping configstring-derived level state.
+    pub fn map_restart(&mut self) {
+        self.interpolator.reset();
+        self.prediction.reset();
+        self.events.reset();
+        self.viewmodel = ViewModelState::default();
+        self.weapon_selection.reset();
+        self.view.reset();
+        self.latest_entities.clear();
+        self.reset_frame_state();
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
         self.state.active_capture_zone = None;
@@ -675,25 +679,7 @@ impl CGameModule for CGameRuntime {
         self.weapon_selection.reset();
         self.view.reset();
         self.latest_entities.clear();
-        self.flamethrower_blow.clear();
-        self.frame_flamethrower_firing.clear();
-        self.frame_flame_loops.clear();
-        self.looping_entities.clear();
-        self.triggered_mines.clear();
-        self.frame_triggered_mines.clear();
-        self.local_tick_interp.reset();
-        self.latest_view_base_origin = Vec3::ZERO;
-        self.crouch_eye_in_water = false;
-        self.grenade_last_time = 0;
-        self.last_hit_state = None;
-        self.dynamic_colliders_scratch.clear();
-        self.dynamic_collider_index.clear();
-        self.tank_hulls_scratch.clear();
-        self.frame_vehicle_moves_scratch.clear();
-        self.frame_path_interner.clear();
-        self.speaker_next_ms.clear();
-        self.tank_engine.clear();
-        self.prev_weapons = [0; 2];
+        self.reset_frame_state();
         self.reset_scripted_visuals();
         self.last_frame_time = None;
         self.last_server_count = None;
@@ -727,25 +713,7 @@ impl CGameModule for CGameRuntime {
         self.sync_vehicle_defs();
         self.weapon_selection.reset();
         self.view.reset();
-        self.flamethrower_blow.clear();
-        self.frame_flamethrower_firing.clear();
-        self.frame_flame_loops.clear();
-        self.looping_entities.clear();
-        self.triggered_mines.clear();
-        self.frame_triggered_mines.clear();
-        self.local_tick_interp.reset();
-        self.latest_view_base_origin = Vec3::ZERO;
-        self.crouch_eye_in_water = false;
-        self.grenade_last_time = 0;
-        self.last_hit_state = None;
-        self.dynamic_colliders_scratch.clear();
-        self.dynamic_collider_index.clear();
-        self.tank_hulls_scratch.clear();
-        self.frame_vehicle_moves_scratch.clear();
-        self.frame_path_interner.clear();
-        self.speaker_next_ms.clear();
-        self.tank_engine.clear();
-        self.prev_weapons = [0; 2];
+        self.reset_frame_state();
         self.reset_scripted_visuals();
         self.last_server_count = None;
         // `CG_ParseModInfo`: fixed physics / pmove settings feed prediction. A server without

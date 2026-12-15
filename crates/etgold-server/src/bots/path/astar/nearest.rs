@@ -3,110 +3,6 @@ use glam::Vec3;
 
 use super::super::filter::{DynamicNavState, PathFilter};
 
-#[allow(clippy::too_many_arguments)]
-fn scan_passable_tile(
-    tile_idx: usize,
-    tile: &NavTile,
-    pos: Vec3,
-    max_dist_sq: f32,
-    filter: &PathFilter,
-    dynamic: &DynamicNavState,
-    best_score: &mut f32,
-    best: &mut Option<(NavPolyRef, Vec3, f32)>,
-) {
-    if tile.polys.is_empty() {
-        return;
-    }
-    let tile_dist_sq = aabb_distance_squared(pos, tile.mins, tile.maxs);
-    if tile_dist_sq > max_dist_sq || tile_dist_sq > *best_score {
-        return;
-    }
-    let Ok(tile_u16) = u16::try_from(tile_idx) else {
-        return;
-    };
-    for (poly_idx, poly) in tile.polys.iter().enumerate() {
-        let Ok(poly_u16) = u16::try_from(poly_idx) else {
-            break;
-        };
-        let poly_ref = NavPolyRef::new(tile_u16, poly_u16);
-        if !filter.allows_poly(poly, poly_ref, dynamic) {
-            continue;
-        }
-        let poly_dist_sq = aabb_distance_squared(pos, poly.mins, poly.maxs);
-        if poly_dist_sq > max_dist_sq || poly_dist_sq > *best_score {
-            continue;
-        }
-        let closest = closest_point_on_poly(tile, poly, pos);
-        if !closest.is_finite() {
-            continue;
-        }
-        let d = closest - pos;
-        let dist_sq = d.length_squared();
-        if dist_sq > max_dist_sq {
-            continue;
-        }
-        // Prefer same-floor polygons over overhead roofs/hillsides in tunnels and multi-story
-        // interiors while keeping the hard radius check in true Euclidean distance.
-        let weighted_score = d.x * d.x + d.y * d.y + (d.z * 2.5) * (d.z * 2.5);
-        if best.is_none() || weighted_score < *best_score {
-            *best_score = weighted_score;
-            *best = Some((poly_ref, closest, dist_sq.sqrt()));
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn scan_goal_tile(
-    tile_idx: usize,
-    tile: &NavTile,
-    pos: Vec3,
-    max_dist_sq: f32,
-    tie_eps_sq: f32,
-    filter: &PathFilter,
-    dynamic: &DynamicNavState,
-    best_score: &mut f32,
-    best: &mut Option<(NavPolyRef, Vec3, f32, bool)>,
-) {
-    if tile.polys.is_empty() {
-        return;
-    }
-    let tile_dist_sq = aabb_distance_squared(pos, tile.mins, tile.maxs);
-    if tile_dist_sq > max_dist_sq || tile_dist_sq > *best_score + tie_eps_sq {
-        return;
-    }
-    let Ok(tile_u16) = u16::try_from(tile_idx) else {
-        return;
-    };
-    for (poly_idx, poly) in tile.polys.iter().enumerate() {
-        let Ok(poly_u16) = u16::try_from(poly_idx) else {
-            break;
-        };
-        let poly_dist_sq = aabb_distance_squared(pos, poly.mins, poly.maxs);
-        if poly_dist_sq > max_dist_sq || poly_dist_sq > *best_score + tie_eps_sq {
-            continue;
-        }
-        let closest = closest_point_on_poly(tile, poly, pos);
-        if !closest.is_finite() {
-            continue;
-        }
-        let d = closest - pos;
-        let dist_sq = d.length_squared();
-        if dist_sq > max_dist_sq {
-            continue;
-        }
-        let weighted_score = d.x * d.x + d.y * d.y + (d.z * 2.5) * (d.z * 2.5);
-        let poly_ref = NavPolyRef::new(tile_u16, poly_u16);
-        let passable = filter.allows_poly(poly, poly_ref, dynamic);
-        let closer = weighted_score + tie_eps_sq < *best_score;
-        let tied = (weighted_score - *best_score).abs() <= tie_eps_sq;
-        let better = best.is_none_or(|(_, _, _, bp)| closer || (tied && passable && !bp));
-        if better {
-            *best_score = weighted_score;
-            *best = Some((poly_ref, closest, dist_sq.sqrt(), passable));
-        }
-    }
-}
-
 /// Locate the closest polygon on `nav` satisfying `filter` and `dynamic` within `max_dist`.
 #[must_use]
 pub fn find_nearest_passable_poly(
@@ -116,82 +12,7 @@ pub fn find_nearest_passable_poly(
     filter: &PathFilter,
     dynamic: &DynamicNavState,
 ) -> Option<(NavPolyRef, Vec3, f32)> {
-    if !pos.is_finite()
-        || !max_dist.is_finite()
-        || max_dist < 0.0
-        || !filter.min_clearance.is_finite()
-    {
-        return None;
-    }
-
-    let max_dist_sq = max_dist * max_dist;
-    let mut best_score = f32::INFINITY;
-    let mut best: Option<(NavPolyRef, Vec3, f32)> = None;
-
-    match nav.tile_window_for_xy(
-        pos.x - max_dist,
-        pos.x + max_dist,
-        pos.y - max_dist,
-        pos.y + max_dist,
-    ) {
-        NavTileWindow::Empty => return None,
-        NavTileWindow::Grid {
-            cols,
-            tx_lo,
-            tx_hi,
-            ty_lo,
-            ty_hi,
-        } => {
-            let mut dense_ok = true;
-            'grid: for ty in ty_lo..=ty_hi {
-                for tx in tx_lo..=tx_hi {
-                    let direct_idx = ty * cols + tx;
-                    let Some(tile) = nav.tiles.get(direct_idx) else {
-                        dense_ok = false;
-                        break 'grid;
-                    };
-                    if usize::from(tile.tx) != tx || usize::from(tile.ty) != ty {
-                        dense_ok = false;
-                        break 'grid;
-                    }
-                    scan_passable_tile(
-                        direct_idx,
-                        tile,
-                        pos,
-                        max_dist_sq,
-                        filter,
-                        dynamic,
-                        &mut best_score,
-                        &mut best,
-                    );
-                }
-            }
-            if dense_ok {
-                return best;
-            }
-            best_score = f32::INFINITY;
-            best = None;
-        }
-        NavTileWindow::Linear => {}
-    }
-
-    for (tile_idx, tile) in nav.tiles.iter().enumerate() {
-        if u16::try_from(tile_idx).is_err() {
-            break;
-        }
-        scan_passable_tile(
-            tile_idx,
-            tile,
-            pos,
-            max_dist_sq,
-            filter,
-            dynamic,
-            &mut best_score,
-            &mut best,
-        );
-    }
-
-    best
+    nearest_poly(nav, pos, max_dist, filter, dynamic, Snap::Passable)
 }
 
 /// Snap a path goal to the nearest polygon on `nav` within `max_dist`, returning `None` if the
@@ -204,6 +25,28 @@ pub(super) fn find_nearest_goal_poly(
     filter: &PathFilter,
     dynamic: &DynamicNavState,
 ) -> Option<(NavPolyRef, Vec3, f32)> {
+    nearest_poly(nav, pos, max_dist, filter, dynamic, Snap::Goal)
+}
+
+enum Snap {
+    Passable,
+    Goal,
+}
+
+struct Candidate {
+    score: f32,
+    // A blocked goal still competes for nearest, but cannot supply a path endpoint.
+    hit: Option<(NavPolyRef, Vec3, f32)>,
+}
+
+fn nearest_poly(
+    nav: &EgwNavMesh,
+    pos: Vec3,
+    max_dist: f32,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+    snap: Snap,
+) -> Option<(NavPolyRef, Vec3, f32)> {
     if !pos.is_finite()
         || !max_dist.is_finite()
         || max_dist < 0.0
@@ -212,11 +55,63 @@ pub(super) fn find_nearest_goal_poly(
         return None;
     }
 
-    const TIE_EPS_SQ: f32 = 1e-4;
+    let tie_eps_sq = match snap {
+        Snap::Passable => 0.0,
+        Snap::Goal => 1e-4,
+    };
     let max_dist_sq = max_dist * max_dist;
-    let mut best_score = f32::INFINITY;
-    let mut best: Option<(NavPolyRef, Vec3, f32, bool)> = None;
+    let scan_tile = |tile_idx: usize, tile: &NavTile, best: &mut Option<Candidate>| {
+        let Ok(tile_id) = u16::try_from(tile_idx) else {
+            return;
+        };
+        let mut best_score = best.as_ref().map_or(f32::INFINITY, |c| c.score);
+        let tile_dist_sq = aabb_distance_squared(pos, tile.mins, tile.maxs);
+        if tile.polys.is_empty()
+            || tile_dist_sq > max_dist_sq
+            || tile_dist_sq > best_score + tie_eps_sq
+        {
+            return;
+        }
+        for (idx, poly) in tile.polys.iter().enumerate() {
+            let Ok(poly_id) = u16::try_from(idx) else {
+                break;
+            };
+            let poly_dist_sq = aabb_distance_squared(pos, poly.mins, poly.maxs);
+            if poly_dist_sq > max_dist_sq || poly_dist_sq > best_score + tie_eps_sq {
+                continue;
+            }
+            let poly_ref = NavPolyRef::new(tile_id, poly_id);
+            let passable = filter.allows_poly(poly, poly_ref, dynamic);
+            if !passable && matches!(snap, Snap::Passable) {
+                continue;
+            }
+            let closest = closest_point_on_poly(tile, poly, pos);
+            if !closest.is_finite() {
+                continue;
+            }
+            let d = closest - pos;
+            let dist_sq = d.length_squared();
+            if dist_sq > max_dist_sq {
+                continue;
+            }
+            // Prefer the same floor in tunnels and interiors, but use true distance for the radius.
+            let score = d.x * d.x + d.y * d.y + (d.z * 2.5) * (d.z * 2.5);
+            let closer = score + tie_eps_sq < best_score;
+            let tied = (score - best_score).abs() <= tie_eps_sq;
+            if best
+                .as_ref()
+                .is_none_or(|c| closer || (tied && passable && c.hit.is_none()))
+            {
+                best_score = score;
+                *best = Some(Candidate {
+                    score,
+                    hit: passable.then(|| (poly_ref, closest, dist_sq.sqrt())),
+                });
+            }
+        }
+    };
 
+    let mut best = None;
     match nav.tile_window_for_xy(
         pos.x - max_dist,
         pos.x + max_dist,
@@ -231,62 +126,34 @@ pub(super) fn find_nearest_goal_poly(
             ty_lo,
             ty_hi,
         } => {
-            let mut dense_ok = true;
+            let mut dense = true;
             'grid: for ty in ty_lo..=ty_hi {
                 for tx in tx_lo..=tx_hi {
-                    let direct_idx = ty * cols + tx;
-                    let Some(tile) = nav.tiles.get(direct_idx) else {
-                        dense_ok = false;
+                    let idx = ty * cols + tx;
+                    let Some(tile) = nav.tiles.get(idx) else {
+                        dense = false;
                         break 'grid;
                     };
                     if usize::from(tile.tx) != tx || usize::from(tile.ty) != ty {
-                        dense_ok = false;
+                        dense = false;
                         break 'grid;
                     }
-                    scan_goal_tile(
-                        direct_idx,
-                        tile,
-                        pos,
-                        max_dist_sq,
-                        TIE_EPS_SQ,
-                        filter,
-                        dynamic,
-                        &mut best_score,
-                        &mut best,
-                    );
+                    scan_tile(idx, tile, &mut best);
                 }
             }
-            if dense_ok {
-                return best.and_then(|(poly_ref, closest, dist, passable)| {
-                    passable.then_some((poly_ref, closest, dist))
-                });
+            if dense {
+                return best.and_then(|candidate| candidate.hit);
             }
-            best_score = f32::INFINITY;
+            // Restart in storage order to preserve ties on non-row-major meshes.
             best = None;
         }
         NavTileWindow::Linear => {}
     }
 
-    for (tile_idx, tile) in nav.tiles.iter().enumerate() {
-        if u16::try_from(tile_idx).is_err() {
-            break;
-        }
-        scan_goal_tile(
-            tile_idx,
-            tile,
-            pos,
-            max_dist_sq,
-            TIE_EPS_SQ,
-            filter,
-            dynamic,
-            &mut best_score,
-            &mut best,
-        );
+    for (idx, tile) in nav.tiles.iter().take(usize::from(u16::MAX) + 1).enumerate() {
+        scan_tile(idx, tile, &mut best);
     }
-
-    best.and_then(|(poly_ref, closest, dist, passable)| {
-        passable.then_some((poly_ref, closest, dist))
-    })
+    best.and_then(|candidate| candidate.hit)
 }
 
 fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, point: Vec3) -> Vec3 {
@@ -356,4 +223,37 @@ fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, point: Vec3) -> Vec3 {
         }
     }
     best
+}
+
+#[test]
+fn blocked_goal_only_yields_to_a_passable_tie() {
+    use crate::bots::{
+        BotTeam,
+        tests::{empty_tile, make_navmesh, push_quad_poly},
+    };
+    use etgold_bsp::NAV_AREA_WALKABLE as WALK;
+
+    let mut tile = empty_tile(0, 0);
+    push_quad_poly(&mut tile, 0, 0., 0., 64., 64., 0., WALK, 0.);
+    let open = push_quad_poly(&mut tile, 0, 64., 0., 128., 64., 0., WALK, 64.);
+    let filter = PathFilter::infantry(BotTeam::Axis, false);
+    let dynamic = DynamicNavState::new();
+    let mut nav = make_navmesh(vec![tile], [1, 1], vec![]);
+    for dims in [[1, 1], [2, 2]] {
+        nav.grid_dims = dims;
+        let inside = Vec3::new(60., 32., 0.);
+        let edge = Vec3::new(64., 32., 0.);
+        assert_eq!(
+            find_nearest_passable_poly(&nav, inside, 8., &filter, &dynamic),
+            Some((open, edge, 4.))
+        );
+        assert_eq!(
+            find_nearest_goal_poly(&nav, inside, 8., &filter, &dynamic),
+            None
+        );
+        assert_eq!(
+            find_nearest_goal_poly(&nav, edge, 8., &filter, &dynamic),
+            Some((open, edge, 0.))
+        );
+    }
 }
