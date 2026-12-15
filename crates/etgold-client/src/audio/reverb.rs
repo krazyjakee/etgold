@@ -1,8 +1,9 @@
 //! Cheap environmental reverb: caves, bunkers and halls ring, open ground stays dry.
 //!
 //! - One shared [`FreeverbNode`] ([`ReverbBusNode`]) fed by a per-voice [`SendNode`] on combat,
-//!   vehicle, and proximity-voice pools, damped through a post-reverb lowpass before returning into
-//!   the effects bus (map `.sps` ambient loops and distant baked-echo layers stay dry).
+//!   vehicle one-shot, and proximity-voice pools, damped through a lowpass before returning
+//!   to the effects bus. Map `.sps` ambient loops and distant baked-echo layers stay dry.
+//! - Sustained vehicle tones get short stereo reflections with no recirculating delay.
 //! - "How enclosed" a point is comes from a handful of BSP ray probes (sky / unobstructed rays
 //!   count as open), cached on a coarse grid so repeat sounds from the same area cost a lookup.
 //! - Each voice's send level follows the enclosure **at the sound** (a shot inside a bunker rings
@@ -19,6 +20,8 @@
 //! debriefing and its music), and its tail is flushed whenever the listener teleports (spawn,
 //! intermission camera) or the reverb resumes, so a tail from one place never keeps ringing,
 //! re-tuned to another room's size, somewhere else.
+
+mod vehicle;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,6 +44,9 @@ use crate::render::coords::bevy_to_et_pos;
 use crate::render::multiview::MultiviewCamera;
 use crate::render::{MapCollision, SkyPortalCamera};
 use crate::ui::CvarStore;
+
+pub use vehicle::VehicleReflectionsNode;
+pub(super) use vehicle::vehicle_loop_send;
 
 /// Marks a sample player that must stay dry (music and UI/menu sounds, even when positional).
 #[derive(Component, Debug, Clone, Copy, Default)]
@@ -348,6 +354,16 @@ fn in_intermission(session: &ClientGameSession) -> bool {
 /// effects bus).
 pub fn spawn_reverb_bus(commands: &mut Commands, output: impl NodeLabel + Clone) {
     use bevy_seedling::prelude::Connect;
+    commands
+        .spawn((
+            vehicle::VehicleReflectionsBus,
+            VehicleReflectionsNode::default(),
+        ))
+        .chain_node(UnderwaterLowpassNode {
+            cutoff_hz: REVERB_OUTPUT_LOWPASS_HZ,
+        })
+        .connect(output.clone());
+
     let (room_size, damping) = reverb_room(Enclosure::OPEN);
     commands
         .spawn((
@@ -395,6 +411,7 @@ pub fn update_environmental_reverb(
         ),
     >,
     mut reverb: Query<&mut FreeverbNode, With<ReverbBusNode>>,
+    mut reflections: Query<&mut VehicleReflectionsNode>,
     mut sends: Query<(&mut SendNode, &EffectOf)>,
     players: Query<(
         Option<&GlobalTransform>,
@@ -430,6 +447,9 @@ pub fn update_environmental_reverb(
         for mut node in &mut reverb {
             node.pause = true;
         }
+        for mut node in &mut reflections {
+            node.paused = true;
+        }
         for (mut send, _) in &mut sends {
             if send.send_volume != SeedlingVolume::SILENT {
                 send.send_volume = SeedlingVolume::SILENT;
@@ -462,6 +482,12 @@ pub fn update_environmental_reverb(
         };
         state.room_size += (room_target - state.room_size) * k;
         state.damping += (damping_target - state.damping) * k;
+        for mut node in &mut reflections {
+            if node.paused || teleported {
+                node.paused = false;
+                node.reset.notify();
+            }
+        }
         for mut node in &mut reverb {
             if node.pause || teleported {
                 // Pausing retains the delay buffers. Flush the old tail on resume or teleport.
@@ -706,6 +732,55 @@ mod tests {
         app.update();
         assert_eq!(send_amplitude(&app, local), 0.0);
         assert_eq!(send_amplitude(&app, nearby), 0.0);
+    }
+
+    #[test]
+    fn vehicle_loops_reflect_near_surfaces_and_obey_the_reverb_switch() {
+        use crate::audio::channels::et_vehicle_spatial_node;
+
+        let mut app = reverb_app();
+        let mut cvars = etgold_cvar::CvarRegistry::new();
+        crate::audio::settings::register_audio_cvars(&mut cvars);
+        app.insert_resource(CvarStore(cvars));
+        let bus = app
+            .world_mut()
+            .spawn(VehicleReflectionsNode::default())
+            .id();
+        let clip = app.world().resource::<MapCollision>().clip.clone().unwrap();
+        let mut cache = app.world_mut().resource_mut::<EnclosureCache>();
+        cache.sync_map(&clip);
+        cache.cells.insert(
+            IVec3::X,
+            Some(Enclosure {
+                enclosed: 0.35,
+                mean_distance: 80.0,
+            }),
+        );
+        let engine = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(Vec3::X * CELL_SIZE),
+                sample_effects![
+                    vehicle_loop_send(),
+                    et_vehicle_spatial_node(1000.0, 1.0, 0.25, 8000.0, true)
+                ],
+            ))
+            .id();
+        app.update();
+        let expected = reverb_send_gain(0.35, 1.0, 1.0, 1.0);
+        assert!(expected > 0.0);
+        assert!((send_amplitude(&app, engine) - expected).abs() < 1e-6);
+        for amount in [0.0, 1.0] {
+            app.world_mut()
+                .resource_mut::<CvarStore>()
+                .0
+                .set_f32(REVERB_CVAR, amount)
+                .unwrap();
+            app.update();
+            let node = app.world().get::<VehicleReflectionsNode>(bus).unwrap();
+            assert_eq!(node.paused, amount == 0.0);
+            assert!((send_amplitude(&app, engine) - expected * amount).abs() < 1e-6);
+        }
     }
 
     #[test]

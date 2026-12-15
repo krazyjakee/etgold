@@ -13,7 +13,9 @@ use super::model::{
     TurretAudioOutput,
 };
 use super::state::ActiveVehicleEngine;
-use crate::audio::buses::{VehicleSpatialPool, linear_to_seedling_volume, spatial_sample_priority};
+use crate::audio::buses::{
+    VehicleOneShotPool, VehicleSpatialPool, linear_to_seedling_volume, spatial_sample_priority,
+};
 use crate::audio::channels::{
     audible_cutoff_distance, et_local_vehicle_distance_attenuation,
     et_vehicle_distance_attenuation, et_vehicle_spatial_node,
@@ -180,7 +182,7 @@ pub(super) fn spawn_vehicle_oneshot(
         SpatialScale(Vec3::ONE),
     )];
     commands.spawn((
-        VehicleSpatialPool,
+        VehicleOneShotPool,
         transform,
         player,
         settings,

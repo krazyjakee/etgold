@@ -13,7 +13,7 @@
 //!   and mild distance air-absorption via `SpatialBasicNode` + `EmitterMuffleCutoff`
 //! - Native start-up / shutdown (`*_start` / `*_stop`) and throttle (`revup`/`revdown`)
 //!   one-shots, turret hydraulic traverse audio, optional track/tyre surface roll loops, and
-//!   suspension landing thumps, all on the dedicated `VehicleSpatialPool` voice pool.
+//!   suspension landing thumps, with separate pools for continuous loops and one-shots.
 
 mod emitters;
 mod model;

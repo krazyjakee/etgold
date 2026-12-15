@@ -76,6 +76,7 @@ impl Plugin for EtAudioPlugin {
         // map speaker transitions so rapid voice spawns never overflow the audio thread queue.
         app.register_node::<buses::UnderwaterLowpassNode>();
         app.register_node::<firewheel::nodes::freeverb::FreeverbNode>();
+        app.register_node::<reverb::VehicleReflectionsNode>();
         app.insert_resource(AudioContextConfig(FirewheelConfig {
             channel_capacity: 256,
             initial_node_capacity: 384,

@@ -18,7 +18,7 @@ pub use underwater::{
 };
 
 use crate::audio::channels::et_distance_gain;
-use crate::audio::reverb::{reverb_send, spawn_reverb_bus};
+use crate::audio::reverb::{reverb_send, spawn_reverb_bus, vehicle_loop_send};
 
 /// Threshold below which linear gain is treated as digital silence.
 const SILENCE_EPSILON: f32 = 1e-6;
@@ -32,8 +32,7 @@ pub const EFFECTS_SPATIAL_POOL_MAX_VOICES: usize = 64;
 /// Minimum pre-allocated voices for [`VehicleSpatialPool`].
 pub const VEHICLE_SPATIAL_POOL_MIN_VOICES: usize = 1;
 
-/// Maximum simultaneous voices for [`VehicleSpatialPool`] (engine / turret / track loops plus
-/// start, stop, rev and suspension one-shots of every vehicle within earshot).
+/// Maximum simultaneous engine, turret and track loops within earshot.
 pub const VEHICLE_SPATIAL_POOL_MAX_VOICES: usize = 32;
 
 /// Minimum pre-allocated voices for [`DistantSpatialPool`].
@@ -202,13 +201,13 @@ pub struct EffectsBusPool;
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EffectsSpatialPool;
 
-/// Dedicated 3D spatialized sampler pool routed to [`EffectsBusNode`] for vehicle engine,
-/// turret and suspension audio. Keeping vehicles out of [`EffectsSpatialPool`] means a busy
-/// firefight can never starve or steal a running engine loop (Firewheel pools drop queued
-/// samples after their 100 ms queue lifetime and never let a one-shot take a looping voice), and
-/// engine loops can never block one-shot start-up / shutdown cues.
+/// Continuous vehicle sounds have their own voices and a non-recursive reflection send.
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VehicleSpatialPool;
+
+/// Brief vehicle cues keep the full room tail even when every engine voice is busy.
+#[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VehicleOneShotPool;
 
 /// Dedicated 3D spatialized sampler pool routed to [`EffectsBusNode`] for the far-field battle
 /// layer (`audio/distant`): distant gunfire, explosions and engine loops can never steal a voice
@@ -318,6 +317,18 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         .spawn((
             SamplerPool(VehicleSpatialPool),
             PoolSize(VEHICLE_SPATIAL_POOL_MIN_VOICES..=VEHICLE_SPATIAL_POOL_MAX_VOICES),
+            sample_effects![
+                vehicle_loop_send(),
+                SpatialBasicNode::default(),
+                ItdNode::default()
+            ],
+        ))
+        .connect(EffectsBusNode);
+
+    commands
+        .spawn((
+            SamplerPool(VehicleOneShotPool),
+            PoolSize(1..=8),
             sample_effects![
                 reverb_send(),
                 SpatialBasicNode::default(),
