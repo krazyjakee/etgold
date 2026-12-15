@@ -6,9 +6,9 @@ use etgold_physics::pmove::{PERS_TEAM, STAT_HEALTH};
 use glam::Vec3;
 
 use super::MapIconPriority;
-use super::icons::norddal::Mission;
 use super::objectives::{TerritoryDirective, region_directive};
 use crate::bridge::ClientGameSession;
+use crate::bridge::mission::Mission;
 
 pub(in crate::ui) struct MissionPrompt {
     pub text: std::borrow::Cow<'static, str>,
@@ -35,7 +35,7 @@ pub(in crate::ui) struct Target<'a> {
     pub contested: bool,
     pub cut_off: bool,
     pub hide_marker: bool,
-    pub tracks_train: bool,
+    pub anchor: Option<usize>,
     pub(super) area: Option<Area>,
     pub(super) oid: Option<u8>,
 }
@@ -54,7 +54,7 @@ impl<'a> Target<'a> {
             contested: false,
             cut_off: false,
             hide_marker: false,
-            tracks_train: false,
+            anchor: None,
             area: None,
             oid: None,
         }
@@ -96,7 +96,9 @@ impl<'a> Target<'a> {
 
 pub(in crate::ui) fn has_guidance(state: &CGameState) -> bool {
     state.territory.is_active()
-        || crate::bridge::norddal::scene_string(state).is_some()
+        || state
+            .scenario_view()
+            .is_some_and(|(_, v)| v.escort.is_some() || !v.holds.is_empty())
         || state
             .objective_cs
             .oid_info
@@ -105,14 +107,7 @@ pub(in crate::ui) fn has_guidance(state: &CGameState) -> bool {
 }
 
 pub(super) fn mission(state: &CGameState) -> Option<Mission<'_>> {
-    Mission::read(
-        crate::bridge::norddal::scene_string(state)?,
-        state.local_client_num,
-    )
-}
-
-pub(crate) fn norddal_briefing(state: &CGameState, team: Team) -> Option<&'static str> {
-    mission(state)?.briefing(team, state.server_time_ms)
+    Mission::from_state(state)
 }
 
 /// An armed site overrides optional side-objective and marker visibility settings.
@@ -150,8 +145,42 @@ pub(super) fn targets(
     mut emit: impl FnMut(Target<'_>),
 ) {
     if let Some(scene) = scene {
-        scene.targets(team, viewer, state.server_time_ms, emit);
-        return;
+        scene.targets(team, viewer, state.server_time_ms, &mut emit);
+    }
+    if let Some((d, v)) = state.scenario_view() {
+        for (h, p) in d.hold.iter().zip(&v.holds) {
+            if p.elapsed >= h.duration_ms
+                || h.requires.as_ref().is_some_and(|key| {
+                    !d.hold
+                        .iter()
+                        .zip(&v.holds)
+                        .any(|(r, q)| r.id == *key && q.elapsed >= r.duration_ms)
+                })
+            {
+                continue;
+            }
+            let Some(z) = d.zones.get(&h.zone) else {
+                continue;
+            };
+            let side = match h.team {
+                etgold_bsp::scenario::Side::Axis => Team::Axis,
+                etgold_bsp::scenario::Side::Allies => Team::Allies,
+            };
+            let mut t = Target::new(z.centre, &h.hud_label, Team::Free).hold(
+                Area::Box(z.half),
+                team,
+                side,
+                p.elapsed,
+                h.duration_ms,
+                p.contested,
+            );
+            let scale = i32::from(p.rate.max(1)) * 1000;
+            t.seconds = Some((h.duration_ms - p.elapsed + scale - 1) / scale);
+            if h.secondary {
+                t.priority = MapIconPriority::Normal;
+            }
+            emit(t);
+        }
     }
     let carrying = state.objective_cs.oid_info.values().any(|oid| {
         oid.hint == Some(ObjectiveHint::Deliver)
@@ -338,8 +367,9 @@ pub(in crate::ui) fn local_prompt(
     team: Team,
     origin: Vec3,
 ) -> Option<MissionPrompt> {
-    if let Some(scene) = mission(state) {
-        return scene.prompt(team, origin, state.server_time_ms);
+    if let Some(prompt) = mission(state).and_then(|s| s.prompt(team, origin, state.server_time_ms))
+    {
+        return Some(prompt);
     }
     if !matches!(team, Team::Axis | Team::Allies) {
         return None;

@@ -1,0 +1,481 @@
+# Frozen compatibility data for EGW v1. Edit the live scenario under maps/ instead.
+version = 1
+
+[escort]
+team = "axis"
+start = [20480.0,-9472.0,1792.0]
+yaw = 0.0
+path = [[5120.0, 0.0], [4825.486315913922, -60.0], [5616.46341867668, 0.0], [4825.486315913922, 60.0], [12250.478169384274, 0.0]]
+checkpoints = [14231.734714377704, 22077.9142198888]
+marker = 2
+bounds = [72.0,208.0,80.0,236.0,16.0]
+seats = [1,3]
+speed = 90.0
+reverse_speed = 45.0
+brake = 90.0
+capture_ms = 15000
+contributors = 3
+transmission_ms = 90000
+return_ms = 20000
+countdown_ms = 35000
+warning_ms = 5000
+storm_ms = 300000
+film_ms = 8000
+fog = [350.0,2950.0,1.0,0.31,0.39,0.49]
+snow = 0.45
+receiver_model = "models/norddal/telegraph_set.glb"
+warning_sound = "sound/norddal/rumble.wav"
+close_sound = "sound/norddal/slide_close.wav"
+axles = [[72.0,20.0],[180.0,28.0],[245.0,28.0],[310.0,28.0],[375.0,28.0],[510.0,20.0],[570.0,20.0],[657.0,20.0],[717.0,20.0]]
+
+[escort.zones]
+capture = { centre = [21632.0, -9920.0, 1868.0], half = [500.0, 180.0, 76.0] }
+sender = { centre = [2048.0, 6656.0, 584.0], half = [132.0, 100.0, 72.0] }
+receiver = { centre = [0.0, 32.0, 1466.0], half = [212.0, 108.0, 58.0] }
+outpost = { centre = [8448.0, -10496.0, 672.0], half = [360.0, 192.0, 64.0] }
+hazard = { centre = [6656.0, 7424.0, 2504.0], half = [132.0, 100.0, 72.0] }
+overlook = { centre = [0.0, 0.0, 2776.0], half = [2688.0, 224.0, 1000.0] }
+
+[escort.points]
+exhaust = [76.0,0.0,190.0]
+transmitter = [1995.0, 6731.0, 566.0]
+desk = [3.0, 117.0, 1456.0]
+receiver_prop = [3.0, 117.0, 1444.0]
+alarm = [0.0, -24.0, 1500.0]
+fire = [8448.0, -10496.0, 694.0]
+debris = [5632.0, 5376.0, 1700.0]
+danger = [5632.0, 5376.0, 1560.0]
+front_start = [6480.0, 7100.0, 2410.0]
+front_end = [5440.0, 4930.0, 1620.0]
+shelter = [6144.0, 3584.0, 1536.0]
+collapse = [0.0, 0.0, 48.0]
+capture_goal = [21632.0, -9920.0, 1824.0]
+sender_goal = [2048.0, 6656.0, 544.0]
+receiver_goal = [0.0, 32.0, 1434.0]
+
+[escort.targets]
+station = "nd_station"
+order = "nd_order"
+delivery = "nd_delivery"
+bell = "nd_bell"
+fire = "nd_fire"
+rumble = "nd_rumble"
+drift = "nd_drift"
+span = "nd_span"
+whistle = "nd_whistle"
+fall = "nd_fall"
+chimney = "nd_chimney"
+
+[escort.labels]
+brief_slide = "sound/norddal/hq_slide.wav"
+brief_cancel = "sound/norddal/hq_cancel.wav"
+brief_guard = "sound/norddal/hq_guard.wav"
+brief_cut = "sound/norddal/hq_cut.wav"
+brief_hall = "sound/norddal/hq_hall.wav"
+brief_escort = "sound/norddal/hq_escort.wav"
+brief_transmit = "sound/norddal/hq_transmit.wav"
+brief_carry = "sound/norddal/hq_carry.wav"
+brief_linked = "sound/norddal/hq_linked.wav"
+brief_orders = "sound/norddal/hq_orders.wav"
+brief_recover = "sound/norddal/hq_recover.wav"
+brief_cover = "sound/norddal/hq_cover.wav"
+brief_start = "sound/norddal/hq_start.wav"
+brief_hut = "sound/norddal/hq_hut.wav"
+warning = "Avalanche! Clear the road"
+cancel = "Use to cancel"
+guard = "Guard the office"
+unlink = "Use to disconnect receiver"
+deny = "Keep Allies off the receiver"
+start = "Use to start bridge countdown"
+link = "Use to connect receiver"
+linked = "Linked! Use the hut telegraph"
+wait = "Defend receiver until signal"
+defend = "Defend the telegraph"
+send = "Use to send orders"
+carry = "Signal sent! Run orders to office"
+directions = "Office below • Stairs at both ends"
+prerequisite = "Capture the ticket hall first"
+trigger = "Use to trigger avalanche"
+contested = "South camp contested"
+activated = "South camp spawn active"
+activate = "Use to light the bonfire"
+await = "Hold office until orders arrive"
+recover = "Recover the dropped orders"
+collect = "Collect orders at telegraph hut"
+require_sender = "Hold the telegraph hut first"
+prevent = "Stop Allies starting countdown"
+intercept = "Intercept the courier"
+countdown = "Bridge countdown"
+save = "Save bridge"
+defend_receiver = "Guard office"
+capture = "Ticket hall"
+retake = "Retake train"
+back0 = "Back to station"
+back1 = "Back to siding"
+back2 = "Back to bridgehead"
+reverse = "Board to reverse"
+escort = "Escort train"
+board = "Board train"
+stop = "Stop train"
+guard_mover = "Guard train"
+sender = "Telegraph hut"
+transmit = "Send orders at hut"
+cut = "Cut office link"
+receiver = "Lower office"
+deliver = "Run orders to office"
+defend_link = "Guard receiver"
+start_timer = "Start countdown"
+connect = "Link lower office"
+guard_copy = "Guard dispatch"
+run_copy = "Run dispatch"
+guard_orders = "Guard orders"
+get_orders = "Get orders"
+wait_courier = "Hold for courier"
+deliver_to = "Deliver to lower office"
+secure = "Secure lower office"
+begin = "Use to start"
+danger = "Avalanche!"
+use_hazard = "Use for avalanche"
+hazard = "Avalanche lookout"
+outpost_contested = "Camp contested"
+use_outpost = "Use to light fire"
+
+[[escort.units]]
+target = "norddal_loco"
+pivot = 384.0
+half_length = 384.0
+lamps = [[-32.0, 0.0, 140.0, 37000000.0, 540.0], [434.0, 0.0, 139.0, 19000000.0, 143.0]]
+
+[[escort.units]]
+target = "norddal_car1"
+pivot = 1024.0
+half_length = 256.0
+lamps = [[-160.0, 0.0, 111.0, 31000000.0, 210.0], [0.0, 0.0, 111.0, 31000000.0, 210.0], [156.0, 0.0, 111.0, 31000000.0, 210.0]]
+door = 196.0
+
+[[escort.units]]
+target = "norddal_car2"
+pivot = 1536.0
+half_length = 256.0
+lamps = [[-160.0, 0.0, 111.0, 31000000.0, 210.0], [0.0, 0.0, 111.0, 31000000.0, 210.0], [156.0, 0.0, 111.0, 31000000.0, 210.0]]
+door = 196.0
+
+[[escort.units]]
+target = "norddal_car3"
+pivot = 2048.0
+half_length = 256.0
+lamps = [[-160.0, 0.0, 111.0, 31000000.0, 210.0], [0.0, 0.0, 111.0, 31000000.0, 210.0], [156.0, 0.0, 111.0, 31000000.0, 210.0], [272.0, 0.0, 88.0, 65000.0, 124.0]]
+door = 196.0
+
+[[escort.spawns]]
+name = "Woodshed"
+team = "axis"
+when = "always"
+priority = 0
+
+[[escort.spawns]]
+name = "Barracks"
+team = "allies"
+when = "always"
+priority = 0
+
+[[escort.spawns]]
+name = "Baggage yard"
+team = "axis"
+when = "captured !checkpoint1"
+priority = 10
+
+[[escort.spawns]]
+name = "Mountain siding"
+team = "axis"
+when = "checkpoint1 !checkpoint2"
+priority = 20
+
+[[escort.spawns]]
+name = "East bridgehead"
+team = "axis"
+when = "checkpoint2|relay"
+auto_when = "checkpoint2|countdown"
+priority = 30
+bot = "intercept"
+
+[[escort.spawns]]
+name = "Station cellar"
+team = "allies"
+when = "!captured"
+priority = -1
+bot = "defend"
+
+[[escort.spawns]]
+name = "South camp"
+team = "allies"
+when = "outpost"
+priority = -1
+
+[[escort.spawns]]
+name = "West fort"
+team = "allies"
+when = "sent"
+priority = 10
+
+[[escort.speakers]]
+target = "nd_receiver"
+offset = 0.0
+looping = "linked"
+
+[[escort.speakers]]
+target = "nd_steam"
+offset = -280.0
+looping = "always"
+unit = 0
+
+[[escort.speakers]]
+target = "nd_wheels"
+offset = 256.0
+looping = "moving"
+unit = 0
+
+[[escort.speakers]]
+target = "nd_bogies_1"
+offset = 0.0
+looping = "moving"
+unit = 1
+
+[[escort.speakers]]
+target = "nd_bogies_2"
+offset = 0.0
+looping = "moving"
+unit = 2
+
+[[escort.speakers]]
+target = "nd_bogies_3"
+offset = 0.0
+looping = "moving"
+unit = 3
+
+[[escort.shots]]
+team = "axis"
+until_ms = 2000
+origin = [2610.0, -128.0, 98.0]
+angles = [3.0, 158.0, 0.0]
+follow = true
+
+[[escort.shots]]
+team = "allies"
+until_ms = 2000
+origin = [0.0, -540.0, 1500.0]
+angles = [1.0, 90.0, 0.0]
+
+
+[[escort.shots]]
+team = "allies"
+until_ms = 6000
+origin = [-1350.0, -3840.0, 2710.0]
+angles = [20.0, 71.0, 0.0]
+after = 22077.9142198888
+
+[[escort.shots]]
+team = "allies"
+until_ms = 6000
+origin = [0.0, -4800.0, 2500.0]
+angles = [13.0, 90.0, 0.0]
+
+
+[[escort.shots]]
+team = "axis"
+until_ms = 6000
+origin = [0.0, -4800.0, 2500.0]
+angles = [13.0, 90.0, 0.0]
+
+
+[[escort.shots]]
+team = "axis"
+until_ms = 9000
+origin = [-2700.0, -110.0, 1850.0]
+angles = [1.0, 177.0, 0.0]
+
+
+[[escort.shots]]
+team = "allies"
+until_ms = 9000
+origin = [0.0, -3900.0, 1840.0]
+angles = [6.0, 90.0, 0.0]
+
+
+[[escort.lights]]
+target = "nd_pendant"
+intensity = 48000000.0
+range = 248.0
+color = [1.0, 0.56, 0.23]
+
+[[escort.lights]]
+target = "nd_stove"
+intensity = 6000000.0
+range = 96.0
+color = [1.0, 0.56, 0.23]
+
+[[escort.lights]]
+target = "nd_wall"
+intensity = 12000000.0
+range = 185.0
+color = [1.0, 0.56, 0.23]
+
+[[escort.lights]]
+target = "nd_post"
+intensity = 19000000.0
+range = 220.0
+color = [1.0, 0.56, 0.23]
+
+[[escort.lights]]
+target = "nd_platform"
+intensity = 22000000.0
+range = 260.0
+color = [1.0, 0.56, 0.23]
+
+[[escort.lights]]
+target = "nd_hall"
+intensity = 36000000.0
+range = 260.0
+color = [1.0, 0.56, 0.23]
+
+[[escort.lights]]
+target = "nd_room"
+intensity = 24000000.0
+range = 280.0
+color = [1.0, 0.56, 0.23]
+
+[[escort.lights]]
+target = "nd_glacier"
+intensity = 32000000.0
+range = 384.0
+color = [0.24, 0.78, 1.0]
+
+[[escort.approaches]]
+goal = "receiver"
+radius = 420.0
+points = [
+  [-2784.0, -304.0, 1816.0],
+  [-1808.0, -304.0, 1432.0],
+  [-1808.0, 0.0, 1432.0],
+  [-608.0, 0.0, 1432.0],
+  [-304.0, -12.0, 1432.0],
+  [-128.0, -12.0, 1432.0],
+  [0.0, 32.0, 1434.0],
+]
+
+[[escort.approaches]]
+goal = "sender"
+radius = 200.0
+points = [
+  [1824.0, 6472.0, 542.0],
+  [1824.0, 6656.0, 542.0],
+  [2048.0, 6656.0, 542.0],
+]
+
+[[escort.approaches]]
+goal = "sender"
+radius = 200.0
+points = [
+  [1824.0, 6840.0, 542.0],
+  [1824.0, 6656.0, 542.0],
+  [2048.0, 6656.0, 542.0],
+]
+
+[[escort.approaches]]
+goal = "capture"
+radius = 240.0
+points = [
+  [21056.0, -9928.0, 1822.0],
+  [21216.0, -9928.0, 1822.0],
+  [21216.0, -10008.0, 1822.0],
+  [21632.0, -10008.0, 1822.0],
+  [21632.0, -9920.0, 1822.0],
+]
+
+[[escort.approaches]]
+goal = "receiver"
+radius = 420.0
+points = [
+  [2784.0, -304.0, 1816.0],
+  [1808.0, -304.0, 1432.0],
+  [1808.0, 0.0, 1432.0],
+  [608.0, 0.0, 1432.0],
+  [304.0, 76.0, 1432.0],
+  [128.0, 76.0, 1432.0],
+  [0.0, 32.0, 1434.0],
+]
+
+[[escort.approaches]]
+goal = "sender"
+radius = 200.0
+points = [
+  [2272.0, 6472.0, 542.0],
+  [2272.0, 6656.0, 542.0],
+  [2048.0, 6656.0, 542.0],
+]
+
+[[escort.approaches]]
+goal = "sender"
+radius = 200.0
+points = [
+  [2272.0, 6840.0, 542.0],
+  [2272.0, 6656.0, 542.0],
+  [2048.0, 6656.0, 542.0],
+]
+
+[[escort.approaches]]
+goal = "capture"
+radius = 240.0
+points = [
+  [22208.0, -9928.0, 1822.0],
+  [22048.0, -9928.0, 1822.0],
+  [22048.0, -10008.0, 1822.0],
+  [21632.0, -10008.0, 1822.0],
+  [21632.0, -9920.0, 1822.0],
+]
+
+[[escort.approaches]]
+goal = "exit"
+radius = 300.0
+points = [
+  [-9728.0, 1536.0, 1694.0],
+  [-9464.0, 1536.0, 1694.0],
+  [-9296.0, 1536.0, 1694.0],
+]
+
+[[escort.approaches]]
+goal = "exit"
+radius = 300.0
+points = [
+  [24832.0, -10496.0, 1886.0],
+  [24568.0, -10496.0, 1886.0],
+  [24400.0, -10496.0, 1886.0],
+]
+
+[[escort.approaches]]
+goal = "exit"
+radius = 205.0
+points = [
+  [21632.0, -10048.0, 1604.0],
+  [21632.0, -10496.0, 1604.0],
+]
+
+[radio]
+escort = true
+
+[radio.banks]
+escort = "n"
+
+[radio.focus_spawns]
+escort_fort = "West fort"
+escort_bridge_spawn = "East bridgehead"
+
+[radio.aliases]
+escort_checkpoint1 = "n_siding"
+escort_checkpoint2 = "n_bridge"
+escort_reverse0 = "n_reverse_station"
+escort_reverse1 = "n_reverse_siding"
+escort_reverse2 = "n_reverse_bridgehead"
+escort_limit0 = "n_limit_station"
+escort_limit1 = "n_limit_siding"
+escort_limit2 = "n_limit_bridgehead"

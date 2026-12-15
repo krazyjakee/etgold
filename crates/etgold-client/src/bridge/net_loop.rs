@@ -105,8 +105,6 @@ pub struct LinkState {
     pub phase: LinkPhase,
     /// World collision for prediction, built once the map is loaded.
     pub clipmap: Option<Arc<ClipMap>>,
-    /// Middle coach brush, used to interpolate Norddal's map and compass target.
-    pub(crate) norddal_coach_model: Option<usize>,
     /// Realtime (seconds) at which the current phase started.
     pub phase_started_secs: f64,
     /// Output from server commands, delivered with the next cgame frame.

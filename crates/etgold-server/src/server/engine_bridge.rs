@@ -632,6 +632,10 @@ impl GameEngineBridge for ServerState {
         true
     }
 
+    fn scenario(&self) -> Option<std::sync::Arc<etgold_bsp::scenario::Definition>> {
+        self.scenario.clone()
+    }
+
     fn egw_max_clients(&self) -> Option<usize> {
         self.egw_max_clients
     }

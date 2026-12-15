@@ -1,6 +1,6 @@
 //! Command map / compass icon kinds and the per-frame icon list (`CG_DrawMap` entity pass).
 
-pub(super) mod norddal;
+pub(super) mod escort;
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -301,8 +301,8 @@ pub struct LiveMapView {
     pub players: HashMap<i32, (Vec3, Option<f32>)>,
     /// Exact native drivable vehicle origins / hull yaws (`ET_VEHICLE`), keyed by entity number.
     pub vehicles: HashMap<i32, (Vec3, f32)>,
-    /// Smooth position when the train is present in this client's snapshot.
-    pub train_origin: Option<Vec3>,
+    /// Interpolated inline model anchors from the current snapshot.
+    pub movers: HashMap<usize, Vec3>,
     /// Live objective indicator entity positions (`ET_*_INDICATOR`), `(e_type, origin)`.
     pub indicators: Vec<(i32, Vec3)>,
     /// Live armed dynamite positions (`ET_MISSILE`, `WeaponId::Dynamite`, `effect1_time != 0`).
@@ -317,7 +317,7 @@ impl LiveMapView {
         let ps = cg.prediction.predicted_player_state();
         self.players.clear();
         self.vehicles.clear();
-        self.train_origin = None;
+        self.movers.clear();
         self.indicators.clear();
         self.armed_dynamite.clear();
         self.players.extend(
@@ -328,14 +328,10 @@ impl LiveMapView {
         );
         for e in cg.interpolated_entities() {
             match e.e_type {
-                etgold_cgame::bg_public::ET_MOVER
-                    if session
-                        .link
-                        .norddal_coach_model
-                        .is_some_and(|model| usize::try_from(e.state.modelindex) == Ok(model))
-                        && e.origin.is_finite() =>
-                {
-                    self.train_origin = Some(e.origin);
+                etgold_cgame::bg_public::ET_MOVER if e.origin.is_finite() => {
+                    if let Ok(model) = usize::try_from(e.state.modelindex) {
+                        self.movers.insert(model, e.origin);
+                    }
                 }
                 ET_PLAYER => {
                     self.players
@@ -411,13 +407,7 @@ pub fn collect_map_icons_into(
     let mission = super::guidance::mission(state);
     // Native rules own the whole objective layer, including intentionally absent
     // objectives. Never resurrect a locked task from a raw OID or map landmark.
-    let native = mission.is_some()
-        || state.territory.is_active()
-        || state
-            .objective_cs
-            .oid_info
-            .values()
-            .any(|oid| oid.hint.is_some());
+    let native = super::guidance::has_guidance(state);
     let primary_oids = if native {
         0
     } else {
@@ -428,11 +418,10 @@ pub fn collect_map_icons_into(
 
     // A native target replaces both its raw OID and any corresponding map entity.
     super::guidance::targets(state, mission.as_ref(), live.team, live.origin, |t| {
-        let origin = if t.tracks_train {
-            live.train_origin.unwrap_or(t.origin)
-        } else {
-            t.origin
-        };
+        let origin = t
+            .anchor
+            .and_then(|idx| live.movers.get(&idx).copied())
+            .unwrap_or(t.origin);
         let icon = next_icon(
             out,
             &mut n,
@@ -707,11 +696,10 @@ fn highlight_marker(
     live: &LiveMapView,
     marker: crate::audio::hq::Marker,
 ) {
-    let world = if marker.tracks_train {
-        live.train_origin.map_or(marker.world, |pos| pos.truncate())
-    } else {
-        marker.world
-    };
+    let world = marker
+        .anchor
+        .and_then(|i| live.movers.get(&i))
+        .map_or(marker.world, |v| v.truncate());
     if !world.is_finite() {
         return;
     }
@@ -762,7 +750,7 @@ mod announcement_tests {
             Marker {
                 oid: Some(2),
                 world: Vec2::X,
-                tracks_train: false,
+                anchor: None,
             },
         );
         assert_eq!(icons.len(), 2);
@@ -784,7 +772,7 @@ mod announcement_tests {
     #[test]
     fn moving_ping_follows_the_interpolated_icon_and_never_becomes_a_directive() {
         let mut live = LiveMapView::default();
-        live.train_origin = Some(Vec3::Y);
+        live.movers.insert(12, Vec3::Y);
         let mut icons = vec![MapIcon::new(Vec2::Y, MapIconKind::Objective, CgTeam::Axis)];
         highlight_marker(
             &mut icons,
@@ -792,7 +780,7 @@ mod announcement_tests {
             Marker {
                 oid: None,
                 world: Vec2::X,
-                tracks_train: true,
+                anchor: Some(12),
             },
         );
         assert_eq!(icons.len(), 1);
@@ -803,7 +791,7 @@ mod announcement_tests {
             Marker {
                 oid: None,
                 world: Vec2::X,
-                tracks_train: false,
+                anchor: None,
             },
         );
         assert_eq!(icons.len(), 2);

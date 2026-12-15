@@ -860,3 +860,31 @@ fn material_surface_flags_propagate_to_compiled_tile_layer_surface_flags() {
     );
     assert!(compiled.manifest.tiles[1].layer_surface_flags.is_empty());
 }
+
+#[test]
+fn scenario_brush_yields_z_up_bounds_without_an_inline_model() {
+    let mut map = String::from("{\n\"classname\" \"worldspawn\"\n}\n");
+    let mut zone = String::from("{\n\"classname\" \"egw_scenario_zone\"\n\"zone_id\" \"yard\"\n");
+    push_axis_box_brush(
+        &mut zone,
+        [0., -64., 16.],
+        [128., 64., 144.],
+        "textures/common/trigger",
+    );
+    zone.push_str("}\n");
+    map.push_str(&zone);
+    let inspection = super::inspect_trenchbroom_map(&map).unwrap();
+    assert_eq!(
+        inspection.scenario_zones["yard"],
+        (Vec3::new(64., 0., 80.), Vec3::splat(64.))
+    );
+    assert!(super::inspect_trenchbroom_map(&format!("{map}{zone}")).is_err());
+    let compiled = compile_world(&territory_compile_input(map)).unwrap();
+    assert!(compiled.manifest.inline_models.is_empty());
+    assert!(
+        !compiled
+            .manifest
+            .entity_string
+            .contains("egw_scenario_zone")
+    );
+}

@@ -151,7 +151,7 @@ pub fn route_cgame_output_system(
             if crate::audio::hq::replaces(&session.cgame.state, &play) {
                 continue;
             }
-            if let Some(debris) = crate::bridge::norddal::nearby_slide(&session.cgame.state, &play)
+            if let Some(debris) = crate::bridge::scenario::nearby_slide(&session.cgame.state, &play)
             {
                 sounds.write(debris);
             }

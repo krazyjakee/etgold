@@ -8,6 +8,7 @@ pub mod entity;
 pub mod error;
 pub mod navmesh;
 pub mod parser;
+pub mod scenario;
 pub mod patch;
 pub mod types;
 

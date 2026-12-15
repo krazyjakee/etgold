@@ -31,22 +31,11 @@ impl NativeVehicleGameHost {
         if let Some(&(origin, yaw_deg, _)) = self.preferred_spawns.get(&client_num) {
             return (origin, yaw_deg);
         }
-        if let Some(target) = self.world_ents.norddal_spawn(
+        if let Some(target) = self.world_ents.scenario_spawn(
             team,
-            self.norddal_bot_spawn(client_num, team)
+            self.scenario_bot_spawn(client_num, team)
                 .or_else(|| self.classic_spawn_choices.get(&client_num).copied()),
         ) {
-            // Older Norddal packs have no west fort. Keep those players at the barracks.
-            let target = if target == 8
-                && !self
-                    .player_spawns
-                    .iter()
-                    .any(|s| s.team == team && s.classic_target == Some(target))
-            {
-                2
-            } else {
-                target
-            };
             let group: Vec<_> = self
                 .player_spawns
                 .iter()
@@ -455,7 +444,21 @@ impl NativeVehicleGameHost {
         // The deployment menu can send setspawnpt before the first team command.
         // Preserve only a valid, currently enabled selection for this team.
         if let Some(&choice) = self.classic_spawn_choices.get(&client_num)
-            && self.world_ents.norddal_spawn(new_team, Some(choice)) != Some(choice)
+            && !self
+                .world_ents
+                .scenario_spawn(new_team, Some(choice))
+                .map_or_else(
+                    || {
+                        PlayerSpawnDef::select_active_for_team(
+                            &self.player_spawns,
+                            new_team,
+                            &self.objectives,
+                        )
+                        .iter()
+                        .any(|s| s.classic_target == Some(choice))
+                    },
+                    |slot| slot == choice,
+                )
         {
             self.classic_spawn_choices.remove(&client_num);
         }
@@ -556,7 +559,7 @@ impl NativeVehicleGameHost {
             self.cmd_kill(client_num, self.last_frame_time, world);
         } else if cmd.eq_ignore_ascii_case("dropobj") {
             self.world_ents
-                .norddal_drop(client_num, self.last_frame_time);
+                .scenario_drop(client_num, self.last_frame_time);
             let world = engine.collision_world();
             self.drop_carried_objective(client_num, self.last_frame_time, world);
         } else if self.handle_chat_command(client_num, engine) {

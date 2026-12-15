@@ -1,0 +1,27 @@
+version = 1
+
+[zones.courtyard]
+centre = [320.0, -96.0, 64.0]
+half = [160.0, 96.0, 64.0]
+
+[zones.platform]
+centre = [640.0, -256.0, 192.0]
+half = [96.0, 96.0, 64.0]
+
+[[hold]]
+id = "square"
+team = "allies"
+zone = "courtyard"
+duration_ms = 15000
+max_contributors = 3
+hud_label = "Secure the courtyard"
+
+[[hold]]
+id = "tower"
+team = "allies"
+zone = "platform"
+requires = "square"
+duration_ms = 10000
+max_contributors = 2
+hud_label = "Hold the tower"
+win = true

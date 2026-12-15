@@ -639,6 +639,7 @@ fn forward_spawn_rally_point_and_128_player_fireteams_lifecycle() {
 fn from_egw_manifest_and_wire_configstrings_stay_within_protocol_budget() {
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "valley_lattice".to_owned(),
         world_mins: [-4096.0, -4096.0, -256.0],
         world_maxs: [4096.0, 4096.0, 1024.0],

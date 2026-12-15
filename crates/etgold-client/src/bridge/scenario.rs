@@ -1,4 +1,4 @@
-//! Presentation of the native Norddal scene. Brush motion and timing come from the server.
+//! Presentation of authored escort scenes. Brush motion and timing come from the server.
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_hanabi::{EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings};
@@ -13,41 +13,38 @@ use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 use crate::vfx::sprites::VfxSpriteTextures;
 use crate::vfx::{SceneWeatherOverride, WeatherKind};
 
-const CS_SCENE: u16 = 922;
+use super::mission::Mission;
+use etgold_bsp::scenario::Definition;
+use std::sync::Arc;
 
-/// Anchor the projected train badge to the same interpolated pose as the coach lamps.
-#[derive(Component)]
-pub(crate) struct MiddleCoach;
-
-pub(crate) fn storm_strength(end: i32, now: i32) -> f32 {
+pub(crate) fn storm_strength(end: i32, now: i32, duration: i32) -> f32 {
     if end <= 0 {
         return 0.;
     }
-    let remaining = end.saturating_sub(now).clamp(0, 300_000);
-    let t = ((300_000 - remaining).min(remaining) as f32 / 12_000.).min(1.);
+    let remaining = end.saturating_sub(now).clamp(0, duration);
+    let t = ((duration - remaining).min(remaining) as f32 / 12_000.).min(1.);
     t * t * (3. - 2. * t)
 }
 
 /// Use the round clock for both horizons and world fog, including late joins.
 pub(crate) fn displayed_storm(session: &ClientGameSession) -> Option<f32> {
     let state = &session.cgame.state;
-    let end = scene_string(state)?
-        .split_ascii_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    Some(storm_strength(end, state.server_time_ms))
-}
-
-pub(crate) fn scene_string(state: &etgold_cgame::CGameState) -> Option<&str> {
-    let slot = i32::from(CS_SCENE - etgold_cgame::objectives::CS_STRINGS);
-    let scene = state.cs_strings.get(&slot)?.strip_prefix("norddal ")?;
-    let name = &state.match_info.map_name;
-    (name == "norddal" || super::net_loop::normalize_map_name(name) == "norddal").then_some(scene)
+    let mission = Mission::from_state(state)?;
+    mission.cfg.fog?;
+    if mission.storm_end <= 0 {
+        return None;
+    }
+    Some(storm_strength(
+        mission.storm_end,
+        state.server_time_ms,
+        mission.cfg.storm_ms,
+    ))
 }
 
 pub(super) fn scenario_active(state: &etgold_cgame::CGameState) -> bool {
-    scene_string(state).is_some()
+    state.scenario_view().is_some_and(|(_, s)| {
+        s.digest.is_none() || s.escort.as_ref().is_some_and(|e| e.winner.is_some())
+    })
 }
 
 /// Keep the global valley echo playing everywhere. Add the sharp debris as a
@@ -59,13 +56,13 @@ pub(super) fn nearby_slide(
     let PlaySoundEvent::Global { path, volume, bus } = cue else {
         return None;
     };
-    if path != "sound/norddal/rumble.wav" || !scenario_active(state) {
+    let cfg = Mission::from_state(state)?.cfg;
+    if Some(path.as_str()) != cfg.warning_sound.as_deref() {
         return None;
     }
     Some(PlaySoundEvent::Spatial {
-        path: "sound/norddal/slide_close.wav".into(),
-        // nd_rumble in maps/norddal/scripts/railway.py.
-        pos: et_to_bevy_pos(glam::Vec3::new(5632., 5376., 1700.)),
+        path: cfg.close_sound.clone()?,
+        pos: et_to_bevy_pos(cfg.point("debris")),
         volume: *volume,
         max_distance: 10_000.,
         bus: *bus,
@@ -74,9 +71,10 @@ pub(super) fn nearby_slide(
 
 #[derive(Default)]
 pub(super) struct Scene {
+    def: Option<Arc<Definition>>,
     train_model: Option<usize>,
-    coach_models: [Option<usize>; 3],
-    coaches: [Option<Entity>; 3],
+    coach_models: Vec<Option<usize>>,
+    coaches: Vec<Option<Entity>>,
     span_model: Option<usize>,
     receiver_shift: f32,
     drift_model: Option<usize>,
@@ -91,7 +89,7 @@ pub(super) struct Scene {
     snow_intensity: Option<f32>,
 }
 
-// Wheel centres are in the same local frame as railway.py. Roll from the
+// Wheel centres use the local frame of the leading unit. Roll from the
 // rendered position so a blocked train, a late join and a restart all agree.
 #[derive(Default)]
 struct RunningGear {
@@ -108,6 +106,7 @@ impl RunningGear {
         train: Entity,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
+        axles: &[[f32; 2]],
     ) {
         let mut paint = |rgb: [f32; 3]| {
             materials.add(StandardMaterial {
@@ -140,18 +139,7 @@ impl RunningGear {
             ))
             .id()
         };
-        // Pilot, four coupled driving axles and two two-axle tender bogies.
-        for (x, r) in [
-            (72., 20.),
-            (180., 28.),
-            (245., 28.),
-            (310., 28.),
-            (375., 28.),
-            (510., 20.),
-            (570., 20.),
-            (657., 20.),
-            (717., 20.),
-        ] {
+        for &[x, r] in axles {
             for sign in [-1., 1.] {
                 let centre = Vec3::new(x, r + 6., sign * 25.);
                 let hub = part(train, &disc, &steel, centre, Vec3::new(r, 7., r), side);
@@ -209,17 +197,17 @@ impl RunningGear {
         }
     }
 
-    fn roll(&mut self, cmd: &mut Commands, pos: Vec3) {
+    fn roll(&mut self, cmd: &mut Commands, pos: Vec3, forward: Vec3, start: Vec3) {
         if let Some(previous) = self.last_pos.replace(pos) {
             if previous == pos {
                 return;
             }
-            // The locomotive pivot is 384 units east of the starting nose.
-            // X decreases on every forward segment, including both bends.
-            if pos.x >= 20480. + 384. {
-                self.distance = 0.;
+            if pos.distance_squared(start) < 0.01 {
+                self.distance = 0.
             } else {
-                self.distance += previous.distance(pos).copysign(previous.x - pos.x);
+                self.distance += previous
+                    .distance(pos)
+                    .copysign((pos - previous).dot(forward));
             }
         }
         let phase = |sign: f32, r: f32| {
@@ -325,83 +313,88 @@ pub(super) fn sync_scene(
     mut props: Query<(&EgwInstanceEntity, &mut Transform), Without<InlineBrushModel>>,
     mut scene: Local<Scene>,
     mut assets: SceneAssets,
-    weather: Option<ResMut<SceneWeatherOverride>>,
+    mut weather: Option<ResMut<SceneWeatherOverride>>,
 ) {
-    let active = map.as_deref().and_then(|m| m.map_name.as_deref()) == Some("norddal");
-    if !active {
-        scene.train_model = None;
-        scene.coach_models = [None; 3];
-        scene.span_model = None;
-        scene.receiver_shift = 0.;
-        scene.drift_model = None;
-    } else if let Some(map) = &map
-        && (map.is_changed() || scene.train_model.is_none())
-        && let Some(bsp) = &map.bsp
-    {
-        let model = |name| {
-            bsp.entities
+    if map.as_ref().is_some_and(|m| m.is_changed()) || (map.is_none() && scene.def.is_some()) {
+        for entity in [
+            scene.train,
+            scene.yard,
+            scene.office,
+            scene.fire,
+            scene.slide,
+            scene.package,
+            scene.collapse,
+        ]
+        .into_iter()
+        .chain(scene.coaches.iter().copied())
+        .flatten()
+        {
+            commands.entity(entity).try_despawn();
+        }
+        if scene.snow_intensity.is_some()
+            && let Some(weather) = weather.as_deref_mut()
+        {
+            weather.override_weather = None;
+        }
+        *scene = Scene::default();
+        scene.def = map
+            .as_ref()
+            .and_then(|m| m.egw.as_ref())
+            .and_then(|world| Definition::load(&world.manifest));
+        if let Some(bsp) = map.as_ref().and_then(|m| m.bsp.as_ref())
+            && let Some(def) = scene.def.clone()
+            && let Some(cfg) = &def.escort
+        {
+            let model = |name: &str| {
+                bsp.entities
+                    .iter()
+                    .find(|ent| !name.is_empty() && ent.get("targetname") == Some(name))
+                    .and_then(|ent| ent.inline_model_index())
+            };
+            scene.train_model = model(&cfg.units[0].target);
+            scene.coach_models = cfg
+                .units
                 .iter()
-                .find(|ent| ent.get("targetname") == Some(name))
-                .and_then(|ent| ent.inline_model_index())
-        };
-        scene.train_model = model("norddal_loco");
-        scene.coach_models = ["norddal_car1", "norddal_car2", "norddal_car3"].map(model);
-        scene.span_model = model("nd_span");
-        scene.drift_model = model("nd_drift");
+                .skip(1)
+                .map(|unit| model(&unit.target))
+                .collect();
+            scene.coaches = vec![None; cfg.units.len() - 1];
+            scene.span_model = model(cfg.target("span"));
+            scene.drift_model = model(cfg.target("drift"));
+        }
     }
-    if !active
-        && scene.yard.is_none()
-        && scene.package.is_none()
-        && scene.train.is_none()
-        && scene.coaches.iter().all(Option::is_none)
-        && scene.fire.is_none()
-        && scene.slide.is_none()
-        && scene.office.is_none()
-        && scene.collapse.is_none()
-        && scene.snow_intensity.is_none()
-    {
+    let Some(def) = scene.def.clone() else { return };
+    let Some(cfg) = def.escort.as_ref() else {
         return;
-    }
+    };
     let now = frame.cg_time_ms;
-    let mut fields = session
-        .net
-        .as_ref()
-        .and_then(|n| n.gamestate())
-        .and_then(|gs| gs.configstrings.get(&CS_SCENE))
-        .map_or("", String::as_str)
-        .split_ascii_whitespace();
-    let live = active && fields.next() == Some("norddal");
-    let mut value = || {
-        fields
-            .next()
-            .and_then(|v| v.parse::<i32>().ok())
-            .unwrap_or(0)
-    };
-    let storm_end = value();
-    let camp = value();
-    let slide_at = value();
-    let countdown = value();
-    let strength = if live {
-        storm_strength(storm_end, now)
-    } else {
-        0.
-    };
-    let desired_snow = active.then_some(0.45 + 1.55 * strength);
+    let mission = Mission::from_state(&session.cgame.state).filter(|_| {
+        session
+            .cgame
+            .state
+            .scenario
+            .as_ref()
+            .is_some_and(|s| s.digest == def.digest)
+    });
+    let live = mission.is_some();
+    let (storm_end, camp, slide_at, countdown, package) =
+        mission.map_or((0, false, 0, 0, None), |m| {
+            (
+                m.storm_end,
+                m.fire,
+                m.slide,
+                m.countdown,
+                m.pickup.map(et_to_bevy_pos),
+            )
+        });
+    let strength = storm_strength(storm_end, now, cfg.storm_ms);
+    let desired_snow = (cfg.snow > 0.).then_some(cfg.snow + 1.55 * strength);
     if desired_snow != scene.snow_intensity
         && let Some(mut weather) = weather
     {
         weather.override_weather = desired_snow.map(|intensity| (WeatherKind::Snow, intensity));
         scene.snow_intensity = desired_snow;
     }
-    // Draw the dispatch independently of the collision world.
-    let mut coord = || fields.next()?.parse::<i32>().ok().map(|v| v as f32);
-    let package = (|| {
-        Some(et_to_bevy_pos(glam::Vec3::new(
-            coord()?,
-            coord()?,
-            coord()?,
-        )))
-    })();
     toggle(
         &mut commands,
         &mut scene.package,
@@ -432,7 +425,7 @@ pub(super) fn sync_scene(
     toggle(
         &mut commands,
         &mut scene.yard,
-        active,
+        true,
         Vec3::ZERO,
         |cmd, root| {
             // Use the fixture positions authored with the furniture. Cap both
@@ -443,22 +436,9 @@ pub(super) fn sync_scene(
                     .iter()
                     .filter_map(|ent| {
                         let name = ent.get("targetname")?;
-                        let (intensity, range) = match name {
-                            "nd_pendant" => (48_000_000., 248.),
-                            "nd_stove" => (6_000_000., 96.),
-                            "nd_wall" => (12_000_000., 185.),
-                            "nd_post" => (19_000_000., 220.),
-                            "nd_platform" => (22_000_000., 260.),
-                            "nd_hall" => (36_000_000., 260.),
-                            "nd_room" => (24_000_000., 280.),
-                            "nd_glacier" => (32_000_000., 384.),
-                            _ => return None,
-                        };
-                        let color = if name == "nd_glacier" {
-                            Color::srgb(0.24, 0.78, 1.)
-                        } else {
-                            Color::srgb(1., 0.56, 0.23)
-                        };
+                        let preset = cfg.lights.iter().find(|l| l.target == name)?;
+                        let color = Color::srgb_from_array(preset.color.to_array());
+                        let (intensity, range) = (preset.intensity, preset.range);
                         let pos = ent.origin()?;
                         pos.is_finite().then_some((pos, intensity, range, color))
                     })
@@ -471,7 +451,7 @@ pub(super) fn sync_scene(
                 for pos in bsp
                     .entities
                     .iter()
-                    .filter(|e| e.get("targetname") == Some("nd_chimney"))
+                    .filter(|e| e.get("targetname") == Some(cfg.target("chimney")))
                     .filter_map(|e| e.origin())
                     .filter(|pos| pos.is_finite())
                     .take(16)
@@ -487,7 +467,8 @@ pub(super) fn sync_scene(
             }
         },
     );
-    for (i, model) in scene.coach_models.into_iter().enumerate() {
+    for i in 0..scene.coach_models.len() {
+        let model = scene.coach_models[i];
         let coach = model.and_then(placement);
         toggle(
             &mut commands,
@@ -495,14 +476,14 @@ pub(super) fn sync_scene(
             coach.is_some(),
             Vec3::ZERO,
             |cmd, root| {
-                if i == 1 {
-                    cmd.entity(root).insert(MiddleCoach);
-                }
-                for x in [-160., 0., 156.] {
-                    lamp(cmd, root, Vec3::new(x, 111., 0.), 31_000_000., 210.);
-                }
-                if i == 2 {
-                    lamp(cmd, root, Vec3::new(272., 88., 0.), 65_000., 124.);
+                for &[x, y, z, intensity, range] in &cfg.units[i + 1].lamps {
+                    lamp(
+                        cmd,
+                        root,
+                        et_to_bevy_pos(Vec3::new(x, y, z)),
+                        intensity,
+                        range,
+                    );
                 }
             },
         );
@@ -525,16 +506,28 @@ pub(super) fn sync_scene(
         train.is_some(),
         Vec3::ZERO,
         |cmd, root| {
-            gear.spawn(cmd, root, &mut assets.meshes, &mut assets.materials);
-            mist(
+            for &[x, y, z, intensity, range] in &cfg.units[0].lamps {
+                lamp(
+                    cmd,
+                    root,
+                    et_to_bevy_pos(Vec3::new(x, y, z)),
+                    intensity,
+                    range,
+                );
+            }
+            if cfg.axles.is_empty() {
+                return;
+            }
+            gear.spawn(
                 cmd,
                 root,
-                Vec3::new(76., 190., 0.),
-                60.,
-                Vec3::new(64., 76., 5.),
+                &mut assets.meshes,
+                &mut assets.materials,
+                &cfg.axles,
             );
-            lamp(cmd, root, Vec3::new(-32., 140., 0.), 37_000_000., 540.);
-            lamp(cmd, root, Vec3::new(434., 139., 0.), 19_000_000., 143.);
+            if let Some(&p) = cfg.points.get("exhaust") {
+                mist(cmd, root, et_to_bevy_pos(p), 60., Vec3::new(64., 76., 5.));
+            }
             for z in [-52., 52.] {
                 cmd.spawn((
                     ChildOf(root),
@@ -552,26 +545,30 @@ pub(super) fn sync_scene(
         },
     );
     if let (Some(id), Some(mut pose)) = (*train_root, train) {
-        gear.roll(&mut commands, pose.translation);
-        // Running gear and steam offsets are authored from the nose, 384 u ahead of the pivot.
-        pose.translation -= pose.rotation * (Vec3::X * 384.);
+        gear.roll(
+            &mut commands,
+            pose.translation,
+            pose.rotation * Vec3::NEG_X,
+            et_to_bevy_pos(cfg.pose(-cfg.units[0].pivot).0),
+        );
+        pose.translation -= pose.rotation * (Vec3::X * cfg.units[0].pivot);
         commands.entity(id).insert(pose);
     }
     let scene_span = scene.span_model.and_then(placement);
-    // The desk belongs to nd_span, but its glTF receiver is a separate map instance.
+    // The glTF receiver can be attached to the moving span.
     // Follow the falling desk and restore the original height on a round restart.
     let shift = scene_span.map_or(0., |p| p.translation.y);
     if shift != scene.receiver_shift
         && let Some(egw) = map.as_ref().and_then(|m| m.egw.as_ref())
     {
-        let receiver = glam::Vec3::new(3., 117., 1444.);
+        let receiver = cfg.point("receiver_prop");
         if let Some((_, mut pose)) = props.iter_mut().find(|(prop, _)| {
             egw.manifest
                 .instances
                 .get(prop.instance_index)
                 .is_some_and(|inst| {
                     inst.origin == receiver.to_array()
-                        && inst.model_path == "models/norddal/telegraph_set.glb"
+                        && Some(inst.model_path.as_str()) == cfg.receiver_model.as_deref()
                 })
         }) {
             pose.translation = et_to_bevy_pos(receiver) + Vec3::Y * shift;
@@ -581,8 +578,10 @@ pub(super) fn sync_scene(
     toggle(
         &mut commands,
         &mut scene.office,
-        live && countdown > now && scene_span.is_some_and(|p| p.translation.y > -5.),
-        et_to_bevy_pos(glam::Vec3::new(0., -24., 1500.)),
+        live && countdown > now
+            && cfg.points.contains_key("alarm")
+            && scene_span.is_none_or(|p| p.translation.y > -5.),
+        et_to_bevy_pos(cfg.point("alarm")),
         |cmd, root| {
             lamp(cmd, root, Vec3::ZERO, 30_000_000., 280.);
         },
@@ -590,8 +589,8 @@ pub(super) fn sync_scene(
     toggle(
         &mut commands,
         &mut scene.fire,
-        live && camp == 1,
-        et_to_bevy_pos(glam::Vec3::new(8448., -10496., 694.)),
+        live && camp && cfg.points.contains_key("fire"),
+        et_to_bevy_pos(cfg.point("fire")),
         |cmd, root| {
             lamp(cmd, root, Vec3::Y * 90., 5_600_000., 1000.);
             mist(cmd, root, Vec3::Y * 84., 75., Vec3::new(24., 90., 8.));
@@ -616,7 +615,10 @@ pub(super) fn sync_scene(
     toggle(
         &mut commands,
         &mut scene.slide,
-        live && (slide_at > now || (storm_end > now && storm_end.saturating_sub(now) > 297_000)),
+        live && cfg.points.contains_key("front_start")
+            && (slide_at > now
+                || (storm_end > now
+                    && storm_end.saturating_sub(now) > cfg.storm_ms.saturating_sub(3000))),
         Vec3::ZERO,
         |cmd, root| {
             for i in -3..=3 {
@@ -631,8 +633,8 @@ pub(super) fn sync_scene(
         },
     );
     if let Some(id) = scene.slide {
-        let t = (slide_at.saturating_sub(now) as f32 / 5000.).clamp(0., 1.);
-        let crest = glam::Vec3::new(5440. + 1040. * t, 4930. + 2170. * t, 1620. + 790. * t);
+        let t = (slide_at.saturating_sub(now) as f32 / cfg.warning_ms.max(1) as f32).clamp(0., 1.);
+        let crest = cfg.point("front_end").lerp(cfg.point("front_start"), t);
         commands
             .entity(id)
             .insert(Transform::from_translation(et_to_bevy_pos(crest)));
@@ -644,7 +646,7 @@ pub(super) fn sync_scene(
         live && span
             .and_then(placement)
             .is_some_and(|p| p.translation.y < -160.),
-        Vec3::Y * 48.,
+        et_to_bevy_pos(cfg.point("collapse")),
         |cmd, root| {
             for i in -2..=2 {
                 mist(cmd, root, Vec3::X * (i as f32 * 192.), 290., Vec3::Y * 310.);
@@ -657,7 +659,8 @@ pub(super) fn sync_scene(
         && (slide_at > 0 || slide_at == -1)
         && let Some(model) = scene.drift_model
     {
-        let t = (slide_at.saturating_sub(now) as f32 / 3500.).clamp(0., 1.);
+        let t = (slide_at.saturating_sub(now) as f32 / (cfg.warning_ms.max(1) as f32 * 0.7))
+            .clamp(0., 1.);
         let buried = t * t * (3. - 2. * t);
         for (brush, mut pose, mut visibility) in &mut brushes {
             if brush.model_index == model {
@@ -683,6 +686,7 @@ mod tests {
         };
         assert!(nearby_slide(&state, &echo).is_none());
         state.match_info.map_name = "norddal".into();
+        crate::bridge::mission::fixture(&mut state);
         state.apply_configstring(922, "norddal 0 0 6000 0 hud 15 45 22016 -9472 waiting 0 0");
         let Some(PlaySoundEvent::Spatial { max_distance, .. }) = nearby_slide(&state, &echo) else {
             panic!("missing nearby debris");
@@ -695,12 +699,12 @@ mod tests {
 
     #[test]
     fn blizzard_fades_at_both_ends_of_the_round_clock_interval() {
-        let strength = |now| storm_strength(305_000, now);
+        let strength = |now| storm_strength(305_000, now, 300_000);
         assert_eq!(strength(5_000), 0.);
         assert_eq!(strength(11_000), 0.5);
         assert_eq!(strength(17_000), 1.);
         assert_eq!(strength(299_000), 0.5);
         assert_eq!(strength(305_000), 0.);
-        assert_eq!(storm_strength(0, 0), 0.);
+        assert_eq!(storm_strength(0, 0, 300_000), 0.);
     }
 }

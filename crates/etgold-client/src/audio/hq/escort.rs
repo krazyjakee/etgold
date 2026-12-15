@@ -3,12 +3,12 @@
 use etgold_cgame::{CGameState, Team};
 
 use super::{Listener, Priority::*, Radio};
-use crate::bridge::norddal::scene_string;
-use crate::ui::command_map::NorddalMission as Mission;
+use crate::bridge::mission::Mission;
+use etgold_net::scenario::EscortState;
 
 #[derive(Default)]
-pub(super) struct Norddal {
-    previous: String,
+pub(super) struct Escort {
+    previous: Option<EscortState>,
     approach: Option<&'static str>,
     next_local: i32,
     next_train: i32,
@@ -17,23 +17,20 @@ pub(super) struct Norddal {
     ten: bool,
 }
 
-impl Norddal {
+impl Escort {
     pub(super) fn step(&mut self, st: &CGameState, p: &Listener, radio: &mut Radio) -> bool {
-        let Some(scene) = scene_string(st) else {
-            return false;
-        };
-        let Some(m) = Mission::read(scene, p.client) else {
+        let Some(m) = Mission::from_state(st) else {
             return false;
         };
         let now = st.server_time_ms;
         if let Some(winner) = m.winner {
-            if !self.previous.is_empty() {
+            if self.previous.is_some() {
                 radio.say(
                     "result",
-                    if winner == Team::Axis {
-                        "n_train_win"
+                    if winner {
+                        "escort_train_win"
                     } else {
-                        "n_bridge_win"
+                        "escort_bridge_win"
                     },
                     Result,
                 );
@@ -52,27 +49,29 @@ impl Norddal {
                 self.next_local = now.saturating_add(12_000);
             }
         }
-        let previous = Mission::read(&self.previous, p.client);
+        let previous = self.previous.as_ref().map(|state| Mission {
+            cfg: m.cfg,
+            state,
+            anchor: m.anchor,
+        });
         let slide = m.slide > now && previous.as_ref().is_none_or(|old| old.slide != m.slide);
         let task = m.briefing(p.team, now);
         if slide {
             // The avalanche gives just five seconds of warning, even if a previous
             // urgent cue has not finished.
-            radio.say("avalanche", "n_slide", Hazard);
+            radio.say("avalanche", "escort_slide", Hazard);
         } else if p.spawn
             && let Some(path) = task
         {
-            let key = path
-                .trim_start_matches("sound/norddal/hq_")
-                .trim_end_matches(".wav");
+            let key = path;
             if p.first
                 && now.saturating_sub(st.match_info.level_start_time_ms) < 12_000
                 && m.countdown == 0
             {
-                radio.after("order", "n_opening", Order, 1500);
-                radio.after("task", &format!("n_{key}"), Order, 7200);
+                radio.after("order", "escort_opening", Order, 1500);
+                radio.after("task", &format!("escort_{key}"), Order, 7200);
             } else {
-                radio.after("order", &format!("n_{key}"), Order, 1500);
+                radio.after("order", &format!("escort_{key}"), Order, 1500);
             }
         }
         if let Some(ref old) = previous {
@@ -81,67 +80,79 @@ impl Norddal {
                 radio.cancel("task");
             }
             if m.slide < 0 && old.slide >= 0 {
-                radio.say("avalanche", "n_buried", Major);
+                radio.say("avalanche", "escort_buried", Major);
             }
             if m.storm != old.storm {
                 radio.after(
                     "weather",
-                    if m.storm { "n_blizzard" } else { "n_clear" },
+                    if m.storm {
+                        "escort_blizzard"
+                    } else {
+                        "escort_clear"
+                    },
                     Report,
                     3800,
                 );
             }
             if m.fire && !old.fire {
-                radio.say("camp", "n_fire", Report);
+                radio.say("camp", "escort_fire", Report);
             } else if m.fire && m.camp_open != old.camp_open {
                 radio.say(
                     "camp",
                     if m.camp_open {
-                        "n_regained"
+                        "escort_regained"
                     } else {
-                        "n_blocked"
+                        "escort_blocked"
                     },
                     Report,
                 );
             } else if m.camp_contested
                 && !old.camp_contested
                 && !m.fire
-                && approach == Some("n_camp")
+                && approach == Some("escort_camp")
             {
-                radio.say("local", "n_fight", Local);
+                radio.say("local", "escort_fight", Local);
             }
 
-            if m.station == 15 && old.station < 15 {
-                radio.say("station", "n_station", Major);
-            } else if m.station < 15
+            if m.station == m.duration() && old.station < old.duration() {
+                radio.say("station", "escort_station", Major);
+            } else if m.station < m.duration()
                 && m.hall_contested != old.hall_contested
-                && approach == Some("n_station_order")
+                && approach == Some("escort_station_order")
             {
                 radio.say(
                     "local",
                     if m.hall_contested {
-                        "n_hall_fight"
+                        "escort_hall_fight"
                     } else {
-                        "n_hall_clear"
+                        "escort_hall_clear"
                     },
                     Local,
                 );
             }
-            if m.station == 15 {
-                let near = approach == Some("n_escort_local");
+            if m.station == m.duration() {
+                let near = approach == Some("escort_escort_local");
                 if let Some(key) = train(old, &m, self.departed, near) {
                     let chatter = matches!(
                         key,
-                        "n_resume" | "n_slowing" | "n_stopped" | "n_empty" | "n_escort_back"
+                        "escort_resume"
+                            | "escort_slowing"
+                            | "escort_stopped"
+                            | "escort_empty"
+                            | "escort_escort_back"
                     );
                     if !chatter || now >= self.next_train {
                         let priority = match key {
-                            "n_tunnel" => Urgent,
-                            "n_bridge" | "n_siding" => Major,
-                            "n_coach" | "n_rider" => Local,
+                            "escort_tunnel" => Urgent,
+                            "escort_checkpoint" => Major,
+                            "escort_coach" | "escort_rider" => Local,
                             _ => Report,
                         };
-                        radio.say("train", key, priority);
+                        if matches!(key, "escort_limit" | "escort_reverse" | "escort_checkpoint") {
+                            radio.say("train", &format!("{key}{}", m.checkpoint_index), priority);
+                        } else {
+                            radio.say("train", key, priority);
+                        }
                         if chatter {
                             self.next_train = now.saturating_add(7000);
                         }
@@ -152,74 +163,58 @@ impl Norddal {
             }
             relay(old, &m, p, radio, self.counted, now);
         }
-        self.departed |= m.moving || m.checkpoint.is_some_and(|k| k != "station" || !m.at_limit);
+        self.departed |= m.moving || m.checkpoint_known && (m.checkpoint_index != 0 || !m.at_limit);
         self.counted |= m.countdown > 0;
         if m.countdown == 0 {
             self.ten = false;
         }
         if m.countdown > now && m.countdown.saturating_sub(now) <= 10_000 && !self.ten {
-            radio.say("office", "n_ten", Urgent);
+            radio.say("office", "escort_ten", Urgent);
             self.ten = true;
         }
-        if scene != self.previous {
-            scene.clone_into(&mut self.previous);
-        }
+        self.previous = Some(m.state.clone());
         false
     }
 }
 
 fn train(old: &Mission<'_>, m: &Mission<'_>, departed: bool, near: bool) -> Option<&'static str> {
     if m.tunnel && !old.tunnel {
-        return Some("n_tunnel");
+        return Some("escort_tunnel");
     }
-    if m.checkpoint != old.checkpoint {
-        return match m.checkpoint {
-            Some("siding") => Some("n_siding"),
-            Some("bridgehead") => Some("n_bridge"),
-            _ => None,
-        };
+    if m.checkpoint_index != old.checkpoint_index {
+        return Some("escort_checkpoint");
     }
-    let reverse = |m: &Mission<'_>| {
-        m.moving && matches!(m.train_hint, Some("station" | "siding" | "bridgehead"))
-    };
+    let reverse = |m: &Mission<'_>| m.moving && m.reversing;
     if reverse(old) && m.at_limit {
-        return Some(match m.checkpoint {
-            Some("bridgehead") => "n_limit_bridgehead",
-            Some("siding") => "n_limit_siding",
-            _ => "n_limit_station",
-        });
+        return Some("escort_limit");
     }
     if reverse(m) && !reverse(old) {
-        return Some(match m.train_hint {
-            Some("bridgehead") => "n_reverse_bridgehead",
-            Some("siding") => "n_reverse_siding",
-            _ => "n_reverse_station",
-        });
+        return Some("escort_reverse");
     }
     if reverse(old) && !reverse(m) {
         return Some(if m.moving || m.coach_contested {
-            "n_escort_back"
+            "escort_escort_back"
         } else {
-            "n_empty"
+            "escort_empty"
         });
     }
     if !departed && m.moving {
-        return Some("n_depart");
+        return Some("escort_depart");
     }
     if near && m.coach_contested && !old.coach_contested {
-        return Some("n_coach");
+        return Some("escort_coach");
     }
     if near && m.rider && !old.rider {
-        return Some("n_rider");
+        return Some("escort_rider");
     }
     if m.coasting && !old.coasting {
-        return Some("n_slowing");
+        return Some("escort_slowing");
     }
-    if m.train_hint == Some("board") && old.train_hint != m.train_hint {
-        return Some("n_stopped");
+    if m.board && !old.board {
+        return Some("escort_stopped");
     }
     if m.moving && (!old.moving || old.coasting && !m.coasting) {
-        return Some("n_resume");
+        return Some("escort_resume");
     }
     None
 }
@@ -232,14 +227,14 @@ fn relay(
     counted: bool,
     now: i32,
 ) {
-    let axis = p.team == Team::Axis;
+    let axis = m.role(p.team) == Team::Axis;
     if axis
-        && m.checkpoint != Some("bridgehead")
+        && m.checkpoint_index < m.cfg.checkpoints.len()
         && old.phase == "waiting"
         && !old.connected
         && (m.connected || m.phase != "waiting")
     {
-        radio.after("bridgehead", "n_bridge_spawn", Order, 3500);
+        radio.after("bridgehead", "escort_bridge_spawn", Order, 3500);
     }
     if old.phase != m.phase {
         radio.cancel("courier");
@@ -247,40 +242,44 @@ fn relay(
             "delivered" => {
                 let paper = old.signal_due.is_some_and(|at| at > now) && old.phase == "carried";
                 match (paper, m.connected) {
-                    (true, true) => "n_paper_guard",
-                    (false, true) => "n_wire_guard",
-                    (true, false) => "n_paper",
-                    (false, false) => "n_wire",
+                    (true, true) => "escort_paper_guard",
+                    (false, true) => "escort_wire_guard",
+                    (true, false) => "escort_paper",
+                    (false, false) => "escort_wire",
                 }
             }
             "carried" if old.phase == "waiting" => {
                 if !axis {
-                    radio.after("fort", "n_fort", Order, 6600);
+                    radio.after("fort", "escort_fort", Order, 6600);
                 }
                 if m.local_courier != Some(true) {
-                    radio.after("courier", "n_courier", Order, 4200);
+                    radio.after("courier", "escort_courier", Order, 4200);
                 }
                 if m.local_courier == Some(true) {
-                    "n_carry"
+                    "escort_carry"
                 } else {
-                    "n_send"
+                    "escort_send"
                 }
             }
-            "carried" if m.local_courier == Some(true) => "n_collected",
-            "carried" => "n_recover_copy",
-            "dropped" if axis || m.connected => "n_drop",
-            "dropped" => "n_recover",
-            "ready" => "n_return_copy",
+            "carried" if m.local_courier == Some(true) => "escort_collected",
+            "carried" => "escort_recover_copy",
+            "dropped" if axis || m.connected => "escort_drop",
+            "dropped" => "escort_recover",
+            "ready" => "escort_return_copy",
             _ => return,
         };
         radio.say("dispatch", key, Major);
     }
     if old.countdown > 0 && m.countdown == 0 {
-        radio.say("office", "n_canceled", Urgent);
+        radio.say("office", "escort_canceled", Urgent);
     } else if m.countdown > 0 && old.countdown == 0 && old.phase == "delivered" {
         radio.say(
             "office",
-            if counted { "n_restart" } else { "n_connected" },
+            if counted {
+                "escort_restart"
+            } else {
+                "escort_connected"
+            },
             Urgent,
         );
     } else if old.connected && !m.connected {
@@ -288,19 +287,19 @@ fn relay(
         radio.say(
             "office",
             if m.phase == "waiting" {
-                "n_cut_early"
+                "escort_cut_early"
             } else {
-                "n_cut_wire"
+                "escort_cut_wire"
             },
             Major,
         );
     } else if m.connected && !old.connected && m.phase != "delivered" {
         let key = if axis {
-            "n_cut"
+            "escort_cut"
         } else if m.phase == "waiting" {
-            "n_transmit"
+            "escort_transmit"
         } else {
-            "n_linked"
+            "escort_linked"
         };
         radio.say("office", key, Major);
     }

@@ -376,7 +376,7 @@ the active chain. Announce a win only on the [server result](../crates/etgold-se
 
 ## Norddal
 
-The train and bridge objectives run at the same time. The [server scenario](../crates/etgold-server/src/vehicles/host/world_ents/norddal.rs)
+The train and bridge objectives run at the same time. The [server scenario](../crates/etgold-server/src/vehicles/host/world_ents/scenario.rs)
 awards a simultaneous finish to the train. Use only the winning ending.
 
 ### Original briefing scripts
@@ -570,7 +570,10 @@ index. The normal audio cache checks the VFS first, so an override can supply
 `sound/etgold/hq/<id>.ogg`. The [announcer](../crates/etgold-client/src/audio/hq/mod.rs)
 uses the voice bus and respects `cg_announcer`. No online speech service runs
 during play. The server sends native objective IDs and construction progress
-in the existing OID strings. Norddal appends train and camp hints to its scene.
+in the existing OID strings. Escort and outpost status travel in the shared
+Native scenario record. Map makers can bind stages, sectors, spawn highlights
+and custom audio in [the scenario file](modding/scenarios.md#configure-team-radio).
+The built-in recordings remain available to older worlds and demos.
 Install the matching client and server for the full set of events.
 
 ### Reviewing a pass

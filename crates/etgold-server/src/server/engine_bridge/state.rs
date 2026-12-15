@@ -151,6 +151,7 @@ pub(in crate::server) struct ServerState {
     pub(in crate::server) vfs: Vfs,
     pub(in crate::server) world: ServerWorld,
     pub(in crate::server) egw_max_clients: Option<usize>,
+    pub(in crate::server) scenario: Option<std::sync::Arc<etgold_bsp::scenario::Definition>>,
     pub(in crate::server) clients: Vec<Option<ServerClient>>,
     /// `O(1)` lookup from `(client_addr, qport)` to client slot index.
     pub(in crate::server) client_index: HashMap<(SocketAddr, u16), usize>,

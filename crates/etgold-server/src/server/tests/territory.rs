@@ -19,6 +19,7 @@ fn egw_territory_map_initializes_engine_publishes_configstrings_and_ticks_captur
 
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "valley_front".to_owned(),
         world_mins: [-4096.0, -4096.0, -256.0],
         world_maxs: [4096.0, 4096.0, 1024.0],
@@ -209,6 +210,7 @@ fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply
     );
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "frontline_bridge".to_owned(),
         world_mins: [-4096.0, -4096.0, -512.0],
         world_maxs: [4096.0, 4096.0, 2048.0],
@@ -635,6 +637,7 @@ fn territory_typed_bridge_sync_drains_dirty_only_and_gates_idle_configstrings() 
     );
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "rev_gate_valley".to_owned(),
         world_mins: [-2048.0, -2048.0, -64.0],
         world_maxs: [2048.0, 2048.0, 512.0],
@@ -741,6 +744,7 @@ fn world_bounds_tracker_warns_and_kills_oob_player_in_dedicated_server() {
     );
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "bounded_valley".to_owned(),
         world_mins: [-2048.0, -2048.0, -64.0],
         world_maxs: [2048.0, 2048.0, 512.0],

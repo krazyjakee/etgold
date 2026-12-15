@@ -341,6 +341,7 @@ mod tests {
         // 2. Minimal EGW manifest without vehicles.
         let egw = EgwManifest {
             version: EGW_FORMAT_VERSION,
+            scenario: None,
             name: "quiet_valley".to_owned(),
             world_mins: [-1024.0, -1024.0, -64.0],
             world_maxs: [1024.0, 1024.0, 512.0],

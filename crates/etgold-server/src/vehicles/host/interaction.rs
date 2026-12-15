@@ -552,7 +552,7 @@ impl NativeVehicleGameHost {
                 }
             }
             if hint == HINT_NONE
-                && (self.world_ents.norddal_can_use(client_num)
+                && (self.world_ents.scenario_can_use(client_num)
                     || self.can_activate_drop(client_num, self.last_frame_time, world)
                     || self.nearest_available_seat(client_num, world).is_some())
             {

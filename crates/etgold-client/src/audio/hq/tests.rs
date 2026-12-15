@@ -18,8 +18,18 @@ fn radio(side: Team) -> Radio {
     }
 }
 
-fn keys(radio: &Radio) -> Vec<&'static str> {
-    radio.pending.iter().map(|c| c.clip.key).collect()
+impl Call {
+    pub(super) fn clip_key(&self) -> &str {
+        self.path
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .trim_end_matches(".ogg")
+    }
+}
+
+fn keys(radio: &Radio) -> Vec<&str> {
+    radio.pending.iter().map(Call::clip_key).collect()
 }
 
 #[test]
@@ -41,19 +51,25 @@ fn reports_wait_for_speech_but_warning_and_result_take_priority() {
     r.say("order", "d_landing", Priority::Order);
     assert_eq!(
         r.play(),
-        Some(AnnouncerCue::Objective("sound/etgold/hq/x_d_landing.ogg"))
+        Some(AnnouncerCue::Objective(
+            "sound/etgold/hq/x_d_landing.ogg".into()
+        ))
     );
     r.say("clock", "s_two", Priority::Report);
     assert_eq!(r.play(), None);
     r.say("danger", "d_roro_warn", Priority::Urgent);
     assert_eq!(
         r.play(),
-        Some(AnnouncerCue::Objective("sound/etgold/hq/x_d_roro_warn.ogg"))
+        Some(AnnouncerCue::Objective(
+            "sound/etgold/hq/x_d_roro_warn.ogg".into()
+        ))
     );
     r.say("result", "d_axis_win", Priority::Result);
     assert_eq!(
         r.play(),
-        Some(AnnouncerCue::Objective("sound/etgold/hq/x_d_axis_win.ogg"))
+        Some(AnnouncerCue::Objective(
+            "sound/etgold/hq/x_d_axis_win.ogg".into()
+        ))
     );
     assert!(r.pending.is_empty());
 }
@@ -65,8 +81,16 @@ fn second_cipher_book_can_be_delivered_first_without_a_false_pickup() {
         let oid = OidInfo::parse(&format!("\\eg_id\\{id}\\eg_hud\\pickup")).unwrap();
         st.objective_cs.oid_info.insert(idx as u8, oid);
     }
-    let mut state = island::Island::default();
+    st.scenario = Some(
+        etgold_bsp::scenario::Definition::parse(include_str!(
+            "../../../../../maps/dublonisland/scenario.toml"
+        ))
+        .unwrap()
+        .into(),
+    );
+    let mut state = stages::Stages::default();
     let mut r = radio(Team::Allies);
+    r.def = st.scenario.clone();
     let p = listener(Team::Allies);
     for (idx, id) in [
         "oil_tank_inferno",
@@ -100,23 +124,56 @@ fn second_cipher_book_can_be_delivered_first_without_a_false_pickup() {
 fn station_capture_does_not_replay_on_join_and_avalanche_takes_priority() {
     let mut st = CGameState::default();
     st.match_info.map_name = "norddal".into();
-    let slot = 922 - i32::from(etgold_cgame::objectives::CS_STRINGS);
-    let mut n = norddal::Norddal::default();
+    crate::bridge::mission::fixture(&mut st);
+    st.local_client_num = 7;
+    let mut n = escort::Escort::default();
     let mut r = radio(Team::Allies);
+    r.def = st.scenario.clone();
     let p = listener(Team::Allies);
-    st.cs_strings.insert(
-        slot,
-        "norddal 0 0 0 0 hud 15 0 9000 7000 waiting 0 0 relay".into(),
-    );
+    st.apply_configstring(922, "norddal 0 0 0 0 hud 15 0 9000 7000 waiting 0 0 relay");
     n.step(&st, &p, &mut r);
     assert!(r.pending.is_empty());
-    st.cs_strings.insert(
-        slot,
-        "norddal 0 0 5000 0 hud 15 90 9000 7000 carried 0 0 relay courier=7 signal=90000".into(),
+    st.apply_configstring(
+        922,
+        "norddal 0 0 5000 0 hud 15 90 9000 7000 carried 0 0 relay courier=7 signal=90000",
     );
     n.step(&st, &p, &mut r);
     assert_eq!(
         r.play(),
-        Some(AnnouncerCue::Objective("sound/etgold/hq/a_n_slide.ogg"))
+        Some(AnnouncerCue::Objective(
+            "sound/etgold/hq/a_n_slide.ogg".into()
+        ))
     );
+}
+
+#[test]
+fn custom_clip_keeps_the_moving_objective_as_its_subject() {
+    let mut st = CGameState::new();
+    crate::bridge::mission::fixture(&mut st);
+    st.match_info.map_name = "town".into();
+    let cfg = Arc::make_mut(st.scenario.as_mut().unwrap());
+    cfg.legacy = false;
+    cfg.radio
+        .aliases
+        .insert("escort_escort".into(), "wagon".into());
+    cfg.radio
+        .clips
+        .insert("a_wagon".into(), ("sound/town/wagon.ogg".into(), 1250));
+    let wire = etgold_net::scenario::Scene::encode(
+        cfg.digest,
+        &[],
+        "0 0 0 0 hud 15 0 88 97 waiting 0 0 relay cp=0",
+    )
+    .unwrap();
+    st.apply_configstring(922, &wire);
+    let mut r = radio(Team::Allies);
+    r.def = st.scenario.clone();
+    r.say("task", "escort_escort", Priority::Order);
+    assert_eq!(
+        r.play(),
+        Some(AnnouncerCue::Objective("sound/town/wagon.ogg".into()))
+    );
+    let mut anchors = Vec::new();
+    r.on_air().unwrap().markers(&st, |m| anchors.push(m.anchor));
+    assert_eq!(anchors, [Some(2)]);
 }

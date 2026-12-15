@@ -869,12 +869,12 @@ pub fn sync_global_fog_system(
         request,
         super::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time),
     );
-    // Norddal has no base fog to lerp from. Advance a front from beyond the
-    // valley and withdraw it before the server clears the five-minute storm.
+    // When storm fog has no base fog to lerp from, advance a front from beyond the
+    // map and withdraw it before the server clears the storm.
     if fog.server.is_some()
         && let Some(strength) = session
             .as_deref()
-            .and_then(crate::bridge::norddal::displayed_storm)
+            .and_then(crate::bridge::scenario::displayed_storm)
         && let Some(FogSpec {
             mode: FogMode::Linear { start, end },
             ..

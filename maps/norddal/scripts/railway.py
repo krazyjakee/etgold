@@ -8,14 +8,14 @@ Coach thresholds sit flush with the floor. Both rear windows are open.
 """
 
 from avalanche import avalanche_drift
-from track import RAIL, START_X, START_Y
+from track import ESCORT, RAIL, START_X, START_Y
 from workshop import drum, newspaper, plaque
 
 COACH = 512
 
 # Arc-length offsets (behind nose at s) for each unit's center pivot.
-LOCO_PIVOT_OFF = 384.0
-CAR_PIVOT_OFFS = (1024.0, 1536.0, 2048.0)
+LOCO_PIVOT_OFF = ESCORT["units"][0]["pivot"]
+CAR_PIVOT_OFFS = tuple(unit["pivot"] for unit in ESCORT["units"][1:])
 
 
 def _locomotive(layout, entity, brush):
@@ -132,7 +132,7 @@ def _locomotive(layout, entity, brush):
             "func_door",
             (ox, oy, oz),
             parts,
-            targetname="norddal_loco",
+            targetname=ESCORT["units"][0]["target"],
             angle=180,
             dmg=0,
             speed=90,
@@ -295,7 +295,7 @@ def _coach(layout, entity, brush, car):
             "func_door",
             (ox, oy, oz),
             parts,
-            targetname=f"norddal_car{car + 1}",
+            targetname=ESCORT["units"][car + 1]["target"],
             angle=180,
             dmg=0,
             speed=90,
@@ -359,21 +359,23 @@ def scenario(layout, entity, brush):
             entity("func_static", (0, 0, 0), pieces, spawnflags=1, targetname="nd_" + name)
         )
 
-    # 1-based setspawnpt groups (kept in sync with norddal.rs):
+    # 1-based setspawnpt groups (in scenario.toml order):
     # 1 Woodshed (Axis main), 2 Barracks (Allies main), 3 Baggage yard (Axis station fwd),
     # 4 Mountain siding (Axis bend fwd), 5 East bridgehead (Axis bridge fwd),
     # 6 Station cellar, 7 South camp, 8 West fort (Allied telegraph reinforcement).
     starts = [
-        ("Woodshed", 24832, -10496, 1890, "red"),
-        ("Barracks", -9728, 1536, 1698, "blue"),
-        ("Baggage yard", 20032, -9920, 1820, "red"),
-        ("Mountain siding", 10176, -3456, 1820, "red"),
-        ("East bridgehead", 3648, -896, 1692, "red"),
-        ("Station cellar", 21632, -10048, 1604, "blue"),
-        ("South camp", 8448, -10496, 674, "blue"),
-        ("West fort", -5120, 736, 1820, "blue"),
+        (24832, -10496, 1890),
+        (-9728, 1536, 1698),
+        (20032, -9920, 1820),
+        (10176, -3456, 1820),
+        (3648, -896, 1692),
+        (21632, -10048, 1604),
+        (8448, -10496, 674),
+        (-5120, 736, 1820),
     ]
-    for i, (name, x, y, z, team) in enumerate(starts, 1):
+    for i, ((x, y, z), spawn) in enumerate(zip(starts, ESCORT["spawns"], strict=True), 1):
+        name = spawn["name"]
+        team = "red" if spawn["team"] == "axis" else "blue"
         layout.entities.append(
             entity("team_WOLF_objective", (x, y, z), description=name, spawnflags=1 if team == "red" else 2)
         )

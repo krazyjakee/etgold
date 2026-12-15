@@ -412,6 +412,7 @@ impl DedicatedServer {
             pure_manifest,
             mode: initial_mode,
             egw_max_clients: None,
+            scenario: None,
             effective_etgold_message,
             startup_warnings,
             server_id: 1,

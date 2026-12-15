@@ -19,6 +19,7 @@ fn norddal_camera_precedes_debriefing_without_changing_other_intermission_snapsh
     assert!(session.ready_for_debriefing());
     let state = &mut session.cgame.state;
     state.apply_configstring(CS_SERVERINFO, r"\mapname\norddal");
+    mission::fixture(state);
     state.apply_configstring(922, "norddal 0 0 0 0");
     assert!(session.in_intermission());
     assert!(!session.ready_for_debriefing());

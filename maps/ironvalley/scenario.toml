@@ -1,0 +1,67 @@
+version = 1
+
+[radio]
+dominance = [6, 60000]
+
+[radio.banks]
+territory = "i"
+
+[radio.opening]
+x_territory_opening = ["westbrook", "kesselfeld"]
+a_territory_opening = ["hollow_farm", "eastvale"]
+
+[radio.focus_points]
+x_i_center = "A"
+a_i_center = "B"
+
+[radio.sites]
+radar_dish = "i_dish"
+depot_fuel = "i_fuel"
+millford_bridge = "i_bridge"
+assault_footbridge_1 = "i_foot"
+assault_footbridge_2 = "i_foot"
+cp_millford_w = "i_cp_millford_w"
+cp_millford_e = "i_cp_millford_e"
+cp_westbrook = "i_cp_westbrook"
+cp_kesselfeld = "i_cp_kesselfeld"
+cp_hollow_farm = "i_cp_hollow_farm"
+cp_eastvale = "i_cp_eastvale"
+
+[radio.kinds]
+radar_dish = "repair"
+depot_fuel = "repair"
+millford_bridge = "repair"
+assault_footbridge_1 = "foot"
+assault_footbridge_2 = "foot"
+cp_millford_w = "post"
+cp_millford_e = "post"
+cp_westbrook = "post"
+cp_kesselfeld = "post"
+cp_hollow_farm = "post"
+cp_eastvale = "post"
+
+[radio.sectors]
+westbrook = "westbrook"
+kesselfeld = "kesselfeld"
+radar_hill = "radar_hill"
+rail_depot = "rail_depot"
+millford = "millford"
+hollow_farm = "hollow_farm"
+eastvale = "eastvale"
+
+[radio.points]
+"millford.A" = "millford_w"
+"millford.B" = "millford_e"
+
+[radio.orders]
+"millford.neutral" = "i_center"
+radar_hill = "i_north"
+rail_depot = "i_south"
+
+[radio.aliases]
+millford_w = "west"
+millford_e = "east"
+
+[radio.groups]
+cp_millford_w = "millford"
+cp_millford_e = "millford"

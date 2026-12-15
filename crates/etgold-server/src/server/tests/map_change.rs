@@ -347,6 +347,7 @@ steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
     );
     let egw = EgwManifest {
         version: etgold_bsp::EGW_FORMAT_VERSION,
+        scenario: None,
         name: "jeep_proving_ground".to_owned(),
         world_mins: [-1024.0, -1024.0, -64.0],
         world_maxs: [1024.0, 1024.0, 512.0],

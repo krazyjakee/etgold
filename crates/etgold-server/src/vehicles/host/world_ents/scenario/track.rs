@@ -1,5 +1,11 @@
-//! Arc length in map units from the starting nose, matching maps/norddal/scripts/track.py.
-//! Each unit faces local -X. Negative distances extend the station straight behind the nose.
+//! Independent historical route fixtures for parity checks.
+pub(super) const STATION_MS: i32 = 15000;
+pub(super) const TRANSMISSION_MS: i32 = 90000;
+pub(super) const COUNTDOWN_MS: i32 = 35000;
+pub(super) const TRAIN_SPEED: f32 = 90.;
+pub(super) const REVERSE_SPEED: f32 = 45.;
+pub(super) const HUT: glam::Vec3 = glam::Vec3::new(2048., 6656., 584.);
+pub(super) const HALL: glam::Vec3 = glam::Vec3::new(21632., -9920., 1868.);
 use glam::Vec3;
 
 const RADIUS: f32 = 4608.;

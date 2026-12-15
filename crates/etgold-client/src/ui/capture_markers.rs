@@ -151,7 +151,7 @@ pub(crate) fn render_capture_markers_system(
     mut cvar_cache: Local<CaptureMarkerCvarCache>,
     map: Res<CommandMapData>,
     mut textures: Local<MapTextures>,
-    coaches: Query<&Transform, With<crate::bridge::norddal::MiddleCoach>>,
+    anchors: Query<(&crate::render::bsp_loader::InlineBrushModel, &Transform)>,
     cameras: Query<
         (&Camera, &GlobalTransform),
         (
@@ -213,8 +213,8 @@ pub(crate) fn render_capture_markers_system(
 
     cvar_cache.occupied.clear();
     world_targets(state, team, viewer_origin, frame.cg_time_ms, |mut pt| {
-        if pt.tracks_train
-            && let Ok(coach) = coaches.single()
+        if let Some(index) = pt.anchor
+            && let Some((_, coach)) = anchors.iter().find(|(b, _)| b.model_index == index)
         {
             pt.origin = crate::render::coords::bevy_to_et_pos(coach.translation);
         }

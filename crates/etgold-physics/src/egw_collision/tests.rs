@@ -62,6 +62,7 @@ fn make_box_brush(mins: Vec3, maxs: Vec3, contents: u32, surface_flags: u32) -> 
 fn base_manifest() -> EgwManifest {
     EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "test_world".to_owned(),
         world_mins: [-2048.0, -2048.0, -512.0],
         world_maxs: [2048.0, 2048.0, 2048.0],

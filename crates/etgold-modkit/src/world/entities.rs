@@ -47,6 +47,8 @@ impl WorldspawnMetadata {
 pub(crate) struct MapInspection {
     /// Lighting, title, and command-map defaults from `worldspawn`.
     pub(crate) meta: WorldspawnMetadata,
+    /// Compile-only AABBs. They never consume an inline collision model.
+    pub(crate) scenario_zones: BTreeMap<String, (Vec3, Vec3)>,
     /// `misc_gltf_prop` instances placed in the `.map`.
     pub(crate) instances: Vec<EgwInstance>,
     /// Worldspawn/inline brush footprints and spawn/vehicle origins for `[[world.scatter]]`.
@@ -105,6 +107,34 @@ pub(crate) fn inspect_trenchbroom_map(map_text: &str) -> Result<MapInspection, S
                         .brush_aabbs
                         .push(([brush.mins.x, brush.mins.y], [brush.maxs.x, brush.maxs.y]));
                 }
+            }
+        } else if classname.eq_ignore_ascii_case("egw_scenario_zone") {
+            let key = ent
+                .properties
+                .get("zone_id")
+                .ok_or("egw_scenario_zone needs zone_id")?;
+            let [brush] = ent.brushes.as_slice() else {
+                return Err(format!("scenario zone {key} needs one brush"));
+            };
+            let centre = (brush.mins + brush.maxs) * 0.5;
+            let half = (brush.maxs - brush.mins) * 0.5;
+            if key.is_empty()
+                || key.len() > 64
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                || !centre.is_finite()
+                || !half.is_finite()
+                || half.min_element() <= 0.
+                || inspection.scenario_zones.len() >= 64
+                || inspection
+                    .scenario_zones
+                    .insert(key.clone(), (centre, half))
+                    .is_some()
+            {
+                return Err(format!(
+                    "duplicate, oversized or invalid scenario zone {key}"
+                ));
             }
         } else if classname.eq_ignore_ascii_case("misc_gltf_prop") {
             if inspection.instances.len() >= MAX_EGW_INSTANCES {

@@ -830,6 +830,10 @@ pub fn demo_loading_system(
         egw_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches))),
     );
     // Tanks / trucks on spline paths, named locations, and Native vehicle defs, as for live play.
+    session.cgame.state.scenario = loaded
+        .egw
+        .as_ref()
+        .and_then(|world| etgold_bsp::scenario::Definition::load(&world.manifest));
     load_cgame_map_entities(&mut session.cgame, session.vfs.as_deref(), bsp, &map);
     sync_cgame_vehicle_defs(
         &mut session.cgame,

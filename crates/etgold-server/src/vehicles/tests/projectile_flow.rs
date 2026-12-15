@@ -327,6 +327,7 @@ fn sized_flat_world(entity_string: &str, half_extent: f32) -> EgwCollisionWorld 
     };
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "artillery_range_test".to_owned(),
         world_mins: [-half_extent, -half_extent, -64.0],
         world_maxs: [half_extent, half_extent, 4_096.0],

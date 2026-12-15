@@ -155,6 +155,15 @@ pub struct MapVoteState {
 /// Complete client-side game state backing the HUD, Scoreboard, Command Map, and Limbo menu.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CGameState {
+    /// Decoded once per update, shared by HUD, audio and render consumers.
+    #[serde(skip)]
+    pub scene: Option<etgold_net::scenario::Scene>,
+    /// Inline model used as a public objective anchor.
+    #[serde(skip)]
+    pub scenario_anchor: Option<usize>,
+    /// Map-owned rules. Reloaded from the mounted pack, never from a network path.
+    #[serde(skip)]
+    pub scenario: Option<std::sync::Arc<etgold_bsp::scenario::Definition>>,
     /// Local client slot (`0..63`), set from `Gamestate` or `Snapshot::player_state`.
     pub local_client_num: i32,
     /// Latest server simulation timestamp in milliseconds.

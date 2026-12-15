@@ -17,14 +17,51 @@ use crate::objectives::{
 use crate::profile::{GameProfile, WireLayout};
 
 impl CGameState {
+    /// Require a matching mounted pack before resolving any server-provided indices.
+    pub fn scenario_view(
+        &self,
+    ) -> Option<(
+        &etgold_bsp::scenario::Definition,
+        &etgold_net::scenario::Scene,
+    )> {
+        let def = self.scenario.as_deref()?;
+        let scene = self.scene.as_ref()?;
+        if let Some(hash) = scene.digest {
+            if def.digest != hash
+                || scene.holds.len() != def.hold.len()
+                || scene.holds.iter().zip(&def.hold).any(|(p, h)| {
+                    p.elapsed > h.duration_ms || usize::from(p.rate) > h.max_contributors
+                })
+                || scene.escort.as_ref().is_some_and(|s| {
+                    def.escort.as_ref().is_none_or(|e| {
+                        s.checkpoint_index > e.checkpoints.len()
+                            || s.relay != e.zone("sender").is_some()
+                    })
+                })
+            {
+                return None;
+            }
+        } else if !def.legacy || def.escort.is_none() {
+            return None;
+        }
+        Some((def, scene))
+    }
+
     /// Populate all configstrings and `local_client_num` from an initial [`Gamestate`].
     pub fn apply_gamestate(&mut self, gs: &Gamestate) {
+        let previous = self.scenario.take();
+        let anchor = self.scenario_anchor.take();
+        let old_map = self.match_info.map_name.clone();
         let map_locations = std::mem::take(&mut self.map_locations);
         self.reset();
         self.map_locations = map_locations;
         self.local_client_num = gs.client_num;
         for (&idx, val) in &gs.configstrings {
             self.apply_configstring_inner(idx, val, false);
+        }
+        if self.match_info.map_name == old_map {
+            self.scenario = previous;
+            self.scenario_anchor = anchor;
         }
         if !self.fireteam_configstrings.is_empty() {
             self.parse_fireteams();
@@ -140,6 +177,9 @@ impl CGameState {
             self.apply_mod_private_configstring(wire_index, value);
             return;
         };
+        if index == etgold_net::scenario::SLOT {
+            self.scene = etgold_net::scenario::Scene::decode(value, self.local_client_num);
+        }
         self.cast.apply_configstring(index, value);
         self.objective_cs.apply_configstring(index, value);
         self.apply_territory_configstring(index, value);

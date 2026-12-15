@@ -628,6 +628,11 @@
 // Territory / Frontline / Conquest Mode Entities
 // -----------------------------------------------------------------------------
 
+@SolidClass color(220 168 55) = egw_scenario_zone : "Scenario hold zone (one non-solid box)"
+[
+    zone_id(string) : "Zone ID" : "" : "Use this key as zone in a scenario hold. The compiler takes the world-space bounds of one brush."
+]
+
 @SolidClass base(Targetname) color(100 220 180) = territory_region : "Territory Mode Region Volume"
 [
     region_id(string) : "Region ID" : "" : "Unique short identifier for this territory node"

@@ -264,7 +264,7 @@ impl GameHost for NativeVehicleGameHost {
         // `ClientDisconnect` -> `TossWeapons` outside limbo.
         self.toss_weapon_on_disconnect(client_num, self.last_frame_time, world);
         self.world_ents
-            .norddal_drop(client_num, self.last_frame_time);
+            .scenario_drop(client_num, self.last_frame_time);
         self.players.remove(&client_num);
         self.classic_spawn_choices.remove(&client_num);
         self.spectator_joins.remove(&client_num);
@@ -328,7 +328,7 @@ impl GameHost for NativeVehicleGameHost {
             self.flush_territory_events(engine);
             return Ok(());
         }
-        if self.norddal_film(level_time, engine) {
+        if self.scenario_film(level_time, engine) {
             self.round_frame(level_time, engine);
             return Ok(());
         }
@@ -839,7 +839,8 @@ impl GameHost for NativeVehicleGameHost {
     }
 
     fn bot_scenario_goal(&self, client_num: i32) -> Option<crate::bots::BotScenarioGoal> {
-        self.norddal_bot_goal(client_num)
+        self.hold_goal(client_num)
+            .or_else(|| self.scenario_bot_goal(client_num))
     }
 
     fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {

@@ -628,6 +628,7 @@ fn flat_drive_world() -> EgwCollisionWorld {
     };
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "bot_drive_test".to_owned(),
         world_mins: [-4096.0, -4096.0, -64.0],
         world_maxs: [4096.0, 4096.0, 1024.0],

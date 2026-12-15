@@ -234,6 +234,10 @@ pub trait GameEngineBridge {
     /// Push a typed [`TerritoryHostEvent`] from an in-process game host to the server's territory
     /// engine.
     fn push_territory_host_event(&mut self, _event: TerritoryHostEvent) {}
+    /// Immutable rules survive in-place map restarts.
+    fn scenario(&self) -> Option<std::sync::Arc<etgold_bsp::scenario::Definition>> {
+        None
+    }
     /// Effective slot count of the loaded ETGold World, or `None` for BSP maps.
     fn egw_max_clients(&self) -> Option<usize> {
         None

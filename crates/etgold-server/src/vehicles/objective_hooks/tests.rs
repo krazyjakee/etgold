@@ -183,6 +183,7 @@ fn inline_box_model(mins: [f32; 3], maxs: [f32; 3]) -> EgwInlineModel {
 fn world_with_inline(entity_string: &str, inline_models: Vec<EgwInlineModel>) -> EgwCollisionWorld {
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "objective_hooks_test".to_owned(),
         world_mins: [-2048.0; 3],
         world_maxs: [2048.0; 3],

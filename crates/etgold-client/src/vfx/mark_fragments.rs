@@ -509,6 +509,7 @@ mod tests {
         };
         let manifest = EgwManifest {
             version: EGW_FORMAT_VERSION,
+            scenario: None,
             name: "hill_test".to_owned(),
             world_mins: [0.0, 0.0, -64.0],
             world_maxs: [512.0, 512.0, 512.0],

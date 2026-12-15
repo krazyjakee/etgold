@@ -492,6 +492,7 @@ mod tests {
     fn test_manifest(brushes: Vec<EgwCollisionBrush>) -> EgwManifest {
         EgwManifest {
             version: EGW_FORMAT_VERSION,
+            scenario: None,
             name: "water_test".to_owned(),
             world_mins: [-4096.0, -4096.0, -1024.0],
             world_maxs: [4096.0, 4096.0, 2048.0],

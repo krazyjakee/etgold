@@ -47,6 +47,7 @@ fn box_brush(mins: [f32; 3], maxs: [f32; 3]) -> EgwCollisionBrush {
 fn test_manifest(brushes: Vec<EgwCollisionBrush>) -> EgwManifest {
     EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "probe_test".to_owned(),
         world_mins: [-512.0, -512.0, 0.0],
         world_maxs: [512.0, 512.0, 256.0],

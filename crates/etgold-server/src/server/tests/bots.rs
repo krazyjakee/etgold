@@ -76,6 +76,7 @@ fn bots_sleep_when_empty_and_tick_usercmds_on_native_objective_map() {
     );
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "native_objective_bot_arena".to_owned(),
         world_mins: [-2048.0, -2048.0, -64.0],
         world_maxs: [2048.0, 2048.0, 512.0],
@@ -306,6 +307,7 @@ fn bots_territory_director_navmesh_loading_and_vehicle_ai_hook() {
     );
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "bot_territory_valley".to_owned(),
         world_mins: [-4096.0, -4096.0, -256.0],
         world_maxs: [4096.0, 4096.0, 1024.0],

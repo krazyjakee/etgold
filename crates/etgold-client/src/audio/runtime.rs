@@ -541,13 +541,15 @@ impl ObjectiveRadio {
             return None;
         }
         let st = &session.cgame.state;
-        let path = crate::ui::command_map::norddal_briefing(st, input.local_team)?;
-        let key = (input.level_start_ms, ps.persistant[PERS_SPAWN_COUNT], path);
+        let mission = crate::bridge::mission::Mission::from_state(st)?;
+        let task = mission.briefing(input.local_team, st.server_time_ms)?;
+        let path = mission.cfg.labels.get(&format!("brief_{task}"))?;
+        let key = (input.level_start_ms, ps.persistant[PERS_SPAWN_COUNT], task);
         let now = input.cg_time_ms;
         if self.last != Some(key) {
             // Allow the opening fight cue to finish. Replace stale orders if the phase
             // changes while waiting. The avalanche warning always takes precedence.
-            let delay = if path.ends_with("hq_slide.wav") {
+            let delay = if task == "slide" {
                 0
             } else if self.last.is_none_or(|k| (k.0, k.1) != (key.0, key.1)) {
                 1500
@@ -561,7 +563,7 @@ impl ObjectiveRadio {
             return None;
         }
         self.play_at = None;
-        Some(AnnouncerCue::Objective(path))
+        Some(AnnouncerCue::Objective(path.clone()))
     }
 }
 

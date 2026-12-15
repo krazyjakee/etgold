@@ -559,6 +559,7 @@ fn roof_fixture() -> (EgwManifest, Vec<EgwHeightfieldTileData>) {
     };
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "smoke".to_owned(),
         world_mins: [0.0, 0.0, -32.0],
         world_maxs: [256.0, 256.0, 128.0],

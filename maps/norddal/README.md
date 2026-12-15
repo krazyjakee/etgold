@@ -110,9 +110,9 @@ connects the telegraph trail with the water tower.
 ## Running and rebuilding
 
 Use the ETGold client and dedicated server built from this tree. The pack
-contains the world, original art and audio. The native server runs the
-[scenario](../../crates/etgold-server/src/vehicles/host/world_ents/norddal.rs)
-and the [client](../../crates/etgold-client/src/bridge/norddal.rs) renders
+contains the world, original art, audio and [scenario.toml](scenario.toml). The native server runs the
+[scenario](../../crates/etgold-server/src/vehicles/host/world_ents/scenario.rs)
+and the [client](../../crates/etgold-client/src/bridge/scenario.rs) renders
 the weather, lights and effects. Explore Map starts on the platform and
 shows the initial layout. Join a native server to play the objectives.
 
@@ -181,9 +181,11 @@ a movement clip and individual solid wooden supports. The client reads
 light and chimney positions from the layout.
 The taiga kit now exports both spruce models as well as pine, birch,
 standing deadwood, juniper, willow and heather. Coach luggage sits
-in the train's moving frame. Wheel centres, steam and other light coordinates
-in the client follow these placements.
-Keep [track.py](scripts/track.py) in sync with the
-[server track](../../crates/etgold-server/src/vehicles/host/world_ents/norddal/track.rs).
+in the train's moving frame. Wheel centres, steam, lamps, objectives, and the train
+route come from [scenario.toml](scenario.toml). [track.py](scripts/track.py) and
+[railway.py](scripts/railway.py) use the same file during generation. Use Python 3.11
+or newer for these scripts. After changing track geometry or pivots, regenerate
+the terrain and layout before rebuilding. For labels or timings, rebuild the pack.
+See [Native scenarios](../../docs/modding/scenarios.md) for the shared mechanics.
 See [dimensions](COORDINATES.md), [palette](PALETTE.md) and the
 [design and playtest plan](DESIGN_PLAN.md).

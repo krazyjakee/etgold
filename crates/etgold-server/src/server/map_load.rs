@@ -308,6 +308,7 @@ impl super::DedicatedServer {
             },
         );
         self.state.config.max_clients = target_slots;
+        self.state.scenario = egw_manifest.and_then(etgold_bsp::scenario::Definition::load);
         self.state.egw_max_clients = descriptor.is_egw_world.then_some(target_slots);
         self.state.config.max_entities = descriptor.max_entities;
         self.state.config.gametype = descriptor.gametype;

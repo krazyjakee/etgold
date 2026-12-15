@@ -345,6 +345,7 @@ fn egw_inline_models_build_textured_and_fallback_meshes_and_skip_nodraw_triggers
 
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "inline_test".to_owned(),
         world_mins: [-512.0; 3],
         world_maxs: [512.0; 3],

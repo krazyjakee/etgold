@@ -383,6 +383,7 @@ fn instance_lod_hlod_portal_culling_and_fairness_occluder_rule() {
 fn test_manifest(tiles: Vec<EgwHeightfieldTile>, instances: Vec<EgwInstance>) -> EgwManifest {
     EgwManifest {
         version: etgold_bsp::EGW_FORMAT_VERSION,
+        scenario: None,
         name: "test_world".to_owned(),
         world_mins: [-32_768.0, -32_768.0, -512.0],
         world_maxs: [32_768.0, 32_768.0, 4_096.0],

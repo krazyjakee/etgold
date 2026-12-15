@@ -66,7 +66,7 @@ pub enum EgwError {
     TooLarge,
 
     /// Manifest `version` does not equal [`EGW_FORMAT_VERSION`].
-    #[error("unsupported EGW format version (expected {EGW_FORMAT_VERSION})")]
+    #[error("unsupported EGW format version or missing scenario definition")]
     UnsupportedVersion,
 
     /// Manifest TOML syntax, UTF-8, VFS read, or serialization failure.
@@ -101,7 +101,10 @@ fn default_portal_area() -> i32 {
 /// to guarantee clean, valid TOML serialization.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EgwManifest {
-    /// Format version (must equal [`EGW_FORMAT_VERSION`]).
+    /// Embedded, bounded Native gameplay and presentation rules (format 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<String>,
+    /// Format version. Scenario packs use [`crate::scenario::FORMAT`].
     pub version: u32,
     /// Human-readable map/world name.
     pub name: String,

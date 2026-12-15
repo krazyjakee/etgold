@@ -523,6 +523,18 @@ pub fn load_cgame_map_entities(
             .iter()
             .map(|e| e.properties.iter().map(|(k, v)| (k.as_str(), v.as_str())))
     };
+    cgame.state.scenario_anchor = cgame
+        .state
+        .scenario
+        .as_ref()
+        .and_then(|d| d.escort.as_ref())
+        .and_then(|e| e.units.get(e.marker))
+        .and_then(|u| {
+            bsp.entities
+                .iter()
+                .find(|ent| ent.get("targetname") == Some(u.target.as_str()))
+        })
+        .and_then(|ent| ent.inline_model_index());
     cgame.load_map_splines(entities());
     let locations = &mut cgame.state.map_locations;
     locations.load_map_entities(entities());
@@ -607,14 +619,13 @@ pub fn finish_loading_system(
     {
         return;
     }
-    session.link.norddal_coach_model = bsp
-        .entities
-        .iter()
-        .find(|ent| ent.get("targetname") == Some("norddal_car2"))
-        .and_then(|ent| ent.inline_model_index());
     session.link.clipmap = Some(
         reused_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches))),
     );
+    session.cgame.state.scenario = loaded
+        .egw
+        .as_ref()
+        .and_then(|world| etgold_bsp::scenario::Definition::load(&world.manifest));
     load_cgame_map_entities(&mut session.cgame, session.vfs.as_deref(), bsp, map);
     sync_cgame_vehicle_defs(
         &mut session.cgame,

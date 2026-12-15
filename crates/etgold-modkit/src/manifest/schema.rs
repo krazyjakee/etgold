@@ -350,6 +350,9 @@ pub struct WorldSpec {
     /// Optional TrenchBroom `.map` source path relative to the pack directory.
     #[serde(default)]
     pub trenchbroom_map: Option<PathBuf>,
+    /// Optional pack-relative Native scenario source embedded in the compiled world.
+    #[serde(default)]
+    pub scenario: Option<PathBuf>,
     /// Human-readable display title (`longname` in `scripts/<map>.arena`).
     #[serde(default)]
     pub title: Option<String>,

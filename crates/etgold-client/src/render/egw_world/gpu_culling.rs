@@ -354,6 +354,7 @@ mod tests {
         Arc::new(EgwWorldAssets {
             manifest: EgwManifest {
                 version: EGW_FORMAT_VERSION,
+                scenario: None,
                 name: "ironvalley".to_owned(),
                 world_mins: [-1024.0, -1024.0, -128.0],
                 world_maxs: [1024.0, 1024.0, 512.0],

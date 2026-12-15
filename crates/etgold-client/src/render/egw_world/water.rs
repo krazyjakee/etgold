@@ -727,6 +727,7 @@ mod tests {
         let brush = water_brush([-512.0, -512.0, -200.0], [512.0, 512.0, 128.0]);
         let manifest = EgwManifest {
             version: EGW_FORMAT_VERSION,
+            scenario: None,
             name: "lake_map".to_owned(),
             world_mins: [-2048.0, -2048.0, -512.0],
             world_maxs: [2048.0, 2048.0, 1024.0],

@@ -1056,6 +1056,7 @@ fn native_tasks_filter_builders_couriers_and_fallback_landmarks() {
 fn norddal_compass_shows_reverse_opportunities_and_destination() {
     let mut state = CGameState::new();
     state.match_info.map_name = "norddal".into();
+    crate::bridge::mission::fixture(&mut state);
     let mut live = LiveMapView {
         team: CgTeam::Allies,
         ..default()
@@ -1076,7 +1077,7 @@ fn norddal_compass_shows_reverse_opportunities_and_destination() {
     let icons = collect_map_icons(&state, &live, &[], false, false);
     assert_eq!(icons[0].label, "Retake train");
     assert_eq!(icons[0].world, Vec2::new(20000., -9472.));
-    live.train_origin = Some(Vec3::new(19993.5, -9472., 1792.));
+    live.movers.insert(2, Vec3::new(19993.5, -9472., 1792.));
     let icons = collect_map_icons(&state, &live, &[], false, false);
     assert_eq!(icons[0].world, Vec2::new(19993.5, -9472.));
 }
@@ -1085,6 +1086,7 @@ fn norddal_compass_shows_reverse_opportunities_and_destination() {
 fn norddal_relay_prompts_work_in_either_order_and_identify_the_courier() {
     let mut state = CGameState::new();
     state.match_info.map_name = "norddal".into();
+    crate::bridge::mission::fixture(&mut state);
     state.local_client_num = 2;
     state.server_time_ms = 1000;
     let hut = Vec3::new(2048., 6656., 542.);
@@ -1114,8 +1116,10 @@ fn norddal_relay_prompts_work_in_either_order_and_identify_the_courier() {
         "norddal 0 0 0 0 hud 15 0 22016 -9472 waiting 0 0 relay connected",
     );
     assert_eq!(
-        norddal_briefing(&state, CgTeam::Allies),
-        Some("sound/norddal/hq_transmit.wav")
+        guidance::mission(&state)
+            .unwrap()
+            .briefing(CgTeam::Allies, state.server_time_ms),
+        Some("transmit")
     );
     assert_eq!(
         local_prompt(&state, CgTeam::Axis, office).unwrap().text,
@@ -1126,13 +1130,21 @@ fn norddal_relay_prompts_work_in_either_order_and_identify_the_courier() {
         "norddal 0 0 0 0 hud 15 90 22016 -9472 carried 0 0 relay connected signal=91000 courier=2",
     );
     assert_eq!(
-        norddal_briefing(&state, CgTeam::Allies),
-        Some("sound/norddal/hq_carry.wav")
+        guidance::mission(&state)
+            .unwrap()
+            .briefing(CgTeam::Allies, state.server_time_ms),
+        Some("carry")
     );
     state.local_client_num = 3;
+    state.apply_configstring(
+        922,
+        "norddal 0 0 0 0 hud 15 90 22016 -9472 carried 0 0 relay connected signal=91000 courier=2",
+    );
     assert_eq!(
-        norddal_briefing(&state, CgTeam::Allies),
-        Some("sound/norddal/hq_linked.wav")
+        guidance::mission(&state)
+            .unwrap()
+            .briefing(CgTeam::Allies, state.server_time_ms),
+        Some("linked")
     );
     assert_eq!(
         local_prompt(&state, CgTeam::Allies, office)
@@ -1157,6 +1169,7 @@ fn norddal_relay_prompts_work_in_either_order_and_identify_the_courier() {
 fn norddal_local_objectives_show_progress_actions_and_warnings() {
     let mut state = CGameState::new();
     state.match_info.map_name = "maps/Norddal.egw".into();
+    crate::bridge::mission::fixture(&mut state);
     let hall = Vec3::new(21632., -9920., 1824.);
     let hut = Vec3::new(2048., 6656., 540.);
     let lookout = Vec3::new(6656., 7424., 2466.);
@@ -1165,14 +1178,23 @@ fn norddal_local_objectives_show_progress_actions_and_warnings() {
         "norddal 0 0 0 0 hud 6 45 22016 -9472 signalling 0 0 hut-contested",
     );
     assert_eq!(
-        norddal_briefing(&state, CgTeam::Axis),
-        Some("sound/norddal/hq_hall.wav")
+        guidance::mission(&state)
+            .unwrap()
+            .briefing(CgTeam::Axis, state.server_time_ms),
+        Some("hall")
     );
     assert_eq!(
-        norddal_briefing(&state, CgTeam::Allies),
-        Some("sound/norddal/hq_hut.wav")
+        guidance::mission(&state)
+            .unwrap()
+            .briefing(CgTeam::Allies, state.server_time_ms),
+        Some("hut")
     );
-    assert_eq!(norddal_briefing(&state, CgTeam::Spectator), None);
+    assert_eq!(
+        guidance::mission(&state)
+            .unwrap()
+            .briefing(CgTeam::Spectator, state.server_time_ms),
+        None
+    );
     let capture = local_capture(&state, CgTeam::Axis, hall).unwrap();
     assert_eq!(capture.point_name, "9s");
     assert_eq!(capture.progress, 0.4);
@@ -1193,8 +1215,10 @@ fn norddal_local_objectives_show_progress_actions_and_warnings() {
     assert!(local_capture(&state, CgTeam::Allies, hut).is_none());
     for team in [CgTeam::Axis, CgTeam::Allies] {
         assert_eq!(
-            norddal_briefing(&state, team),
-            Some("sound/norddal/hq_slide.wav")
+            guidance::mission(&state)
+                .unwrap()
+                .briefing(team, state.server_time_ms),
+            Some("slide")
         );
     }
     let warning = local_prompt(&state, CgTeam::Allies, hut).unwrap();
@@ -1227,6 +1251,7 @@ fn norddal_local_objectives_show_progress_actions_and_warnings() {
 fn norddal_compass_replaces_landmarks_with_live_tasks_and_alerts() {
     let mut state = CGameState::new();
     state.match_info.map_name = "norddal".into();
+    crate::bridge::mission::fixture(&mut state);
     let live = LiveMapView {
         team: CgTeam::Axis,
         origin: Vec3::new(0., 32., 1434.),
@@ -1271,4 +1296,36 @@ fn norddal_compass_replaces_landmarks_with_live_tasks_and_alerts() {
         let icons = collect_map_icons(&state, &live, &[], false, false);
         assert!(icons.iter().any(|i| i.kind == MapIconKind::Marker));
     }
+}
+
+#[test]
+fn renamed_hold_only_map_needs_matching_public_progress() {
+    use etgold_net::scenario::{Progress, SLOT, Scene};
+    let mut state = CGameState::new();
+    state.match_info.map_name = "community_town".into();
+    let def = etgold_bsp::scenario::Definition::parse(include_str!(
+        "../../../../../docs/modding/examples/hold.toml"
+    ))
+    .unwrap();
+    let digest = def.digest;
+    let square = def.zones["courtyard"].centre;
+    let tower = def.zones["platform"].centre;
+    state.scenario = Some(def.into());
+    let holds = [
+        Progress {
+            elapsed: 6000,
+            rate: 3,
+            contested: false,
+        },
+        Progress::default(),
+    ];
+    state.apply_configstring(SLOT, &Scene::encode(digest, &holds, "").unwrap());
+    let bar = local_capture(&state, CgTeam::Allies, square).unwrap();
+    assert_eq!(bar.point_name, "3s");
+    assert_eq!(bar.progress_pct, 40);
+    assert!(local_capture(&state, CgTeam::Allies, tower).is_none());
+    state.apply_configstring(SLOT, &Scene::encode(digest ^ 1, &holds, "").unwrap());
+    assert!(local_capture(&state, CgTeam::Allies, square).is_none());
+    state.apply_configstring(SLOT, "norddal 0 0 0 0 hud 15 0 0 0 waiting 0 0");
+    assert!(state.scenario_view().is_none());
 }

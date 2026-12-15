@@ -1,19 +1,9 @@
-//! Iron Valley. A neutral point can coexist with an owned sector.
+//! Territory radio. A neutral point can coexist with an owned sector.
 use std::collections::BTreeMap;
 
 use etgold_cgame::{CGameState, Team, TerritoryPreset, TerritoryRegionView};
 
 use super::{Focus, Listener, Priority::*, Radio};
-
-const SECTORS: [&str; 7] = [
-    "westbrook",
-    "kesselfeld",
-    "radar_hill",
-    "rail_depot",
-    "millford",
-    "hollow_farm",
-    "eastvale",
-];
 
 #[derive(Default)]
 struct History {
@@ -30,18 +20,18 @@ struct History {
     next_fight: i32,
 }
 
-fn bank(id: &str) -> &str {
-    match id {
-        "millford_w" => "west",
-        "millford_e" => "east",
-        _ => id,
-    }
+fn bank<'a>(id: &'a str, radio: &'a Radio) -> &'a str {
+    radio
+        .def
+        .as_ref()
+        .and_then(|d| d.radio.aliases.get(id))
+        .map_or(id, String::as_str)
 }
 
 impl History {
     fn ownership(
         &mut self,
-        id: &'static str,
+        id: &str,
         owner: Team,
         us: Team,
         announce: bool,
@@ -64,30 +54,30 @@ impl History {
         if owner == Team::Free {
             return false;
         }
-        let location = bank(id);
+        let location = bank(id, radio);
         let key = if owner == us && !held {
-            format!("i_{location}_gain")
+            format!("territory_{location}_gain")
         } else if owner == us && previous == us {
-            format!("i_{id}_short")
+            format!("territory_{id}_short")
         } else if owner == us {
             let variant = self.retakes % 4;
             self.retakes = self.retakes.wrapping_add(1);
             match variant {
-                0 => format!("i_{id}_retake1"),
-                1 => format!("i_{id}_retake2"),
-                2 => format!("i_{id}_short"),
-                _ => format!("i_{location}_gain"),
+                0 => format!("territory_{id}_retake1"),
+                1 => format!("territory_{id}_retake2"),
+                2 => format!("territory_{id}_short"),
+                _ => format!("territory_{location}_gain"),
             }
         } else if previous == us {
             let variant = self.losses % 3;
             self.losses = self.losses.wrapping_add(1);
             if variant < 2 {
-                format!("i_{id}_loss{}", variant + 1)
+                format!("territory_{id}_loss{}", variant + 1)
             } else {
-                enemy(id)
+                enemy(id, radio)
             }
         } else {
-            enemy(id)
+            enemy(id, radio)
         };
         radio.say_at(
             self.focus,
@@ -98,7 +88,7 @@ impl History {
         true
     }
 
-    fn point(&mut self, id: &'static str, owner: Team, here: bool, radio: &mut Radio) {
+    fn point(&mut self, id: &str, owner: Team, here: bool, radio: &mut Radio) {
         if let Some(prev) = self.point.replace(owner)
             && prev != owner
         {
@@ -111,7 +101,7 @@ impl History {
                 && here
                 && radio.side == Some(owner)
             {
-                radio.say_at(self.focus, id, &format!("i_{id}_short"), Report);
+                radio.say_at(self.focus, id, &format!("territory_{id}_short"), Report);
             } else {
                 radio
                     .pending
@@ -120,20 +110,25 @@ impl History {
         }
     }
 
-    fn pressure(&mut self, id: &'static str, fight: bool, radio: &mut Radio) {
+    fn pressure(&mut self, id: &str, fight: bool, radio: &mut Radio) {
         if fight && !self.contested && radio.now >= self.next_fight {
-            radio.say_at(self.focus, id, &format!("i_{}_fight", bank(id)), Local);
+            radio.say_at(
+                self.focus,
+                id,
+                &format!("territory_{}_fight", bank(id, radio)),
+                Local,
+            );
             self.next_fight = radio.now.saturating_add(30_000);
         }
         self.contested = fight;
     }
 }
 
-fn enemy(id: &str) -> String {
-    if bank(id) == id {
-        format!("i_{id}_enemy")
+fn enemy(id: &str, radio: &Radio) -> String {
+    if bank(id, radio) == id {
+        format!("territory_{id}_enemy")
     } else {
-        format!("i_{}_lost", bank(id))
+        format!("territory_{}_lost", bank(id, radio))
     }
 }
 
@@ -148,8 +143,8 @@ fn open(r: &TerritoryRegionView, us: Team) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct Valley {
-    places: BTreeMap<&'static str, History>,
+pub(super) struct Territory {
+    places: BTreeMap<String, History>,
     started: bool,
     hq: bool,
     next_alert: i32,
@@ -165,8 +160,11 @@ pub(super) struct Valley {
     selected_spawn: u8,
 }
 
-impl Valley {
+impl Territory {
     pub(super) fn step(&mut self, st: &CGameState, p: &Listener, radio: &mut Radio) {
+        let Some(cfg) = st.scenario.as_ref().map(|d| &d.radio) else {
+            return;
+        };
         let t = &st.territory;
         let view = t.map_overlay_ref();
         let us = p.team;
@@ -174,16 +172,16 @@ impl Valley {
         let here = p.origin.and_then(|pos| t.region_containing_xy(pos));
         let mut cuts = 0;
         let mut balance: i32 = 0;
-        let mut millford_changed = false;
+
         for r in view
             .regions
             .iter()
             .filter(|r| !r.inactive && r.is_hq_team.is_none())
         {
-            let Some(id) = SECTORS.iter().copied().find(|id| *id == r.id) else {
+            let Some(id) = cfg.sectors.get(&r.id).map(String::as_str) else {
                 continue;
             };
-            let h = self.places.entry(id).or_default();
+            let h = self.places.entry(id.to_owned()).or_default();
             h.focus = Focus::Region(r.index);
             let ours = r.owner == us;
             let local = here.is_some_and(|zone| zone.index == r.index);
@@ -198,10 +196,13 @@ impl Valley {
             let flip = h.ownership(id, r.owner, us, true, radio);
             if flip {
                 radio.cancel("order");
-                if id == "millford" {
-                    millford_changed = true;
-                    radio.cancel("millford_w");
-                    radio.cancel("millford_e");
+                for (point, key) in &cfg.points {
+                    if point
+                        .split_once('.')
+                        .is_some_and(|(region, _)| region == r.id)
+                    {
+                        radio.cancel(key)
+                    }
                 }
             }
             if same && ours {
@@ -211,15 +212,15 @@ impl Valley {
                     radio.say_at(
                         Focus::Region(r.index),
                         id,
-                        &format!("i_{id}_{event}"),
+                        &format!("territory_{id}_{event}"),
                         Report,
                     );
                 }
                 if h.forward != r.has_forward_spawn {
                     let key = if r.has_forward_spawn {
-                        "i_forward_up"
+                        "territory_forward_up"
                     } else {
-                        "i_forward_down"
+                        "territory_forward_down"
                     };
                     radio.say_at(Focus::Region(r.index), "forward", key, Report);
                 }
@@ -237,16 +238,15 @@ impl Valley {
                 .filter(|c| c.region_index == r.index)
             {
                 let near = p.near(point.origin, point.radius + 400.);
-                if id == "millford" {
-                    let bank_id = match point.name.as_str() {
-                        "A" => "millford_w",
-                        "B" => "millford_e",
-                        _ => continue,
-                    };
-                    let b = self.places.entry(bank_id).or_default();
+                if let Some(bank_id) = cfg
+                    .points
+                    .get(&format!("{}.{}", r.id, point.name))
+                    .map(String::as_str)
+                {
+                    let b = self.places.entry(bank_id.to_owned()).or_default();
                     b.focus = Focus::Point(point.origin);
-                    let change = b.ownership(bank_id, point.owner, us, !millford_changed, radio);
-                    if !change && !millford_changed && self.started {
+                    let change = b.ownership(bank_id, point.owner, us, !flip, radio);
+                    if !change && !flip && self.started {
                         b.pressure(
                             bank_id,
                             r.contested
@@ -257,16 +257,18 @@ impl Valley {
                         );
                     }
                 } else {
-                    self.places
-                        .entry(id)
-                        .or_default()
-                        .point(id, point.owner, near && !flip, radio);
+                    self.places.entry(id.to_owned()).or_default().point(
+                        id,
+                        point.owner,
+                        near && !flip,
+                        radio,
+                    );
                 }
             }
         }
         if cuts > 1 {
-            radio.pending.retain(|c| !c.clip.key.ends_with("_cutoff"));
-            radio.say("supply", "i_isolated", Major);
+            radio.pending.retain(|c| !c.event.ends_with("_cutoff"));
+            radio.say("supply", "territory_isolated", Major);
         }
         // Limbo spawn selection can change while the local player has no live origin.
         let selected = st.limbo.selected_spawn_point;
@@ -281,7 +283,7 @@ impl Valley {
             && region.owner == us
             && region.cut_off
         {
-            radio.say_at(Focus::Point(pos), "deployment", "i_blocked", Report);
+            radio.say_at(Focus::Point(pos), "deployment", "territory_blocked", Report);
         }
         self.selected_spawn = selected;
         let zone = p.origin.and(st.active_capture_zone.as_ref());
@@ -293,7 +295,7 @@ impl Valley {
                 .map_or(Focus::Region(z.region_index), |pt| Focus::Point(pt.origin));
             let stalled = z.contested && z.rate_pct_per_sec == 0. && z.progress_pct > 0;
             if stalled && !self.stalled {
-                radio.say_at(focus, "zone", "i_tied", Local);
+                radio.say_at(focus, "zone", "territory_tied", Local);
             }
             self.stalled = stalled;
             if self.zone != Some(z.region_index)
@@ -301,9 +303,9 @@ impl Valley {
                 && let Some(r) = view.regions.iter().find(|r| r.index == z.region_index)
             {
                 if r.owner == us && r.cut_off {
-                    radio.say_at(focus, "zone", "i_blocked", Local);
+                    radio.say_at(focus, "zone", "territory_blocked", Local);
                 } else if r.owner != us && !open(r, us) {
-                    radio.say_at(focus, "zone", "i_link", Local);
+                    radio.say_at(focus, "zone", "territory_link", Local);
                 }
             }
         } else {
@@ -315,12 +317,15 @@ impl Valley {
         if let Some(r) = approach
             && self.approach != Some(r.index)
             && !p.spawn
-            && SECTORS.contains(&r.id.as_str())
+            && cfg.sectors.contains_key(&r.id)
         {
             radio.say_at(
                 Focus::Region(r.index),
                 "order",
-                &format!("i_{}_order", r.id),
+                &format!(
+                    "territory_{}_order",
+                    cfg.sectors.get(&r.id).unwrap_or(&r.id)
+                ),
                 Local,
             );
         }
@@ -328,12 +333,12 @@ impl Valley {
         if p.spawn {
             let key = if p.first {
                 match view.mode {
-                    TerritoryPreset::Conquest => "i_conquest",
-                    TerritoryPreset::Frontline => "i_frontline",
+                    TerritoryPreset::Conquest => "territory_conquest",
+                    TerritoryPreset::Frontline => "territory_frontline",
                     TerritoryPreset::Territory
                         if radio.now.saturating_sub(st.match_info.level_start_time_ms) < 15_000 =>
                     {
-                        "i_opening"
+                        "territory_opening"
                     }
                     _ => "",
                 }
@@ -342,8 +347,8 @@ impl Valley {
             };
             if !key.is_empty() {
                 radio.after("order", key, Order, 1500);
-                if key == "i_opening" && t.dominance_rules() == (6, 60_000) {
-                    radio.after("rules", "i_rules", Order, 6500);
+                if key == "territory_opening" && cfg.dominance == Some(t.dominance_rules()) {
+                    radio.after("rules", "territory_rules", Order, 6500);
                 }
             } else if let Some(r) = view.regions.iter().filter(|r| open(r, us)).min_by_key(|r| {
                 (
@@ -352,13 +357,21 @@ impl Valley {
                         .map_or(0, |pos| pos.distance_squared(r.center) as u64),
                 )
             }) {
-                let key = match r.id.as_str() {
-                    _ if r.is_hq_team.is_some() => "i_attack_hq".to_owned(),
-                    "millford" if r.owner == Team::Free => "i_center".to_owned(),
-                    "radar_hill" => "i_north".to_owned(),
-                    "rail_depot" => "i_south".to_owned(),
-                    id if SECTORS.contains(&id) => format!("i_{id}_order"),
-                    _ => String::new(),
+                let key = if r.is_hq_team.is_some() {
+                    "territory_attack_hq".to_owned()
+                } else {
+                    let neutral = (r.owner == Team::Free)
+                        .then(|| cfg.orders.get(&format!("{}.neutral", r.id)))
+                        .flatten();
+                    neutral
+                        .or_else(|| cfg.orders.get(&r.id))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            format!(
+                                "territory_{}_order",
+                                cfg.sectors.get(&r.id).unwrap_or(&r.id)
+                            )
+                        })
                 };
                 radio.after_at(Focus::Region(r.index), "order", &key, Order, 1500);
             }
@@ -367,13 +380,13 @@ impl Valley {
         let rally = t.rally_status().unwrap_or_default();
         if self.started && (rally.active, rally.enemy_blocked) != self.rally {
             let key = if !rally.active {
-                "i_rally_down"
+                "territory_rally_down"
             } else if rally.enemy_blocked {
-                "i_rally_block"
+                "territory_rally_block"
             } else if self.rally.0 {
-                "i_rally_clear"
+                "territory_rally_clear"
             } else {
-                "i_rally_up"
+                "territory_rally_up"
             };
             radio.say("rally", key, Report);
         }
@@ -388,16 +401,16 @@ impl Valley {
                 radio.say(
                     "drain",
                     if balance == 0 {
-                        "i_level"
+                        "territory_level"
                     } else if balance > 0 {
-                        "i_lead"
+                        "territory_lead"
                     } else {
-                        "i_drain"
+                        "territory_drain"
                     },
                     Report,
                 );
             }
-            for (i, key) in ["i_low", "i_enemy_low"].iter().enumerate() {
+            for (i, key) in ["territory_low", "territory_enemy_low"].iter().enumerate() {
                 if self.tickets[i] > 25 && tickets[i] <= 25 {
                     radio.say("tickets", key, Major);
                 }
@@ -410,9 +423,9 @@ impl Valley {
             radio.say(
                 "front",
                 if balance > self.balance {
-                    "i_advance"
+                    "territory_advance"
                 } else {
-                    "i_retreat"
+                    "territory_retreat"
                 },
                 Report,
             );
@@ -429,26 +442,26 @@ impl Valley {
                 .map_or(Focus::Auto, |r| Focus::Region(r.index))
         };
         if attack && !self.hq && radio.now >= self.next_alert {
-            radio.say_at(own_hq(), "hq", "i_hq_attack", Urgent);
+            radio.say_at(own_hq(), "hq", "territory_hq_attack", Urgent);
             self.next_alert = radio.now.saturating_add(30_000);
         } else if !attack && self.hq {
-            radio.say_at(own_hq(), "hq", "i_hq_safe", Major);
+            radio.say_at(own_hq(), "hq", "territory_hq_safe", Major);
         }
         self.hq = attack;
         let remaining = t.dominance_hold_remaining_ms();
         if self.started && view.hold_team != self.hold {
             let key = if let Some(side) = view.hold_team {
                 if side != us {
-                    "i_enemy_hold"
-                } else if t.dominance_rules() == (6, 60_000) {
-                    "i_hold_default"
+                    "territory_enemy_hold"
+                } else if cfg.dominance == Some(t.dominance_rules()) {
+                    "territory_hold_default"
                 } else {
-                    "i_hold"
+                    "territory_hold"
                 }
             } else if self.hold == Some(us) {
-                "i_broken"
+                "territory_broken"
             } else {
-                "i_enemy_broken"
+                "territory_enemy_broken"
             };
             radio.say("hold", key, Major);
         } else if self.remaining.is_some_and(|ms| ms > 30_000)
@@ -457,9 +470,9 @@ impl Valley {
             radio.say(
                 "hold",
                 if view.hold_team == Some(us) {
-                    "i_thirty"
+                    "territory_thirty"
                 } else {
-                    "i_enemy_thirty"
+                    "territory_enemy_thirty"
                 },
                 Major,
             );
@@ -472,7 +485,7 @@ impl Valley {
 
 pub(super) fn result(st: &CGameState, winner: Option<Team>, us: Team) -> &'static str {
     let Some(side @ (Team::Axis | Team::Allies)) = winner else {
-        return "i_draw";
+        return "territory_draw";
     };
     let view = st.territory.map_overlay_ref();
     let win = side == us;
@@ -481,21 +494,29 @@ pub(super) fn result(st: &CGameState, winner: Option<Team>, us: Team) -> &'stati
         .iter()
         .any(|r| r.owner == side && r.is_hq_team.is_some_and(|hq| hq != side))
     {
-        if win { "i_hq_win" } else { "i_hq_loss" }
+        if win {
+            "territory_hq_win"
+        } else {
+            "territory_hq_loss"
+        }
     } else if view.mode == TerritoryPreset::Conquest
         && view.axis_tickets.min(view.allies_tickets) == 0
     {
         if win {
-            "i_tickets_win"
+            "territory_tickets_win"
         } else {
-            "i_tickets_loss"
+            "territory_tickets_loss"
         }
     } else if view.hold_team == winner && view.hold_progress_pct >= 100 {
-        if win { "i_hold_win" } else { "i_hold_loss" }
+        if win {
+            "territory_hold_win"
+        } else {
+            "territory_hold_loss"
+        }
     } else if win {
-        "i_time_win"
+        "territory_time_win"
     } else {
-        "i_time_loss"
+        "territory_time_loss"
     }
 }
 
@@ -509,6 +530,13 @@ mod tests {
         let mut h = History::default();
         let mut r = Radio {
             side: Some(us),
+            def: Some(
+                etgold_bsp::scenario::Definition::parse(include_str!(
+                    "../../../../../maps/ironvalley/scenario.toml"
+                ))
+                .unwrap()
+                .into(),
+            ),
             ..Default::default()
         };
         h.ownership("westbrook", us, us, true, &mut r);
@@ -517,7 +545,7 @@ mod tests {
         h.point("westbrook", Team::Free, true, &mut r);
         assert!(r.pending.is_empty());
         h.point("westbrook", us, true, &mut r);
-        assert_eq!(r.pending[0].clip.key, "a_i_westbrook_short");
+        assert_eq!(r.pending[0].clip_key(), "a_i_westbrook_short");
     }
 
     #[test]
@@ -526,6 +554,13 @@ mod tests {
         let mut h = History::default();
         let mut r = Radio {
             side: Some(us),
+            def: Some(
+                etgold_bsp::scenario::Definition::parse(include_str!(
+                    "../../../../../maps/ironvalley/scenario.toml"
+                ))
+                .unwrap()
+                .into(),
+            ),
             ..Default::default()
         };
         for (side, key) in [
@@ -539,7 +574,7 @@ mod tests {
             (us, Some("a_i_millford_retake2")),
         ] {
             h.ownership("millford", side, us, true, &mut r);
-            assert_eq!(r.pending.first().map(|c| c.clip.key), key);
+            assert_eq!(r.pending.first().map(|c| c.clip_key()), key);
             assert!(r.pending.len() <= 1);
         }
     }
@@ -550,12 +585,19 @@ mod tests {
         let mut h = History::default();
         let mut r = Radio {
             side: Some(us),
+            def: Some(
+                etgold_bsp::scenario::Definition::parse(include_str!(
+                    "../../../../../maps/ironvalley/scenario.toml"
+                ))
+                .unwrap()
+                .into(),
+            ),
             ..Default::default()
         };
         h.ownership("millford_e", Team::Free, us, true, &mut r);
         h.ownership("millford_e", us, us, false, &mut r);
         assert!(r.pending.is_empty());
         h.ownership("millford_e", Team::Allies, us, true, &mut r);
-        assert_eq!(r.pending[0].clip.key, "x_i_millford_e_loss1");
+        assert_eq!(r.pending[0].clip_key(), "x_i_millford_e_loss1");
     }
 }

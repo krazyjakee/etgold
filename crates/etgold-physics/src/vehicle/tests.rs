@@ -13,6 +13,7 @@ use crate::wet_move::{STAND_MAXS, STAND_MINS};
 fn egw_world(tile: EgwHeightfieldTile, data: EgwHeightfieldTileData) -> EgwCollisionWorld {
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "vehicle_test".to_owned(),
         world_mins: [-4096.0, -4096.0, tile.min_z],
         world_maxs: [4096.0, 4096.0, tile.max_z + 1024.0],
@@ -946,6 +947,7 @@ fn water_basin_world(water_top_z: f32, floor_z: f32) -> EgwCollisionWorld {
     };
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "water_basin_test".to_owned(),
         world_mins: [-4096.0, -4096.0, floor_z - 64.0],
         world_maxs: [4096.0, 4096.0, 1024.0],

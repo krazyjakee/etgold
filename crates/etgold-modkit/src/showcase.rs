@@ -258,6 +258,21 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     };
 
     let mut compiled = compile_world(&input)?;
+    let scenario = match pack_dir
+        .map(|dir| dir.join("scenario.toml"))
+        .filter(|p| p.is_file())
+    {
+        Some(path) => String::from_utf8(
+            crate::terrain_import::read_bounded_file(&path, etgold_bsp::scenario::MAX_BYTES as u64)
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?,
+        None => include_str!("../../../maps/ironvalley/scenario.toml").to_owned(),
+    };
+    etgold_bsp::scenario::Definition::parse(&scenario)?
+        .check_bindings(&compiled.manifest.entity_string)?;
+    compiled.manifest.scenario = Some(scenario);
+    compiled.manifest.version = etgold_bsp::scenario::FORMAT;
     // Play-area bounds (`egw_bounds_*` worldspawn keys, mode `both`): a 10 s
     // return-to-battlefield timer outside the playable rectangle inside the mountain rim, and
     // hard clip walls 1,024u further out, so nobody walks the rim crest to the world edge.

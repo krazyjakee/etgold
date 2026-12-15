@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use etgold_cgame::objectives::{ObjectiveHint as Hint, OidInfo};
 use etgold_cgame::{CGameState, Team};
 
-use super::{Focus, Listener, Map, Priority::*, Radio};
+use super::{Focus, Listener, Priority::*, Radio};
 
 pub(super) fn owner(oid: &OidInfo) -> Team {
     match oid.spawnflags & 3 {
@@ -14,39 +14,9 @@ pub(super) fn owner(oid: &OidInfo) -> Team {
     }
 }
 
-fn site(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "oil_tank_inferno" => "d_oil",
-        "seawall_breach" => "d_harbor",
-        "aa_battery_sabotage" => "d_battery",
-        "kuchua_causeway" => "d_causeway",
-        "bay_footbridge_w" => "d_west",
-        "bay_footbridge_e" => "d_east",
-        "comms_sluice_valve" => "d_sluice",
-        "causeway_gatehouse" => "d_gatehouse",
-        "roro_hq_collapse" => "d_roro",
-        "citadel_bunker_collapse" => "d_bunker",
-        "hospital_munitions_dump" => "d_depot",
-        "cp_oil_depot" => "d_oilpost",
-        "cp_roro" => "d_roropost",
-        "cp_navy_hq" => "d_northpost",
-        "radar_dish" => "i_dish",
-        "depot_fuel" => "i_fuel",
-        "millford_bridge" => "i_bridge",
-        "assault_footbridge_1" | "assault_footbridge_2" => "i_foot",
-        "cp_millford_w" => "i_cp_millford_w",
-        "cp_millford_e" => "i_cp_millford_e",
-        "cp_westbrook" => "i_cp_westbrook",
-        "cp_kesselfeld" => "i_cp_kesselfeld",
-        "cp_hollow_farm" => "i_cp_hollow_farm",
-        "cp_eastvale" => "i_cp_eastvale",
-        _ => return None,
-    })
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Snapshot {
-    name: &'static str,
+    name: String,
     side: Team,
     built: bool,
     work: bool,
@@ -60,44 +30,56 @@ pub(super) struct Sites {
 }
 
 impl Sites {
-    pub(super) fn step(&mut self, st: &CGameState, p: &Listener, radio: &mut Radio, map: Map) {
+    pub(super) fn step(&mut self, st: &CGameState, p: &Listener, radio: &mut Radio) {
+        let Some(cfg) = st.scenario.as_ref().map(|d| &d.radio) else {
+            return;
+        };
         for (&index, o) in &st.objective_cs.oid_info {
             let Some(id) = o.native_id.as_deref() else {
                 continue;
             };
             let focus = Focus::Site(index, o.origin);
-            let name = site(id).unwrap_or("unknown");
-            let cp = id.starts_with("cp_");
-            let foot = name == "i_foot";
-            let repair = matches!(name, "i_bridge" | "i_dish" | "i_fuel");
-            let crossing = matches!(name, "d_causeway" | "d_west" | "d_east");
+            let name = cfg.sites.get(id).map_or("unknown", String::as_str);
+            let kind = cfg.kinds.get(id).map_or("", String::as_str);
+            let cp = kind == "post";
+            let foot = kind == "foot";
+            let repair = kind == "repair";
+            let crossing = kind == "crossing";
             let side = owner(o);
             let ours = side == p.team;
             let near = p.near(o.origin, if foot || crossing { 900. } else { 650. });
             let built = matches!(o.hint, Some(Hint::Built | Hint::Destroy));
             let alert = o.armed.map(|(team, deadline, _)| (team, deadline));
             let now = Snapshot {
-                name,
+                name: id.to_owned(),
                 side,
                 built,
                 work: o.under_construction,
                 alert,
                 near,
             };
-            let prev = self.slots.insert(index, now).filter(|s| s.name == name);
+            let prev = self
+                .slots
+                .insert(index, now.clone())
+                .filter(|s| s.name == id);
             let voice = if ours { "ours" } else { "theirs" };
-            if near && !p.spawn && prev.is_some_and(|s| !s.near) && alert.is_none() && !now.work {
+            if near
+                && !p.spawn
+                && prev.as_ref().is_some_and(|s| !s.near)
+                && alert.is_none()
+                && !now.work
+            {
                 if o.hint == Some(Hint::Build) && ours {
                     if cp {
                         radio.say_at(focus, "site", &format!("{name}_order"), Local);
                     } else if crossing {
-                        radio.say_at(focus, "site", "d_crossing", Local);
+                        radio.say_at(focus, "site", "crossing_order", Local);
                     } else if foot {
-                        radio.say_at(focus, "site", "i_foot_order_ours", Local);
+                        radio.say_at(focus, "site", "territory_foot_order_ours", Local);
                     }
                 } else if repair && built && side != Team::Free {
                     radio.say_at(focus, "site", &format!("{name}_order_{voice}"), Local);
-                } else if map == Map::Island && built && !cp && !crossing && !o.is_destroyed() {
+                } else if !cfg.stages.is_empty() && built && !cp && !crossing && !o.is_destroyed() {
                     radio.say_at(focus, "site", &format!("{name}_order"), Local);
                 }
             }
@@ -164,12 +146,12 @@ impl Sites {
                 continue;
             }
             let change = if built { "up" } else { "down" };
-            if map == Map::Island {
+            if !cfg.stages.is_empty() {
                 radio.say_at(focus, name, &format!("{name}_{change}"), Report);
             } else if cp {
                 if lost && old.side != side {
                     if old.side == p.team {
-                        radio.say_at(focus, name, "i_abandon", Report);
+                        radio.say_at(focus, name, "territory_abandon", Report);
                     }
                 } else {
                     radio.say_at(focus, name, &format!("{name}_{change}"), Report);
@@ -178,23 +160,21 @@ impl Sites {
                         && let Some(zone) = st.territory.region_containing_xy(o.origin)
                     {
                         let another =
-                            id.starts_with("cp_millford")
-                                .then(|| {
-                                    st.objective_cs.oid_info.iter().find(|(_, other)| {
-                                        other.native_id.as_deref().is_some_and(|k| {
-                                            k != id && k.starts_with("cp_millford")
-                                        }) && other.hint == Some(Hint::Built)
-                                            && owner(other) == p.team
-                                    })
+                            cfg.groups.get(id).and_then(|group| {
+                                st.objective_cs.oid_info.iter().find(|(_, other)| {
+                                    other.native_id.as_deref().is_some_and(|k| {
+                                        k != id && cfg.groups.get(k) == Some(group)
+                                    }) && other.hint == Some(Hint::Built)
+                                        && owner(other) == p.team
                                 })
-                                .flatten();
+                            });
                         if !zone.cut_off && zone.owner == p.team {
                             if let Some((&slot, other)) = another {
                                 if !built {
                                     radio.say_at(
                                         Focus::Site(slot, other.origin),
                                         "spawn",
-                                        "i_other",
+                                        "territory_other",
                                         Report,
                                     );
                                 }
@@ -202,7 +182,11 @@ impl Sites {
                                 radio.say_at(
                                     focus,
                                     "spawn",
-                                    if built { "i_spawn_on" } else { "i_spawn_off" },
+                                    if built {
+                                        "territory_spawn_on"
+                                    } else {
+                                        "territory_spawn_off"
+                                    },
                                     Report,
                                 );
                             }
@@ -211,9 +195,9 @@ impl Sites {
                 }
             } else if foot && near && lost && side != old.side {
                 let key = if old.side == p.team {
-                    "i_foot_abandon_ours"
+                    "territory_foot_abandon_ours"
                 } else {
-                    "i_foot_abandon_theirs"
+                    "territory_foot_abandon_theirs"
                 };
                 radio.say_at(focus, name, key, Report);
             } else if (foot && near || repair) && side != Team::Free {

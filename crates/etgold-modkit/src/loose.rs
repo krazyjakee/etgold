@@ -21,7 +21,7 @@ use glam::Vec3;
 
 use crate::manifest::{Manifest, WorldSpec};
 use crate::prop_collision::is_collision_node_name;
-use crate::world::{BUILTIN_WORLDS, CompiledWorld};
+use crate::world::CompiledWorld;
 use crate::{Contents, EntrySource, MANIFEST_FILE, ModkitError, io_err};
 
 /// Single `.glb` file size threshold above which [`WorldBudgetReport`] emits a warning (8 MiB).
@@ -630,14 +630,7 @@ fn write_loose_entry(dest: &Path, source: &EntrySource) -> Result<bool, ModkitEr
 }
 
 fn compile_builtin_world_if_matching(pack_dir: &Path) -> Option<Result<CompiledWorld, String>> {
-    let name = pack_dir.file_name()?.to_str()?;
-    if !BUILTIN_WORLDS.contains(&name) {
-        return None;
-    }
-    let compiled = match name {
-        "ironvalley" => crate::showcase::compile_iron_valley(),
-        _ => return None,
-    };
+    let compiled = crate::world::compile_builtin_world(pack_dir)?;
     Some(compiled.and_then(|mut world| {
         world.bake_navmesh()?;
         Ok(world)

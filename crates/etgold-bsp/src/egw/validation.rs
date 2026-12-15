@@ -461,7 +461,19 @@ pub(super) fn validate_grass_layer(idx: usize, layer: &EgwGrassLayer) -> Result<
 impl EgwManifest {
     /// Validate all structural, numeric, cap, and path safety invariants on this manifest.
     pub fn validate(&self) -> Result<(), EgwError> {
-        if self.version != EGW_FORMAT_VERSION {
+        if let Some(text) = &self.scenario {
+            if self.version != crate::scenario::FORMAT {
+                return Err(EgwError::UnsupportedVersion);
+            }
+            let def = crate::scenario::Definition::parse(text).map_err(EgwError::Parse)?;
+            if !self.territories.is_empty() && def.owns_victory() {
+                return Err(EgwError::Parse(
+                    "territories and scenario cannot both decide victory".into(),
+                ));
+            }
+            def.validate_world(&self.entity_string, self.inline_models.len())
+                .map_err(EgwError::Parse)?;
+        } else if self.version != EGW_FORMAT_VERSION {
             return Err(EgwError::UnsupportedVersion);
         }
 

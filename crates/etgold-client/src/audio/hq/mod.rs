@@ -1,20 +1,23 @@
 //! Team radio for native maps. Only locally defined identifiers can address the sound bank.
+mod escort;
 mod highlights;
-mod island;
-mod norddal;
 mod sites;
+mod stages;
+mod territory;
 #[cfg(test)]
 mod tests;
-mod valley;
 
 use etgold_cgame::{CGameState, GameStateKind, Team};
 use glam::Vec3;
+
 use highlights::Focus;
 pub(crate) use highlights::Marker;
 
 use super::PlaySoundEvent;
 use super::announcer::{AnnouncerCue, AnnouncerInput};
-use crate::bridge::{ClientGameSession, net_loop::normalize_map_name};
+use crate::bridge::ClientGameSession;
+use etgold_bsp::scenario::Definition;
+use std::sync::Arc;
 
 struct Clip {
     key: &'static str,
@@ -54,28 +57,19 @@ pub(super) fn bytes(path: &str) -> Option<&'static [u8]> {
     Some(lookup(key)?.data)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Map {
-    Island,
-    Valley,
-    Norddal,
-}
-
-fn map(st: &CGameState) -> Option<Map> {
-    match normalize_map_name(&st.match_info.map_name).as_str() {
-        "dublonisland"
-            if st
-                .objective_cs
-                .oid_info
-                .values()
-                .any(|o| o.native_id.as_deref() == Some("oil_tank_inferno")) =>
-        {
-            Some(Map::Island)
-        }
-        "ironvalley" if st.territory.is_active() => Some(Map::Valley),
-        "norddal" if crate::bridge::norddal::scene_string(st).is_some() => Some(Map::Norddal),
-        _ => None,
-    }
+fn profile(st: &CGameState) -> Option<&Arc<Definition>> {
+    let d = st.scenario.as_ref()?;
+    let r = &d.radio;
+    ((available() || !r.clips.is_empty())
+        && ((r.escort && st.scenario_view()?.1.escort.is_some())
+            || !r.sectors.is_empty() && st.territory.is_active()
+            || (!r.stages.is_empty() || !r.sites.is_empty() || !r.events.is_empty())
+                && st
+                    .objective_cs
+                    .oid_info
+                    .values()
+                    .any(|o| o.native_id.is_some())))
+    .then_some(d)
 }
 
 // Leave the classic scripts (including class requests) and the HUD feed alone elsewhere.
@@ -89,7 +83,7 @@ pub(crate) fn replaces(st: &CGameState, play: &PlaySoundEvent) -> bool {
     else {
         return false;
     };
-    if !available() || map(st).is_none() {
+    if profile(st).is_none() {
         return false;
     }
     matches!(script, "5minutes" | "2minutes" | "30seconds")
@@ -122,14 +116,18 @@ enum Priority {
 
 pub(crate) struct Call {
     focus: Focus,
-    topic: &'static str,
-    clip: &'static Clip,
+    topic: String,
+    /// Logical event before any substitution. Highlighting must survive a clip override.
+    event: String,
+    path: String,
+    duration: i32,
     due: i32,
     priority: Priority,
 }
 
 #[derive(Default)]
 struct Radio {
+    def: Option<Arc<Definition>>,
     pending: Vec<Call>,
     busy_until: i32,
     current: Option<Call>,
@@ -150,32 +148,40 @@ impl Radio {
         self.pending.retain(|c| c.topic != topic);
     }
 
-    fn say(&mut self, topic: &'static str, key: &str, priority: Priority) {
+    fn say(&mut self, topic: &str, key: &str, priority: Priority) {
         self.after(topic, key, priority, 0);
     }
 
-    fn after(&mut self, topic: &'static str, key: &str, priority: Priority, delay: i32) {
+    fn after(&mut self, topic: &str, key: &str, priority: Priority, delay: i32) {
         self.after_at(Focus::Auto, topic, key, priority, delay);
     }
 
-    fn say_at(&mut self, focus: Focus, topic: &'static str, key: &str, priority: Priority) {
+    fn say_at(&mut self, focus: Focus, topic: &str, key: &str, priority: Priority) {
         self.after_at(focus, topic, key, priority, 0);
     }
 
-    fn after_at(
-        &mut self,
-        focus: Focus,
-        topic: &'static str,
-        key: &str,
-        priority: Priority,
-        delay: i32,
-    ) {
+    fn after_at(&mut self, focus: Focus, topic: &str, key: &str, priority: Priority, delay: i32) {
         let side = if self.side == Some(Team::Axis) {
             "x"
         } else {
             "a"
         };
-        let Some(clip) = lookup(&format!("{side}_{key}")) else {
+        let config = self.def.as_ref().map(|d| &d.radio);
+        let event = format!("{side}_{key}");
+        let key = if let Some(alias) = config.and_then(|r| r.aliases.get(key)) {
+            format!("{side}_{alias}")
+        } else if let Some((family, suffix)) = key.split_once('_')
+            && let Some(bank) = config.and_then(|r| r.banks.get(family))
+        {
+            format!("{side}_{bank}_{suffix}")
+        } else {
+            event.clone()
+        };
+        let (path, duration) = if let Some(clip) = config.and_then(|r| r.clips.get(&key)) {
+            clip.clone()
+        } else if let Some(c) = lookup(&key) {
+            (c.path.to_owned(), c.duration)
+        } else {
             return;
         };
         self.cancel(topic);
@@ -184,8 +190,10 @@ impl Radio {
         }
         self.pending.push(Call {
             focus,
-            topic,
-            clip,
+            topic: topic.to_owned(),
+            event,
+            path,
+            duration,
             priority,
             due: self.now.saturating_add(delay),
         });
@@ -222,8 +230,8 @@ impl Radio {
             return None;
         }
         let call = self.pending.remove(index);
-        self.busy_until = self.now.saturating_add(call.clip.duration + RADIO_GAP_MS);
-        let cue = AnnouncerCue::Objective(call.clip.path);
+        self.busy_until = self.now.saturating_add(call.duration + RADIO_GAP_MS);
+        let cue = AnnouncerCue::Objective(call.path.clone());
         self.current = Some(call);
         Some(cue)
     }
@@ -246,14 +254,14 @@ impl Listener {
 
 #[derive(Default)]
 pub(super) struct Director {
-    round: Option<(Map, i32, Team)>,
+    round: Option<(u32, i32, Team)>,
     spawn: Option<i16>,
     ended: bool,
     remaining: Option<i32>,
     radio: Radio,
-    island: island::Island,
-    valley: valley::Valley,
-    norddal: norddal::Norddal,
+    stages: stages::Stages,
+    territory: territory::Territory,
+    escort: escort::Escort,
     sites: sites::Sites,
 }
 
@@ -271,7 +279,7 @@ impl Director {
         use etgold_cgame::bg_public::PERS_SPAWN_COUNT;
         use etgold_physics::pmove::STAT_HEALTH;
         let st = &session.cgame.state;
-        let Some(map) = map(st).filter(|_| available()) else {
+        let Some(def) = profile(st) else {
             if self.round.is_some() {
                 *self = Self::default();
             }
@@ -279,7 +287,7 @@ impl Director {
         };
         let team = input.local_team;
         let now = input.cg_time_ms;
-        let round = (map, input.level_start_ms, team);
+        let round = (def.digest, input.level_start_ms, team);
         if self.round != Some(round) || now < self.radio.now {
             *self = Self::default();
         }
@@ -297,6 +305,7 @@ impl Director {
         }
         let initial = self.round.replace(round).is_none();
         let radio = &mut self.radio;
+        radio.def = Some(def.clone());
         radio.now = now;
         radio.side = Some(team);
         if self.ended {
@@ -309,7 +318,7 @@ impl Director {
             if initial {
                 return Some(None);
             }
-            let winner = if map == Map::Valley {
+            let winner = if st.territory.is_active() {
                 st.territory
                     .map_overlay_ref()
                     .winner
@@ -317,12 +326,12 @@ impl Director {
             } else {
                 st.match_info.winner
             };
-            let key = match (map, winner) {
-                (Map::Island, Some(Team::Axis)) => "d_axis_win",
-                (Map::Island, Some(Team::Allies)) => "d_allies_win",
-                (Map::Valley, _) => valley::result(st, winner, team),
-                (_, None | Some(Team::Free | Team::Spectator)) => "s_draw",
-                (_, Some(t)) if t == team => "s_win",
+            let key = match winner {
+                _ if st.territory.is_active() => territory::result(st, winner, team),
+                Some(Team::Axis) if def.radio.aliases.contains_key("axis_win") => "axis_win",
+                Some(Team::Allies) if def.radio.aliases.contains_key("allies_win") => "allies_win",
+                None | Some(Team::Free | Team::Spectator) => "s_draw",
+                Some(t) if t == team => "s_win",
                 _ => "s_loss",
             };
             radio.say("result", key, Priority::Result);
@@ -368,13 +377,17 @@ impl Director {
                 }
             }
         }
-        match map {
-            Map::Island => self.island.step(st, &listener, radio),
-            Map::Valley => self.valley.step(st, &listener, radio),
-            Map::Norddal => self.ended = self.norddal.step(st, &listener, radio),
+        if !def.radio.stages.is_empty() || !def.radio.events.is_empty() {
+            self.stages.step(st, &listener, radio);
         }
-        if map != Map::Norddal {
-            self.sites.step(st, &listener, radio, map);
+        if !def.radio.sectors.is_empty() && st.territory.is_active() {
+            self.territory.step(st, &listener, radio);
+        }
+        if def.radio.escort {
+            self.ended = self.escort.step(st, &listener, radio);
+        }
+        if !def.radio.sites.is_empty() {
+            self.sites.step(st, &listener, radio);
         }
         Some(radio.play())
     }

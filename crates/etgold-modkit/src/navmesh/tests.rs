@@ -157,6 +157,7 @@ fn synthetic_2x2_world() -> (EgwManifest, Vec<EgwHeightfieldTileData>) {
 
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "test_nav".to_owned(),
         world_mins: [0.0, 0.0, -64.0],
         world_maxs: [1024.0, 1024.0, 256.0],
@@ -307,6 +308,7 @@ fn crouch_tunnel_sets_crouch_flag_and_rejects_impassable_low_ceiling() {
 
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "crouch_test".to_owned(),
         world_mins: [0.0, 0.0, -32.0],
         world_maxs: [512.0, 512.0, 128.0],
@@ -385,6 +387,7 @@ fn bakes_bridge_objective_span_over_water_and_preserves_lane_clearance() {
     .to_owned();
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "bridge_obj".to_owned(),
         world_mins: [0.0, 0.0, -64.0],
         world_maxs: [1024.0, 1024.0, 256.0],

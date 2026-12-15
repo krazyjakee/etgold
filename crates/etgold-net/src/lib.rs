@@ -33,6 +33,7 @@ pub mod server_msg;
 pub mod snapshot;
 pub mod systeminfo;
 pub mod territory;
+pub mod scenario;
 pub mod transport;
 pub mod vehicle;
 pub mod vehicle_defs;

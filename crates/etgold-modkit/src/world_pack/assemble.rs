@@ -86,6 +86,7 @@ pub(crate) fn assemble_world_pack(
 
     let MapInspection {
         meta: ws_meta,
+        scenario_zones,
         instances: map_instances,
         exclusions: mut scatter_exclusions,
     } = match &trenchbroom_map {
@@ -141,6 +142,9 @@ pub(crate) fn assemble_world_pack(
     let mut compile_only_paths = BTreeSet::new();
     for veh in &custom_vehicles {
         compile_only_paths.insert(veh.source_path.clone());
+    }
+    if let Some(path) = &world.scenario {
+        compile_only_paths.insert(clean_pack_path(pack_dir, path));
     }
     if let Some(map_rel) = &world.trenchbroom_map {
         compile_only_paths.insert(clean_pack_path(pack_dir, map_rel));
@@ -512,6 +516,37 @@ pub(crate) fn assemble_world_pack(
     }
 
     let mut manifest_dirty = false;
+    if !scenario_zones.is_empty() && world.scenario.is_none() {
+        return Err(ModkitError::Content(
+            "egw_scenario_zone requires world.scenario".into(),
+        ));
+    }
+    if let Some(path) = &world.scenario {
+        let mut text = String::from_utf8(read_bounded_file(
+            &pack_dir.join(path),
+            etgold_bsp::scenario::MAX_BYTES as u64,
+        )?)
+        .map_err(|e| ModkitError::Content(format!("scenario UTF-8: {e}")))?;
+        // Names are restricted to bare TOML keys and bounds are finite.
+        // Appending also lets the parser reject collisions with inline zones.
+        for (id, (centre, half)) in scenario_zones {
+            text.push_str(&format!(
+                "\n[zones.{id}]\ncentre = {:?}\nhalf = {:?}\n",
+                centre.to_array(),
+                half.to_array()
+            ));
+        }
+        let rules = etgold_bsp::scenario::Definition::parse(&text).map_err(ModkitError::Content)?;
+        for (path, _) in rules.radio.clips.values() {
+            check_packaged_or_stock(pack_dir, "scenario radio", path, &contents, false)?;
+        }
+        for cue in &rules.cue {
+            check_packaged_or_stock(pack_dir, "scenario sound", &cue.sound, &contents, false)?;
+        }
+        compiled.manifest.scenario = Some(text);
+        compiled.manifest.version = etgold_bsp::scenario::FORMAT;
+        manifest_dirty = true;
+    }
     for (idx, spec_tile) in world.tiles.iter().enumerate() {
         if spec_tile.layer_surface_flags.is_empty() {
             continue;
@@ -663,16 +698,8 @@ pub fn build_terrain_preview_for_pack(
             ))
         })?;
         load_world_terrain(pack_dir, world, false)?.heightfields
-    } else if let Some(name) = pack_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|name| crate::world::BUILTIN_WORLDS.contains(name))
-    {
-        let compiled = match name {
-            "ironvalley" => crate::showcase::compile_iron_valley_from(Some(pack_dir))
-                .map_err(ModkitError::Content)?,
-            _ => unreachable!(),
-        };
+    } else if let Some(compiled) = crate::world::compile_builtin_world(pack_dir) {
+        let compiled = compiled.map_err(ModkitError::Content)?;
         let mut tiles = Vec::with_capacity(compiled.manifest.tiles.len());
         for (tile, (_, ehf_bytes)) in compiled
             .manifest

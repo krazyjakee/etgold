@@ -378,7 +378,13 @@ fn norddal_blizzard_follows_displayed_fog_and_clears_with_the_storm() {
     use super::super::fog::GlobalFogState;
     let (mut app, main, _) = atmosphere_app();
     let world = app.world_mut();
-    world.resource_mut::<LoadedMapAssets>().map_name = Some("norddal".into());
+    let mut session = crate::bridge::ClientGameSession::default();
+    crate::bridge::mission::fixture(&mut session.cgame.state);
+    session.cgame.state.apply_configstring(
+        922,
+        "norddal 305000 0 -1 0 hud 15 45 22016 -9472 waiting 0 0",
+    );
+    world.insert_resource(session);
     world
         .resource_mut::<Assets<SkyMaterial>>()
         .get_mut(&main)
@@ -1085,6 +1091,7 @@ mod egw_sky_extent_tests {
         let egw = Arc::new(EgwWorldAssets {
             manifest: EgwManifest {
                 version: EGW_FORMAT_VERSION,
+                scenario: None,
                 name: "ironvalley".to_owned(),
                 world_mins: [-24_576.0, -24_576.0, -1_024.0],
                 world_maxs: [24_576.0, 24_576.0, 4_096.0],

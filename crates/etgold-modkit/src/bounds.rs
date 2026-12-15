@@ -466,6 +466,7 @@ mod tests {
     fn sample_open_manifest() -> EgwManifest {
         EgwManifest {
             version: EGW_FORMAT_VERSION,
+            scenario: None,
             name: "bounds_test".to_owned(),
             world_mins: [-4096.0, -4096.0, -128.0],
             world_maxs: [4096.0, 4096.0, 1024.0],

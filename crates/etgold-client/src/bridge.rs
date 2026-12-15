@@ -7,10 +7,11 @@ pub mod download;
 pub(crate) mod hosting;
 pub mod lifecycle;
 pub mod master;
+pub(crate) mod mission;
 pub mod net_loop;
-pub(crate) mod norddal;
 pub mod offline;
 pub mod render_sync;
+pub(crate) mod scenario;
 pub mod viewmodels;
 pub mod world;
 
@@ -79,12 +80,12 @@ impl ClientGameSession {
         cgame_in_intermission(&self.cgame)
     }
 
-    /// Norddal uses PM_INTERMISSION for the ending camera while the round is still
+    /// Scenarios can use PM_INTERMISSION for the ending camera while the round is still
     /// playing. Keep input frozen, but wait for GS_INTERMISSION before showing results.
     pub(crate) fn ready_for_debriefing(&self) -> bool {
         self.in_intermission()
             && !(self.cgame.state.match_info.game_state == etgold_cgame::GameStateKind::Playing
-                && norddal::scenario_active(&self.cgame.state))
+                && scenario::scenario_active(&self.cgame.state))
     }
 }
 
@@ -169,7 +170,7 @@ impl Plugin for EtBridgePlugin {
                     net_loop::route_cgame_output_system,
                     viewmodels::sync_view_models_system,
                     world::sync_live_entities_system,
-                    norddal::sync_scene,
+                    scenario::sync_scene,
                     world::spin_offline_brushes_system,
                     world::sync_live_camera_system,
                 )

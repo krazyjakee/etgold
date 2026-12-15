@@ -17,9 +17,9 @@ mod entities;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use compiler::compile_world_with_territories;
 pub use compiler::{
     BUILTIN_WORLDS, CompiledWorld, HeightfieldTileInput, WorldCompileInput, build_builtin_world,
     compile_world, write_compiled_world_pk3,
 };
+pub(crate) use compiler::{compile_builtin_world, compile_world_with_territories};
 pub(crate) use entities::{MapInspection, WorldspawnMetadata, inspect_trenchbroom_map};

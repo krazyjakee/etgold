@@ -16,7 +16,7 @@ pub const REINFORCE_WARNING_SOUND: &str = "sound/multiplayer/reinforceWarning.wa
 pub const REINFORCE_WARNING_LEAD_MS: i32 = 100;
 
 /// A cue to play.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnnouncerCue {
     /// "Prepare to fight!" (`CHAN_ANNOUNCER`).
     Prepare,
@@ -25,13 +25,13 @@ pub enum AnnouncerCue {
     /// Reinforcement warning (`CHAN_LOCAL_SOUND`).
     ReinforceWarning,
     /// A local, team-specific mission briefing from the map pack.
-    Objective(&'static str),
+    Objective(String),
 }
 
 impl AnnouncerCue {
     /// Sound file.
     #[must_use]
-    pub const fn sound(self) -> &'static str {
+    pub fn sound(&self) -> &str {
         match self {
             Self::Prepare => PREPARE_SOUND,
             Self::Fight => FIGHT_SOUND,
@@ -42,7 +42,7 @@ impl AnnouncerCue {
 }
 
 /// Announcer request for other systems (e.g. HUD) or tests; played on the announcer channel.
-#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct AnnouncerEvent(pub AnnouncerCue);
 
 /// One frame of match state.

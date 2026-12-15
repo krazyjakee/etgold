@@ -44,6 +44,11 @@ pub(super) fn validate_world(world: &WorldSpec) -> Result<(), String> {
         ));
     }
 
+    if let Some(path) = &world.scenario
+        && (!is_relative_inside(path) || !has_extension_ci(path, "toml"))
+    {
+        return Err("[world] scenario must be a relative .toml path inside the pack".into());
+    }
     if let Some(map_path) = &world.trenchbroom_map {
         if !is_relative_inside(map_path) {
             return Err(format!(

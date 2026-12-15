@@ -7,8 +7,8 @@
 //! explosion `EV_SHAKE`).
 
 mod movers;
-mod norddal;
 mod parse;
+mod scenario;
 #[cfg(test)]
 mod tests;
 mod triggers;
@@ -104,7 +104,8 @@ struct HurtTrigger {
 /// Runtime state of the authored `.egw` world entities.
 #[derive(Debug, Clone, Default)]
 pub(in crate::vehicles) struct WorldEntState {
-    scenario: Option<norddal::Scenario>,
+    scenario: Option<scenario::Scenario>,
+    rules: scenario::Rules,
     speakers: Vec<Speaker>,
     hurts: Vec<HurtTrigger>,
     locations: Vec<LocationDef>,
@@ -453,7 +454,7 @@ impl NativeVehicleGameHost {
             self.world_ents.markers.push(marker);
         }
 
-        self.world_ents.norddal_init(engine);
+        self.world_ents.scenario_init(entity_string, engine);
         self.sync_world_ent_links_and_markers(engine);
 
         tracing::info!(
@@ -487,7 +488,7 @@ impl NativeVehicleGameHost {
             engine.set_configstring(CS_OID_TRIGGERS + marker.oid_slot, "");
             engine.set_configstring(CS_OID_DATA + marker.oid_slot, "");
         }
-        self.world_ents.norddal_clear(engine);
+        self.world_ents.scenario_clear(engine);
         self.world_ents = WorldEntState::default();
     }
 
@@ -499,7 +500,8 @@ impl NativeVehicleGameHost {
         now: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
-        let needs_clients = !self.world_ents.doors.is_empty()
+        let needs_clients = self.world_ents.rules.active()
+            || !self.world_ents.doors.is_empty()
             || !self.world_ents.triggers.is_empty()
             || !self.world_ents.pushers.is_empty()
             || !self.world_ents.hurts.is_empty();
@@ -509,11 +511,13 @@ impl NativeVehicleGameHost {
             clients.extend(self.players.keys().copied());
             clients.sort_unstable();
         }
+        self.step_holds(now, &clients, engine);
         if self.world_ents.scenario.is_some() {
-            self.norddal_step(now, &clients, engine);
+            self.scenario_step(now, &clients, engine);
         } else if !self.world_ents.doors.is_empty() {
             self.step_doors_and_push(now, &clients, engine, &[]);
         }
+        self.world_ents.publish_scene(engine);
         if !self.world_ents.pending_delays.is_empty()
             || !self.world_ents.triggers.is_empty()
             || !self.world_ents.pushers.is_empty()

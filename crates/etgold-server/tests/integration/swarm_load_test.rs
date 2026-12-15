@@ -388,6 +388,7 @@ fn write_egw_map(
 
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: map_name.to_owned(),
         world_mins: [-4096.0, -4096.0, -128.0],
         world_maxs: [4096.0, 4096.0, 2048.0],

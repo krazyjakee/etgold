@@ -390,16 +390,8 @@ fn load_world_inputs(
         return Ok((manifest, heightfields));
     }
 
-    if let Some(name) = pack_or_egw
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|name| crate::world::BUILTIN_WORLDS.contains(name))
-    {
-        let compiled = match name {
-            "ironvalley" => crate::showcase::compile_iron_valley_from(Some(pack_or_egw))
-                .map_err(ModkitError::Content)?,
-            _ => unreachable!(),
-        };
+    if let Some(compiled) = crate::world::compile_builtin_world(pack_or_egw) {
+        let compiled = compiled.map_err(ModkitError::Content)?;
         let mut heightfields = Vec::with_capacity(compiled.manifest.tiles.len());
         for tile in &compiled.manifest.tiles {
             let target_lower = tile.height_path.to_ascii_lowercase();

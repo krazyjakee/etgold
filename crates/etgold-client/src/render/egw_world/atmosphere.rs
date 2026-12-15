@@ -338,6 +338,7 @@ mod tests {
         }
         EgwManifest {
             version: etgold_bsp::EGW_FORMAT_VERSION,
+            scenario: None,
             name: "test_world".to_owned(),
             world_mins: [-half, -half, -512.0],
             world_maxs: [half, half, 4096.0],

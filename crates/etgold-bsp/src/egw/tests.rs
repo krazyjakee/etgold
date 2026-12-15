@@ -58,6 +58,7 @@ fn bsp_stand_in_populates_worldspawn_mapcoords_from_command_map() {
 fn sample_manifest() -> EgwManifest {
     EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "test_valley".to_owned(),
         world_mins: [-16_384.0, -16_384.0, -512.0],
         world_maxs: [16_384.0, 16_384.0, 4_096.0],
@@ -253,6 +254,22 @@ fn round_trip_parse_and_serialize_manifest() {
         .expect("manifest must serialize to TOML");
     let reparsed = EgwManifest::parse(&toml_text).expect("serialized TOML must parse");
     assert_eq!(reparsed, original);
+}
+
+#[test]
+fn embedded_scenario_survives_rename_and_supersedes_old_map_profile() {
+    let mut map = sample_manifest();
+    map.version = crate::scenario::FORMAT;
+    map.scenario = Some("version = 1\n[radio.sites]\npump = 'pump_order'\n".into());
+    let mut digest = None;
+    for name in ["norddal", "community_outpost"] {
+        map.name = name.to_owned();
+        let loaded = EgwManifest::parse(&map.to_manifest_string().unwrap()).unwrap();
+        let def = crate::scenario::Definition::load(&loaded).unwrap();
+        assert!(!def.legacy && def.escort.is_none());
+        assert_eq!(def.radio.sites["pump"], "pump_order");
+        assert_eq!(*digest.get_or_insert(def.digest), def.digest);
+    }
 }
 
 #[test]

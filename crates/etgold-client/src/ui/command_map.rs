@@ -32,9 +32,7 @@ use crate::ui::state::CvarStore;
 use crate::ui::vfs_assets::{UiVfsImage, UiVfsImages, ensure_ui_image, load_command_map_image};
 
 pub(in crate::ui) mod guidance;
-pub(crate) use guidance::norddal_briefing;
 mod icons;
-pub(crate) use icons::norddal::Mission as NorddalMission;
 mod objectives;
 mod paint;
 mod projection;
@@ -500,6 +498,7 @@ mod egw_tests {
     fn test_egw_manifest(image_path: &str) -> EgwManifest {
         EgwManifest {
             version: EGW_FORMAT_VERSION,
+            scenario: None,
             name: "test_egw_cm".to_owned(),
             world_mins: [-8192.0, -8192.0, -256.0],
             world_maxs: [8192.0, 8192.0, 2048.0],

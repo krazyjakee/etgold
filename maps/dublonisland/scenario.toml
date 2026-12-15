@@ -1,0 +1,205 @@
+version = 1
+
+[radio]
+items = ["cipher_book_1","cipher_book_2"]
+delivery = "cipher_extraction"
+
+[radio.sites]
+oil_tank_inferno = "d_oil"
+seawall_breach = "d_harbor"
+aa_battery_sabotage = "d_battery"
+kuchua_causeway = "d_causeway"
+bay_footbridge_w = "d_west"
+bay_footbridge_e = "d_east"
+comms_sluice_valve = "d_sluice"
+causeway_gatehouse = "d_gatehouse"
+roro_hq_collapse = "d_roro"
+citadel_bunker_collapse = "d_bunker"
+hospital_munitions_dump = "d_depot"
+cp_oil_depot = "d_oilpost"
+cp_roro = "d_roropost"
+cp_navy_hq = "d_northpost"
+
+[radio.kinds]
+kuchua_causeway = "crossing"
+bay_footbridge_w = "crossing"
+bay_footbridge_e = "crossing"
+cp_oil_depot = "post"
+cp_roro = "post"
+cp_navy_hq = "post"
+
+[radio.orders]
+"oil_tank_inferno.last" = "d_oil_last"
+"seawall_breach.last" = "d_harbor_last"
+"aa_battery_sabotage.last" = "d_battery_last"
+"causeway_gatehouse.last" = "d_gatehouse_order"
+"roro_hq_collapse.last" = "d_roro_order"
+"citadel_bunker_collapse.last" = "d_bunker_last"
+"hospital_munitions_dump.last" = "d_depot_last"
+"items.last" = "d_books_last"
+"cipher_book_1.last" = "d_book_last"
+"cipher_book_2.last" = "d_book_last"
+oil_tank_inferno = "d_oil_order"
+seawall_breach = "d_harbor_order"
+aa_battery_sabotage = "d_battery_order"
+citadel_bunker_collapse = "d_bunker_order"
+hospital_munitions_dump = "d_depot_order"
+cipher_book_1 = "d_books_order"
+cipher_book_2 = "d_books_order"
+
+[radio.aliases]
+crossing_order = "d_crossing"
+axis_win = "d_axis_win"
+allies_win = "d_allies_win"
+carrier = "d_carrier"
+delivery_1 = "d_first"
+delivery_2 = "d_second"
+search = "d_books_order"
+item1_recover = "d_book1_recover"
+item1_taken = "d_book1_taken"
+item1_return = "d_book1_return"
+item1_drop = "d_book1_drop"
+item2_recover = "d_book2_recover"
+item2_taken = "d_book2_taken"
+item2_return = "d_book2_return"
+item2_drop = "d_book2_drop"
+
+[[radio.stages]]
+requires = ["oil_tank_inferno","seawall_breach","aa_battery_sabotage"]
+order = "d_landing"
+flag = "flag_dublon_town"
+flag_key = "d_town"
+
+[[radio.stages]]
+requires = ["causeway_gatehouse","roro_hq_collapse"]
+order = "d_stage2"
+flag = "flag_comms_ridge"
+flag_key = "d_ridge"
+lock = "d_town_lock"
+deploy = "d_deploy2"
+
+[[radio.stages]]
+requires = ["citadel_bunker_collapse","hospital_munitions_dump","cipher_book_1","cipher_book_2"]
+order = "d_stage3"
+flag = "flag_hospital"
+flag_key = "d_yard"
+lock = "d_ridge_lock"
+deploy = "d_deploy3"
+
+[[radio.events]]
+on = "oil_tank_inferno"
+key = "d_oil_warn"
+topic = "danger"
+delay = 0
+urgent = true
+near = 1650.0
+
+[[radio.events]]
+on = "oil_tank_inferno"
+key = "d_oil_down"
+topic = "oil"
+delay = 2500
+
+[[radio.events]]
+on = "seawall_breach"
+key = "d_gate_down"
+topic = "gate"
+delay = 0
+
+[[radio.events]]
+on = "seawall_breach"
+key = "d_bay_open"
+topic = "bay"
+delay = 5000
+
+[[radio.events]]
+on = "aa_battery_sabotage"
+key = "d_battery_down"
+topic = "battery"
+delay = 0
+
+[[radio.events]]
+on = "aa_battery_sabotage"
+key = "d_slide"
+topic = "slide"
+delay = 800
+urgent = true
+near = 1650.0
+point = [13800.0,400.0,1040.0]
+
+[[radio.events]]
+on = "causeway_gatehouse"
+key = "d_gatehouse_down"
+topic = "gatehouse"
+delay = 0
+
+[[radio.events]]
+on = "causeway_gatehouse"
+key = "d_gatehouse_last"
+topic = "gatehouse"
+delay = 0
+requires = "roro_hq_collapse"
+
+[[radio.events]]
+on = "roro_hq_collapse"
+key = "d_roro_warn"
+topic = "danger"
+delay = 0
+urgent = true
+near = 1650.0
+
+[[radio.events]]
+on = "roro_hq_collapse"
+key = "d_roro_down"
+topic = "roro"
+delay = 5000
+
+[[radio.events]]
+on = "roro_hq_collapse"
+key = "d_roro_last"
+topic = "roro"
+delay = 5000
+requires = "causeway_gatehouse"
+
+[[radio.events]]
+on = "comms_sluice_valve"
+key = "d_sluice_warn"
+topic = "danger"
+delay = 0
+urgent = true
+near = 1650.0
+
+[[radio.events]]
+on = "comms_sluice_valve"
+key = "d_flood"
+topic = "flood"
+delay = 7556
+near = 1650.0
+
+[[radio.events]]
+on = "citadel_bunker_collapse"
+key = "d_bunker_warn"
+topic = "danger"
+delay = 0
+urgent = true
+near = 1650.0
+
+[[radio.events]]
+on = "citadel_bunker_collapse"
+key = "d_mast"
+topic = "mast"
+delay = 5000
+
+[[radio.events]]
+on = "hospital_munitions_dump"
+key = "d_depot_warn"
+topic = "danger"
+delay = 0
+urgent = true
+near = 1650.0
+
+[[radio.events]]
+on = "hospital_munitions_dump"
+key = "d_breach"
+topic = "depot"
+delay = 1500

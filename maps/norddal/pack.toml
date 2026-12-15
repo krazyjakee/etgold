@@ -3,6 +3,7 @@ name = "norddal"
 version = 2
 
 [world]
+scenario = "scenario.toml"
 map = "norddal"
 trenchbroom_map = "maps/norddal.map"
 title = "Norddal"

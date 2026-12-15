@@ -44,6 +44,7 @@ fn flat_egw_clip() -> ClipMap {
     };
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: "flat".to_owned(),
         world_mins: [-4096.0, -4096.0, -512.0],
         world_maxs: [4096.0, 4096.0, 2048.0],

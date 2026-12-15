@@ -324,7 +324,7 @@ impl NativeVehicleGameHost {
 
     /// `G_ScriptAction_TeamVoiceAnnounce`: `EV_GLOBAL_TEAM_SOUND` of sound script `script` for
     /// `team`.
-    fn team_voice(
+    pub(in crate::vehicles) fn team_voice(
         &mut self,
         team: EntityTeam,
         script: &str,

@@ -8,6 +8,7 @@ name = "dublonisland"
 version = 1
 
 [world]
+scenario = "scenario.toml"
 map = "dublonisland"
 trenchbroom_map = "maps/dublonisland.map"
 title = "Dublon Island"

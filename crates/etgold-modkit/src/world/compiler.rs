@@ -327,6 +327,9 @@ pub(crate) fn compile_world_with_territories(
                 let hq = parse_team_hq_entity(ent)?;
                 raw_team_hqs.push(hq);
                 entity_blocks.push(format_entity_block(ent, None));
+            } else if classname.eq_ignore_ascii_case("egw_scenario_zone") {
+                // The pack assembler bakes these bounds into the scenario.
+                continue;
             } else if is_volume_marker_entity(classname) {
                 let bounds = compute_entity_brush_bounds(&ent.brushes);
                 entity_blocks.push(format_volume_marker_entity_block(ent, bounds));
@@ -556,6 +559,7 @@ pub(crate) fn compile_world_with_territories(
 
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
+        scenario: None,
         name: map_name.to_owned(),
         world_mins: world_mins.to_array(),
         world_maxs: world_maxs.to_array(),
@@ -990,6 +994,18 @@ pub fn write_compiled_world_pk3(
 /// map directory without a `pack.toml` (e.g. `maps/ironvalley`).
 pub const BUILTIN_WORLDS: &[&str] = &["ironvalley"];
 
+/// The one fallback for procedural showcase directories. A normal authored
+/// pack always wins, even when it has the same directory name.
+pub(crate) fn compile_builtin_world(pack_dir: &Path) -> Option<Result<CompiledWorld, String>> {
+    if pack_dir.join(crate::MANIFEST_FILE).exists() {
+        return None;
+    }
+    match pack_dir.file_name()?.to_str()? {
+        "ironvalley" => Some(crate::showcase::compile_iron_valley_from(Some(pack_dir))),
+        _ => None,
+    }
+}
+
 /// Compile the built-in world named by `pack_dir`'s last path component into
 /// `<out_dir>/<name>.pk3`; `None` when `pack_dir` does not name a built-in world.
 pub fn build_builtin_world(
@@ -997,13 +1013,7 @@ pub fn build_builtin_world(
     out_dir: &Path,
 ) -> Option<Result<BuildReport, ModkitError>> {
     let name = pack_dir.file_name()?.to_str()?;
-    if !BUILTIN_WORLDS.contains(&name) {
-        return None;
-    }
-    let compiled = match name {
-        "ironvalley" => crate::showcase::compile_iron_valley_from(Some(pack_dir)),
-        _ => return None,
-    };
+    let compiled = compile_builtin_world(pack_dir)?;
     Some(
         compiled
             .map_err(ModkitError::Content)
