@@ -252,6 +252,14 @@ fn rejects_invalid_world_manifest_paths_bounds_conflicts_and_limits() {
     );
 
     check_err(
+        "[world]\nmap = \"ok\"\nallow_missing_collision = [\"../prop.glb\"]",
+        "allow_missing_collision",
+    );
+    check_err(
+        "[world]\nmap = \"ok\"\nallow_missing_collision = [\"models/prop.md3\"]",
+        "must end in .glb",
+    );
+    check_err(
         "[world]\nmap = \"ok\"\n[world.collision_proxies]\n\
          \"models/a.md3\" = \"col/a.obj\"",
         "must end in .glb",

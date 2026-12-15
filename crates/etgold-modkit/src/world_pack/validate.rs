@@ -189,6 +189,16 @@ pub(super) fn validate_world_asset_refs(
         }
     }
 
+    for path in &world.allow_missing_collision {
+        check_packaged_or_stock(
+            pack_dir,
+            "[world] allow_missing_collision",
+            path,
+            contents,
+            false,
+        )?;
+    }
+
     for (idx, inst) in world.instances.iter().enumerate() {
         let model_label = format!("[[world.instances]] #{} model", idx + 1);
         let stock_ok = is_allowed_stock_model(&inst.model, world);

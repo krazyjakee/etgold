@@ -19,7 +19,7 @@ use etgold_bsp::{
 use etgold_models::{GlbLimits, GlbScene};
 use glam::Vec3;
 
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, WorldSpec};
 use crate::prop_collision::is_collision_node_name;
 use crate::world::{BUILTIN_WORLDS, CompiledWorld};
 use crate::{Contents, EntrySource, MANIFEST_FILE, ModkitError, io_err};
@@ -176,7 +176,7 @@ pub fn validate_pack_report(pack_dir: &Path) -> Result<ValidationReport, ModkitE
     let manifest = Manifest::parse(&text, &manifest_path)?;
     if let Some(world) = &manifest.world {
         let contents = crate::world_pack::assemble_world_pack(pack_dir, &manifest, world)?;
-        let budget = analyze_world_budget(&world.map, &contents)?;
+        let budget = analyze_world_budget(world, &contents)?;
         return Ok(ValidationReport {
             manifest,
             world_budget: Some(budget),
@@ -195,24 +195,22 @@ pub fn validate_pack_report(pack_dir: &Path) -> Result<ValidationReport, ModkitE
 /// # Errors
 /// Returns [`ModkitError`] on compilation or filesystem errors.
 pub fn build_pack_loose(pack_dir: &Path, out_dir: &Path) -> Result<LooseBuildReport, ModkitError> {
-    let (map_name, contents) = if pack_dir.join(MANIFEST_FILE).exists() {
-        let (manifest, contents) = crate::assemble_pack_contents(pack_dir)?;
-        let map_name = manifest.world.map(|w| w.map);
-        (map_name, contents)
-    } else if let Some(compiled) = compile_builtin_world_if_matching(pack_dir) {
+    let (contents, world_budget) = if !pack_dir.join(MANIFEST_FILE).exists()
+        && let Some(compiled) = compile_builtin_world_if_matching(pack_dir)
+    {
         let compiled = compiled.map_err(ModkitError::Content)?;
         let map_name = compiled.manifest.name.clone();
         let contents = compiled_world_to_contents(compiled)?;
-        (Some(map_name), contents)
+        let budget = analyze_map_budget(&map_name, &contents, &[])?;
+        (contents, Some(budget))
     } else {
         let (manifest, contents) = crate::assemble_pack_contents(pack_dir)?;
-        let map_name = manifest.world.map(|w| w.map);
-        (map_name, contents)
-    };
-
-    let world_budget = match map_name.as_deref() {
-        Some(name) => Some(analyze_world_budget(name, &contents)?),
-        None => None,
+        let budget = manifest
+            .world
+            .as_ref()
+            .map(|world| analyze_world_budget(world, &contents))
+            .transpose()?;
+        (contents, budget)
     };
 
     fs::create_dir_all(out_dir).map_err(io_err(out_dir))?;
@@ -221,8 +219,8 @@ pub fn build_pack_loose(pack_dir: &Path, out_dir: &Path) -> Result<LooseBuildRep
 
     // An `.egwbin` sidecar left by an earlier build would be merged into a manifest that no
     // longer ships one.
-    if let Some(name) = map_name.as_deref() {
-        let sidecar = EgwManifest::sidecar_vfs_path(name);
+    if let Some(budget) = &world_budget {
+        let sidecar = EgwManifest::sidecar_vfs_path(&budget.map);
         let stale = out_dir.join(&sidecar);
         if !contents.files.contains_key(&sidecar) && stale.is_file() {
             fs::remove_file(&stale).map_err(io_err(&stale))?;
@@ -365,8 +363,16 @@ pub fn watch_packs_loose(
 
 /// Computes engine budget counts and quality warnings from assembled `[world]` pack contents.
 pub(crate) fn analyze_world_budget(
+    world: &WorldSpec,
+    contents: &Contents,
+) -> Result<WorldBudgetReport, ModkitError> {
+    analyze_map_budget(&world.map, contents, &world.allow_missing_collision)
+}
+
+fn analyze_map_budget(
     map_name: &str,
     contents: &Contents,
+    allow_missing_collision: &[String],
 ) -> Result<WorldBudgetReport, ModkitError> {
     let egw_path = format!("maps/{map_name}.egw");
     let egw_source = contents.files.get(&egw_path).ok_or_else(|| {
@@ -453,6 +459,10 @@ pub(crate) fn analyze_world_budget(
         MAX_EGWBIN_BYTES,
     );
 
+    let allow_missing_collision: BTreeSet<_> = allow_missing_collision
+        .iter()
+        .map(|path| path.to_ascii_lowercase())
+        .collect();
     let runtime_limits = GlbLimits::runtime_prop();
     for lower_glb in &referenced_glbs {
         let Some(&(display_path, source)) = entries_by_lower.get(lower_glb) else {
@@ -506,7 +516,9 @@ pub(crate) fn analyze_world_budget(
                 }
                 if !has_col && vis_lo.is_finite() && vis_hi.is_finite() {
                     let max_extent = (vis_hi - vis_lo).max_element();
-                    if max_extent >= LARGE_PROP_COLLISION_EXTENT {
+                    if max_extent >= LARGE_PROP_COLLISION_EXTENT
+                        && !allow_missing_collision.contains(lower_glb)
+                    {
                         warnings.push(format!(
                             "large prop '{display_path}' (extent {max_extent:.1} u) has no col_* \
                              collision hulls"
@@ -704,6 +716,51 @@ mod tests {
         let third = build_pack_loose(&pack_dir, &out_dir).expect("third loose build");
         assert_eq!(third.written, 1);
         assert_eq!(third.skipped, first.entries.len() - 1);
+    }
+
+    #[test]
+    fn missing_collision_exceptions_match_only_the_listed_vfs_path() {
+        let scratch = Scratch::new("decorative");
+        let pack_dir = scratch.0.join("garden");
+        init_world(&pack_dir, false).expect("init_world");
+        for dir in ["props", "foliage"] {
+            let models = pack_dir.join("src/models").join(dir);
+            fs::create_dir_all(&models).expect("model directory");
+            fs::write(models.join("screen.glb"), large_uncollided_glb()).expect("write screen");
+        }
+        let manifest = pack_dir.join("pack.toml");
+        let starter = fs::read_to_string(&manifest).expect("read toml");
+        let mut toml = starter.replacen(
+            "[world]",
+            "[world]\nallow_missing_collision = [\"Models/Foliage/SCREEN.GLB\"]",
+            1,
+        );
+        toml.push_str(
+            r#"
+[[world.instances]]
+model = "models/foliage/screen.glb"
+origin = [-256.0, 0.0, 0.0]
+
+[[world.instances]]
+model = "models/props/screen.glb"
+origin = [256.0, 0.0, 0.0]
+"#,
+        );
+        fs::write(&manifest, &toml).expect("write toml");
+
+        let report = validate_pack_report(&pack_dir).expect("validate");
+        let budget = report.world_budget.expect("budget");
+        assert_eq!(budget.unique_glb_models, 3);
+        assert_eq!(budget.warnings.len(), 1, "{:?}", budget.warnings);
+        assert!(budget.warnings[0].contains("models/props/screen.glb"));
+        assert!(budget.warnings[0].contains("col_*"));
+
+        let loose = build_pack_loose(&pack_dir, &scratch.0.join("etmain")).expect("loose build");
+        assert_eq!(loose.world_budget, Some(budget));
+
+        fs::write(&manifest, toml.replace("SCREEN.GLB", "absent.glb")).expect("edit toml");
+        let err = validate_pack_report(&pack_dir).expect_err("missing decorative model");
+        assert!(err.to_string().contains("absent.glb"), "{err}");
     }
 
     #[test]

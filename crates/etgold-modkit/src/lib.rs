@@ -411,7 +411,7 @@ pub fn build_pack(pack_dir: &Path, out_dir: &Path) -> Result<BuildReport, Modkit
     let (manifest, contents) = assemble_pack_contents(pack_dir)?;
     let pack = &manifest.pack;
     if let Some(world) = &manifest.world
-        && let Ok(budget) = loose::analyze_world_budget(&world.map, &contents)
+        && let Ok(budget) = loose::analyze_world_budget(world, &contents)
     {
         tracing::info!("\n{budget}");
     }

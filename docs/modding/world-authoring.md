@@ -234,6 +234,21 @@ Any glTF **node** whose name begins with `col_` (case-insensitive) is compiled a
 - For anything you can see through — railings, ladders, lattice masts, tank traps, X-braces, table and cart undersides — keep the coarse movement volume as one `col_clip_*` box and add thin solid `col_*` boxes on the visible members (rails, posts, stiles, beams, table tops, wheels). A single solid box around a see-through prop makes enemies vanish behind it and puts bullet holes in midair. The prop validator (`.agents/skills/etgold-prop-pipeline/scripts/validate_prop.py`) measures how much of each solid hull is air and fails above 35%.
 - Brushes textured entirely with `common/clip` / `common/playerclip` compile the same way (`CONTENTS_PLAYERCLIP`, movement only); use a visible or `common/caulk` brush where shots must be stopped.
 
+### Intentionally non-solid props
+
+The modkit warns when a prop spans at least 64 units along any axis before scaling and has
+no `col_*` hulls. For passable decorations such as curtains or low shrubs, list the exact
+packaged model paths under `[world]` in `pack.toml`.
+
+```toml
+[world]
+map = "my_first_map"
+allow_missing_collision = ["models/props/curtain.glb", "models/foliage/shrub.glb"]
+```
+
+Paths match case-insensitively across hand-placed and scattered instances. This setting
+suppresses only the missing-hull warning. Existing hulls still compile normally.
+
 ### Placing Props, LODs & Occluders
 
 Place props either in TrenchBroom (`misc_gltf_prop` entity) or declaratively in `pack.toml` (`[[world.instances]]`):

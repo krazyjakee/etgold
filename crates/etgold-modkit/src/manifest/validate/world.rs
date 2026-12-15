@@ -68,6 +68,15 @@ pub(super) fn validate_world(world: &WorldSpec) -> Result<(), String> {
             .map_err(|m| format!("[world] allow_stock_paths[{}]: {m}", i + 1))?;
     }
 
+    for path in &world.allow_missing_collision {
+        check_pk3_path(path).map_err(|m| format!("[world] allow_missing_collision: {m}"))?;
+        if !has_extension_ci(Path::new(path), "glb") {
+            return Err(format!(
+                "[world] allow_missing_collision entry '{path}' must end in .glb"
+            ));
+        }
+    }
+
     let mut proxy_targets = BTreeMap::new();
     for (target, proxy_path) in &world.collision_proxies {
         check_pk3_path(target)

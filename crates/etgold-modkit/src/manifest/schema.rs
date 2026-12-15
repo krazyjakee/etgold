@@ -402,6 +402,9 @@ pub struct WorldSpec {
     /// inside this pack.
     #[serde(default)]
     pub allow_stock_paths: Vec<String>,
+    /// Exact VFS paths of decorative GLBs exempt from the missing `col_*` warning only.
+    #[serde(default)]
+    pub allow_missing_collision: Vec<String>,
     /// Compile-time stock-model `col_*` proxy `.glb` files keyed by target model VFS path.
     #[serde(default)]
     pub collision_proxies: BTreeMap<String, PathBuf>,

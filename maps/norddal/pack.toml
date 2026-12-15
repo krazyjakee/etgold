@@ -13,6 +13,12 @@ timelimit = 25
 axis_respawntime = 20
 allied_respawntime = 20
 allow_stock_models = true
+# Players can move through the low undergrowth.
+allow_missing_collision = [
+    "models/norddal/heather_clump.glb",
+    "models/norddal/juniper_bush.glb",
+    "models/norddal/willow_shrub.glb",
+]
 grass_mask = "maps/norddal/grass_mask.png"
 
 [world.sun]
