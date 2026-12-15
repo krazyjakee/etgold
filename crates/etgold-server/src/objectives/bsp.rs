@@ -18,6 +18,8 @@ pub(crate) struct BspBindings {
     pub stationary_movers: HashSet<usize>,
     /// Targetname -> (objective id, visible while built).
     pub visibility: HashMap<String, (String, bool)>,
+    /// Server-owned props explicitly shown at startup that never change visibility.
+    pub fixed_models: HashSet<String>,
     pub removed: HashSet<String>,
     pub initially_hidden: HashSet<String>,
     pub defending_team: Option<EntityTeam>,
@@ -60,7 +62,7 @@ impl MapObjectives {
                     | "team_WOLF_checkpoint"
                     | "trigger_flagonly_multiple"
                     | "trigger_flagonly"
-            )
+            ) || (class(e) == "misc_gamemodel" && e.contains_key("targetname"))
         }) || blocks.iter().any(|e| class(e) == "egw_objective")
         {
             return Self::from_blocks(blocks);
@@ -99,8 +101,62 @@ fn flags(e: &Block) -> u32 {
         .unwrap_or(0)
 }
 
+/// A prop can be shown once in setup and left in place across every rebuild
+/// (e.g. the Oasis pump bases). Restrict this fallback to explicit startup
+/// defaults with no alternate visibility states anywhere in the script.
+fn fixed_model_targets(script: &MapScriptAnalysis) -> HashSet<String> {
+    let mut visible = HashSet::new();
+    let mut changing = HashSet::new();
+    let mut startup = HashSet::new();
+    for block in &script.blocks {
+        for handler in &block.handlers {
+            let spawn = handler.event.eq_ignore_ascii_case("spawn");
+            for command in &handler.commands {
+                match command {
+                    MapScriptCommand::Trigger { block: name, event } if spawn => {
+                        let source = if name.eq_ignore_ascii_case("self") {
+                            &block.name
+                        } else {
+                            name
+                        };
+                        startup.insert((
+                            source.to_ascii_lowercase(),
+                            format!("trigger {event}").to_ascii_lowercase(),
+                        ));
+                    }
+                    MapScriptCommand::SetState { target, state } => {
+                        if *state != MapScriptEntityState::Default {
+                            changing.insert(target.to_ascii_lowercase());
+                        } else if spawn {
+                            visible.insert(target.to_ascii_lowercase());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // The analyzer already resolved nested trigger calls with cycle and depth bounds.
+    for transition in &script.transitions {
+        let key = (
+            transition.source_block.to_ascii_lowercase(),
+            transition.source_event.to_ascii_lowercase(),
+        );
+        if startup.contains(&key) {
+            for (target, state) in &transition.entity_states {
+                if *state == MapScriptEntityState::Default {
+                    visible.insert(target.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    visible.retain(|key| !changing.contains(key));
+    visible
+}
+
 fn initial_bindings(blocks: &[Block], script: &MapScriptAnalysis) -> BspBindings {
     let mut bindings = BspBindings {
+        fixed_models: fixed_model_targets(script),
         defending_team: script.defending_team.map(|t| t.to_entity_team()),
         ..Default::default()
     };

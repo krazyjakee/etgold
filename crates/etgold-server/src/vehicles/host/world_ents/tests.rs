@@ -1171,6 +1171,99 @@ fn native_checkpoint_lowers_old_cloth_then_raises_new_cloth_on_static_mast() {
 }
 
 #[test]
+fn hosted_props_without_objectives_require_a_fixed_startup_state() {
+    let ents = r#"
+        { "classname" "misc_gamemodel" "targetname" "panel" "model" "models/panel.md3"
+          "origin" "1 0 0" }
+        { "classname" "misc_gamemodel" "targetname" "cover" "model" "models/cover.md3"
+          "origin" "2 0 0" }
+        { "classname" "misc_gamemodel" "targetname" "spare" "model" "models/spare.md3"
+          "origin" "3 0 0" }
+        { "classname" "misc_gamemodel" "targetname" "unused" "scriptname" "unused"
+          "model" "models/unused.md3" "origin" "4 0 0" }
+    "#;
+    let mut bridge = MiniBridge::new(world_with_models(vec![], vec![], ents));
+    bridge.script = Some(
+        r#"
+        game_manager {
+            spawn {
+                setstate panel default
+                setstate cover default
+                setstate unused default
+            }
+            trigger open { setstate cover invisible }
+            trigger setup { setstate spare default }
+        }
+        unused { spawn { remove } }
+    "#,
+    );
+    let mut host = host_with_pool();
+    host.objectives_init(ents, 0, &mut bridge);
+    host.world_ents_init(ents, 0, &mut bridge);
+    let origins: Vec<_> = host
+        .world_ent_states()
+        .into_iter()
+        .filter(|es| es.e_type == 19)
+        .map(|es| es.pos.tr_base)
+        .collect();
+    assert_eq!(origins, [Vec3::X]);
+}
+
+#[test]
+fn hosted_pump_keeps_its_base_while_the_animated_part_follows_construction() {
+    let ents = r#"
+        { "classname" "func_constructible" "targetname" "pump" "spawnflags" "8" "model" "*1" }
+        { "classname" "trigger_objective_info" "target" "pump" "origin" "10 20 30" }
+        { "classname" "misc_gamemodel" "targetname" "base" "model" "models/base.md3"
+          "origin" "10 20 30" "modelscale" "0.5" }
+        { "classname" "misc_gamemodel" "targetname" "motor" "model" "models/motor.md3"
+          "origin" "10 20 30" "frames" "40" "spawnflags" "2" }
+        { "classname" "misc_gamemodel" "model" "models/scenery.md3" "origin" "0 0 0" }
+        { "classname" "misc_gamemodel" "targetname" "spare" "model" "models/spare.md3"
+          "origin" "0 0 0" }
+    "#;
+    let model = inline_box_model([-10.; 3], [10.; 3]);
+    let mut bridge = MiniBridge::new(world_with_models(vec![], vec![model], ents));
+    bridge.script = Some(
+        r#"
+        pump {
+            spawn { trigger pump setup }
+            trigger setup {
+                setstate BASE default
+                setstate motor invisible
+                setstate spare invisible
+            }
+            built final { setstate motor default }
+            death { setstate motor invisible }
+        }
+    "#,
+    );
+    let mut host = host_with_pool();
+    host.objectives_init(ents, 0, &mut bridge);
+    host.world_ents_init(ents, 0, &mut bridge);
+    let check = |host: &NativeVehicleGameHost, built: bool| {
+        let models: Vec<_> = host
+            .world_ent_states()
+            .into_iter()
+            .filter(|es| es.e_type == 19)
+            .collect();
+        assert_eq!(models.len(), 1 + usize::from(built));
+        let base = models.iter().find(|es| es.torso_anim == 0).unwrap();
+        assert_eq!(base.pos.tr_base, Vec3::new(10., 20., 30.));
+        assert_eq!(base.angles2, Vec3::splat(0.5));
+        assert_eq!(models.iter().any(|es| es.torso_anim == 40), built);
+        base.number
+    };
+    let base = check(&host, false);
+    host.objectives
+        .contribute_build(0, EntityTeam::Allies, 30_000, 30_000)
+        .unwrap();
+    assert_eq!(check(&host, true), base);
+    assert!(host.objectives.destroy(0, EntityTeam::Axis));
+    assert_eq!(check(&host, false), base);
+}
+
+#[test]
 fn bsp_construction_swaps_markers_and_collision_and_preserves_fixed_supports() {
     let ents = r#"
         { "classname" "script_mover" "model" "*1" "scriptname" "support" "origin" "250 0 0" }

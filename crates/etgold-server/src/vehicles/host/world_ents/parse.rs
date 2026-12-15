@@ -193,10 +193,10 @@ pub(super) struct StaticBrushDef {
     pub spawnflags: i32,
 }
 
-/// A scripted construction marker, distinct from client-only scenery.
+/// A server-managed game model, optionally tied to an objective stage.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct MarkerModel {
-    pub gate: (String, bool),
+pub(super) struct GameModel {
+    pub gate: Option<(String, bool)>,
     pub path: String,
     pub skin: Option<String>,
     pub origin: Vec3,
@@ -267,7 +267,7 @@ pub(in crate::vehicles) struct ParsedWorldEnts {
     pub(super) doors: Vec<DoorDef>,
     pub(super) explosives: Vec<ExplosiveDef>,
     pub(super) statics: Vec<StaticBrushDef>,
-    pub(super) models: Vec<MarkerModel>,
+    pub(super) models: Vec<GameModel>,
     pub(super) triggers: Vec<TriggerVolumeDef>,
     pub(super) pushers: Vec<PushTriggerDef>,
     pub(super) relays: Vec<RelayDef>,
@@ -672,9 +672,10 @@ pub(in crate::vehicles) fn parse_world_entities(
             }
             "misc_gamemodel" if out.models.len() < 128 => {
                 let target = target_key(ent, "targetname").to_ascii_lowercase();
-                let Some(gate) = bsp.visibility.get(&target) else {
+                let gate = bsp.visibility.get(&target);
+                if gate.is_none() && !bsp.fixed_models.contains(&target) {
                     continue;
-                };
+                }
                 let Some(origin) = ent
                     .get("origin")
                     .and_then(|s| parse_vec3(s))
@@ -708,8 +709,8 @@ pub(in crate::vehicles) fn parse_world_entities(
                             && !s.chars().any(char::is_control)
                     })
                     .cloned();
-                out.models.push(MarkerModel {
-                    gate: gate.clone(),
+                out.models.push(GameModel {
+                    gate: gate.cloned(),
                     path,
                     skin,
                     origin,
