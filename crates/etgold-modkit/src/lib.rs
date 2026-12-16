@@ -1,4 +1,4 @@
-//! `etgold-modkit`: builds a mod pack directory (`pack.toml` + `src/`) into a versioned `.pk3`.
+//! `etgold-modkit` builds world and mod packs (`pack.toml` + `src/`) into `.pk3` archives.
 //!
 //! * every `[[model]]` GLB is converted to a static MD3 (see [`convert`]) with one TGA/JPG
 //!   texture and one shader per surface; the shaders go to `scripts/<pack name>.shader`;
@@ -400,7 +400,7 @@ pub(crate) fn assemble_pack_contents(pack_dir: &Path) -> Result<(Manifest, Conte
     Ok((manifest, contents))
 }
 
-/// Builds the pack in `pack_dir` into `<out_dir>/<name>_v<version>.pk3`.
+/// Builds a world as `<name>.pk3` or a classic mod as `<name>_v<version>.pk3` in `out_dir`.
 ///
 /// When `pack.toml` defines a `[world]` table, compiles the ETGold World (`.egw`) pipeline and
 /// keeps runtime `.glb` props under `src/`. Otherwise builds a classic `[[model]]` mod pack.
@@ -410,14 +410,18 @@ pub(crate) fn assemble_pack_contents(pack_dir: &Path) -> Result<(Manifest, Conte
 pub fn build_pack(pack_dir: &Path, out_dir: &Path) -> Result<BuildReport, ModkitError> {
     let (manifest, contents) = assemble_pack_contents(pack_dir)?;
     let pack = &manifest.pack;
-    if let Some(world) = &manifest.world
-        && let Ok(budget) = loose::analyze_world_budget(world, &contents)
-    {
-        tracing::info!("\n{budget}");
-    }
+    let filename = if let Some(world) = &manifest.world {
+        if let Ok(budget) = loose::analyze_world_budget(world, &contents) {
+            tracing::info!("\n{budget}");
+        }
+        format!("{}.pk3", pack.name)
+    } else {
+        // Classic clients cache downloads by filename.
+        format!("{}_v{}.pk3", pack.name, pack.version)
+    };
 
     fs::create_dir_all(out_dir).map_err(io_err(out_dir))?;
-    let pk3 = out_dir.join(format!("{}_v{}.pk3", pack.name, pack.version));
+    let pk3 = out_dir.join(filename);
     write_pk3(&pk3, &contents.files)?;
     tracing::info!(path = %pk3.display(), files = contents.files.len(), "wrote pk3");
     Ok(BuildReport {

@@ -181,7 +181,7 @@ origin = [512.0, 0.0, 0.0]
 
     validate_pack(&pack_dir).expect("validate world pack");
     let report = build_pack(&pack_dir, &out_dir).expect("build world pack");
-    assert_eq!(report.pk3, out_dir.join("test_valley_v2.pk3"));
+    assert_eq!(report.pk3, out_dir.join("test_valley.pk3"));
 
     let files = read_pk3(&report.pk3);
     for required in [

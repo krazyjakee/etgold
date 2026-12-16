@@ -36,7 +36,7 @@ Validate budgets and asset references, build a `.pk3`, or build directly to a lo
 # Validate manifest, asset references, and engine budgets
 cargo run -p etgold-modkit -- validate ./my_first_map
 
-# Build a versioned .pk3 for distribution (dist/my_first_map_v1.pk3)
+# Build dist/my_first_map.pk3 for distribution
 cargo run -p etgold-modkit -- build ./my_first_map --out ./dist
 
 # Fast-iteration loose build (skips ZIP compression and unchanged files)
@@ -1072,4 +1072,8 @@ lamps, vases, baskets and books are referenced by path; their bounds are hard-co
 - **Arena script** — The modkit generates `scripts/<map>.arena` from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime` and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.
 - **Fast iteration:** Use `etgold-modkit build --loose /tmp/etgold_dev/etmain --watch ./my_first_map` while editing; only changed files are rewritten on disk.
 - **Budget & asset check:** Run `etgold-modkit validate ./my_first_map` before release to verify zero missing assets (props, LODs, material normal/ORM textures, `egw_objective` built/unbuilt/destroyed models, `egw_carryable` models, `requires_objectives` references, custom `vo_*` sound files, `target_speaker` `noise` clips, `sound/maps/<map>.sps` speaker scripts, and custom vehicle assets — all honoring `allow_stock_models` and `allow_stock_paths`), inspect budget percentages, and catch oversized `.glb`s or large props missing `col_*` hulls.
-- **Shipping:** Bump `version` in `pack.toml`, run `etgold-modkit build ./my_first_map --out ./dist`, and copy `dist/<name>_v<version>.pk3` into your server's `etmain/` (or `fs_game`) directory.
+- **Shipping** — Bump `version` in `pack.toml` to track the revision. The archive filename stays
+  `<name>.pk3` across revisions, using the name from `[pack]`. Run
+  `etgold-modkit build ./my_first_map --out ./dist` and copy `dist/my_first_map.pk3` into your
+  server's `etmain/` or `fs_game` directory. Move older versioned copies out of that directory
+  so the server loads only the current map.

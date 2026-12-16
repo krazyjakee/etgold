@@ -116,8 +116,8 @@ and the [client](../../crates/etgold-client/src/bridge/scenario.rs) renders
 the weather, lights and effects. Explore Map starts on the platform and
 shows the initial layout. Join a native server to play the objectives.
 
-Run from the repository root to build the v2 pack. Use matching server,
-client and map revisions. The new scenario needs all four train models.
+Run from the repository root to build `dist/mods/norddal.pk3`. Use matching
+server, client and map revisions. The scenario needs all four train models.
 
 ```sh
 cargo run -p etgold-modkit -- build maps/norddal --out dist/mods

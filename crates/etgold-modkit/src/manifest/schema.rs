@@ -39,7 +39,7 @@ pub struct Manifest {
 pub struct PackInfo {
     /// Pack name: ASCII letters, digits, `_` and `-` (e.g. `zz_etgold_xmas`).
     pub name: String,
-    /// Content version; the pk3 is named `<name>_v<version>.pk3`.
+    /// Content version. Only classic mod packs include it in the archive filename.
     pub version: u32,
 }
 

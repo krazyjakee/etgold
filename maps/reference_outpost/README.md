@@ -38,7 +38,7 @@ code**. Copy this directory as a starting template for custom `.egw` maps.
 # Validate manifest, assets, .map brushwork, .sps script, vehicles, and .egw budgets
 cargo run -p etgold-modkit -- validate maps/reference_outpost
 
-# Build a deterministic .pk3 (dist/mods/reference_outpost_v1.pk3)
+# Build a deterministic .pk3 (dist/mods/reference_outpost.pk3)
 cargo run -p etgold-modkit -- build maps/reference_outpost --out dist/mods
 
 # Fast-iteration loose build directly into an isolated test fs_homepath
