@@ -367,6 +367,50 @@ fn field_ops_skips_spawn_dispense_after_revive_and_checks_sky_and_ff_for_fire_su
 }
 
 #[test]
+fn engineer_keeps_approaching_until_the_vehicle_hull_is_in_reach() {
+    let mut eng = EngineerBrain::new();
+    // The bot is 60 units from the cover spot but still 96 units from the hull.
+    let mut target = RepairTargetInfo {
+        pos: Vec3::X * 60.0,
+        aim_pos: Vec3::X * 96.0,
+        in_reach: false,
+        is_vehicle_hull: true,
+    };
+    let mut input = EngineerTickInput {
+        origin: Vec3::ZERO,
+        charge_ready: true,
+        team_active_mines: 0,
+        team_max_landmines: 10,
+        enemy_dynamite: None,
+        plant_objective: None,
+        repair_target: Some(target),
+        landmine: None,
+    };
+    assert!(matches!(
+        eng.step(&input),
+        ClassAction::MoveAndUse {
+            target_pos,
+            attack: false,
+            aim_override: None,
+            ..
+        } if target_pos == target.pos
+    ));
+
+    input.origin = Vec3::X * 16.0;
+    target.in_reach = true;
+    input.repair_target = Some(target);
+    assert!(matches!(
+        eng.step(&input),
+        ClassAction::MoveAndUse {
+            weapon_id,
+            attack: true,
+            aim_override: Some(aim),
+            ..
+        } if weapon_id == WP_PLIERS as u8 && aim == target.aim_pos
+    ));
+}
+
+#[test]
 fn engineer_full_dynamite_cycle_defuse_interrupt_and_landmine_cap() {
     let mut eng = EngineerBrain::new();
 

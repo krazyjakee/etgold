@@ -386,7 +386,9 @@ impl EngineerBrain {
                 _ => rep.pos,
             };
             let dist = work_pos.distance(base.origin);
-            let in_reach = rep.in_reach || dist <= 80.0;
+            // Vehicle cover spots sit outside the hull. Only the hull reach check can
+            // stop the bot for repairs, or it can freeze just short of pliers range.
+            let in_reach = rep.in_reach || (!rep.is_vehicle_hull && dist <= 80.0);
             let exact_aim = input
                 .repair_hitbox
                 .map_or(rep.aim_pos, |hb| compute_hitbox_work_aim(base.origin, hb));
