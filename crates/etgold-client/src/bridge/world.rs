@@ -63,7 +63,7 @@ pub const ET_ALARMBOX: i32 = 16;
 pub const ET_CORONA: i32 = 17;
 pub const ET_TRAP: i32 = 18;
 pub const ET_GAMEMODEL: i32 = 19;
-pub const ET_FIRE_COLUMN_SMOKE: i32 = 24;
+pub use etgold_net::protocol::ET_FIRE_COLUMN_SMOKE;
 pub const ET_FLAMETHROWER_CHUNK: i32 = 26;
 pub const ET_PROP: i32 = 28;
 /// `ET_CABINET_H` (health supply stand).
