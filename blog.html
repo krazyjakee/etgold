@@ -67,6 +67,7 @@
     <div class="blog-layout">
       <nav class="blog-archive" aria-label="Release archive">
         <h2 class="eyebrow">In this archive</h2>
+        <a href="#v0-3-1-to-0-3-3">0.3.1–0.3.3 <span>Norddal &amp; Dublon Island</span></a>
         <a href="#v0-3-0">0.3.0 <span>Classic bots &amp; mods</span></a>
         <a href="#v0-2-1-to-0-2-3">0.2.1–0.2.3 <span>Hosting &amp; performance</span></a>
         <a href="#v0-2-0">0.2.0 <span>Iron Valley</span></a>
@@ -74,6 +75,34 @@
       </nav>
 
       <div class="blog-posts">
+        <article id="v0-3-1-to-0-3-3">
+          <header>
+            <div class="post-meta">
+              <span>Patch roundup · 0.3.1–0.3.3</span>
+              <time datetime="2026-12-15">15 December 2026</time>
+            </div>
+            <h2><a href="#v0-3-1-to-0-3-3">Can the train beat the telegraph on Norddal?</a></h2>
+          </header>
+          <p>On Norddal, a new winter map for ETGold Native, the Axis need to escort a steam train through the night and get the last coach to the Narvik tunnel. The Allies can win first by sending orders across the valley and holding the telegraph link for 35 seconds.</p>
+          <p>Playing Allies? Split up to send the orders from the northern hut and connect the receiver in the lower bridge office. The signal takes 90 seconds to arrive. If you can beat it there on foot, carry the paper dispatch into the office for immediate delivery.</p>
+          <h3>Finding your way around Dublon Island</h3>
+          <p>Dublon Island now ships alongside Norddal and Iron Valley. We rebuilt the harbour and boats and cleared the view from the driver’s seat. At Kuchua Causeway, you can now stand on both halves of the broken bridge and along its side walls.</p>
+          <p>Across Native maps, team HQ now calls out objectives and highlights them on your minimap.</p>
+          <h3>Jump timing matches ETJump 3.7.1</h3>
+          <p>When you chain jumps on an ETJump server, ETGold now follows the map’s rules for which surfaces let you jump again immediately. After you stand up from prone, you still have to wait 200 milliseconds before jumping, even on a surface that normally skips the delay.</p>
+          <p>Offline play now defaults to <code>g_fixedphysics 0</code>.</p>
+          <h3>Performance on large maps</h3>
+          <p>On Iron Valley, the client does less work to draw terrain and foliage and streams in textures for props. Across all maps, the client also reuses more of the HUD and audio data it used to process every frame.</p>
+          <p>Servers spend less time preparing updates for each player and limit how much pathfinding bots can do at once. That helps spread the work out when several bots need new routes at the same time.</p>
+          <h3>Host a match from the menu</h3>
+          <p>Choose Host Game to run a server and play in the same client. If you’re hosting a Classic match on Oasis, the pump bases now stay visible while teams build or destroy the pumps.</p>
+          <footer>
+            <a href="https://github.com/krazyjakee/etgold/releases/tag/v0.3.1">0.3.1 notes &nearr;</a>
+            <a href="https://github.com/krazyjakee/etgold/releases/tag/v0.3.2">0.3.2 notes &nearr;</a>
+            <a href="https://github.com/krazyjakee/etgold/releases/tag/v0.3.3">0.3.3 notes &nearr;</a>
+          </footer>
+        </article>
+
         <article id="v0-3-0">
           <header>
             <div class="post-meta">
