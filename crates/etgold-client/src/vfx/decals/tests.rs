@@ -8,6 +8,7 @@ use super::images::{
     validate_decal_image_dims,
 };
 use super::*;
+use crate::vfx::mark_fragments::flat_mark;
 
 #[test]
 fn decals_expire_after_their_lifetime() {

@@ -319,7 +319,7 @@ pub(super) fn spawn_instances_and_layers(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
-    mut impostor_materials: Option<&mut Assets<impostor::EgwImpostorMaterial>>,
+    impostor_materials: Option<&mut Assets<impostor::EgwImpostorMaterial>>,
     q3_materials: Option<&Assets<crate::render::material::Q3EnhancedMaterial>>,
 ) -> SpawnedLayerStats {
     let mut models: HashMap<String, props::EgwPropModel> = HashMap::new();
@@ -398,7 +398,7 @@ pub(super) fn spawn_instances_and_layers(
         max_prop_cull,
     );
 
-    if use_octahedral && let Some(imp_mats) = impostor_materials.as_deref_mut() {
+    if use_octahedral && let Some(imp_mats) = impostor_materials {
         let mut seen_imp: HashSet<&str> = HashSet::new();
         type ImpostorBakeItem<'a> = (
             &'a str,
