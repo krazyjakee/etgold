@@ -155,6 +155,8 @@ pub struct DedicatedServer {
     oob_limiter: OobQueryLimiter,
     interest_engine: InterestEngine,
     callvote: CallVoteManager,
+    /// The current map supplied `timelimit`. Discard it on a full map change only.
+    arena_timelimit: bool,
     territory_engine: Option<TerritoryEngine>,
     /// Standalone fireteam manager used on Native maps without an active Territory engine.
     standalone_fireteams: ExpandedFireteamManager,
@@ -472,6 +474,7 @@ impl DedicatedServer {
             oob_limiter: OobQueryLimiter::default(),
             interest_engine: InterestEngine::new(DEFAULT_CELL_SIZE, interest_threads),
             callvote: CallVoteManager::default(),
+            arena_timelimit: false,
             territory_engine: None,
             standalone_fireteams: ExpandedFireteamManager::new(),
             fireteam_opted_out: HashSet::new(),

@@ -553,6 +553,40 @@ pub(super) fn strip_cfg_line_comment(line: &str) -> &str {
     line
 }
 
+/// Read only the matching arena block. A briefing or a neighbouring map's settings
+/// must never supply the timer. Bound token allocation for community scripts.
+pub(super) fn arena_timelimit_minutes(bytes: &[u8], stem: &str) -> Option<i32> {
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let text = etgold_vfs::decode_et_text(bytes);
+    let tokens = crate::world::tokenize_entity_string(&text);
+    let mut tokens = tokens.iter().map(String::as_str);
+    while tokens.next()? == "{" {
+        let mut matches_map = false;
+        let mut minutes = None;
+        loop {
+            let key = tokens.next()?;
+            if key == "}" {
+                break;
+            }
+            let value = tokens.next()?;
+            if key.eq_ignore_ascii_case("map") {
+                matches_map = value.eq_ignore_ascii_case(stem);
+            } else if key.eq_ignore_ascii_case("timelimit") {
+                minutes = value
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|n| (1..=i32::MAX / 60_000).contains(n));
+            }
+        }
+        if matches_map {
+            return minutes;
+        }
+    }
+    None
+}
+
 /// Build a fallback W:ET / ET:Legacy `.arena` definition for an ETGold World (`.egw`) map whose
 /// archive did not bundle a `scripts/<stem>.arena` file, so `qagame`'s `GT_WOLF_MAPVOTE` includes
 /// it automatically.

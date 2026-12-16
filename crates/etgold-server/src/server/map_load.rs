@@ -1,11 +1,12 @@
 use std::time::Instant;
 
 use etgold_bsp::{EgwHeightfieldTileData, EgwManifest};
+use etgold_cvar::CvarFlags;
 use etgold_net::{EtGoldServerMode, SNAPFLAG_SERVERCOUNT};
 use etgold_physics::{CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld};
 
 use super::engine_bridge::ServerState;
-use super::io_helpers::bsp_entity_lump_slice;
+use super::io_helpers::{arena_timelimit_minutes, bsp_entity_lump_slice};
 use crate::bots::{BOT_STATUS_PING_MS, load_or_bake_navmesh_from_vfs};
 use crate::client::ClientSlotState;
 use crate::config::{
@@ -20,6 +21,34 @@ use crate::vehicles::{LoadedVehicleDefs, parse_vehicle_spawns};
 use crate::world_bounds::WorldBoundsPolicy;
 
 impl super::DedicatedServer {
+    /// Native objective maps have no qagame script to set the round clock. Use the
+    /// arena packaged by the modkit unless the operator supplied a limit (including 0).
+    fn apply_arena_timelimit(&mut self, map: &str, manifest: Option<&EgwManifest>) {
+        if std::mem::take(&mut self.arena_timelimit) {
+            self.state.cvars.remove("timelimit");
+        }
+        if self.state.cvars.get("timelimit").is_some()
+            || manifest.is_none_or(|m| !m.territories.is_empty())
+        {
+            return;
+        }
+        let Some(stem) = etgold_vfs::sanitize_map_stem(map) else {
+            return;
+        };
+        let path = format!("scripts/{stem}.arena");
+        if let Ok(bytes) = self.state.vfs.read_discoverable_bytes(&path)
+            && let Some(minutes) = arena_timelimit_minutes(&bytes, &stem)
+            && self
+                .state
+                .cvars
+                .register_i32("timelimit", minutes, CvarFlags::SERVERINFO)
+                .is_ok()
+        {
+            self.arena_timelimit = true;
+            tracing::info!(map, minutes, "using arena round time limit");
+        }
+    }
+
     fn build_map_descriptor(
         &mut self,
         name: &str,
@@ -336,6 +365,7 @@ impl super::DedicatedServer {
             self.bot_runtime.on_bot_removed(slot_idx);
         }
 
+        self.apply_arena_timelimit(&descriptor.name, egw_manifest);
         // Refresh `sv_pure` manifest with the new `checksum_feed` and map scope.
         self.state.pure_manifest = PureManifest::from_vfs(
             &mut self.state.vfs,

@@ -1070,6 +1070,11 @@ lamps, vases, baskets and books are referenced by path; their bounds are hard-co
 
   The pack includes this PNG directly. Keep the `_cc` suffix for the separate overhead command map. For conversion to `levelshots/<map>.tga` instead, set `levelshot = "assets/loading.png"` under `[world]` with a PNG, JPG or TGA source.
 - **Arena script** — The modkit generates `scripts/<map>.arena` from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime` and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.
+- **Round duration** — On Native worlds without territories, the server uses the matching arena's
+  `timelimit` in minutes after warmup. The modkit writes 20 minutes by default. An explicit server
+  `timelimit` takes precedence across maps, including `0` for no limit. Territory maps keep their
+  own clock. Older servers through v0.3.4 need an explicit `sets timelimit 35` (or your chosen
+  duration) before each `map` command in the rotation.
 - **Fast iteration:** Use `etgold-modkit build --loose /tmp/etgold_dev/etmain --watch ./my_first_map` while editing; only changed files are rewritten on disk.
 - **Budget & asset check:** Run `etgold-modkit validate ./my_first_map` before release to verify zero missing assets (props, LODs, material normal/ORM textures, `egw_objective` built/unbuilt/destroyed models, `egw_carryable` models, `requires_objectives` references, custom `vo_*` sound files, `target_speaker` `noise` clips, `sound/maps/<map>.sps` speaker scripts, and custom vehicle assets — all honoring `allow_stock_models` and `allow_stock_paths`), inspect budget percentages, and catch oversized `.glb`s or large props missing `col_*` hulls.
 - **Shipping** — Bump `version` in `pack.toml` to track the revision. The archive filename stays

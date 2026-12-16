@@ -101,6 +101,10 @@ impl super::DedicatedServer {
                 let flags = cv.flags();
                 let active_changed = prev_val.as_deref() != Some(active_val.as_str());
                 let flags_changed = prev_flags != Some(flags);
+                // An explicit setting survives rotation, even if it matches this map's default.
+                if canonical.eq_ignore_ascii_case("timelimit") {
+                    self.arena_timelimit = false;
+                }
                 self.state.bot_cvar_overrides.mark(&canonical);
                 if active_changed {
                     self.state.sync_config_from_cvar(&canonical, &active_val);

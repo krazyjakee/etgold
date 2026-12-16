@@ -1,6 +1,93 @@
 use super::*;
 
 #[test]
+fn arena_timer_uses_only_a_valid_matching_map_block() {
+    use crate::server::io_helpers::arena_timelimit_minutes;
+
+    let script = br#"
+        { map other timelimit 10 }
+        // timelimit 5
+        { briefing "timelimit 2" timeLimit "35" map "DublonIsland" }
+    "#;
+    assert_eq!(arena_timelimit_minutes(script, "dublonisland"), Some(35));
+    assert_eq!(arena_timelimit_minutes(script, "absent"), None);
+    for invalid in ["-1", "0", "NaN", "35792", "35;quit"] {
+        let script = format!("{{ map test timelimit {invalid} }}");
+        assert_eq!(arena_timelimit_minutes(script.as_bytes(), "test"), None);
+    }
+    assert_eq!(
+        arena_timelimit_minutes(b"{ map test timelimit 35", "test"),
+        None
+    );
+}
+
+#[test]
+fn native_objective_round_expires_and_rotates_with_per_map_arena_limits() {
+    let root = std::env::temp_dir().join(format!("etgold-arena-clock-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let etmain = root.join("etmain");
+    fs::create_dir_all(etmain.join("maps")).unwrap();
+    fs::create_dir_all(etmain.join("scripts")).unwrap();
+    for (name, minutes) in [("island", 35), ("railway", 25)] {
+        fs::write(
+            etmain.join(format!("maps/{name}.egw")),
+            format!(
+                r#"version = 1
+name = "{name}"
+world_mins = [-512.0, -512.0, -128.0]
+world_maxs = [512.0, 512.0, 256.0]
+entity_string = '{{ "classname" "worldspawn" "egw_defending_team" "axis" }}'
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            etmain.join(format!("scripts/{name}.arena")),
+            format!("{{\n\tmap\t\"{name}\"\n\ttimelimit\t{minutes}\n}}\n"),
+        )
+        .unwrap();
+    }
+
+    let mut cfg = test_server_config();
+    cfg.fs_basepath = root.clone();
+    cfg.fs_homepath = root.clone();
+    let mut server = DedicatedServer::bind_with_hosts(
+        cfg,
+        Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+        Box::new(NativeVehicleGameHost::new()),
+    )
+    .unwrap();
+    let now = Instant::now();
+    server.load_map_by_name("island").unwrap();
+    server.execute_console_command("set nextmap map railway", now);
+    server.execute_console_command("map_restart 0", now);
+    assert_eq!(server.state.build_serverinfo().get("timelimit"), Some("35"));
+    let start: i32 = server
+        .state
+        .get_configstring(CS_LEVEL_START_TIME)
+        .parse()
+        .unwrap();
+    server.state.level_time_ms = start + 35 * 60_000 - 2;
+    server.tick(1, now).unwrap();
+    assert_eq!(server.state.get_configstring(CS_INTERMISSION), "0");
+    server.tick(1, now).unwrap();
+    assert_eq!(server.state.get_configstring(CS_INTERMISSION), "1");
+    assert_eq!(server.state.get_configstring(CS_MULTI_MAPWINNER), r"\w\0");
+    // With no players, intermission queues nextmap immediately.
+    server.tick(50, now).unwrap();
+    server.tick(50, now).unwrap();
+    assert_eq!(server.state.world.map_name, "railway");
+    assert_eq!(server.state.build_serverinfo().get("timelimit"), Some("25"));
+
+    // An operator can still disable or override the map clock.
+    server.execute_console_command("set timelimit 0", now);
+    server.load_map_by_name("island").unwrap();
+    assert_eq!(server.cvars().get_str("timelimit"), Some("0"));
+    drop(server);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn classic_to_native_map_change_disconnects_legacy_clients_only() {
     let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
     let classic = MapDescriptor::classic("oasis");
