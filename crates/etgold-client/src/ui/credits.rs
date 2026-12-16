@@ -43,6 +43,14 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.4",
+        &[
+            "Bot escorts follow moving players and fireteams spread out at rest",
+            "Bot engineers move close enough to repair vehicles",
+            "World packs keep the same filename across revisions",
+        ],
+    ),
+    (
         "0.3.3",
         &[
             "Added team HQ calls and minimap highlights for Native objectives",

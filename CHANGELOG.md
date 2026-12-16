@@ -3,6 +3,18 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.4]
+
+### Changed
+
+- On Native servers, bots answering “Cover Me” or “Follow Me” now follow the player as they move. Fireteams spread out when their leader stops and hold their positions while the leader looks around (#158).
+- The modkit now writes world packs as `<name>.pk3`. Server admins should move older versioned copies of those maps out of the game directory. Classic mod packs keep their version suffix (#140).
+
+### Fixed
+
+- Bot engineers keep approaching a damaged vehicle until they can reach its hull for repairs (#158).
+- Giving a fireteam the “Follow Me” order no longer recruits an extra bot from outside the fireteam (#158).
+
 ## [0.3.3]
 
 ### Added
