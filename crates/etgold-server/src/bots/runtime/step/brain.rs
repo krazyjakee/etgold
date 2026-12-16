@@ -14,9 +14,9 @@ use crate::bots::lifecycle::BotClass;
 use crate::bots::objectives::{EgwObjectiveDirective, ObjectiveDirectiveKind};
 use crate::bots::path::BotTeam;
 use crate::bots::perception::PerceivedTarget;
-use crate::bots::runtime::BotRuntime;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
 use crate::bots::runtime::vfs_load::has_open_sky_above;
+use crate::bots::runtime::{AssistTarget, BotRuntime};
 use crate::bots::squad::PickupKind;
 use crate::bots::vehicles::find_vehicle_repair_directive;
 
@@ -126,9 +126,8 @@ impl BotRuntime {
                 if !medic.track_patient(obs.origin, ctx.level_time_ms) {
                     // A voice request for this same casualty must respect the cooldown.
                     if let Some(patient) = medic.patient
-                        && brain.pending_human_assist.is_some_and(|(pos, _)| {
-                            pos.distance_squared(patient.pos) <= 96.0 * 96.0
-                        })
+                        && let Some((AssistTarget::Support(pos), _)) = brain.pending_human_assist
+                        && pos.distance_squared(patient.pos) <= 96.0 * 96.0
                     {
                         brain.pending_human_assist = None;
                     }

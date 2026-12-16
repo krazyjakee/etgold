@@ -9,7 +9,7 @@ use glam::Vec3;
 
 use super::observation::{BotPlayerObservation, BotWorldContext};
 use super::vfs_load::{build_enemy_clusters, directive_target_pos};
-use super::{BotRuntime, HUMAN_ASSIST_DURATION_MS, SlotIndexMap};
+use super::{AssistTarget, BotRuntime, HUMAN_ASSIST_DURATION_MS, HumanSquadRequest, SlotIndexMap};
 use crate::bots::locomotion::LocalObstacle;
 use crate::bots::objectives::{
     BotStrategicProfile, EgwObjectiveAssignment, EgwObjectiveDirective, ObjectiveDirectiveKind,
@@ -390,13 +390,20 @@ impl BotRuntime {
             if let Some((_, slot, action)) = best_slot {
                 match action {
                     HumanRequestAction::AssistTeammate {
+                        target_client_num,
                         target_pos,
                         ack_macro,
-                        ..
                     } => {
+                        let target = match req {
+                            HumanSquadRequest::FollowMe { .. }
+                            | HumanSquadRequest::CoverMe { .. } => {
+                                AssistTarget::Escort(target_client_num as usize)
+                            }
+                            _ => AssistTarget::Support(target_pos),
+                        };
                         let brain = self.brains.entry(slot).or_default();
                         brain.pending_human_assist = Some((
-                            target_pos,
+                            target,
                             ctx.level_time_ms.saturating_add(HUMAN_ASSIST_DURATION_MS),
                         ));
                         self.try_queue_voice_macro(

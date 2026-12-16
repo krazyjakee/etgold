@@ -120,6 +120,32 @@ fn walk_far_with_drop(
     Some(p)
 }
 
+/// Look for a wall along a squad member's sector. Leave room for the player hull,
+/// and walk the entire approach so a wall across a drop cannot attract a follower.
+pub(super) fn squad_stand_point(
+    world: &dyn CollisionWorld,
+    anchor: Vec3,
+    dir: Vec2,
+) -> Option<(Vec3, Option<Vec2>)> {
+    let end = anchor + dir.extend(0.0) * 224.0;
+    let tr = world.box_trace(anchor, end, PROBE_MINS, PROBE_MAXS, 0, MASK_PLAYERSOLID);
+    if tr.start_solid || tr.all_solid {
+        return None;
+    }
+    let wall = (tr.fraction < 1.0 && tr.plane_normal.z.abs() < 0.25)
+        .then(|| tr.plane_normal.truncate().normalize_or_zero());
+    let distance = if wall.is_some() {
+        tr.fraction * 224.0 - 12.0
+    } else {
+        144.0
+    };
+    if distance < 96.0 {
+        return None;
+    }
+    let pos = walk_far_with_drop(world, anchor, dir, distance, 18.0)?;
+    Some((pos, wall))
+}
+
 /// Returns `true` when a grounded bot at `origin` can walk straight to `target` without hitting
 /// static world geometry (walls, revetments, buildings) or stepping off a ledge.
 ///
@@ -546,7 +572,7 @@ impl HullFootprint {
 /// Maximum distance to the centre of a hull considered for local recovery.
 const SEARCH_RADIUS: f32 = 640.0;
 
-fn nearby_hulls(
+pub(super) fn nearby_hulls(
     ctx: &BotWorldContext<'_>,
     origin: Vec3,
     radius: f32,

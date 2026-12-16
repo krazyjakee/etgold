@@ -12,6 +12,7 @@ use glam::Vec3;
 
 use self::actions::{FootClassOverrides, resolve_default_weapon};
 use super::detour::{direct_walk_clear, find_foot_escape};
+use super::formation::SquadMove;
 use crate::bots::BotTickInput;
 use crate::bots::classes::{ClassAction, DynamitePhase};
 use crate::bots::classic_modes::ClassicActionKind;
@@ -23,7 +24,8 @@ use crate::bots::perception::{BotPosture, evaluate_task_hazards};
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
 use crate::bots::runtime::{
-    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, HUMAN_VEHICLE_BOARD_DIST, SlotIndexMap,
+    AssistTarget, BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, HUMAN_VEHICLE_BOARD_DIST,
+    SlotIndexMap,
 };
 use crate::bots::scheduler::{
     GoalReservationPhase, PathQueryRequest, blackboard_goal_id_i_u, spatial_flags,
@@ -111,25 +113,6 @@ impl BotRuntime {
                     defuse_target,
                 )
             }
-        } else {
-            None
-        };
-
-        let fireteam_dir = if obs.alive
-            && let Some(fireteams) = fireteams
-            && let Some(brain) = self.brains.get(&slot)
-            && let Some(leader_cid) = brain.fireteam.human_leader_client_num
-            && let Ok(leader_slot) = usize::try_from(leader_cid)
-            && let Some(l_idx) = player_by_slot.get(leader_slot)
-        {
-            let leader = &ctx.players[l_idx];
-            brain.fireteam.evaluate_order(
-                fireteams,
-                slot as i32,
-                leader.origin,
-                leader.view_angles.y,
-                ctx.level_time_ms,
-            )
         } else {
             None
         };
@@ -307,7 +290,7 @@ impl BotRuntime {
                         | ClassicActionKind::DefuseHostileDynamite
                 )
             });
-        let assist_goal = self
+        let assist = self
             .brains
             .get(&slot)
             .and_then(|b| b.pending_human_assist.map(|(p, _)| p));
@@ -394,11 +377,17 @@ impl BotRuntime {
         let mut target_vehicle_ent: Option<i32> = None;
 
         let mut precise_approach = false;
+        let mut squad = None;
         if goal_override.is_none() {
-            if let Some(pos) = assist_goal {
+            if let Some(AssistTarget::Support(pos)) = assist {
                 goal_override = Some(pos);
                 foot_owned_goal = true;
                 urgent = true;
+            } else if obs.alive
+                && matches!(assist, Some(AssistTarget::Escort(_)))
+                && let Some(action) = self.squad_move(obs, ctx, player_by_slot, fireteams)
+            {
+                squad = Some(action);
             } else if let Some(task) = scenario {
                 goal_override = Some(task.target);
                 foot_owned_goal = true;
@@ -448,10 +437,11 @@ impl BotRuntime {
             {
                 goal_override = Some(pk.target_pos);
                 foot_owned_goal = true;
-            } else if let Some(ft_dir) = fireteam_dir.filter(|_| !committed) {
-                goal_override = Some(ft_dir.target_pos);
-                foot_owned_goal = true;
-                urgent = ft_dir.urgent_sprint;
+            } else if obs.alive
+                && !committed
+                && let Some(action) = self.squad_move(obs, ctx, player_by_slot, fireteams)
+            {
+                squad = Some(action);
             } else if let Some(t_goal) = territory_goal {
                 goal_override = Some(t_goal);
             } else if let Some(o_goal) = objective_goal {
@@ -472,7 +462,41 @@ impl BotRuntime {
             }
         }
 
-        let stationary_work = overrides.is_stationary_work();
+        let holding_post = matches!(squad, Some(SquadMove::Hold(_)));
+        let mut clear_squad_path = holding_post;
+        if let Some(action) = squad {
+            foot_owned_goal = true;
+            let brain = self.brains.entry(slot).or_default();
+            brain.foot_goal_ms = ctx.level_time_ms;
+            brain.foot_escape = None;
+            match action {
+                SquadMove::Travel(dir) => {
+                    goal_override = Some(dir.target_pos);
+                    urgent = dir.urgent_sprint;
+                }
+                SquadMove::Hold(watch) => {
+                    if best_target.is_none() && matches!(class_action, ClassAction::None) {
+                        overrides.aim_override = Some(watch);
+                    }
+                }
+            }
+        } else if let Some(brain) = self.brains.get_mut(&slot)
+            && brain.formation.take().is_some()
+        {
+            brain.foot_goal_ms = i32::MIN / 2;
+            clear_squad_path = true;
+        }
+        // Cancel even a queued route when settling or leaving formation. Otherwise
+        // the last destination can pull a bot back after a release or leader death.
+        if clear_squad_path {
+            self.scheduler.remove_bot(slot);
+            if let Some(agent) = self.manager.agent_mut(slot) {
+                agent.goal = None;
+                agent.locomotion.clear_path();
+            }
+        }
+
+        let stationary_work = holding_post || overrides.is_stationary_work();
         let in_combat = best_target.is_some_and(|t| t.currently_visible);
         let active = self.manager.match_phase() == BotMatchPhase::Active;
         let travelling = obs.alive

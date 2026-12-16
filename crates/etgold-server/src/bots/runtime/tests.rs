@@ -5,7 +5,7 @@ use etgold_vfs::{Vfs, VfsConfig};
 use super::*;
 use crate::objectives::MapObjectives;
 
-fn bot_tick<'a>(
+pub(super) fn bot_tick<'a>(
     world: &'a EgwCollisionWorld,
     players: &'a [BotPlayerObservation],
     tick: u64,
@@ -34,7 +34,7 @@ fn bot_tick<'a>(
     }
 }
 
-fn auto_soldiers(
+pub(super) fn auto_soldiers(
     world: &EgwCollisionWorld,
     count: usize,
 ) -> (BotRuntime, Vec<BotPlayerObservation>) {
@@ -59,6 +59,39 @@ fn auto_soldiers(
         ));
     }
     (runtime, players)
+}
+
+#[test]
+fn temporary_escort_tracks_the_player_at_a_distance_and_releases_the_path() {
+    let world = EgwCollisionWorld::empty();
+    let (mut runtime, mut players) = auto_soldiers(&world, 1);
+    let mut leader = players[0].clone();
+    leader.slot_idx = 1;
+    leader.is_bot = false;
+    leader.origin.x = 400.0;
+    leader.velocity.x = 200.0;
+    players.push(leader);
+    runtime.on_human_team_message(
+        true,
+        1,
+        BotTeam::Allies,
+        players[1].origin,
+        "CoverMe",
+        1_000,
+        None,
+    );
+    for tick in 0..2 {
+        let _ = runtime.step_tick(&bot_tick(&world, &players, tick), None, None);
+        let goal = runtime.manager.agent(0).unwrap().goal.unwrap();
+        assert_eq!(
+            goal,
+            crate::bots::formation_follow_pos(players[1].origin, 0.0, 0)
+        );
+        players[1].origin.x += 100.0;
+    }
+    let _ = runtime.step_tick(&bot_tick(&world, &players, 170), None, None);
+    let agent = runtime.manager.agent(0).unwrap();
+    assert!(agent.goal.is_none() && agent.locomotion.path().is_none());
 }
 
 #[test]

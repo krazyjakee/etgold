@@ -1,7 +1,10 @@
 mod brain;
 mod detour;
 mod foot;
+mod formation;
 mod vehicle;
+
+pub(super) use formation::Formation;
 
 use super::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use super::{BotRuntime, SlotIndexMap};
@@ -75,6 +78,7 @@ impl BotRuntime {
         {
             let brain = self.brains.entry(slot).or_default();
             if !obs.alive || obs.seat.is_some() {
+                brain.formation = None;
                 brain.foot_anchor = None;
                 brain.approach_anchor = None;
                 brain.foot_escape = None;

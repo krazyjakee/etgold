@@ -237,6 +237,12 @@ impl TickAllyScratch {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum AssistTarget {
+    Support(Vec3),
+    Escort(usize),
+}
+
 /// Per-bot stateful AI brains covering perception, aiming, class state machines, fireteams,
 /// vehicles, emplacements, and active objective assignments.
 #[derive(Debug, Clone)]
@@ -253,6 +259,7 @@ struct BotBrainState {
     soldier: SoldierBrain,
     covert_ops: CovertOpsBrain,
     fireteam: BotFireteamState,
+    formation: Option<step::Formation>,
     vehicle_driver: VehicleDriverState,
     emplacement: EmplacementController,
     top_mg_cooling: bool,
@@ -284,7 +291,7 @@ struct BotBrainState {
     /// Blackboard goal ID of the vehicle seat this foot bot currently reserved (`veh_seat:*`),
     /// preventing dozens of bots from abandoning objectives to mob the exact same open seat.
     reserved_vehicle_seat_goal: Option<(BotTeam, u64)>,
-    pending_human_assist: Option<(Vec3, i32)>,
+    pending_human_assist: Option<(AssistTarget, i32)>,
     last_spawn_cmd: Option<String>,
     last_health: i32,
     was_alive: bool,
@@ -318,6 +325,7 @@ impl Default for BotBrainState {
             soldier: SoldierBrain::new(),
             covert_ops: CovertOpsBrain::new(),
             fireteam: BotFireteamState::default(),
+            formation: None,
             vehicle_driver: VehicleDriverState::new(),
             emplacement: EmplacementController::new(EmplacementArcParams::default()),
             top_mg_cooling: false,
@@ -778,13 +786,8 @@ impl BotRuntime {
         } else {
             parse_human_chat_request(text, sender_cid, sender_pos)
         };
-        if let Some(req) = parsed
-            && self.pending_human_requests.len() < 32
-        {
-            self.pending_human_requests.push((sender_team, req));
-        }
-
         // Route Fireteam leader orders when the human leads a native fireteam containing bots.
+        let mut issued_follow = false;
         if let Some(fireteams) = fireteams
             && let Some(ft) = fireteams.fireteam_of(sender_cid)
             && ft.leader_client_num == sender_cid
@@ -803,8 +806,16 @@ impl BotRuntime {
                             DEFAULT_FIRETEAM_ORDER_DURATION_MS
                         };
                     brain.fireteam.issue_order(order, level_time_ms, duration);
+                    issued_follow |= order == FireteamOrder::FollowMe;
                 }
             }
+        }
+        // A fireteam fall-in already has followers. Don't also recruit a lone escort.
+        if let Some(req) = parsed
+            && !issued_follow
+            && self.pending_human_requests.len() < 32
+        {
+            self.pending_human_requests.push((sender_team, req));
         }
     }
 

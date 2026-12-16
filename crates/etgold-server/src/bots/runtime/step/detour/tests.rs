@@ -29,6 +29,116 @@ fn test_map() -> etgold_bsp::EgwManifest {
 }
 
 #[test]
+fn squad_posts_need_a_walkable_approach_even_with_a_wall_in_reach() {
+    let mut map = test_map();
+    map.collision_brushes = vec![
+        solid_box(Vec3::new(-256., -256., -64.), Vec3::new(48., 256., 0.)),
+        solid_box(Vec3::new(160., -256., 0.), Vec3::new(176., 256., 112.)),
+    ];
+    let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
+    let anchor = Vec3::new(0., 0., 24.);
+    assert!(squad_stand_point(&world, anchor, Vec2::X).is_none());
+    assert!(squad_stand_point(&world, anchor, -Vec2::X).is_some());
+}
+
+#[test]
+fn squad_spreads_out_holds_through_leader_turns_and_follows_again() {
+    use crate::bots::BotTeam;
+    use crate::bots::runtime::tests::{auto_soldiers, bot_tick};
+    use crate::interest::EntityTeam;
+    use crate::territory::ExpandedFireteamManager;
+
+    let mut map = test_map();
+    map.collision_brushes = vec![
+        solid_box(Vec3::new(-512., -512., -64.), Vec3::new(512., 512., 0.)),
+        solid_box(Vec3::new(-512., -192., 0.), Vec3::new(512., -176., 112.)),
+    ];
+    let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
+    let (mut runtime, mut players) = auto_soldiers(&world, 3);
+    let anchor = Vec3::new(0., 0., 24.);
+    let mut leader = players[0].clone();
+    leader.slot_idx = 3;
+    leader.is_bot = false;
+    leader.origin = anchor;
+    players.push(leader);
+    let mut teams = ExpandedFireteamManager::new();
+    let id = teams.create_fireteam(EntityTeam::Allies, 3, false).unwrap();
+    for (slot, p) in players[..3].iter_mut().enumerate() {
+        p.origin = Vec3::new(-336., slot as f32 * 80. - 80., 24.);
+        teams
+            .join_fireteam(id, slot as i32, EntityTeam::Allies)
+            .unwrap();
+        runtime.on_bot_joined_fireteam(slot, id, 3, 1_000);
+    }
+    runtime.on_human_team_message(
+        true,
+        3,
+        BotTeam::Allies,
+        anchor,
+        "FollowMe",
+        1_000,
+        Some(&teams),
+    );
+    let _ = runtime.step_tick(&bot_tick(&world, &players, 0), None, Some(&mut teams));
+    assert!(
+        runtime
+            .brains
+            .values()
+            .all(|b| b.pending_human_assist.is_none())
+    );
+    let _ = runtime.step_tick(&bot_tick(&world, &players, 15), None, Some(&mut teams));
+    let posts = [0, 1, 2].map(|slot| runtime.manager.agent(slot).unwrap().goal.unwrap());
+    assert!(
+        (-160.0..-132.0).contains(&posts[0].y),
+        "right wall: {posts:?}"
+    );
+    assert!(posts[1].y > 96.0 && posts[2].x < -96.0);
+    for (i, post) in posts.iter().enumerate() {
+        assert!(posts[..i].iter().all(|p| p.distance(*post) >= 88.0));
+        players[i].origin = *post;
+    }
+    for tick in 16..40 {
+        players[3].view_angles.y += 30.0;
+        players[3].origin.x = (tick % 2) as f32 * 10.0;
+        let batch = runtime.step_tick(&bot_tick(&world, &players, tick), None, Some(&mut teams));
+        assert_eq!(batch.actions.len(), 3);
+        for action in batch.actions {
+            assert_eq!((action.cmd.forward_move, action.cmd.right_move), (0, 0));
+            assert!(!action.client_commands.iter().any(|cmd| cmd == "kill"));
+        }
+    }
+    players[3].origin.x = 320.0;
+    players[3].velocity.x = 160.0;
+    players[3].view_angles.y = 0.0;
+    let _ = runtime.step_tick(&bot_tick(&world, &players, 40), None, Some(&mut teams));
+    assert!(
+        runtime
+            .manager
+            .agents()
+            .all(|a| a.goal.is_some_and(|g| g.x > 100.0))
+    );
+
+    // An explicit hold uses the ordered position even after the leader moves on.
+    players[3].origin = anchor;
+    runtime.on_human_team_message(
+        false,
+        3,
+        BotTeam::Allies,
+        anchor,
+        "hold",
+        3_000,
+        Some(&teams),
+    );
+    players[3].origin.x = 320.0;
+    let held = runtime.step_tick(&bot_tick(&world, &players, 41), None, Some(&mut teams));
+    assert!(
+        held.actions
+            .iter()
+            .all(|a| a.cmd.forward_move == 0 && a.cmd.right_move == 0)
+    );
+}
+
+#[test]
 fn walking_detours_allow_shallows_but_do_not_sink_to_the_riverbed() {
     let mut map = test_map();
     let mut water = solid_box(

@@ -695,6 +695,27 @@ impl BotFireteamState {
         }
     }
 
+    pub(super) fn order_and_slot(
+        &self,
+        manager: &ExpandedFireteamManager,
+        bot_client_num: i32,
+        now_ms: i32,
+    ) -> Option<(FireteamOrder, usize)> {
+        let ft_id = self.fireteam_id?;
+        let ft = manager.get(ft_id)?;
+        let slot = ft
+            .members
+            .iter()
+            .filter(|&&m| m != ft.leader_client_num)
+            .position(|&m| m == bot_client_num)?;
+        let effective_order = if self.order_expiry_ms > 0 && now_ms >= self.order_expiry_ms {
+            FireteamOrder::FollowMe
+        } else {
+            self.active_order
+        };
+        Some((effective_order, slot))
+    }
+
     /// Compute the active movement directive for this bot based on the current Fireteam order.
     #[must_use]
     pub fn evaluate_order(
@@ -705,31 +726,25 @@ impl BotFireteamState {
         leader_yaw_deg: f32,
         now_ms: i32,
     ) -> Option<FireteamMovementDirective> {
-        let ft_id = self.fireteam_id?;
-        let ft = manager.get(ft_id)?;
+        let (order, slot) = self.order_and_slot(manager, bot_client_num, now_ms)?;
+        order.movement(leader_pos, leader_yaw_deg, slot)
+    }
+}
 
-        let effective_order = if self.order_expiry_ms > 0 && now_ms >= self.order_expiry_ms {
-            FireteamOrder::FollowMe
-        } else {
-            self.active_order
-        };
-
-        match effective_order {
+impl FireteamOrder {
+    pub(super) fn movement(
+        self,
+        leader_pos: Vec3,
+        leader_yaw_deg: f32,
+        slot: usize,
+    ) -> Option<FireteamMovementDirective> {
+        match self {
             FireteamOrder::Release => None,
-            FireteamOrder::FollowMe => {
-                let follower_slot = ft
-                    .members
-                    .iter()
-                    .filter(|&&m| m != ft.leader_client_num)
-                    .position(|&m| m == bot_client_num)
-                    .unwrap_or(0);
-                let target_pos = formation_follow_pos(leader_pos, leader_yaw_deg, follower_slot);
-                Some(FireteamMovementDirective {
-                    target_pos,
-                    hold_at_target: false,
-                    urgent_sprint: false,
-                })
-            }
+            FireteamOrder::FollowMe => Some(FireteamMovementDirective {
+                target_pos: formation_follow_pos(leader_pos, leader_yaw_deg, slot),
+                hold_at_target: false,
+                urgent_sprint: false,
+            }),
             FireteamOrder::HoldPosition { position } => Some(FireteamMovementDirective {
                 target_pos: position,
                 hold_at_target: true,
