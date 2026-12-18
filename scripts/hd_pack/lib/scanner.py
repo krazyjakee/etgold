@@ -13,8 +13,9 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-import audit_map_coverage as amc
 import build_hd_pbr_pack as pipe
+from audit_map_coverage import index_images, map_image_stems, parse_shader_map_refs, stem_of
+
 from .imaging import pre_condition_stock, prepare_subtile_pre_ai_images
 from .rules import (
     IMAGE_EXTS,
@@ -28,12 +29,8 @@ from .rules import (
 from .state import atomic_write_json, load_state, state_lock, utc_now, write_progress_markdown
 
 
-def parse_shader_map_refs(zp: zipfile.ZipFile) -> dict[str, set[str]]:
-    return amc.parse_shader_map_refs(zp)
-
-
 def index_stock_images(zp: zipfile.ZipFile) -> dict[str, str]:
-    return {amc.stem_of(n): n for n in zp.namelist() if n.lower().endswith(IMAGE_EXTS)}
+    return index_images(zp, IMAGE_EXTS)
 
 
 def scan_stock_map_usage(
@@ -41,34 +38,14 @@ def scan_stock_map_usage(
     pak_imgs: dict[str, str],
     cc0_stems: set[str],
 ) -> dict[str, list[str]]:
-    low = {n.lower(): n for n in zp.namelist()}
+    entries = {n.lower(): n for n in zp.namelist()}
     shader_to_tex = parse_shader_map_refs(zp)
     map_usage: dict[str, list[str]] = {}
     for mname in STOCK_MAPS:
-        bsp_ent = low.get(f"maps/{mname}.bsp")
-        if not bsp_ent:
-            continue
-        shs, mds, skins = amc.parse_bsp_references(zp.read(bsp_ent))
-        script_ent = low.get(f"maps/{mname}.script")
-        if script_ent:
-            sc_mds, sc_skins = amc.parse_script_references(
-                zp.read(script_ent).decode("latin1", errors="ignore")
-            )
-            mds |= sc_mds
-            skins |= sc_skins
-        for mp in mds:
-            if mp in low:
-                shs |= amc.parse_md3_or_mdc_shaders(zp.read(low[mp]))
-        for sp in skins:
-            if sp in low:
-                shs |= amc.parse_skin_shaders(zp.read(low[sp]).decode("latin1", errors="ignore"))
-        expanded: set[str] = set()
-        for s in shs:
-            expanded.add(s)
-            expanded |= shader_to_tex.get(s, set())
-        for t in expanded:
-            if t in pak_imgs and t not in cc0_stems:
-                map_usage.setdefault(t, []).append(mname)
+        stems = map_image_stems(zp, entries, shader_to_tex, mname)
+        if stems:
+            for stem in (stems & pak_imgs.keys()) - cc0_stems:
+                map_usage.setdefault(stem, []).append(mname)
     return map_usage
 
 
@@ -182,7 +159,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     if args.baseline_hd_pk3 and args.baseline_hd_pk3.is_file():
         with zipfile.ZipFile(args.baseline_hd_pk3) as zh:
             baseline_stems = {
-                amc.stem_of(n)
+                stem_of(n)
                 for n in zh.namelist()
                 if n.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
             }

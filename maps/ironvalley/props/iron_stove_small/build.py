@@ -5,7 +5,6 @@ socket; stack stove_flue_pipe (32u lengths, socket on top) on it up to the ceili
     blender --background --python maps/ironvalley/props/iron_stove_small/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

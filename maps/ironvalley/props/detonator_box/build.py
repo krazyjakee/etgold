@@ -4,7 +4,6 @@ Tabletop / floor, non-solid. 10 x 8 x 10u. Generic, unmarked.
     blender --background --python maps/ironvalley/props/detonator_box/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

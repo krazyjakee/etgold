@@ -5,7 +5,6 @@ The total drop is a parameter:  blender -b --python maps/ironvalley/props/chain_
 (the load hook bottom is at z = -drop; keep it >= 88 above the floor when placing).
 """
 
-import math
 import sys
 from pathlib import Path
 

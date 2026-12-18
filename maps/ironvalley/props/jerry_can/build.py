@@ -4,7 +4,6 @@ Low floor, non-solid (19u > step). 14 x 7 x 19u, broad faces toward -Y/+Y. Gener
     blender --background --python maps/ironvalley/props/jerry_can/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

@@ -32,7 +32,7 @@ except ImportError as exc:
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
-from viewpoints import load_viewpoints, parse_vec3  # noqa: E402
+from viewpoints import load_viewpoints  # noqa: E402
 
 
 # Thresholds for automated visual regression warnings (Issue #8).

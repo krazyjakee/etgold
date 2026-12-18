@@ -1,6 +1,6 @@
 """Generate 100% original textures for Norddal's 1940 railway Morse telegraph apparatus."""
 
-from math import cos, pi, radians, sin, tau
+from math import cos, radians, sin, tau
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont

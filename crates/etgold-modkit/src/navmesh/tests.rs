@@ -184,6 +184,22 @@ fn synthetic_2x2_world() -> (EgwManifest, Vec<EgwHeightfieldTileData>) {
 }
 
 #[test]
+fn compiled_heightfields_use_manifest_order_and_first_case_insensitive_match() {
+    let (manifest, mut heights) = synthetic_2x2_world();
+    heights[0].samples[0] = 42;
+    let mut files: Vec<_> = manifest
+        .tiles
+        .iter()
+        .zip(&heights)
+        .map(|(tile, data)| (tile.height_path.to_ascii_uppercase(), data.encode_ehf()))
+        .rev()
+        .collect();
+    files.push((manifest.tiles[0].height_path.clone(), Vec::new()));
+    let decoded = super::decode_compiled_heightfields(&manifest, &files, str::to_owned).unwrap();
+    assert_eq!(decoded, heights);
+}
+
+#[test]
 fn bakes_2x2_world_with_cross_tile_links_obstacles_bridge_ladder_and_determinism() {
     let (manifest, heightfields) = synthetic_2x2_world();
     let config = NavBakeConfig::default();

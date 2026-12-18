@@ -96,7 +96,7 @@ impl EgwPropModelInfo {
         let mut area_sum = 0.0_f32;
         let mut plain_sum = Vec3::ZERO;
         for prim in &scene.primitives {
-            let color = primitive_srgb(scene, prim);
+            let color = primitive_tint(scene, prim);
             plain_sum += color;
             for p in prim.positions.iter().filter(|p| p.is_finite()) {
                 lo = lo.min(*p);
@@ -143,8 +143,8 @@ impl EgwPropModelInfo {
     }
 }
 
-/// sRGB-encoded base colour factor of `prim`'s material (glTF default material: white).
-fn primitive_srgb(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
+/// Clamped RGB base colour factor of `prim`'s material (glTF default material: white).
+pub(super) fn primitive_tint(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
     let factor = prim
         .material
         .and_then(|i| scene.materials.get(i))
@@ -311,7 +311,7 @@ impl HlodProxyBuilder {
             let Ok(base) = u32::try_from(self.positions.len()) else {
                 return false;
             };
-            let srgb = primitive_srgb(scene, prim);
+            let srgb = primitive_tint(scene, prim);
             let lin = Color::srgb(srgb.x, srgb.y, srgb.z).to_linear();
             let color = [lin.red, lin.green, lin.blue, 1.0];
             for (i, p) in prim.positions.iter().enumerate() {

@@ -378,22 +378,21 @@ fn analyze_map_budget(
     let egw_source = contents.files.get(&egw_path).ok_or_else(|| {
         ModkitError::Content(format!("assembled world pack is missing '{egw_path}'"))
     })?;
-    let egw_bytes = read_entry_bytes(egw_source, MAX_INSPECT_GLB_BYTES)?;
+    let egw_bytes = egw_source.read_bytes(Some(MAX_INSPECT_GLB_BYTES))?;
     let manifest_bytes = egw_bytes.len();
     let egw_text = std::str::from_utf8(&egw_bytes)
         .map_err(|e| ModkitError::Content(format!("'{egw_path}' is not valid UTF-8: {e}")))?;
     let sidecar_path = EgwManifest::sidecar_vfs_path(map_name);
     let sidecar = match contents.files.get(&sidecar_path) {
-        Some(source) => Some(read_entry_bytes(source, MAX_EGWBIN_BYTES as u64)?),
+        Some(source) => Some(source.read_bytes(Some(MAX_EGWBIN_BYTES as u64))?),
         None => None,
     };
-    let sidecar_bytes = sidecar.as_ref().map_or(0, Vec::len);
+    let sidecar_bytes = sidecar.as_deref().map_or(0, <[u8]>::len);
     let manifest = EgwManifest::parse_with_sidecar(egw_text, sidecar.as_deref())
         .map_err(|e| ModkitError::Content(format!("invalid '{egw_path}' (+ sidecar): {e}")))?;
 
     let mut total_glb_bytes = 0u64;
     let mut texture_bytes = 0u64;
-    let mut entries_by_lower: BTreeMap<String, (&str, &EntrySource)> = BTreeMap::new();
     for (path, source) in &contents.files {
         let len = entry_byte_len(source)?;
         let lower = path.to_ascii_lowercase();
@@ -402,7 +401,6 @@ fn analyze_map_budget(
         } else if is_texture_ext(&lower) {
             texture_bytes = texture_bytes.saturating_add(len);
         }
-        entries_by_lower.insert(lower, (path.as_str(), source));
     }
 
     let mut referenced_glbs = BTreeSet::new();
@@ -465,7 +463,7 @@ fn analyze_map_budget(
         .collect();
     let runtime_limits = GlbLimits::runtime_prop();
     for lower_glb in &referenced_glbs {
-        let Some(&(display_path, source)) = entries_by_lower.get(lower_glb) else {
+        let Some((display_path, source)) = contents.entry_ci(lower_glb) else {
             continue;
         };
         let len = entry_byte_len(source)?;
@@ -479,7 +477,7 @@ fn analyze_map_budget(
         if len > MAX_INSPECT_GLB_BYTES {
             continue;
         }
-        let Ok(bytes) = read_entry_bytes(source, MAX_INSPECT_GLB_BYTES) else {
+        let Ok(bytes) = source.read_bytes(Some(MAX_INSPECT_GLB_BYTES)) else {
             continue;
         };
         match GlbScene::from_bytes(&bytes, &GlbLimits::default()) {
@@ -567,13 +565,6 @@ fn entry_byte_len(source: &EntrySource) -> Result<u64, ModkitError> {
     match source {
         EntrySource::Bytes(bytes) => Ok(bytes.len() as u64),
         EntrySource::File(path) => Ok(fs::metadata(path).map_err(io_err(path))?.len()),
-    }
-}
-
-fn read_entry_bytes(source: &EntrySource, max_bytes: u64) -> Result<Vec<u8>, ModkitError> {
-    match source {
-        EntrySource::Bytes(bytes) => Ok(bytes.clone()),
-        EntrySource::File(path) => crate::terrain_import::read_bounded_file(path, max_bytes),
     }
 }
 

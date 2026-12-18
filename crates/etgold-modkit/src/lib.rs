@@ -34,6 +34,7 @@ pub mod water;
 pub mod world;
 pub mod world_pack;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -151,6 +152,19 @@ pub(crate) enum EntrySource {
     File(PathBuf),
 }
 
+impl EntrySource {
+    fn read_bytes(&self, disk_limit: Option<u64>) -> Result<Cow<'_, [u8]>, ModkitError> {
+        match self {
+            Self::Bytes(bytes) => Ok(Cow::Borrowed(bytes)),
+            Self::File(path) => match disk_limit {
+                Some(limit) => terrain_import::read_bounded_file(path, limit),
+                None => fs::read(path).map_err(io_err(path)),
+            }
+            .map(Cow::Owned),
+        }
+    }
+}
+
 /// pk3 contents keyed by entry path, with case-insensitive collision detection (the W:ET
 /// filesystem looks pk3 entries up case-insensitively).
 #[derive(Default)]
@@ -200,6 +214,11 @@ impl Contents {
 
     pub(crate) fn contains_ci(&self, path: &str) -> bool {
         self.lower.contains_key(&path.to_ascii_lowercase())
+    }
+
+    fn entry_ci(&self, path: &str) -> Option<(&str, &EntrySource)> {
+        let original = self.lower.get(&path.to_ascii_lowercase())?;
+        Some((original, self.files.get(original)?))
     }
 
     /// [`Self::add`] for generated textures: several `[[model]]` entries reusing one source and

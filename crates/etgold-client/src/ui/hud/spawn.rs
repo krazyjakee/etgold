@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
 
+use crate::ui::fill_abs;
 use crate::ui::hud_layout::HudComponentTag;
 use crate::ui::theme::{self, HUD_BG, HUD_BORDER};
 use crate::ui::vfs_assets::{VfsFallback, vfs_image_bundle};
@@ -62,17 +63,6 @@ fn component(name: &'static str, rect: VRect) -> (HudComponentTag, HudAnchor, No
     (HudComponentTag::new(name, rect), anchor, node)
 }
 
-/// Node filling its parent (overlay layers inside an anchored box).
-fn fill_parent() -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(0.0),
-        top: Val::Px(0.0),
-        width: Val::Percent(100.0),
-        height: Val::Percent(100.0),
-        ..default()
-    }
-}
 /// Spawns the complete native `bevy_ui` HUD tree at startup (initially hidden until `InGame`).
 pub fn spawn_hud_system(mut commands: Commands) {
     commands
@@ -92,7 +82,7 @@ pub fn spawn_hud_system(mut commands: Commands) {
             spawn_feeds_and_messages(root);
             spawn_crosshair_and_center_print(root);
             // Own vitals, hidden while free-fly spectating.
-            root.spawn((HudVitalsGroup, fill_parent(), Visibility::Inherited))
+            root.spawn((HudVitalsGroup, fill_abs(), Visibility::Inherited))
                 .with_children(|vitals| {
                     spawn_bottom_left_vitals(vitals);
                     spawn_bottom_right_weapon(vitals);
@@ -125,11 +115,11 @@ fn spawn_vertical_bar(
                 BackgroundColor(Color::WHITE),
             ));
             // Stock `sprintbar` decoration frame; procedural border when missing.
-            bar.spawn((fill_parent(), vfs_image_bundle("ui/assets/hudsprint")));
+            bar.spawn((fill_abs(), vfs_image_bundle("ui/assets/hudsprint")));
             bar.spawn((
                 Node {
                     border: UiRect::all(Val::Px(1.0)),
-                    ..fill_parent()
+                    ..fill_abs()
                 },
                 BorderColor::all(HUD_BORDER),
                 VfsFallback::new("ui/assets/hudsprint"),
@@ -172,7 +162,7 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
     ))
     .with_children(|frame| {
         frame
-            .spawn((fill_parent(), HudPortraitClassFallback))
+            .spawn((fill_abs(), HudPortraitClassFallback))
             .with_children(|fallback_box| {
                 fallback_box.spawn((
                     Node {
@@ -191,7 +181,7 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
                         Node {
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
-                            ..fill_parent()
+                            ..fill_abs()
                         },
                         HudDynamicIcon::Class,
                         VfsFallback::new(""),
@@ -205,7 +195,7 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
             });
         // 3D rendered character face (`CG_DrawHead`, driven by `ui::hud_head`).
         frame.spawn((
-            fill_parent(),
+            fill_abs(),
             HudHeadPortraitImage,
             ImageNode::default(),
             Visibility::Hidden,
@@ -278,7 +268,7 @@ fn spawn_readout(
                 box_size: Vec2::new(rect.w, rect.h),
                 color: Color::WHITE,
             },
-            fill_parent(),
+            fill_abs(),
             Visibility::Hidden,
         ));
     });
@@ -412,7 +402,7 @@ fn spawn_timers(root: &mut ChildSpawnerCommands<'_>) {
                 box_size: Vec2::new(r.w, r.h),
                 color: Color::WHITE,
             },
-            fill_parent(),
+            fill_abs(),
             Visibility::Hidden,
         ));
     });

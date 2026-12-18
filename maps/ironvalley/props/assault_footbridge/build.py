@@ -21,11 +21,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 from pathlib import Path
 
-from mathutils import Vector
 
 PROP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PROP_DIR

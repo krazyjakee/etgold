@@ -4,7 +4,6 @@ Wall-hug, SOLID. 48 x 24 x 36u, back flush at Y = +12, faces -Y.
     blender --background --python maps/ironvalley/props/sack_pallet/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

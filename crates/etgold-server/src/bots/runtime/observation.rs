@@ -16,6 +16,7 @@ use etgold_physics::{
 };
 use glam::Vec3;
 
+use crate::bots::classes::{AmmoAllyInfo, MedicAllyInfo};
 use crate::bots::classic_modes::ArmedDynamite;
 use crate::bots::combat::OwnedWeaponAmmo;
 use crate::bots::lifecycle::BotClass;
@@ -445,6 +446,99 @@ impl BotPlayerObservation {
     #[must_use]
     pub fn is_carrying_blue_flag(&self) -> bool {
         self.carrying_blue_flag
+    }
+}
+
+/// Reuse per-team observations and per-bot scratch buffers across ticks.
+#[derive(Debug, Default)]
+pub(super) struct TickAllyScratch {
+    /// Alive players per team (`[0]` = Axis, `[1]` = Allies): `(slot_idx, origin, ammo_fraction)`.
+    alive_by_team: [Vec<(usize, Vec3, f32)>; 2],
+    /// Alive or wounded players per team (`[0]` = Axis, `[1]` = Allies) for Medic queries.
+    assist_by_team: [Vec<MedicAllyInfo>; 2],
+    pub(super) medic_allies: Vec<MedicAllyInfo>,
+    pub(super) ammo_allies: Vec<AmmoAllyInfo>,
+    pub(super) friendly_positions: Vec<Vec3>,
+}
+
+impl TickAllyScratch {
+    pub(super) fn populate(&mut self, players: &[BotPlayerObservation]) {
+        for v in &mut self.alive_by_team {
+            v.clear();
+        }
+        for v in &mut self.assist_by_team {
+            v.clear();
+        }
+        for p in players {
+            let Some(ti) = p.team.team_index() else {
+                continue;
+            };
+            if p.alive {
+                self.alive_by_team[ti].push((p.slot_idx, p.origin, p.ammo_fraction));
+            }
+            if p.alive || p.wounded {
+                self.assist_by_team[ti].push(MedicAllyInfo {
+                    entity_id: p.slot_idx as i32,
+                    pos: p.origin,
+                    health: p.health,
+                    max_health: p.max_health,
+                    is_downed: p.wounded,
+                });
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn fill_friendly_positions(&mut self, team: BotTeam, exclude_slot: usize) {
+        self.friendly_positions.clear();
+        let Some(ti) = team.team_index() else {
+            return;
+        };
+        for &(slot_idx, origin, _) in &self.alive_by_team[ti] {
+            if slot_idx != exclude_slot {
+                self.friendly_positions.push(origin);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn fill_medic_allies(
+        &mut self,
+        team: BotTeam,
+        exclude_slot: usize,
+        mut can_assist: impl FnMut(i32) -> bool,
+    ) {
+        self.medic_allies.clear();
+        let Some(ti) = team.team_index() else {
+            return;
+        };
+        let exclude_id = exclude_slot as i32;
+        for &ally in &self.assist_by_team[ti] {
+            if ally.entity_id != exclude_id && can_assist(ally.entity_id) {
+                self.medic_allies.push(ally);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn fill_field_ops_allies(&mut self, team: BotTeam, exclude_slot: usize) {
+        self.ammo_allies.clear();
+        self.friendly_positions.clear();
+        let Some(ti) = team.team_index() else {
+            return;
+        };
+        for &(slot_idx, origin, ammo_fraction) in &self.alive_by_team[ti] {
+            if slot_idx == exclude_slot {
+                continue;
+            }
+            self.ammo_allies.push(AmmoAllyInfo {
+                entity_id: slot_idx as i32,
+                pos: origin,
+                needs_ammo: ammo_fraction < 0.35,
+                requested_ammo: false,
+            });
+            self.friendly_positions.push(origin);
+        }
     }
 }
 

@@ -5,7 +5,6 @@ kit, no insignia.
     blender --background --python maps/ironvalley/props/coat_peg_rail_military/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

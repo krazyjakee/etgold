@@ -25,8 +25,9 @@ use bevy::ui::UiSystems;
 use bevy_egui::{EguiPrimaryContextPass, egui};
 use etgold_cgame::bg_public::{ET_PLAYER, PM_INTERMISSION};
 pub use etgold_cgame::objectives::{
-    CS_FIRETEAMS_EXT, MAX_FIRETEAMS_EXT, MAX_NATIVE_FIRETEAMS, MAX_NATIVE_FIRETEAMS_PER_TEAM,
-    NATIVE_FIRETEAM_NAMES_ALLIES, NATIVE_FIRETEAM_NAMES_AXIS,
+    CS_FIRETEAMS_EXT, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, MAX_FIRETEAMS_EXT,
+    MAX_NATIVE_FIRETEAMS, MAX_NATIVE_FIRETEAMS_PER_TEAM, NATIVE_FIRETEAM_NAMES_ALLIES,
+    NATIVE_FIRETEAM_NAMES_AXIS,
 };
 use etgold_cgame::objectives::{fireteam_configstring_slot, parse_fireteam_configstring_for};
 use etgold_cgame::{
@@ -104,9 +105,6 @@ pub struct FireteamRow {
 }
 
 pub const MAX_FIRETEAMS: u16 = 12;
-
-pub const FIRETEAM_NAMES_ALLIES: [&str; 6] = ["Able", "Baker", "Charlie", "Dog", "Easy", "Fox"];
-pub const FIRETEAM_NAMES_AXIS: [&str; 6] = ["Anton", "Bruno", "Casar", "Dora", "Emil", "Fritz"];
 
 /// Parses one `CS_FIRETEAMS` (Classic `0..12`) or `CS_FIRETEAMS_EXT` (Native `12..32`) slot.
 ///

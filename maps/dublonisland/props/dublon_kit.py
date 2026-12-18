@@ -20,7 +20,7 @@ import json
 import math
 import sys
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Sequence
 
 KIT_DIR = Path(__file__).resolve().parent
 MAP_DIR = KIT_DIR.parent

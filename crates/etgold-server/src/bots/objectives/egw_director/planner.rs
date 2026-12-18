@@ -102,13 +102,8 @@ impl EgwObjectiveDirector {
         capture_flags: &[BotCaptureFlag],
         carryable_tasks: &[BotCarryableTask],
     ) -> Vec<EgwObjectiveAssignment> {
-        let Some(enemy_bot_team) = team.opposite() else {
+        let (Some(enemy_bot_team), Some(team_idx)) = (team.opposite(), team.team_index()) else {
             return Vec::new();
-        };
-        let team_idx = match team {
-            BotTeam::Axis => 0,
-            BotTeam::Allies => 1,
-            BotTeam::Spectator => return Vec::new(),
         };
 
         let mut team_bots: Vec<&BotStrategicProfile> =
@@ -223,9 +218,7 @@ fn evaluate_active_objectives<'a>(
         let enemy_cluster_center = (enemy_count_near >= FIRE_SUPPORT_MIN_CLUSTER)
             .then(|| enemy_sum / (enemy_count_near as f32));
 
-        let order_penalty = if spec.is_win_objective {
-            (spec.order.min(32) as f32) * 8.0
-        } else if spec.is_stage_prerequisite {
+        let order_penalty = if spec.is_stage_prerequisite && !spec.is_win_objective {
             (spec.order.saturating_sub(100).min(16) as f32) * 2.0
         } else {
             (spec.order.min(32) as f32) * 8.0
@@ -419,6 +412,27 @@ impl TeamPlanState<'_> {
         true
     }
 
+    /// Return the closest two unassigned clients and the total number available.
+    fn nearest_unassigned(&self, pos: Vec3) -> ([Option<i32>; 2], usize) {
+        let mut nearest: [Option<(f32, i32)>; 2] = [None; 2];
+        let mut available = 0;
+        for bot in &self.team_bots {
+            if self.assigned.contains_key(&bot.client_num) {
+                continue;
+            }
+            available += 1;
+            let dist = bot.origin.distance_squared(pos);
+            // Team order is by client number. A strict comparison preserves ties.
+            if nearest[0].is_none_or(|(d, _)| dist.total_cmp(&d).is_lt()) {
+                nearest[1] = nearest[0];
+                nearest[0] = Some((dist, bot.client_num));
+            } else if nearest[1].is_none_or(|(d, _)| dist.total_cmp(&d).is_lt()) {
+                nearest[1] = Some((dist, bot.client_num));
+            }
+        }
+        (nearest.map(|entry| entry.map(|(_, id)| id)), available)
+    }
+
     /// Assign active friendly carryable holders to deliver immediately, and nearby defenders to
     /// return dropped or stolen enemy carryables.
     fn assign_carryable_carriers_and_returns(&mut self, carryable_tasks: &[BotCarryableTask]) {
@@ -450,22 +464,12 @@ impl TeamPlanState<'_> {
             let defend_dropped =
                 task.dropped && task.allowed_team.is_some_and(|t| t != my_entity_team);
             if enemy_carrying || defend_dropped {
-                let mut candidates: Vec<&BotStrategicProfile> = self
-                    .team_bots
-                    .iter()
-                    .copied()
-                    .filter(|b| !self.assigned.contains_key(&b.client_num))
-                    .collect();
-                candidates.sort_by(|a, b| {
-                    a.origin
-                        .distance_squared(task.pos)
-                        .total_cmp(&b.origin.distance_squared(task.pos))
-                });
-                for bot in candidates.into_iter().take(2) {
+                let (candidates, _) = self.nearest_unassigned(task.pos);
+                for client_num in candidates.into_iter().flatten() {
                     self.assigned.insert(
-                        bot.client_num,
+                        client_num,
                         EgwObjectiveAssignment {
-                            client_num: bot.client_num,
+                            client_num,
                             role: TacticalRole::Defend,
                             posture: self.posture,
                             priority: if defend_dropped { 195.0 } else { 180.0 },
@@ -492,22 +496,12 @@ impl TeamPlanState<'_> {
                 continue;
             }
             let is_win = self.map.is_win_id(&task.dropoff_id) || self.map.is_win_id(&task.id);
-            let mut candidates: Vec<&BotStrategicProfile> = self
-                .team_bots
-                .iter()
-                .copied()
-                .filter(|b| !self.assigned.contains_key(&b.client_num))
-                .collect();
-            candidates.sort_by(|a, b| {
-                a.origin
-                    .distance_squared(task.pos)
-                    .total_cmp(&b.origin.distance_squared(task.pos))
-            });
-            for bot in candidates.into_iter().take(2) {
+            let (candidates, _) = self.nearest_unassigned(task.pos);
+            for client_num in candidates.into_iter().flatten() {
                 self.assigned.insert(
-                    bot.client_num,
+                    client_num,
                     EgwObjectiveAssignment {
-                        client_num: bot.client_num,
+                        client_num,
                         role: TacticalRole::Attack,
                         posture: self.posture,
                         priority: if is_win { 158.0 } else { 115.0 },
@@ -530,26 +524,16 @@ impl TeamPlanState<'_> {
             if flag.owner == my_entity_team {
                 continue;
             }
-            let mut candidates: Vec<&BotStrategicProfile> = self
-                .team_bots
-                .iter()
-                .copied()
-                .filter(|b| !self.assigned.contains_key(&b.client_num))
-                .collect();
-            if candidates.is_empty() {
+            let (candidates, available) = self.nearest_unassigned(flag.pos);
+            if available == 0 {
                 break;
             }
-            candidates.sort_by(|a, b| {
-                a.origin
-                    .distance_squared(flag.pos)
-                    .total_cmp(&b.origin.distance_squared(flag.pos))
-            });
-            let count = if candidates.len() >= 4 { 2 } else { 1 };
-            for bot in candidates.into_iter().take(count) {
+            let count = if available >= 4 { 2 } else { 1 };
+            for client_num in candidates.into_iter().flatten().take(count) {
                 self.assigned.insert(
-                    bot.client_num,
+                    client_num,
                     EgwObjectiveAssignment {
-                        client_num: bot.client_num,
+                        client_num,
                         role: TacticalRole::Attack,
                         posture: self.posture,
                         priority: 122.0,

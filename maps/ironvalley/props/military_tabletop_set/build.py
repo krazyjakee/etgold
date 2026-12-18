@@ -5,7 +5,6 @@ The field telephone is generic: a wooden-cased crank set, no markings.
     blender --background --python maps/ironvalley/props/military_tabletop_set/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

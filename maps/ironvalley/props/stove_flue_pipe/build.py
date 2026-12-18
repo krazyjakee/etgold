@@ -7,7 +7,6 @@ socket below, so stack at a 32u pitch.
     blender --background --python maps/ironvalley/props/stove_flue_pipe/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

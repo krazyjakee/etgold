@@ -3,66 +3,21 @@
 //!
 //! HTTP tests use a throwaway `std::net::TcpListener` on loopback only.
 
+use super::{TestDir, build_pk3_bytes, lan_downloader, serve_http};
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::thread;
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
 
 use etgold_vfs::{
-    HttpDownloadConfig, HttpDownloader, MAX_MIRROR_INDEX_BYTES, MAX_WRAPPER_ENTRIES,
-    MIRROR_INDEX_HEADER, MirrorEncoding, MirrorEntry, MirrorIndex, MirrorIndexSource, VfsError,
-    encode_object, inspect_pk3, mirror_cache_dir, pk3_file_checksum, sha256_hex,
+    HttpDownloader, MAX_MIRROR_INDEX_BYTES, MAX_WRAPPER_ENTRIES, MIRROR_INDEX_HEADER,
+    MirrorEncoding, MirrorEntry, MirrorIndex, MirrorIndexSource, VfsError, encode_object,
+    inspect_pk3, mirror_cache_dir, pk3_file_checksum, sha256_hex,
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TestDir {
-    path: PathBuf,
-}
-
-impl TestDir {
-    fn new(label: &str) -> Self {
-        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "etgold-mirror-test-{label}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn pk3_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut cursor = std::io::Cursor::new(Vec::new());
-    {
-        let mut writer = ZipWriter::new(&mut cursor);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-        for &(name, data) in files {
-            writer.start_file(name, opts).unwrap();
-            writer.write_all(data).unwrap();
-        }
-        writer.finish().unwrap();
-    }
-    cursor.into_inner()
-}
 
 fn checksum_of(bytes: &[u8], dir: &Path) -> i32 {
     let probe = dir.join("probe.pk3");
@@ -70,24 +25,6 @@ fn checksum_of(bytes: &[u8], dir: &Path) -> i32 {
     let sum = pk3_file_checksum(&probe).unwrap();
     fs::remove_file(&probe).unwrap();
     sum
-}
-
-fn serve_http(responses: Vec<Vec<u8>>) -> (String, thread::JoinHandle<Vec<String>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost");
-    let addr = listener.local_addr().unwrap();
-    let handle = thread::spawn(move || {
-        let mut requests = Vec::new();
-        for response in responses {
-            let (mut stream, _) = listener.accept().expect("accept client");
-            let mut req_buf = [0u8; 4096];
-            let n = stream.read(&mut req_buf).unwrap_or(0);
-            requests.push(String::from_utf8_lossy(&req_buf[..n]).into_owned());
-            let _ = stream.write_all(&response);
-            let _ = stream.flush();
-        }
-        requests
-    });
-    (format!("127.0.0.1:{}", addr.port()), handle)
 }
 
 fn http_response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
@@ -102,15 +39,6 @@ fn http_response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8>
     let mut out = head.into_bytes();
     out.extend_from_slice(body);
     out
-}
-
-fn lan_downloader() -> HttpDownloader {
-    HttpDownloader::new(HttpDownloadConfig {
-        allow_private_hosts: true,
-        connect_timeout: Duration::from_secs(5),
-        read_timeout: Duration::from_secs(5),
-        ..HttpDownloadConfig::default()
-    })
 }
 
 fn sample_entry(checksum: i32, sha: char, name: &str) -> MirrorEntry {
@@ -236,7 +164,7 @@ fn mirror_download_verifies_sha256_and_pak_checksum_before_install() {
     let tmp = TestDir::new("dl");
     let home = tmp.path().join("home");
     let cancel = AtomicBool::new(false);
-    let payload = pk3_bytes(&[("maps/mirror.bsp", b"mirror-bsp")]);
+    let payload = build_pk3_bytes(&[("maps/mirror.bsp", b"mirror-bsp")]);
     let checksum = checksum_of(&payload, tmp.path());
     let good = entry_for(&payload, checksum, "etmain/mirror_map.pk3");
     let tampered = {
@@ -245,7 +173,7 @@ fn mirror_download_verifies_sha256_and_pak_checksum_before_install() {
         bytes[last] ^= 0xff;
         bytes
     };
-    let other = pk3_bytes(&[("maps/other.bsp", b"other-bsp!")]);
+    let other = build_pk3_bytes(&[("maps/other.bsp", b"other-bsp!")]);
     let (host, server) = serve_http(vec![
         http_response("200 OK", &[], &payload),
         http_response("200 OK", &[], &tampered),
@@ -415,7 +343,7 @@ fn index_fetch_uses_etag_cache_and_falls_back_to_plain_tsv() {
 #[test]
 fn inspect_pk3_fingerprints_valid_archives_and_rejects_corrupt_ones() {
     let tmp = TestDir::new("inspect");
-    let payload = pk3_bytes(&[("maps/a.bsp", b"aaaa"), ("scripts/a.shader", b"bbbb")]);
+    let payload = build_pk3_bytes(&[("maps/a.bsp", b"aaaa"), ("scripts/a.shader", b"bbbb")]);
     let good = tmp.path().join("good.pk3");
     fs::write(&good, &payload).unwrap();
     let print = inspect_pk3(&good).unwrap();
@@ -492,7 +420,7 @@ fn noise(len: usize) -> Vec<u8> {
 /// A pak whose stored entries compress well, like many community maps.
 fn compressible_pk3() -> Vec<u8> {
     let filler = vec![b'x'; 64 * 1024];
-    pk3_bytes(&[
+    build_pk3_bytes(&[
         ("maps/enc.bsp", &filler[..]),
         ("scripts/enc.arena", b"arena"),
     ])
@@ -840,33 +768,33 @@ fn zip_wrappers_are_unwrapped_or_rejected() {
     let cases: Vec<(&str, Vec<u8>, bool)> = vec![
         (
             "readme_and_pak",
-            pk3_bytes(&[("README.txt", b"read me"), ("dir/wrap.pk3", &payload[..])]),
+            build_pk3_bytes(&[("README.txt", b"read me"), ("dir/wrap.pk3", &payload[..])]),
             true,
         ),
         (
             "traversal",
-            pk3_bytes(&[("../wrap.pk3", &payload[..])]),
+            build_pk3_bytes(&[("../wrap.pk3", &payload[..])]),
             false,
         ),
         ("symlink", symlinked, false),
         (
             "two_paks",
-            pk3_bytes(&[("a.pk3", &payload[..]), ("b.pk3", &payload[..])]),
+            build_pk3_bytes(&[("a.pk3", &payload[..]), ("b.pk3", &payload[..])]),
             false,
         ),
         (
             "nested_archive",
-            pk3_bytes(&[("wrap.pk3", &payload[..]), ("more.zip", b"PK")]),
+            build_pk3_bytes(&[("wrap.pk3", &payload[..]), ("more.zip", b"PK")]),
             false,
         ),
-        ("too_many_entries", pk3_bytes(&crowded), false),
+        ("too_many_entries", build_pk3_bytes(&crowded), false),
     ];
     let mut responses: Vec<Vec<u8>> = cases
         .iter()
         .map(|(_, body, _)| http_response("200 OK", &[], body))
         .collect();
     // A genuine pak that happens to contain a `.pk3` is used as-is, never unwrapped.
-    let genuine = pk3_bytes(&[("maps/real.bsp", b"bsp"), ("inner.pk3", &payload[..])]);
+    let genuine = build_pk3_bytes(&[("maps/real.bsp", b"bsp"), ("inner.pk3", &payload[..])]);
     responses.push(http_response("200 OK", &[], &genuine));
     let (host, server) = serve_http(responses);
     let base = format!("http://{host}");

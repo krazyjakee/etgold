@@ -26,9 +26,9 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent / "buildings"))
 import dublon_kit as K  # noqa: E402
-from bkit import (T_BOARD, T_CONC, T_CORRUGATED, T_DARK, T_FLOOR, T_LOUVER, T_RUST, T_SHINGLE,  # noqa: E402
-                  T_SIDING, T_STEEL, T_STONE, T_STUCCO, T_STUCCO_CREAM, T_TIMBER)
-from dkit import (DB, T_BAGS, T_BURNT, T_CANVAS, T_CRATE, T_EARTH, T_PALM, T_PLANKS, T_ROCK,  # noqa: E402
+from bkit import (T_BOARD, T_CONC, T_CORRUGATED, T_DARK, T_LOUVER, T_RUST,  # noqa: E402
+                  T_SIDING, T_STEEL, T_STONE, T_STUCCO_CREAM, T_TIMBER)
+from dkit import (DB, T_BURNT, T_CANVAS, T_CRATE, T_EARTH, T_PALM, T_PLANKS, T_ROCK,  # noqa: E402
                   T_ROPE, T_SAND, T_TURF, atlas_board, atlas_kanban)
 from dublon_kit import prop_lib  # noqa: E402
 

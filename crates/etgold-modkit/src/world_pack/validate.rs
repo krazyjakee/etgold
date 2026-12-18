@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -7,7 +6,6 @@ use etgold_bsp::{BspEntity, EgwInstance};
 use image::{ImageReader, RgbaImage};
 
 use crate::manifest::{WorldSpec, is_allowed_stock_path};
-use crate::terrain_import::read_bounded_file;
 use crate::world::WorldspawnMetadata;
 use crate::{Contents, EntrySource, ModkitError, SOURCE_DIR};
 
@@ -107,19 +105,10 @@ fn pack_defines_shader(contents: &Contents, name: &str) -> bool {
         if !lower.starts_with("scripts/") || !lower.ends_with(".shader") {
             return false;
         }
-        let text = match source {
-            EntrySource::Bytes(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-            EntrySource::File(src) => {
-                let small = fs::metadata(src).is_ok_and(|m| m.len() <= MAX_SHADER_SCRIPT_BYTES);
-                if !small {
-                    return false;
-                }
-                match fs::read(src) {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                    Err(_) => return false,
-                }
-            }
+        let Ok(bytes) = source.read_bytes(Some(MAX_SHADER_SCRIPT_BYTES)) else {
+            return false;
         };
+        let text = String::from_utf8_lossy(&bytes);
         text.lines().any(|line| {
             let line = line.split("//").next().unwrap_or("").trim();
             line.eq_ignore_ascii_case(wanted)
@@ -293,17 +282,10 @@ pub(super) fn validate_custom_vehicle_assets(
             if !path.to_ascii_lowercase().ends_with(".glb") {
                 continue;
             }
-            let Some((_, source)) = contents
-                .files
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(path))
-            else {
+            let Some((_, source)) = contents.entry_ci(path) else {
                 continue;
             };
-            let bytes = match source {
-                EntrySource::Bytes(b) => b.clone(),
-                EntrySource::File(disk) => read_bounded_file(disk, MAX_WORLD_SOURCE_BYTES)?,
-            };
+            let bytes = source.read_bytes(Some(MAX_WORLD_SOURCE_BYTES))?;
             crate::vehicles::validate_packaged_vehicle_glb(path, &bytes, &veh.definition)?;
         }
     }
@@ -550,11 +532,7 @@ pub(super) fn validate_entity_and_audio_refs(
     }
 
     let sps_path = format!("sound/maps/{}.sps", world.map);
-    if let Some((_, source)) = contents
-        .files
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(&sps_path))
-    {
+    if let Some((_, source)) = contents.entry_ci(&sps_path) {
         validate_speaker_script(pack_dir, world, &sps_path, source, contents)?;
     }
 
@@ -568,22 +546,17 @@ fn validate_speaker_script(
     source: &EntrySource,
     contents: &Contents,
 ) -> Result<(), ModkitError> {
-    let bytes = match source {
-        EntrySource::Bytes(b) => {
-            if (b.len() as u64) > MAX_SPEAKER_SCRIPT_BYTES {
-                return Err(ModkitError::Content(format!(
-                    "{sps_path} is {} bytes, over the {MAX_SPEAKER_SCRIPT_BYTES}-byte limit",
-                    b.len()
-                )));
-            }
-            b.clone()
-        }
-        EntrySource::File(disk) => read_bounded_file(disk, MAX_SPEAKER_SCRIPT_BYTES)?,
-    };
-    let text = String::from_utf8(bytes)
+    let bytes = source.read_bytes(Some(MAX_SPEAKER_SCRIPT_BYTES))?;
+    if (bytes.len() as u64) > MAX_SPEAKER_SCRIPT_BYTES {
+        return Err(ModkitError::Content(format!(
+            "{sps_path} is {} bytes, over the {MAX_SPEAKER_SCRIPT_BYTES}-byte limit",
+            bytes.len()
+        )));
+    }
+    let text = std::str::from_utf8(&bytes)
         .map_err(|e| ModkitError::Content(format!("{sps_path} is not valid UTF-8: {e}")))?;
     let noises =
-        parse_sps_noises(&text).map_err(|e| ModkitError::Content(format!("{sps_path}: {e}")))?;
+        parse_sps_noises(text).map_err(|e| ModkitError::Content(format!("{sps_path}: {e}")))?;
     for (idx, raw) in noises.into_iter().enumerate() {
         let trimmed = raw.trim();
         let label = format!("{sps_path} speakerDef #{} noise", idx + 1);

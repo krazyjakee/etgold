@@ -4,7 +4,6 @@ Low floor, SOLID (8u, step-over). 12 x 6 x 8u. Generic stencil (calibre + count)
     blender --background --python maps/ironvalley/props/ammo_box_mg/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

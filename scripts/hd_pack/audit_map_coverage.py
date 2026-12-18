@@ -60,7 +60,7 @@ def parse_bsp_references(bsp_bytes: bytes) -> tuple[set[str], set[str], set[str]
         for pos in range(sh_off, sh_off + sh_len - 71, 72):
             raw = bsp_bytes[pos : pos + 64].split(b"\x00", 1)[0]
             name = raw.decode("ascii", errors="ignore").strip().replace("\\", "/").lower()
-            if name and not any(name.startswith(p) for p in SKIP_PREFIXES):
+            if name and not name.startswith(SKIP_PREFIXES):
                 shaders.add(stem_of(name))
 
     models: set[str] = set()
@@ -86,7 +86,7 @@ def parse_skin_shaders(skin_text: str) -> set[str]:
             continue
         _, sh = line.split(",", 1)
         sh = sh.strip().replace("\\", "/").lower()
-        if sh and not sh.startswith("tag_") and not any(sh.startswith(p) for p in SKIP_PREFIXES):
+        if sh and not sh.startswith("tag_") and not sh.startswith(SKIP_PREFIXES):
             out.add(stem_of(sh))
     return out
 
@@ -188,7 +188,7 @@ def parse_md3_or_mdc_shaders(data: bytes) -> set[str]:
             if 0 <= p and p + 64 <= len(data):
                 raw = data[p : p + 64].split(b"\x00", 1)[0]
                 name = raw.decode("ascii", errors="ignore").strip().replace("\\", "/").lower()
-                if name and not any(name.startswith(pref) for pref in SKIP_PREFIXES):
+                if name and not name.startswith(SKIP_PREFIXES):
                     out.add(stem_of(name))
         if ofs_end <= 0:
             break
@@ -196,15 +196,46 @@ def parse_md3_or_mdc_shaders(data: bytes) -> set[str]:
     return out
 
 
+def index_images(zp: zipfile.ZipFile, extensions: tuple[str, ...] = IMAGE_EXTS) -> dict[str, str]:
+    return {stem_of(n): n for n in zp.namelist() if n.lower().endswith(extensions)}
+
+
 def index_pk3_images(pk3_path: Path | None) -> dict[str, str]:
     if pk3_path is None or not pk3_path.is_file():
         return {}
     with zipfile.ZipFile(pk3_path) as zf:
-        return {
-            stem_of(n): n
-            for n in zf.namelist()
-            if n.lower().endswith(IMAGE_EXTS)
-        }
+        return index_images(zf)
+
+
+def map_image_stems(
+    pak: zipfile.ZipFile,
+    entries: dict[str, str],
+    shader_to_tex: dict[str, set[str]],
+    map_name: str,
+) -> set[str] | None:
+    """Return possible image stems, including direct shader names, or None for a missing map."""
+    base = f"maps/{map_name.lower()}"
+    bsp = entries.get(base + ".bsp")
+    if not bsp:
+        return None
+    shaders, models, skins = parse_bsp_references(pak.read(bsp))
+    script = entries.get(base + ".script")
+    if script:
+        script_models, script_skins = parse_script_references(pak.read(script).decode("latin1"))
+        models.update(script_models)
+        skins.update(script_skins)
+
+    for path in sorted(models):
+        if path in entries:
+            shaders.update(parse_md3_or_mdc_shaders(pak.read(entries[path])))
+    for path in sorted(skins):
+        if path in entries:
+            shaders.update(parse_skin_shaders(pak.read(entries[path]).decode("latin1")))
+
+    expanded = shaders.copy()
+    for shader in shaders:
+        expanded.update(shader_to_tex.get(shader, ()))
+    return expanded
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -227,45 +258,15 @@ def main(argv: list[str] | None = None) -> int:
 
     with zipfile.ZipFile(args.pak0) as pak0:
         pak_lower = {n.lower(): n for n in pak0.namelist()}
-        pak_img_stems = {
-            stem_of(n): n for n in pak0.namelist() if n.lower().endswith(IMAGE_EXTS)
-        }
+        pak_img_stems = index_images(pak0)
         shader_to_tex = parse_shader_map_refs(pak0)
 
         for map_name in args.maps:
-            bsp_entry = pak_lower.get(f"maps/{map_name.lower()}.bsp")
-            if not bsp_entry:
+            stems = map_image_stems(pak0, pak_lower, shader_to_tex, map_name)
+            if stems is None:
                 print(f"WARN: maps/{map_name}.bsp not found in {args.pak0}", file=sys.stderr)
                 continue
-            bsp_shaders, model_paths, skin_paths = parse_bsp_references(pak0.read(bsp_entry))
-            script_entry = pak_lower.get(f"maps/{map_name.lower()}.script")
-            if script_entry:
-                sc_models, sc_skins = parse_script_references(
-                    pak0.read(script_entry).decode("latin1", errors="ignore")
-                )
-                model_paths |= sc_models
-                skin_paths |= sc_skins
-
-            model_shaders: set[str] = set()
-            for mp in sorted(model_paths):
-                ent = pak_lower.get(mp)
-                if ent:
-                    model_shaders |= parse_md3_or_mdc_shaders(pak0.read(ent))
-            for sp in sorted(skin_paths):
-                ent = pak_lower.get(sp)
-                if ent:
-                    model_shaders |= parse_skin_shaders(
-                        pak0.read(ent).decode("latin1", errors="ignore")
-                    )
-
-            expanded: set[str] = set()
-            for sh in bsp_shaders | model_shaders:
-                tex_refs = shader_to_tex.get(sh)
-                if tex_refs:
-                    expanded |= tex_refs
-                if sh in pak_img_stems or not tex_refs:
-                    expanded.add(sh)
-            all_shaders = sorted(t for t in expanded if t in pak_img_stems)
+            all_shaders = sorted(stems & pak_img_stems.keys())
             missing_hd: list[dict[str, object]] = []
             missing_pbr: list[str] = []
             tiny_jpegs: list[dict[str, object]] = []

@@ -4,7 +4,6 @@ Wall-mounted, non-solid. 48 x 10 x 40u, back flush at Y = +5, faces -Y.
     blender --background --python maps/ironvalley/props/coat_peg_rail_civilian/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 

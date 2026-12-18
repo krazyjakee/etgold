@@ -451,6 +451,48 @@ fn favourites_and_recent_tabs_honour_every_sort_column() {
 }
 
 #[test]
+fn recent_search_and_sort_mix_live_and_offline_rows_with_or_without_metadata() {
+    let live = entry("192.0.2.1:27960", "^2alpha", 1, 0);
+    let offline = "192.0.2.2:27960".parse().unwrap();
+    let extras = BrowserExtras {
+        source: BrowserSource::Recent,
+        recent: vec![
+            (offline, "^1Alpha".to_owned()),
+            (live.address, String::new()),
+        ],
+        ..default()
+    };
+    let mut browser = ServerBrowserState {
+        servers: vec![live.clone()],
+        ..default()
+    };
+    let addresses = |browser: &ServerBrowserState| {
+        visible_rows(browser, &extras)
+            .into_iter()
+            .map(|row| row.address)
+            .collect::<Vec<_>>()
+    };
+    for indexed in [false, true] {
+        if indexed {
+            browser.rebuild_index();
+        }
+        browser.search_text = " ALPHA ".to_owned();
+        browser.sort_by = ServerSortColumn::Name;
+        browser.sort_ascending = true;
+        assert_eq!(addresses(&browser), [offline, live.address]);
+        browser.sort_by = ServerSortColumn::Map;
+        browser.sort_ascending = false;
+        assert_eq!(addresses(&browser), [live.address, offline]);
+        browser.sort_by = ServerSortColumn::GameType;
+        assert_eq!(addresses(&browser), [offline, live.address]);
+        browser.search_text = "?".to_owned();
+        assert_eq!(addresses(&browser), [offline]);
+        browser.search_text = "OASIS".to_owned();
+        assert_eq!(addresses(&browser), [live.address]);
+    }
+}
+
+#[test]
 fn pure_tri_filter_uses_sv_pure() {
     let mut pure = entry("192.0.2.1:27960", "pure", 1, 0);
     pure.pure = true;

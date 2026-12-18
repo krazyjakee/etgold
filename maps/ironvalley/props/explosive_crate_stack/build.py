@@ -4,7 +4,6 @@ Wall-hug, SOLID. 40 x 20 x 32u, back flush at Y = +10, stencils face -Y. Closed 
     blender --background --python maps/ironvalley/props/explosive_crate_stack/build.py
 """
 
-import math
 import sys
 from pathlib import Path
 
