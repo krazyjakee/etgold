@@ -43,6 +43,14 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.5",
+        &[
+            "Native objective matches respect each map's arena time limit",
+            "Servers find nearby bots for objectives in a single pass",
+            "The server browser reuses sort keys for live and cached entries",
+        ],
+    ),
+    (
         "0.3.4",
         &[
             "Bot escorts follow moving players and fireteams spread out at rest",

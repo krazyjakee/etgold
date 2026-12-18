@@ -3,6 +3,17 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.5]
+
+### Changed
+
+- The server browser reuses sort keys for live and cached entries. Native servers now find the two nearest available bots for an objective in a single pass (#269).
+- The modkit reuses package indexes when loading terrain and shares collision code between map compilation paths (#269).
+
+### Fixed
+
+- Native objective matches now respect the time limit set in the map’s arena file (#193).
+
 ## [0.3.4]
 
 ### Changed
