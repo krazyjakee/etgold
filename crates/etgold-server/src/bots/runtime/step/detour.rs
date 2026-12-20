@@ -21,7 +21,6 @@ use crate::bots::path::NavWaypoint;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
 use crate::bots::runtime::{BotRuntime, PROACTIVE_WALL_PROBE_INTERVAL_MS, WALL_DETOUR_INTERVAL_MS};
 use crate::bots::traversal::segment_intersects_aabb_3d;
-#[cfg(test)]
 use crate::objectives::BotMapObjective;
 
 /// Player hull for probing: W:ET standing XY extents (slightly shrunk so a hull already touching

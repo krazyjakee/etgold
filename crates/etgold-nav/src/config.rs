@@ -469,7 +469,7 @@ impl SpanColumns {
 
     #[inline]
     pub(crate) fn push_column_drain(&mut self, col_spans: &mut Vec<CellSpan>) {
-        self.spans.extend(col_spans.drain(..));
+        self.spans.append(col_spans);
         self.offsets.push(self.spans.len() as u32);
     }
 
