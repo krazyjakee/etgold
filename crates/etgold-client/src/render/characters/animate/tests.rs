@@ -42,9 +42,8 @@ fn distant_runner_leaves_idle_billboard_and_keeps_changing_pose() {
     for tier in [HardwareTier::Software, HardwareTier::Low] {
         let budget = CharacterAnimLodBudget::from_tier(tier);
         let distant = budget.classify_distance(budget.freeze_distance + 100.0);
-        let billboard = |lod| {
-            should_use_player_impostor(lod, budget.impostor_silhouette, false, false, false)
-        };
+        let billboard =
+            |lod| should_use_player_impostor(lod, budget.impostor_silhouette, false, false, false);
         assert!(billboard(distant.for_locomotion(false, true)));
         let running = distant.for_locomotion(false, false);
         assert!(!billboard(running));

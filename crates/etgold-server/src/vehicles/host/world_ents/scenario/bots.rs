@@ -295,7 +295,8 @@ impl Scenario {
         let dx = local.x - door_x;
         let dy = local.y.abs();
         if dx.abs() >= 220.
-            && let Some(approach) = self.rail_approach(pos, self.distance - offset - door_x, outside)
+            && let Some(approach) =
+                self.rail_approach(pos, self.distance - offset - door_x, outside)
         {
             return approach;
         }
@@ -350,7 +351,10 @@ mod tests {
             activate: false,
         };
         let targets = [2, 3, 4, 5].map(|rank| s.goal(bot, rank).target);
-        for (target, pivot) in targets.iter().zip([PIVOTS[1], PIVOTS[2], PIVOTS[3], PIVOTS[1]]) {
+        for (target, pivot) in targets
+            .iter()
+            .zip([PIVOTS[1], PIVOTS[2], PIVOTS[3], PIVOTS[1]])
+        {
             let coach = pose(-pivot).0;
             assert_eq!((target.x - coach.x).abs(), 196.);
             assert_eq!((target.y - coach.y).abs(), 116.);
