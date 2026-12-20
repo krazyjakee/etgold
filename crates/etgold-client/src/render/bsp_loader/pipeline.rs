@@ -94,6 +94,56 @@ pub struct MapLoaderParams<'w, 's> {
     pub audio_precache: MapAudioPrecacheParams<'w>,
 }
 
+/// Report work performed by this request only. A superseded worker can finish without
+/// overwriting the status of the next map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MapLoadStep {
+    #[default]
+    Reading,
+    Terrain,
+    Materials,
+    Geometry,
+    Textures,
+    Scenery {
+        done: usize,
+        total: usize,
+    },
+    Upload {
+        bytes: usize,
+        total: usize,
+    },
+    Assembling,
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct MapLoadProgress(Arc<std::sync::Mutex<MapLoadStep>>);
+
+impl MapLoadProgress {
+    pub(crate) fn set(&self, step: MapLoadStep) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = step;
+    }
+
+    pub(super) fn model_finished(&self) {
+        let mut step = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let MapLoadStep::Scenery { done, .. } = &mut *step {
+            *done += 1;
+        }
+    }
+
+    fn current(&self) -> MapLoadStep {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// Background map load in flight: BSP parsing, lightmap / texture decoding, procedural PBR maps,
 /// patch tessellation, tangents, `ClipMap` and the weather ceiling run on [`AsyncComputeTaskPool`];
 /// [`handle_load_map_requests_system`] uploads staged textures across bounded-budget frames and
@@ -101,12 +151,17 @@ pub struct MapLoaderParams<'w, 's> {
 /// then).
 #[derive(Resource, Default)]
 pub struct MapLoadState {
+    progress: MapLoadProgress,
     task: Option<Task<Option<PreparedMap>>>,
     pending_commit: Option<PendingMapCommit>,
     map_name: Option<String>,
 }
 
 impl MapLoadState {
+    pub(crate) fn step(&self) -> MapLoadStep {
+        self.progress.current()
+    }
+
     /// `true` while a background map load or incremental staged texture upload is running.
     #[must_use]
     pub fn is_loading(&self) -> bool {
@@ -127,6 +182,7 @@ impl MapLoadState {
             tracing::debug!(map = ?self.map_name, "cancelled background map load");
         }
         crate::render::egw_world::clear_prepared_egw_cache();
+        self.progress = MapLoadProgress::default();
         self.map_name = None;
     }
 }
@@ -159,7 +215,10 @@ pub fn handle_load_map_requests_system(
             .as_deref()
             .is_some_and(crate::render::PresentationClock::is_deterministic);
         let total_image_bytes = staged_images_total_bytes(&prepared.images);
-        if deterministic || total_image_bytes <= MAP_COMMIT_IMAGE_BYTES_PER_FRAME {
+        if deterministic
+            || (prepared.egw.is_none() && total_image_bytes <= MAP_COMMIT_IMAGE_BYTES_PER_FRAME)
+        {
+            params.map_load.progress.set(MapLoadStep::Assembling);
             params.map_load.map_name = None;
             commit_prepared_map(prepared, &mut params);
             return;
@@ -176,9 +235,20 @@ pub fn handle_load_map_requests_system(
             total_image_bytes,
             uploaded_image_bytes: 0,
         });
+        if total_image_bytes == 0 {
+            params.map_load.progress.set(MapLoadStep::Assembling);
+            return;
+        }
     }
 
     if let Some(mut pending) = params.map_load.pending_commit.take() {
+        // Let the loading screen present the assembly stage before the synchronous
+        // world spawn. Keep the old map current until all staged uploads are complete.
+        if pending.prepared.images.is_empty() {
+            params.map_load.map_name = None;
+            commit_prepared_map(pending.prepared, &mut params);
+            return;
+        }
         let (_, chunk_bytes) = commit_staged_images_budget(
             &mut pending.prepared.images,
             &mut params.images,
@@ -192,11 +262,19 @@ pub fn handle_load_map_requests_system(
                 total_mib = pending.total_image_bytes / (1024 * 1024),
                 "finished incremental staged map texture upload"
             );
-            params.map_load.map_name = None;
-            commit_prepared_map(pending.prepared, &mut params);
+            params.map_load.progress.set(MapLoadStep::Assembling);
+            if pending.prepared.egw.is_none() {
+                params.map_load.map_name = None;
+                commit_prepared_map(pending.prepared, &mut params);
+                return;
+            }
         } else {
-            params.map_load.pending_commit = Some(pending);
+            params.map_load.progress.set(MapLoadStep::Upload {
+                bytes: pending.uploaded_image_bytes,
+                total: pending.total_image_bytes,
+            });
         }
+        params.map_load.pending_commit = Some(pending);
     }
 }
 
@@ -357,12 +435,30 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         model_overrides,
     };
     params.map_load.map_name = Some(map_name.to_owned());
+    let progress = params.map_load.progress.clone();
     if let Some(pool) = AsyncComputeTaskPool::try_get() {
-        params.map_load.task = Some(pool.spawn(async move { prepare_map(job) }));
+        params.map_load.task = Some(pool.spawn(async move { prepare_map(job, &progress) }));
     } else {
         params.map_load.map_name = None;
-        if let Some(prepared) = prepare_map(job) {
+        if let Some(prepared) = prepare_map(job, &progress) {
             commit_prepared_map(prepared, params);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_worker_cannot_update_next_maps_progress() {
+        let mut load = MapLoadState::default();
+        let old_worker = load.progress.clone();
+        old_worker.set(MapLoadStep::Scenery { done: 0, total: 2 });
+        old_worker.model_finished();
+        assert_eq!(load.step(), MapLoadStep::Scenery { done: 1, total: 2 });
+        load.cancel();
+        old_worker.model_finished();
+        assert_eq!(load.step(), MapLoadStep::Reading);
     }
 }

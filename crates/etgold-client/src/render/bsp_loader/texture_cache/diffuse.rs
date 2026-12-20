@@ -233,7 +233,7 @@ impl TextureCache {
     /// with active `r_picmip`, mip chain, and sampler settings.
     pub(crate) fn upload_srgb_rgba(
         &self,
-        images: &mut Assets<Image>,
+        images: &mut impl ImageSink,
         rgba: RgbaImage,
     ) -> Handle<Image> {
         let has_alpha = rgba_has_alpha(&rgba);
@@ -249,33 +249,33 @@ impl TextureCache {
         } else {
             image
         };
-        images.add(image)
+        images.add_image(image)
     }
 
     /// Uploads a decoded RGBA8 linear tangent-space normal map (e.g. embedded `.glb` normal map)
     /// with active `r_picmip`, renormalized mip chain, and sampler settings.
     pub(crate) fn upload_normal_rgba(
         &self,
-        images: &mut Assets<Image>,
+        images: &mut impl ImageSink,
         rgba: RgbaImage,
     ) -> Handle<Image> {
         let rgba = self.picmip(rgba);
         let (width, height) = rgba.dimensions();
         let (image, _) = self.make_normal_image_with_lengths(width, height, rgba.into_raw());
-        images.add(image)
+        images.add_image(image)
     }
 
     /// Uploads a decoded RGBA8 linear ORM / metallic-roughness / occlusion map (e.g. embedded
     /// `.glb` PBR map) with active `r_picmip`, mip chain, and sampler settings.
     pub(crate) fn upload_linear_orm_rgba(
         &self,
-        images: &mut Assets<Image>,
+        images: &mut impl ImageSink,
         rgba: RgbaImage,
     ) -> Handle<Image> {
         let rgba = self.picmip(rgba);
         let (width, height) = rgba.dimensions();
         let image = self.make_orm_image_with_lengths(width, height, rgba.into_raw(), None);
-        images.add(image)
+        images.add_image(image)
     }
 
     /// Canonical negative-cache key for [`Self::missing_paths`]: strips standard image extensions

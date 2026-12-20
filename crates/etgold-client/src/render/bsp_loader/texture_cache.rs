@@ -111,10 +111,12 @@ pub(in crate::render::bsp_loader::texture_cache) struct CachedOptionalImage {
 pub struct TextureCache {
     /// Identical embedded images recur across prop and vehicle LODs. Weak handles let unused
     /// textures drop even when a model is unloaded before the end of the map.
-    pub(crate) embedded: HashMap<
-        ([u8; 32], crate::render::models::GlbTextureRole),
-        std::sync::Weak<bevy::asset::StrongHandle>,
-    >,
+    pub(crate) embedded:
+        HashMap<crate::render::models::EmbeddedKey, std::sync::Weak<bevy::asset::StrongHandle>>,
+    /// Keep worker handles alive until the stock materials adopt them. The average uses
+    /// the original pixels, before compression or picmip.
+    pub(crate) staged_embedded:
+        HashMap<crate::render::models::EmbeddedKey, (Handle<Image>, Option<Vec3>)>,
     pub(in crate::render::bsp_loader::texture_cache) diffuse:
         HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
     pub(super) normals: HashMap<String, CachedImage>,
@@ -206,6 +208,7 @@ impl TextureCache {
     /// Clear cached handles (picmip change, `vid_restart`, mod directory switch).
     pub fn clear(&mut self) {
         self.embedded.clear();
+        self.staged_embedded.clear();
         self.diffuse.clear();
         self.normals.clear();
         self.roughness.clear();
@@ -293,6 +296,7 @@ impl TextureCache {
     /// the VFS may have gained paks (downloads) in between.
     pub fn begin_map_generation(&mut self) {
         self.embedded.clear();
+        self.staged_embedded.clear();
         self.generation = self.generation.wrapping_add(1);
         self.missing_paths.clear();
         self.pom_height_sources.clear();
@@ -347,6 +351,7 @@ impl TextureCache {
     pub fn staging_copy(&self) -> Self {
         let mut copy = self.clone();
         copy.evict_in = None;
+        copy.staged_embedded.clear();
         // Workers decode textures only; materials (and their lazy POM sources) are main-thread.
         copy.pom_height_sources = Vec::new();
         copy.pending_stream_entries = Vec::new();
@@ -360,6 +365,14 @@ impl TextureCache {
     pub fn absorb_staged(&mut self, staged: Self) {
         if staged.vfs_id != self.vfs_id && (self.vfs_sig == 0 || staged.vfs_sig != self.vfs_sig) {
             return;
+        }
+        if self.quality == staged.quality && !staged.staged_embedded.is_empty() {
+            self.staged_embedded = staged.staged_embedded;
+            for (&key, (handle, _)) in &self.staged_embedded {
+                if let Handle::Strong(strong) = handle {
+                    self.embedded.insert(key, Arc::downgrade(strong));
+                }
+            }
         }
         fn merge<K: std::hash::Hash + Eq, V>(
             dst: &mut HashMap<K, V>,

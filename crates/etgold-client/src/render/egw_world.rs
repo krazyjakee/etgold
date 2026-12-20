@@ -805,7 +805,7 @@ pub fn load_egw_world(
     vfs: &etgold_vfs::Vfs,
     map_name: &str,
 ) -> Option<(EgwWorldAssets, etgold_physics::EgwCollisionWorld)> {
-    load_egw_world_for_render(vfs, map_name, None, Default::default())
+    load_egw_world_for_render(vfs, map_name, None, Default::default(), &Default::default())
 }
 
 pub(super) fn load_egw_world_for_render(
@@ -813,6 +813,7 @@ pub(super) fn load_egw_world_for_render(
     map_name: &str,
     shaders: Option<&etgold_shader::ShaderLibrary>,
     quality: crate::render::image_quality::TextureQuality,
+    progress: &super::bsp_loader::MapLoadProgress,
 ) -> Option<(EgwWorldAssets, etgold_physics::EgwCollisionWorld)> {
     if !vfs.exists(&format!("maps/{map_name}.egw")) {
         return None;
@@ -824,6 +825,7 @@ pub(super) fn load_egw_world_for_render(
             return None;
         }
     };
+    progress.set(super::bsp_loader::MapLoadStep::Terrain);
     let mut tiles = Vec::with_capacity(manifest.tiles.len());
     let mut colliders = Vec::with_capacity(manifest.tiles.len());
     let mut tile_cutouts: HashMap<usize, Arc<EgwHeightfieldCutoutMask>> = HashMap::new();
@@ -881,6 +883,7 @@ pub(super) fn load_egw_world_for_render(
         }
     }
 
+    progress.set(super::bsp_loader::MapLoadStep::Materials);
     let materials_started = std::time::Instant::now();
     let decoded_materials = prepare_egw_materials_off_thread(vfs, &manifest.materials, quality);
     let materials_ms = materials_started.elapsed().as_millis();

@@ -41,6 +41,7 @@ use mesh_builder::{
     BatchLightmap, DeformCapture, MeshBatchBuilder, ShadowCasterBuilder, deform_padding_parts,
     face_lightmap_key, is_sky_face, should_skip_face,
 };
+pub(crate) use pipeline::{MapLoadProgress, MapLoadStep};
 pub use pipeline::{
     MapLoadState, StartupModelPrewarmState, evict_stale_map_textures_system,
     handle_load_map_requests_system, handle_vid_restart_system,

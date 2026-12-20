@@ -320,6 +320,7 @@ pub fn prepare_egw_stock_assets_system(
         }
     }
 
+    ctx.textures.staged_embedded.clear();
     let models_ms = started.elapsed().as_millis();
     let fingerprint = super::egw_manifest_fingerprint(manifest, egw.tiles.len());
     let surface_table = super::peek_prepared_surface_table(fingerprint).or_else(|| {
@@ -599,7 +600,7 @@ fn average_embedded_image_linear_rgb(image: &GlbImage) -> Option<Vec3> {
 
 /// Alpha-weighted average linear RGB of a decoded sRGB RGBA8 image (`None` when every pixel is
 /// fully transparent).
-fn average_rgba_linear_rgb(rgba: &image::RgbaImage) -> Option<Vec3> {
+pub(in crate::render) fn average_rgba_linear_rgb(rgba: &image::RgbaImage) -> Option<Vec3> {
     let srgb_to_linear: [f64; 256] = std::array::from_fn(|i| {
         let lin = Color::srgb(i as f32 / 255.0, 0.0, 0.0).to_linear();
         f64::from(lin.red)
@@ -637,6 +638,10 @@ fn average_rgba_linear_rgb(rgba: &image::RgbaImage) -> Option<Vec3> {
 /// linear factors to GPU materials. Materials without a `base_color_texture`, or whose embedded
 /// image is missing, malformed, or fully transparent, keep their existing factor unchanged.
 pub fn bake_embedded_base_color_averages(scene: &mut GlbScene) {
+    bake_averages(scene, average_embedded_image_linear_rgb);
+}
+
+fn bake_averages(scene: &mut GlbScene, average: impl Fn(&GlbImage) -> Option<Vec3>) {
     if scene.images.is_empty() {
         return;
     }
@@ -645,12 +650,9 @@ pub fn bake_embedded_base_color_averages(scene: &mut GlbScene) {
         let Some(tex) = mat.base_color_texture else {
             continue;
         };
-        let avg_lin = *image_averages.entry(tex.image).or_insert_with(|| {
-            scene
-                .images
-                .get(tex.image)
-                .and_then(average_embedded_image_linear_rgb)
-        });
+        let avg_lin = *image_averages
+            .entry(tex.image)
+            .or_insert_with(|| scene.images.get(tex.image).and_then(&average));
         let Some(avg_lin) = avg_lin else {
             continue;
         };
@@ -739,7 +741,13 @@ fn build_stock_glb_model(
 ) -> EgwPropModel {
     let skin = q3_material_skin(&scene);
     let parts = glb_parts_q3(&scene, skin.as_ref(), None, ctx);
-    bake_embedded_base_color_averages(&mut scene);
+    bake_averages(&mut scene, |image| {
+        let key = crate::render::models::GlbTextureRole::BaseColor.key(&image.bytes);
+        ctx.textures.staged_embedded.get(&key).map_or_else(
+            || average_embedded_image_linear_rgb(image),
+            |(_, average)| *average,
+        )
+    });
     bake_q3_texture_base_color_averages(&mut scene, ctx.vfs, ctx.shaders, texture_averages);
     let info = EgwPropModelInfo::from_scene(&scene);
     scene.images = Vec::new();

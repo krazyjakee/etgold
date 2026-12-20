@@ -42,7 +42,7 @@ use super::{
     ModelMaterial, Q3ModelAssetCtx, build_compact_indices, ensure_valid_mesh_tangents,
     md3_parts_q3_or_custom, model_material_q3,
 };
-use crate::render::bsp_loader::decode_rgba;
+use crate::render::bsp_loader::{ImageSink, TextureCache, decode_rgba};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::material::{
     Q3_FLAG_VERTEX_LIGHT, Q3_FLAG_VERTEX_TINT, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
@@ -188,6 +188,29 @@ pub(crate) enum GlbTextureRole {
     Emissive,
 }
 
+pub(crate) type EmbeddedKey = ([u8; 32], GlbTextureRole);
+
+impl GlbTextureRole {
+    pub(crate) fn key(self, bytes: &[u8]) -> EmbeddedKey {
+        (Sha256::digest(bytes).into(), self)
+    }
+
+    pub(crate) fn upload(
+        self,
+        textures: &TextureCache,
+        images: &mut impl ImageSink,
+        rgba: image::RgbaImage,
+    ) -> Handle<Image> {
+        match self {
+            Self::BaseColor | Self::Emissive => textures.upload_srgb_rgba(images, rgba),
+            Self::MetallicRoughness | Self::Occlusion => {
+                textures.upload_linear_orm_rgba(images, rgba)
+            }
+            Self::Normal => textures.upload_normal_rgba(images, rgba),
+        }
+    }
+}
+
 pub(crate) fn glb_embedded_mime_hint(mime_type: &str) -> &'static str {
     let lower = mime_type.trim();
     if lower.eq_ignore_ascii_case("image/png") {
@@ -215,7 +238,7 @@ pub(crate) fn decode_glb_texture(
     let image = scene.images.get(tex.image)?;
     // Scene-local indices differ between models. Only share byte-identical images with
     // the same interpretation (sRGB, normal and packed linear channels are distinct).
-    let key = (Sha256::digest(&image.bytes).into(), role);
+    let key = role.key(&image.bytes);
     if let Some(strong) = ctx.textures.embedded.get(&key).and_then(|h| h.upgrade()) {
         let handle = Handle::Strong(strong);
         decoded.insert((tex.image, role), Some(handle.clone()));
@@ -223,18 +246,7 @@ pub(crate) fn decode_glb_texture(
     }
     let hint = glb_embedded_mime_hint(&image.mime_type);
     let handle = match decode_rgba(&image.bytes, hint) {
-        Some(rgba) => {
-            let h = match role {
-                GlbTextureRole::BaseColor | GlbTextureRole::Emissive => {
-                    ctx.textures.upload_srgb_rgba(ctx.images, rgba)
-                }
-                GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => {
-                    ctx.textures.upload_linear_orm_rgba(ctx.images, rgba)
-                }
-                GlbTextureRole::Normal => ctx.textures.upload_normal_rgba(ctx.images, rgba),
-            };
-            Some(h)
-        }
+        Some(rgba) => Some(role.upload(ctx.textures, ctx.images, rgba)),
         None => {
             warn!(
                 image = tex.image,

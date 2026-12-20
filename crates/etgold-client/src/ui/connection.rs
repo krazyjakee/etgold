@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
 use crate::i18n::{tr, tr_fmt, tr_n, tr_noop};
+use crate::render::bsp_loader::MapLoadStep;
 use crate::render::pipeline_warmup::{PipelineWarmupState, RenderPipelinesReady};
 use crate::render::{LoadedMapAssets, MapLoadState, MapVfsResource};
 use crate::ui::browser::fit_rect_preserving_aspect;
@@ -263,6 +264,7 @@ pub fn render_connection_ui_system(
     mut images: Option<ResMut<Assets<Image>>>,
     mut ui_images: Option<ResMut<UiVfsImages>>,
     curtain: Res<MapRevealCurtain>,
+    map_load: Option<Res<MapLoadState>>,
     mut actions: MessageWriter<ConnectionUiAction>,
     mut levelshot: Local<Option<(String, egui::TextureHandle)>>,
     mut password_focused: Local<bool>,
@@ -314,7 +316,7 @@ pub fn render_connection_ui_system(
         let view = if curtain_up {
             LoadingView::curtain(&state, &curtain)
         } else {
-            LoadingView::connecting(&state)
+            LoadingView::connecting(&state, map_load.as_deref().map(MapLoadState::step))
         };
         if render_connecting_screen(ctx, &state, preview_tex, &view) {
             actions.write(ConnectionUiAction::Abort);
@@ -352,6 +354,7 @@ fn parchment_colored_label(ui: &mut egui::Ui, text: &str, size: f32) -> egui::Re
 struct LoadingView {
     /// Stage driving the header, status line and progress label.
     stage: Option<ConnectStage>,
+    map_step: Option<MapLoadStep>,
     /// Progress bar fill `[0.0, 1.0]`.
     progress: f32,
     /// Whole-screen opacity (`< 1.0` while the curtain fades into the world).
@@ -371,11 +374,50 @@ struct CurtainView {
     fading: bool,
 }
 
+/// Subdivide the interval between downloads and shader warmup by actual loader milestones.
+/// The weights are estimates. Only completed model paths and uploaded bytes move the bar
+/// within a batch, regardless of how long the batch takes.
+fn map_step_progress(step: MapLoadStep) -> f32 {
+    let fraction = |done: usize, total: usize| done.min(total) as f32 / total.max(1) as f32;
+    let portion = match step {
+        MapLoadStep::Reading => 0.0,
+        MapLoadStep::Terrain => 0.1,
+        MapLoadStep::Materials => 0.2,
+        MapLoadStep::Geometry => 0.35,
+        MapLoadStep::Textures => 0.45,
+        MapLoadStep::Scenery { done, total } => 0.5 + 0.32 * fraction(done, total),
+        MapLoadStep::Upload { bytes, total } => 0.82 + 0.1 * fraction(bytes, total),
+        MapLoadStep::Assembling => 0.95,
+    };
+    let start = stage_progress(Some(ConnectStage::Downloading));
+    let end = stage_progress(Some(ConnectStage::WarmingPipelines));
+    start + (end - start) * portion
+}
+
+fn map_step_label(step: MapLoadStep) -> String {
+    match step {
+        MapLoadStep::Reading => tr("Reading map..."),
+        MapLoadStep::Terrain => tr("Loading terrain..."),
+        MapLoadStep::Materials => tr("Preparing terrain materials..."),
+        MapLoadStep::Geometry => tr("Building map geometry..."),
+        MapLoadStep::Textures => tr("Preparing map textures..."),
+        MapLoadStep::Scenery { done, total } => tr_fmt(
+            "Preparing scenery (%s/%s)",
+            &[&done.to_string(), &total.to_string()],
+        ),
+        MapLoadStep::Upload { .. } => tr("Uploading textures..."),
+        MapLoadStep::Assembling => tr("Assembling world..."),
+    }
+}
+
 impl LoadingView {
-    fn connecting(state: &ConnectionUiState) -> Self {
+    fn connecting(state: &ConnectionUiState, step: Option<MapLoadStep>) -> Self {
+        let map_step = step.filter(|_| state.stage == Some(ConnectStage::Loading));
+        let progress = map_step.map_or_else(|| stage_progress(state.stage), map_step_progress);
         Self {
             stage: state.stage,
-            progress: stage_progress(state.stage),
+            map_step,
+            progress,
             opacity: 1.0,
             elapsed_secs: state.elapsed_secs,
             curtain: None,
@@ -386,6 +428,7 @@ impl LoadingView {
         let base = stage_progress(Some(ConnectStage::WarmingPipelines));
         Self {
             stage: Some(ConnectStage::Finalizing),
+            map_step: None,
             progress: base + (1.0 - base) * curtain.progress(),
             opacity: curtain.opacity(),
             elapsed_secs: state.elapsed_secs + curtain.held_secs(),
@@ -469,8 +512,9 @@ fn render_loading_panel(
         Some(ConnectStage::Downloading) => tr("DOWNLOADING..."),
         _ => tr("CONNECTING..."),
     };
-    let status_text = match view.curtain {
-        Some(CurtainView { fading: true, .. }) => tr("Entering the battlefield..."),
+    let status_text = match (view.curtain, view.map_step) {
+        (Some(CurtainView { fading: true, .. }), _) => tr("Entering the battlefield..."),
+        (_, Some(step)) => map_step_label(step),
         _ => view
             .stage
             .map_or_else(|| tr("Connecting..."), |stage| tr(stage.label())),

@@ -3,6 +3,7 @@
 
 mod batch;
 mod prefetch;
+mod scenery;
 mod textures;
 mod world;
 
@@ -33,6 +34,7 @@ pub(super) use world::prepare_world;
 
 use super::inline_models::{inline_placements, prepare_inline_models};
 use super::vfs_content_signature;
+use super::{MapLoadProgress, MapLoadStep};
 use crate::audio::cache::{
     PrefetchedSounds, collect_map_precache_sound_paths, prefetch_sounds_from_vfs,
 };
@@ -66,7 +68,7 @@ fn evaluate_script_and_prefetch_sounds(
 }
 
 /// Worker half of a map load: everything that does not need the ECS world.
-pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
+pub(super) fn prepare_map(job: MapLoadJob, progress: &MapLoadProgress) -> Option<PreparedMap> {
     let t_start = std::time::Instant::now();
     let MapLoadJob {
         map_name,
@@ -96,7 +98,9 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         &map_name,
         Some(&shaders),
         cvars.texture,
+        progress,
     );
+    progress.set(MapLoadStep::Geometry);
     let mut bsp = if let Some((assets, _)) = &egw {
         Arc::new(BspMap::from_egw_manifest(&assets.manifest))
     } else {
@@ -264,6 +268,7 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         &model_shader_names,
     );
     let t_models = t_start.elapsed().as_millis();
+    progress.set(MapLoadStep::Textures);
     let (sky_farbox, glass_diffuse_ids) = decode_map_textures(
         &MapTextureSources {
             bsp: &bsp,
@@ -296,6 +301,15 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     );
     drop(shader_defs);
 
+    if let Some(world) = &egw {
+        scenery::prepare_scenery_textures(
+            &world.manifest,
+            &vfs,
+            &mut textures,
+            &mut images,
+            progress,
+        );
+    }
     let prewarm_remap_count = prewarm_remaps.targets.len();
 
     tracing::debug!(
