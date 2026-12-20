@@ -726,10 +726,10 @@ fn lookup_baseline<'a>(
 }
 
 #[inline]
-fn lookup_baseline_raw<'a>(
+fn lookup_baseline_raw(
     num: i32,
-    flat_baselines_raw: Option<&'a [[u32; ENTITY_RAW_FIELDS]]>,
-) -> Option<&'a [u32; ENTITY_RAW_FIELDS]> {
+    flat_baselines_raw: Option<&[[u32; ENTITY_RAW_FIELDS]]>,
+) -> Option<&[u32; ENTITY_RAW_FIELDS]> {
     let flat = flat_baselines_raw?;
     Some(
         usize::try_from(num)

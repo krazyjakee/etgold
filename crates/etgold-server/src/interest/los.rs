@@ -531,16 +531,16 @@ impl SymmetricRayCache {
 }
 
 /// Shared read-only precomputed per-tick LOS and PVS context passed to all worker threads.
-pub(super) struct TickContext<'a> {
-    pub world_pvs_mode: WorldPvsMode,
-    pub entity_pvs: &'a [(PointPvs, PointPvs)],
-    pub entity_base_geom: &'a [TargetBaseGeom],
-    pub target_samples: &'a [OnceLock<PrecomputedTargetSamples>],
-    pub observer_pvs: &'a [ObserverPvs],
-    pub observer_peeks: &'a [PrecomputedObserverPeeks],
-    pub observer_chase_peeks: &'a [Option<PrecomputedObserverPeeks>],
-    pub entity_to_observer: &'a [u32],
-    pub sym_cache: &'a SymmetricRayCache,
+pub(crate) struct TickContext<'a> {
+    pub(super) world_pvs_mode: WorldPvsMode,
+    pub(super) entity_pvs: &'a [(PointPvs, PointPvs)],
+    pub(super) entity_base_geom: &'a [TargetBaseGeom],
+    pub(super) target_samples: &'a [OnceLock<PrecomputedTargetSamples>],
+    pub(super) observer_pvs: &'a [ObserverPvs],
+    pub(super) observer_peeks: &'a [PrecomputedObserverPeeks],
+    pub(super) observer_chase_peeks: &'a [Option<PrecomputedObserverPeeks>],
+    pub(super) entity_to_observer: &'a [u32],
+    pub(super) sym_cache: &'a SymmetricRayCache,
 }
 
 /// Evaluate conservative enemy LOS using precomputed `O(1)` PVS `(cluster, area)` entries,
