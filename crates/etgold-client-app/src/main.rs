@@ -247,6 +247,7 @@ fn main() {
                         position: WindowPosition::Centered(MonitorSelection::Primary),
                         resize_constraints: crate::ui::brand::primary_window_resize_constraints(),
                         present_mode,
+                        desired_maximum_frame_latency: input::pacing::DEFAULT_FRAME_LATENCY,
                         ..default()
                     }),
                     ..default()

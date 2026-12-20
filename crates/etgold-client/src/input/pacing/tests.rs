@@ -468,11 +468,11 @@ fn vrr_swapchain_diff_only_and_restores_defaults_on_disable_or_classic() {
     initial_win.resolution.set_physical_resolution(1280, 720);
     let win = app.world_mut().spawn((initial_win, PrimaryWindow)).id();
 
-    // Startup frame (VRR off): window keeps AutoNoVsync / None, telemetry records 144 Hz off.
+    // Startup frame (VRR off): window keeps AutoNoVsync / platform latency, telemetry records 144 Hz off.
     app.update();
     let w = app.world().get::<Window>(win).unwrap();
     assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
-    assert_eq!(w.desired_maximum_frame_latency, None);
+    assert_eq!(w.desired_maximum_frame_latency, DEFAULT_FRAME_LATENCY);
     assert_eq!(
         app.world().resource::<VisualLabRuntimeAssets>().vrr_status,
         VrrTelemetry {
@@ -528,7 +528,7 @@ fn vrr_swapchain_diff_only_and_restores_defaults_on_disable_or_classic() {
     app.update();
     let w = app.world().get::<Window>(win).unwrap();
     assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
-    assert_eq!(w.desired_maximum_frame_latency, None);
+    assert_eq!(w.desired_maximum_frame_latency, DEFAULT_FRAME_LATENCY);
     assert!(
         !app.world()
             .resource::<VisualLabRuntimeAssets>()
@@ -552,7 +552,7 @@ fn vrr_swapchain_diff_only_and_restores_defaults_on_disable_or_classic() {
     app.update();
     let w = app.world().get::<Window>(win).unwrap();
     assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
-    assert_eq!(w.desired_maximum_frame_latency, None);
+    assert_eq!(w.desired_maximum_frame_latency, DEFAULT_FRAME_LATENCY);
 
     // Clear disabled_maps, then turn `r_expVrr` off -> restores defaults cleanly.
     app.world_mut()
@@ -568,11 +568,34 @@ fn vrr_swapchain_diff_only_and_restores_defaults_on_disable_or_classic() {
     app.update();
     let w = app.world().get::<Window>(win).unwrap();
     assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
-    assert_eq!(w.desired_maximum_frame_latency, None);
+    assert_eq!(w.desired_maximum_frame_latency, DEFAULT_FRAME_LATENCY);
     assert!(
         !app.world()
             .resource::<VisualLabRuntimeAssets>()
             .vrr_status
             .active
     );
+}
+
+#[test]
+fn pipelined_cap_waits_after_extraction_and_before_next_update() {
+    use bevy::app::SubApp;
+    let mut app = App::new();
+    app.add_plugins(bevy::time::TimePlugin)
+        .add_message::<WindowOccluded>();
+    let mut extract = SubApp::new();
+    extract.set_extract(|main, _| {
+        let state = lock(&main.resource::<RenderPaceBridge>().0);
+        // A request must still be pending when the frame reaches extraction.
+        assert!(state.request.is_some());
+        assert!(state.result.is_none());
+    });
+    app.insert_sub_app(RenderExtractApp, extract);
+    app.add_plugins(FramePacingPlugin);
+    for _ in 0..2 {
+        app.update();
+        let state = lock(&app.world().resource::<RenderPaceBridge>().0);
+        assert!(state.request.is_none());
+        assert!(state.result.is_some());
+    }
 }

@@ -70,7 +70,7 @@ pub fn vrr_target_fps(
 ///
 /// VRR pairs its pacing with tearing-free presentation (`AutoVsync` for `r_swapInterval 0`,
 /// `Fifo` for `1`) and a 1-frame GPU queue; without it the standard
-/// [`present_mode_for_swap_interval`] and Bevy's default latency are restored.
+/// [`present_mode_for_swap_interval`] and platform latency are restored.
 #[must_use]
 pub fn swapchain_settings_for(
     swap_interval: i32,
@@ -83,7 +83,10 @@ pub fn swapchain_settings_for(
         };
         (mode, NonZeroU32::new(1))
     } else {
-        (present_mode_for_swap_interval(swap_interval), None)
+        (
+            present_mode_for_swap_interval(swap_interval),
+            super::DEFAULT_FRAME_LATENCY,
+        )
     }
 }
 

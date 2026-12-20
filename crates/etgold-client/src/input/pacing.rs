@@ -3,8 +3,8 @@
 //! timing readout. `com_maxfps` only sets the fixed simulation / usercmd tick
 //! ([`tick_interval_msec`]).
 //!
-//! The wait runs in `RenderApp` `PostCleanup`, after the frame was submitted and presented, and
-//! the next frame's [`Time<Real>`] is pinned to the release instant (via
+//! Wait after handing the frame to the render thread (or after presentation without pipelining).
+//! The next frame's [`Time<Real>`] is pinned to the release instant (via
 //! [`TimeUpdateStrategy::ManualInstant`]) so input is sampled right after wake-up, like ET:Legacy
 //! `Com_Frame`. With VSync at or below the cap the swapchain paces alone. While a demo video is
 //! captured the capture owns the clock; the limiter only naps through its held-back steps.
@@ -17,9 +17,11 @@ mod tests;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use bevy::ecs::schedule::ScheduleLabel;
 use bevy::ecs::system::SystemParam;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
+use bevy::render::pipelined_rendering::RenderExtractApp;
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::time::{TimeSystems, TimeUpdateStrategy};
 use bevy::window::{
@@ -33,6 +35,14 @@ use crate::demo_play::VideoCapture;
 use crate::diagnostics::RenderWorkloadStats;
 use crate::render::MapLoadState;
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
+
+/// Bevy 0.20 copies the requested queue depth when it first extracts the window.
+/// Request two Metal drawables at creation so the compositor can queue one frame.
+pub const DEFAULT_FRAME_LATENCY: Option<std::num::NonZeroU32> = if cfg!(target_os = "macos") {
+    std::num::NonZeroU32::new(1)
+} else {
+    None
+};
 
 pub use self::telemetry::{FramePhaseSummary, FramePhaseTelemetry};
 
@@ -178,9 +188,7 @@ pub struct FramePacer {
     speeds_last_print_ms: u64,
 }
 
-/// Request handed from Main `Last` to `RenderApp` `PostCleanup` so the sleep/spin runs *after*
-/// the swapchain frame is submitted and presented (zero artificial sleep between simulation and
-/// rendering, and fresh OS inputs right after wake-up, matching ET:Legacy `Com_Frame`).
+/// Request handed off in `Last` to pace the next input poll after render extraction.
 #[derive(Debug, Clone, Copy)]
 enum RenderPaceRequest {
     /// Video capture owns `TimeUpdateStrategy`; nap through its backpressure stall only.
@@ -214,7 +222,7 @@ impl RenderPaceRequest {
     }
 }
 
-/// Measurement produced by `RenderApp` `PostCleanup` and consumed in the next frame's `First`
+/// Measurement produced after extraction and consumed in the next frame's `First`
 /// before [`TimeSystems`].
 #[derive(Debug, Clone, Copy)]
 struct RenderPaceResult {
@@ -233,7 +241,7 @@ struct RenderPaceState {
     result: Option<RenderPaceResult>,
 }
 
-/// Pacing request / result shared between the main world and the `RenderApp` sub-app.
+/// Pacing request / result shared between the main world and the pacing sub-app.
 #[derive(Resource, Clone, Default)]
 struct RenderPaceBridge(Arc<Mutex<RenderPaceState>>);
 
@@ -263,23 +271,27 @@ impl Plugin for FramePacingPlugin {
             .insert_resource(telemetry)
             .add_systems(PostUpdate, display::apply_swap_interval_system);
 
-        let pipelined =
-            app.is_plugin_added::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
-        if !pipelined && let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-            let bridge = RenderPaceBridge::default();
+        let bridge = RenderPaceBridge::default();
+        if let Some(extract) = app.get_sub_app_mut(RenderExtractApp) {
+            // Bevy runs this sub-app on the main thread *after* sending the extracted
+            // world to the renderer and before winit polls events. Sleeping here lets
+            // rendering overlap the wait without holding up freshly sampled input.
+            let schedule = *extract.update_schedule.get_or_insert_with(|| Last.intern());
+            extract
+                .insert_resource(bridge.clone())
+                .add_systems(schedule, render_frame_limiter_system);
+        } else if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.insert_resource(bridge.clone()).add_systems(
                 Render,
                 render_frame_limiter_system.in_set(RenderSystems::PostCleanup),
             );
-            app.insert_resource(bridge)
-                .add_systems(First, apply_render_pace_system.before(TimeSystems))
-                .add_systems(Last, prepare_render_pace_system);
         } else {
-            // Pipelined apps (where `RenderApp` runs concurrently on a background thread) and
-            // headless apps without a render sub-app pace directly in `Last` so simulation and
-            // rendering overlap without racing on `TimeUpdateStrategy::ManualInstant`.
             app.add_systems(Last, frame_limiter_system);
+            return;
         }
+        app.insert_resource(bridge)
+            .add_systems(First, apply_render_pace_system.before(TimeSystems))
+            .add_systems(Last, prepare_render_pace_system);
     }
 }
 
@@ -544,8 +556,8 @@ impl PaceRecorder<'_> {
     }
 }
 
-/// `First` (before [`TimeSystems`]): pins this frame's [`Time<Real>`] to the whole-msec instant
-/// released by [`render_frame_limiter_system`] right after the previous frame presented.
+/// `First` (before [`TimeSystems`]): pins this frame's [`Time<Real>`] to the instant
+/// released by [`render_frame_limiter_system`] after the previous frame was extracted.
 fn apply_render_pace_system(
     bridge: Res<RenderPaceBridge>,
     mut pacer: ResMut<FramePacer>,
@@ -576,9 +588,7 @@ fn prepare_render_pace_system(
     }
 }
 
-/// `Render` (`RenderSystems::PostCleanup`): sleeps/spins until the next frame boundary *after*
-/// the current frame has been submitted and presented, right before `winit` polls fresh input
-/// for the next frame.
+/// Wait before the next input poll, after handing off the current frame.
 fn render_frame_limiter_system(bridge: Res<RenderPaceBridge>) {
     let request = lock(&bridge.0).request.take();
     if let Some(res) = request.and_then(RenderPaceRequest::run) {
@@ -586,7 +596,7 @@ fn render_frame_limiter_system(bridge: Res<RenderPaceBridge>) {
     }
 }
 
-/// `Last` fallback for pipelined / headless apps: sleeps / spins until the next frame boundary
+/// `Last` fallback for headless apps: sleeps / spins until the next frame boundary
 /// and pins the next frame's [`Time<Real>`] to the release instant.
 fn frame_limiter_system(
     mut inputs: PaceInputs,
