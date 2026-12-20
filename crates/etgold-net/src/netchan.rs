@@ -398,8 +398,8 @@ fn xor_scramble(payload: &mut [u8], start: usize, mut key: u8, cmd: &[u8], strip
         }
         let safe = &safe_buf[..cmd_len];
         let mut index = 0usize;
-        let mut chunks = tail.chunks_exact_mut(2);
-        for pair in &mut chunks {
+        let (pairs, remainder) = tail.as_chunks_mut::<2>();
+        for pair in pairs {
             if index + 1 < cmd_len {
                 key ^= safe[index];
                 pair[0] ^= key;
@@ -421,7 +421,7 @@ fn xor_scramble(payload: &mut [u8], start: usize, mut key: u8, cmd: &[u8], strip
                 index += 1;
             }
         }
-        if let Some(last) = chunks.into_remainder().first_mut() {
+        if let Some(last) = remainder.first_mut() {
             if index >= cmd_len {
                 index = 0;
             }

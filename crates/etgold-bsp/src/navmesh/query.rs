@@ -608,7 +608,7 @@ impl EgwNavMesh {
 #[must_use]
 pub fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, pos: Vec3) -> Vec3 {
     let count = poly.verts.len();
-    if count < 3 || count > MAX_NAV_VERTS_PER_POLY {
+    if !(3..=MAX_NAV_VERTS_PER_POLY).contains(&count) {
         return poly.center;
     }
 

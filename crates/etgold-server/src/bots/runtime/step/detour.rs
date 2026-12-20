@@ -682,7 +682,6 @@ pub(super) fn nearby_hulls(
 
 /// The work list also includes construction sites whose boxes describe the *future*
 /// structure. Only a currently destroyable objective has its intact boxes in play.
-#[cfg(test)]
 fn add_objective_hulls(
     hulls: &mut Vec<HullFootprint>,
     objectives: &[BotMapObjective],
