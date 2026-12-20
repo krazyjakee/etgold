@@ -5,8 +5,8 @@ use super::history::Snapshot;
 use crate::error::NetError;
 use crate::msg::MsgWriter;
 use crate::protocol::{
-    EntityState, ProtocolProfile, SvcOp, ZERO_ENTITY_RAW_FIELDS, write_delta_entity,
-    write_delta_entity_raw, write_delta_playerstate,
+    ENTITY_RAW_FIELDS, EntityState, ProtocolProfile, SvcOp, ZERO_ENTITY_RAW_FIELDS,
+    write_delta_entity, write_delta_entity_raw, write_delta_playerstate,
 };
 
 /// Write a complete `svc_gamestate` message (including the leading `SvcOp::Gamestate` opcode).
@@ -186,5 +186,115 @@ fn write_snapshot_with<'a>(
     }
 
     writer.write_bits(entitynum_none, entity_num_bits)?;
+    Ok(())
+}
+
+/// Write an `svc_snapshot` using pre-marshaled `[u32; ENTITY_RAW_FIELDS]` tables for `snap`,
+/// `old_snap`, and `baselines`, calling [`write_delta_entity_raw`] directly to avoid re-marshaling
+/// 71-field `EntityState` structs per client.
+///
+/// Bit-for-bit identical to [`write_snapshot`] / [`write_snapshot_with_slice`].
+pub fn write_snapshot_with_raw(
+    writer: &mut MsgWriter,
+    snap: &Snapshot,
+    snap_entities_raw: &[[u32; ENTITY_RAW_FIELDS]],
+    old_snap: Option<(&Snapshot, &[[u32; ENTITY_RAW_FIELDS]])>,
+    baselines_raw: &[[u32; ENTITY_RAW_FIELDS]],
+    profile: ProtocolProfile,
+) -> Result<(), NetError> {
+    if snap.entities.len() != snap_entities_raw.len() {
+        return Err(NetError::Protocol(format!(
+            "write_snapshot_with_raw: snap raw slice len {} != entities len {}",
+            snap_entities_raw.len(),
+            snap.entities.len()
+        )));
+    }
+    if let Some((old, old_raw)) = old_snap
+        && old.entities.len() != old_raw.len()
+    {
+        return Err(NetError::Protocol(format!(
+            "write_snapshot_with_raw: old raw slice len {} != entities len {}",
+            old_raw.len(),
+            old.entities.len()
+        )));
+    }
+
+    writer.write_byte(SvcOp::Snapshot as u8)?;
+    writer.write_long(snap.server_time)?;
+
+    let delta_byte: u8 = match old_snap {
+        Some((old, _)) if snap.message_num > old.message_num => {
+            let diff = i64::from(snap.message_num) - i64::from(old.message_num);
+            u8::try_from(diff).unwrap_or(0)
+        }
+        _ => 0,
+    };
+    writer.write_byte(delta_byte)?;
+    writer.write_byte(snap.snap_flags)?;
+
+    writer.write_byte(snap.area_mask.len() as u8)?;
+    writer.write_data(&snap.area_mask)?;
+
+    write_delta_playerstate(
+        writer,
+        old_snap.map(|(o, _)| &o.player_state),
+        &snap.player_state,
+        profile,
+    )?;
+
+    let (old_ents, old_raw) = old_snap.map_or((&[][..], &[][..]), |(o, r)| {
+        (o.entities.as_slice(), r)
+    });
+    let new_ents = snap.entities.as_slice();
+    let entity_num_bits = profile.entity_num_bits();
+    let entitynum_none = profile.entitynum_none();
+    for ent in new_ents {
+        if ent.number < 0 || ent.number >= entitynum_none {
+            return Err(NetError::Protocol(format!(
+                "write_snapshot: entity number {} out of range for {profile:?}",
+                ent.number
+            )));
+        }
+    }
+
+    let mut old_idx = 0usize;
+    let mut new_idx = 0usize;
+
+    while old_idx < old_ents.len() || new_idx < new_ents.len() {
+        let old_num = old_ents.get(old_idx).map_or(i32::MAX, |e| e.number);
+        let new_num = new_ents.get(new_idx).map_or(i32::MAX, |e| e.number);
+
+        if new_num == old_num {
+            write_delta_entity_raw(
+                writer,
+                &old_raw[old_idx],
+                &snap_entities_raw[new_idx],
+                new_num,
+                false,
+                profile,
+            )?;
+            old_idx += 1;
+            new_idx += 1;
+        } else if new_num < old_num {
+            let base_raw = baselines_raw
+                .get(new_num as usize)
+                .unwrap_or(&ZERO_ENTITY_RAW_FIELDS);
+            write_delta_entity_raw(
+                writer,
+                base_raw,
+                &snap_entities_raw[new_idx],
+                new_num,
+                true,
+                profile,
+            )?;
+            new_idx += 1;
+        } else {
+            writer.write_bits_bitstream(old_num, entity_num_bits)?;
+            writer.write_bit(true)?; // remove
+            old_idx += 1;
+        }
+    }
+
+    writer.write_bits_bitstream(entitynum_none, entity_num_bits)?;
     Ok(())
 }

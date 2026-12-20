@@ -12,7 +12,7 @@ use crate::error::NetError;
 use crate::msg::{MAX_MSGLEN, MsgReader};
 use crate::protocol::{
     EntityState, MAX_CONFIGSTRINGS, ProtocolProfile, SvcOp, read_delta_entity,
-    read_delta_entity_opt,
+    read_delta_entity_after_remove_bit,
 };
 use crate::systeminfo::CS_SYSTEMINFO;
 
@@ -281,23 +281,48 @@ pub fn parse_packet_entities(
     baselines: &BTreeMap<u16, EntityState>,
     profile: ProtocolProfile,
 ) -> Result<Vec<EntityState>, NetError> {
-    parse_packet_entities_with(
+    let mut out = Vec::new();
+    parse_packet_entities_with_into(
         reader,
         old_entities,
         |num| baselines.get(&(num as u16)),
         profile,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+/// Parse the delta-encoded entity list of an `svc_snapshot` directly into `out`, reusing its
+/// allocation (`CL_ParsePacketEntities`).
+pub fn parse_packet_entities_into(
+    reader: &mut MsgReader<'_>,
+    old_entities: Option<&[EntityState]>,
+    baselines: &BTreeMap<u16, EntityState>,
+    profile: ProtocolProfile,
+    out: &mut Vec<EntityState>,
+) -> Result<(), NetError> {
+    parse_packet_entities_with_into(
+        reader,
+        old_entities,
+        |num| baselines.get(&(num as u16)),
+        profile,
+        out,
     )
 }
 
-pub(super) fn parse_packet_entities_with<'a>(
+pub(super) fn parse_packet_entities_with_into<'a>(
     reader: &mut MsgReader<'_>,
     old_entities: Option<&[EntityState]>,
     baseline_for: impl Fn(i32) -> Option<&'a EntityState>,
     profile: ProtocolProfile,
-) -> Result<Vec<EntityState>, NetError> {
+    out: &mut Vec<EntityState>,
+) -> Result<(), NetError> {
     let old_slice = old_entities.unwrap_or(&[]);
     let mut old_index = 0usize;
-    let mut out = Vec::with_capacity(old_slice.len());
+    out.clear();
+    if out.capacity() < old_slice.len() {
+        out.reserve(old_slice.len() - out.capacity());
+    }
     let default_baseline = EntityState::default();
     let max_gentities = profile.max_gentities();
     let max_gentities_i32 = max_gentities as i32;
@@ -311,7 +336,7 @@ pub(super) fn parse_packet_entities_with<'a>(
     let mut last_new_num = -1i32;
 
     loop {
-        let new_num = reader.read_bits(entity_num_bits)?;
+        let new_num = reader.read_bits_bitstream(entity_num_bits)?;
         if new_num >= entitynum_none {
             break;
         }
@@ -334,32 +359,38 @@ pub(super) fn parse_packet_entities_with<'a>(
             ));
         }
 
+        let copy_start = old_index;
         while old_num < new_num {
-            out.push(old_slice[old_index]);
             old_index += 1;
             old_num = next_old_num(old_index);
         }
+        if old_index > copy_start {
+            out.extend_from_slice(&old_slice[copy_start..old_index]);
+        }
 
         if old_num == new_num {
-            if let Some(state) =
-                read_delta_entity_opt(reader, &old_slice[old_index], new_num, profile)?
-            {
-                out.push(state);
+            if !reader.read_bit()? {
+                out.push(old_slice[old_index]);
+                let slot = out.last_mut().expect("just pushed");
+                slot.number = new_num;
+                read_delta_entity_after_remove_bit(reader, slot, profile)?;
             }
             old_index += 1;
             old_num = next_old_num(old_index);
         } else {
             let base = baseline_for(new_num).unwrap_or(&default_baseline);
-            if let Some(state) = read_delta_entity_opt(reader, base, new_num, profile)? {
-                out.push(state);
+            if !reader.read_bit()? {
+                out.push(*base);
+                let slot = out.last_mut().expect("just pushed");
+                slot.number = new_num;
+                read_delta_entity_after_remove_bit(reader, slot, profile)?;
             }
         }
     }
 
-    while old_index < old_slice.len() {
-        out.push(old_slice[old_index]);
-        old_index += 1;
+    if old_index < old_slice.len() {
+        out.extend_from_slice(&old_slice[old_index..]);
     }
 
-    Ok(out)
+    Ok(())
 }

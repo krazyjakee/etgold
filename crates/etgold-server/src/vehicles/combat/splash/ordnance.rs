@@ -129,7 +129,7 @@ impl NativeVehicleGameHost {
         self.ordnance.live.push(o);
     }
 
-    fn fill_player_bodies(&self, bodies: &mut Vec<ProjectileHitBody>) {
+    pub(in crate::vehicles) fn fill_player_bodies(&self, bodies: &mut Vec<ProjectileHitBody>) {
         bodies.clear();
         for (&client, p) in &self.players {
             if p.spectator || p.health <= 0 || p.seat.is_some() {
@@ -146,7 +146,7 @@ impl NativeVehicleGameHost {
                 maxs: p.wire_ps.origin + maxs,
             });
         }
-        bodies.sort_unstable_by_key(|b| b.client);
+        debug_assert!(bodies.windows(2).all(|w| w[0].client < w[1].client));
     }
 
     /// g_missile.c:sEntWillTriggerMine: a player body (alive or wounded, not in limbo or gibbed)
@@ -424,7 +424,12 @@ impl NativeVehicleGameHost {
                     }
                     Motion::Moving => {}
                 }
-                if !remove && !o.path.is_moving() && kind.bounces() {
+                if !remove
+                    && !o.path.is_moving()
+                    && kind.bounces()
+                    && (matches!(motion, Motion::Stopped { .. })
+                        || o.ground_entity != ENTITYNUM_WORLD)
+                {
                     if let Some(id) = ordnance::support_entity(world, o.origin, kind.bounds()) {
                         // The last bounce can report a wall, body or stale ground contact.
                         o.ground_entity = id;

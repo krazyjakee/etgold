@@ -108,8 +108,38 @@ impl BotFillMode {
     }
 }
 
+/// Compile-time 64-bit mask of all `COMBAT_WEAPON_IDS` (`0..64`) for `trailing_zeros()` iteration.
+const COMBAT_WEAPON_MASK: u64 = {
+    let mut mask = 0u64;
+    let mut i = 0;
+    while i < COMBAT_WEAPON_IDS.len() {
+        let wid = COMBAT_WEAPON_IDS[i];
+        if wid >= 0 && wid < 64 {
+            mask |= 1u64 << (wid as u32);
+        }
+        i += 1;
+    }
+    mask
+};
+
+/// Priority rank (`0..COMBAT_WEAPON_IDS.len()`, or `u8::MAX`) matching `COMBAT_WEAPON_IDS` order
+/// so `ammo_fraction` always measures the highest-priority primary combat firearm regardless of
+/// bit-index iteration order.
+const COMBAT_WEAPON_RANK: [u8; 64] = {
+    let mut ranks = [u8::MAX; 64];
+    let mut i = 0;
+    while i < COMBAT_WEAPON_IDS.len() {
+        let wid = COMBAT_WEAPON_IDS[i];
+        if wid >= 0 && wid < 64 {
+            ranks[wid as usize] = i as u8;
+        }
+        i += 1;
+    }
+    ranks
+};
+
 /// Maximum combat weapons tracked inline on [`BotPlayerObservation`] without heap allocation.
-const MAX_TRACKED_COMBAT_WEAPONS: usize = 16;
+pub(super) const MAX_TRACKED_COMBAT_WEAPONS: usize = 16;
 
 /// Compact inline weapon ammo entry extracted from `PlayerState` (`6` bytes, zero heap alloc).
 #[derive(Debug, Clone, Copy, Default)]
@@ -261,16 +291,20 @@ impl BotPlayerObservation {
             .unwrap_or(0);
         let ammo_in_clip = i32::from(ps.ammoclip[clip_slot]);
         let ammo_reserve = i32::from(ps.ammo[ammo_slot]);
-        // Extract owned combat weapons + sustain ammo fraction in a single pass over
-        // `COMBAT_WEAPON_IDS` (measured from the primary combat firearm, not utility tools, so
+        // Extract owned combat weapons + sustain ammo fraction in a single bit-scan over
+        // `ps.weapons` masked to `COMBAT_WEAPON_MASK`, preserving `COMBAT_WEAPON_IDS` priority for
+        // `ammo_fraction` (measured from the primary combat firearm, not utility tools, so
         // switching to binoculars/ammo pack never flips `ammo_fraction` to 0.0 or 1.0).
         let mut owned_weapons = [CompactWeaponAmmo::default(); MAX_TRACKED_COMBAT_WEAPONS];
         let mut owned_weapons_len = 0u8;
         let mut ammo_fraction: Option<f32> = None;
-        for &wid in COMBAT_WEAPON_IDS {
-            if !owns_weapon(ps.weapons, wid) {
-                continue;
-            }
+        let mut best_ammo_rank = u8::MAX;
+        let weapons_u64 =
+            u64::from(ps.weapons[0] as u32) | (u64::from(ps.weapons[1] as u32) << 32);
+        let mut combat_mask = weapons_u64 & COMBAT_WEAPON_MASK;
+        while combat_mask != 0 {
+            let wid = combat_mask.trailing_zeros() as i32;
+            combat_mask &= combat_mask - 1;
             let w_entry = weapon_entry(wid);
             let w_clip_slot = usize::try_from(w_entry.clip_index)
                 .ok()
@@ -290,10 +324,12 @@ impl BotPlayerObservation {
                 };
                 owned_weapons_len += 1;
             }
-            if ammo_fraction.is_none()
+            let rank = COMBAT_WEAPON_RANK[wid as usize];
+            if rank < best_ammo_rank
                 && w_entry.use_ammo
                 && (w_entry.kind & WEAPON_TYPE_GRENADE) == 0
             {
+                best_ammo_rank = rank;
                 let max_ammo = w_entry.max_ammo.max(w_entry.max_clip).max(1);
                 ammo_fraction = Some(
                     ((i32::from(clip_i16) + i32::from(reserve_i16)).max(0) as f32
@@ -390,29 +426,36 @@ impl BotPlayerObservation {
         }
     }
 
-    pub(super) fn owned_weapons_ammo(&self) -> Vec<OwnedWeaponAmmo> {
-        let len = usize::from(self.owned_weapons_len);
-        let mut out = Vec::with_capacity(len);
-        for w in &self.owned_weapons[..len] {
-            out.push(OwnedWeaponAmmo {
+    pub(super) fn fill_owned_weapons_ammo(
+        &self,
+        out: &mut [OwnedWeaponAmmo; MAX_TRACKED_COMBAT_WEAPONS],
+    ) -> usize {
+        let len = usize::from(self.owned_weapons_len).min(MAX_TRACKED_COMBAT_WEAPONS);
+        for (dst, w) in out[..len].iter_mut().zip(&self.owned_weapons[..len]) {
+            *dst = OwnedWeaponAmmo {
                 weapon_id: w.weapon_id,
                 clip: i32::from(w.clip),
                 reserve: i32::from(w.reserve),
-            });
+            };
         }
-        out
+        len
     }
 
-    pub(super) fn usable_anti_armor_weapon_ids(&self, level_time_ms: i32) -> Vec<i32> {
-        let len = usize::from(self.owned_weapons_len);
-        let mut out = Vec::with_capacity(len + 4);
+    pub(super) fn fill_usable_anti_armor_weapon_ids(
+        &self,
+        level_time_ms: i32,
+        out: &mut [i32; MAX_TRACKED_COMBAT_WEAPONS + 4],
+    ) -> usize {
+        let len = usize::from(self.owned_weapons_len).min(MAX_TRACKED_COMBAT_WEAPONS);
+        let mut count = 0usize;
         for w in &self.owned_weapons[..len] {
             let wid = i32::from(w.weapon_id);
             let wd = weapon_entry(wid);
             if wd.use_ammo && i32::from(w.clip) + i32::from(w.reserve) <= 0 {
                 continue;
             }
-            out.push(wid);
+            out[count] = wid;
+            count += 1;
         }
         let elapsed_ms = i64::from(level_time_ms) - i64::from(self.class_weapon_time);
         let charge_ms = match self.class {
@@ -424,10 +467,11 @@ impl BotPlayerObservation {
         let full_charge_ready = elapsed_ms >= charge_ms;
         for wid in [WP_DYNAMITE, WP_SATCHEL, WP_SMOKE_MARKER, WP_BINOCULARS] {
             if owns_weapon(self.weapons, wid) && (wid == WP_SATCHEL || full_charge_ready) {
-                out.push(wid);
+                out[count] = wid;
+                count += 1;
             }
         }
-        out
+        count
     }
 
     pub(super) fn has_weapon(&self, weapon: i32) -> bool {

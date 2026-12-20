@@ -113,18 +113,19 @@ pub use pacing::{
 };
 pub use protocol::{
     ANIM_BITS, CABINET_INFINITE_STOCK, CLASSIC_MAX_CLIENTS, CMD_BACKUP, CMD_MASK, CS_PLAYERS,
-    CS_PLAYERS_EXT, ClcOp, ClientBitset, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState,
-    FLOAT_INT_BIAS, FLOAT_INT_BITS, GENTITYNUM_BITS, MAX_CLIENT_BITSET_BYTES, MAX_CONFIGSTRINGS,
-    MAX_GENTITIES, MAX_HOLDABLE, MAX_MAP_AREA_BYTES, MAX_PACKET_USERCMDS, MAX_PERSISTANT,
-    MAX_POWERUPS, MAX_PS_EVENTS, MAX_RELIABLE_COMMANDS, MAX_STATS, MAX_WEAPONS,
+    CS_PLAYERS_EXT, ClcOp, ClientBitset, ENTITY_RAW_FIELDS, ENTITY_STATE_FIELDS, ENTITYNUM_NONE,
+    EntityState, FLOAT_INT_BIAS, FLOAT_INT_BITS, GENTITYNUM_BITS, MAX_CLIENT_BITSET_BYTES,
+    MAX_CONFIGSTRINGS, MAX_GENTITIES, MAX_HOLDABLE, MAX_MAP_AREA_BYTES, MAX_PACKET_USERCMDS,
+    MAX_PERSISTANT, MAX_POWERUPS, MAX_PS_EVENTS, MAX_RELIABLE_COMMANDS, MAX_STATS, MAX_WEAPONS,
     NATIVE_CABINET_STATIC_STAND_DENSITY, NATIVE_ENTITY_STATE_FIELDS, NATIVE_ENTITYNUM_NONE,
     NATIVE_GENTITYNUM_BITS, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES, NATIVE_PLAYER_STATE_FIELDS,
     NetFieldSpec, PACKET_BACKUP, PACKET_MASK, PLAYER_STATE_FIELDS, POSITION_COARSE_STEP,
     POSITION_FULL_DISTANCE_SQ, POSITION_MEDIUM_DISTANCE_SQ, POSITION_MEDIUM_STEP, PROTOCOL_VERSION,
     PlayerState, PositionPrecision, ProtocolProfile, SvcOp, Trajectory, TrajectoryType, UserCmd,
-    buttons, delta_entity_bit_len, player_configstring_index, quantize_position, read_delta_entity,
+    ZERO_ENTITY_RAW_FIELDS, buttons, delta_entity_bit_len, delta_entity_bit_len_raw,
+    player_configstring_index, quantize_position, read_delta_entity, read_delta_entity_into,
     read_delta_playerstate, read_delta_usercmd_key, select_position_precision, write_delta_entity,
-    write_delta_playerstate, write_delta_usercmd_key,
+    write_delta_entity_raw, write_delta_playerstate, write_delta_usercmd_key,
 };
 pub use server_cmd::{
     ERR_BCS_OVERFLOW, ERR_CS_RANGE, ERR_RELIABLE_CYCLED_OUT, ServerCommandAction,
@@ -134,15 +135,17 @@ pub use server_msg::{
     ClientMessage, DEFAULT_MASTER_HEARTBEAT, FLATLINE_HEARTBEAT,
     MAX_CLIENT_RELIABLE_COMMANDS_PER_PACKET, ServerOobRequest, build_challenge_response,
     build_connect_response, build_master_heartbeat, build_oob_error_dialog, build_oob_print_reply,
-    build_server_message, build_server_message_into, encode_server_message, parse_client_message,
+    build_server_message, build_server_message_into, build_server_message_with_raw_into,
+    encode_server_message, parse_client_message,
     parse_client_message_into, parse_server_oob_packet, write_download_error,
     write_download_www_redirect, write_server_command,
 };
 pub use snapshot::{
     DL_FLAG_DISCON, DL_FLAG_URL, DLTYPE_WWW, DownloadBlock, DownloadMessage, Gamestate,
     InlineAreaMask, ServerEvent, ServerMessage, Snapshot, SnapshotHistory, parse_download,
-    parse_gamestate, parse_packet_entities, parse_server_message, write_download_block,
-    write_gamestate, write_snapshot, write_snapshot_with_slice,
+    parse_gamestate, parse_packet_entities, parse_packet_entities_into, parse_server_message,
+    write_download_block, write_gamestate, write_snapshot, write_snapshot_with_raw,
+    write_snapshot_with_slice,
 };
 pub use systeminfo::{
     CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY,

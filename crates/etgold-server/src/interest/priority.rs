@@ -6,7 +6,7 @@ mod state;
 use std::collections::BTreeMap;
 
 use etgold_net::far_noise::{is_far_noise_entity, profile_accepts_far_noise};
-use etgold_net::protocol::ENTITY_RAW_FIELDS;
+use etgold_net::protocol::{ENTITY_RAW_FIELDS, ZERO_ENTITY_RAW_FIELDS, delta_entity_bit_len_raw};
 use etgold_net::{EntityState, MAX_MSGLEN, MsgWriter, ProtocolProfile};
 use etgold_physics::CollisionWorld;
 use glam::Vec3;
@@ -14,13 +14,13 @@ use glam::Vec3;
 pub use self::state::{ClientInterestState, InterestResult};
 use super::grid::{ObserverChaseCamera, ObserverView, SpatialGrid, TrackedEntity};
 use super::los::{
-    PrecomputedObserverPeeks, PrecomputedTargetSamples, TickContext, is_enemy_visible_precomputed,
-    points_in_pvs,
+    PrecomputedObserverPeeks, PrecomputedTargetSamples, TickContext, is_enemy_visible_lazy,
+    is_enemy_visible_precomputed, points_in_pvs, pvs_point_visible_with_row,
 };
 use super::mtu::{
     AssembledSnapshotEntities, DELTA_MEASURE_BUFFER_BYTES, DynamicMtuBudget,
     extrapolated_carry_state, measure_delta_entity_bits, measure_delta_entity_bits_with_to_raw,
-    merge_carry_forward_entities_into,
+    merge_carry_forward_entities_into, merge_carry_forward_entities_with_raw_into,
 };
 
 /// Distance (Quake units) within which relevant entities accumulate priority to emit every tick
@@ -127,7 +127,7 @@ impl GenerationMarks {
 
 /// Reusable per-worker scratch buffers with generation stamps, eliminating per-observer
 /// `HashSet<i32>` and temporary `Vec` heap allocations on the hot interest-management path.
-pub(super) struct WorkerScratch {
+pub(crate) struct WorkerScratch {
     candidate_indices: Vec<usize>,
     relevant_marks: GenerationMarks,
     enemy_visible_marks: GenerationMarks,
@@ -137,6 +137,8 @@ pub(super) struct WorkerScratch {
     eligible: Vec<(f32, usize, bool)>,
     all_visible_enemy_indices: Vec<usize>,
     updated_entities: Vec<EntityState>,
+    updated_raws: Vec<[u32; ENTITY_RAW_FIELDS]>,
+    updated_order: Vec<(i32, u32)>,
     emitted_enemies: Vec<i32>,
     deferred_enemies: Vec<i32>,
     carry_bits: Vec<usize>,
@@ -156,6 +158,8 @@ impl WorkerScratch {
             eligible: Vec::new(),
             all_visible_enemy_indices: Vec::new(),
             updated_entities: Vec::new(),
+            updated_raws: Vec::new(),
+            updated_order: Vec::new(),
             emitted_enemies: Vec::new(),
             deferred_enemies: Vec::new(),
             carry_bits: Vec::new(),
@@ -164,7 +168,7 @@ impl WorkerScratch {
         }
     }
 
-    pub(super) fn snapshot_writer(&mut self) -> &mut MsgWriter {
+    pub(crate) fn snapshot_writer(&mut self) -> &mut MsgWriter {
         self.tx_msg_writer
             .get_or_insert_with(|| MsgWriter::new(MAX_MSGLEN))
     }
@@ -179,6 +183,8 @@ impl WorkerScratch {
         self.eligible.clear();
         self.all_visible_enemy_indices.clear();
         self.updated_entities.clear();
+        self.updated_raws.clear();
+        self.updated_order.clear();
         self.emitted_enemies.clear();
         self.deferred_enemies.clear();
     }
@@ -254,6 +260,41 @@ fn evaluate_relevancy_and_priority(
     let mut local_obs_peeks: Option<PrecomputedObserverPeeks> = None;
     let mut local_chase_peeks: Option<Option<PrecomputedObserverPeeks>> = None;
 
+    // Pre-fetch the observer's cluster PVS bitset row(s) ONCE per observer when precomputed PVS
+    // context is active, turning inner-loop PVS tests into O(1) bit checks + `areas_connected`.
+    let precomputed_obs_pvs = match (tick_ctx, observer_idx) {
+        (Some(ctx), Some(obs_i)) => {
+            let obs_pvs = ctx.observer_pvs[obs_i];
+            let eye_row = if ctx.world_pvs_mode.has_vis {
+                world.cluster_pvs(obs_pvs.eye.cluster)
+            } else {
+                None
+            };
+            let chase_eye_row = if ctx.world_pvs_mode.has_vis {
+                obs_pvs
+                    .chase_eye
+                    .and_then(|p| world.cluster_pvs(p.cluster))
+            } else {
+                None
+            };
+            let chase_pivot_row = if ctx.world_pvs_mode.has_vis {
+                obs_pvs
+                    .chase_pivot
+                    .and_then(|p| world.cluster_pvs(p.cluster))
+            } else {
+                None
+            };
+            Some((
+                ctx.world_pvs_mode,
+                obs_pvs,
+                eye_row,
+                chase_eye_row,
+                chase_pivot_row,
+            ))
+        }
+        _ => None,
+    };
+
     for &idx in &scratch.candidate_indices {
         let Some(entity) = entities.get(idx) else {
             continue;
@@ -301,16 +342,28 @@ fn evaluate_relevancy_and_priority(
                 continue;
             }
 
-            let visible = if let (Some(ctx), Some(obs_i)) = (tick_ctx, observer_idx) {
+            let visible = if let (
+                Some(ctx),
+                Some(obs_i),
+                Some((pvs_mode, obs_pvs, eye_row, chase_eye_row, _)),
+            ) = (tick_ctx, observer_idx, precomputed_obs_pvs)
+            {
                 let sym_probe = ctx
                     .entity_to_observer
                     .get(idx)
                     .copied()
                     .filter(|&v| v != u32::MAX)
                     .map(|other_i| (ctx.sym_cache, obs_i, other_i as usize, ctx.observer_peeks));
-                let primary_vis = is_enemy_visible_precomputed(
+                let primary_vis = is_enemy_visible_lazy(
                     world,
+                    pvs_mode,
                     &ctx.observer_peeks[obs_i],
+                    obs_pvs.eye,
+                    eye_row,
+                    None,
+                    entity,
+                    &ctx.entity_base_geom[idx],
+                    ctx.entity_pvs[idx],
                     &ctx.target_samples[idx],
                     sym_probe,
                 );
@@ -320,9 +373,16 @@ fn evaluate_relevancy_and_priority(
                         .get(obs_i)
                         .and_then(Option::as_ref)
                         .is_some_and(|chase_peeks| {
-                            is_enemy_visible_precomputed(
+                            is_enemy_visible_lazy(
                                 world,
+                                pvs_mode,
                                 chase_peeks,
+                                obs_pvs.chase_eye.unwrap_or_default(),
+                                chase_eye_row,
+                                obs_pvs.chase_pivot,
+                                entity,
+                                &ctx.entity_base_geom[idx],
+                                ctx.entity_pvs[idx],
                                 &ctx.target_samples[idx],
                                 None,
                             )
@@ -363,29 +423,79 @@ fn evaluate_relevancy_and_priority(
                 scratch.all_visible_enemy_indices.push(idx);
             }
         } else {
-            let center = if entity.mins.is_finite() && entity.maxs.is_finite() {
-                origin + (entity.mins + entity.maxs) * 0.5
-            } else {
-                origin
-            };
             // Far noise cues are heard over hills and through walls: they skip the PVS test.
-            let in_pvs = is_far_noise_entity(&entity.state)
-                || points_in_pvs(world, observer.eye_origin, origin)
-                || points_in_pvs(world, observer.eye_origin, center)
-                || chase_cam.is_some_and(|c| {
-                    points_in_pvs(world, c.eye_origin, origin)
-                        || points_in_pvs(world, c.eye_origin, center)
-                        || c.pivot_origin.is_some_and(|p| {
-                            points_in_pvs(world, p, origin) || points_in_pvs(world, p, center)
-                        })
-                });
+            let in_pvs = if is_far_noise_entity(&entity.state) {
+                true
+            } else if let (
+                Some(ctx),
+                Some((pvs_mode, obs_pvs, eye_row, chase_eye_row, chase_pivot_row)),
+            ) = (tick_ctx, precomputed_obs_pvs)
+            {
+                let (ent_origin_pvs, ent_center_pvs) = ctx.entity_pvs[idx];
+                pvs_point_visible_with_row(world, pvs_mode, obs_pvs.eye, eye_row, ent_origin_pvs)
+                    || (ent_center_pvs != ent_origin_pvs
+                        && pvs_point_visible_with_row(
+                            world,
+                            pvs_mode,
+                            obs_pvs.eye,
+                            eye_row,
+                            ent_center_pvs,
+                        ))
+                    || obs_pvs.chase_eye.is_some_and(|ce| {
+                        pvs_point_visible_with_row(
+                            world,
+                            pvs_mode,
+                            ce,
+                            chase_eye_row,
+                            ent_origin_pvs,
+                        ) || (ent_center_pvs != ent_origin_pvs
+                            && pvs_point_visible_with_row(
+                                world,
+                                pvs_mode,
+                                ce,
+                                chase_eye_row,
+                                ent_center_pvs,
+                            ))
+                    })
+                    || obs_pvs.chase_pivot.is_some_and(|cp| {
+                        pvs_point_visible_with_row(
+                            world,
+                            pvs_mode,
+                            cp,
+                            chase_pivot_row,
+                            ent_origin_pvs,
+                        ) || (ent_center_pvs != ent_origin_pvs
+                            && pvs_point_visible_with_row(
+                                world,
+                                pvs_mode,
+                                cp,
+                                chase_pivot_row,
+                                ent_center_pvs,
+                            ))
+                    })
+            } else {
+                let center = if entity.mins.is_finite() && entity.maxs.is_finite() {
+                    origin + (entity.mins + entity.maxs) * 0.5
+                } else {
+                    origin
+                };
+                points_in_pvs(world, observer.eye_origin, origin)
+                    || points_in_pvs(world, observer.eye_origin, center)
+                    || chase_cam.is_some_and(|c| {
+                        points_in_pvs(world, c.eye_origin, origin)
+                            || points_in_pvs(world, c.eye_origin, center)
+                            || c.pivot_origin.is_some_and(|p| {
+                                points_in_pvs(world, p, origin) || points_in_pvs(world, p, center)
+                            })
+                    })
+            };
             if !in_pvs {
                 continue;
             }
         }
 
         if entity.is_vehicle {
-            for &occ in &entity.vehicle_exposed_occupants {
+            for &occ in entity.exposed_occupants() {
                 if occ == observer.client_num {
                     continue;
                 }
@@ -454,7 +564,7 @@ fn evaluate_relevancy_and_priority(
             continue;
         }
         if entity.is_vehicle {
-            for &occ in &entity.vehicle_exposed_occupants {
+            for &occ in entity.exposed_occupants() {
                 if occ == observer.client_num {
                     continue;
                 }
@@ -617,8 +727,22 @@ fn lookup_baseline<'a>(
         .unwrap_or(default_baseline)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
+#[inline]
+fn lookup_baseline_raw<'a>(
+    num: i32,
+    flat_baselines_raw: Option<&'a [[u32; ENTITY_RAW_FIELDS]]>,
+) -> Option<&'a [u32; ENTITY_RAW_FIELDS]> {
+    let flat = flat_baselines_raw?;
+    Some(
+        usize::try_from(num)
+            .ok()
+            .and_then(|idx| flat.get(idx))
+            .unwrap_or(&ZERO_ENTITY_RAW_FIELDS),
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn evaluate_observer_with_dynamic_mtu_raw_into(
     world: &dyn CollisionWorld,
     grid: &SpatialGrid,
     entities: &[TrackedEntity],
@@ -627,10 +751,14 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     observer_idx: Option<usize>,
     interest_state: &mut ClientInterestState,
     budget: &DynamicMtuBudget<'_>,
+    old_raw: Option<&[[u32; ENTITY_RAW_FIELDS]]>,
+    last_sent_override: Option<Option<(&[EntityState], &[[u32; ENTITY_RAW_FIELDS]])>>,
     flat_baselines: Option<&[EntityState]>,
+    flat_baselines_raw: Option<&[[u32; ENTITY_RAW_FIELDS]]>,
     tick_ctx: Option<&TickContext<'_>>,
     scratch: &mut WorkerScratch,
     recycled_entities: Vec<EntityState>,
+    recycled_entities_raw: Vec<[u32; ENTITY_RAW_FIELDS]>,
     recycled_visible_enemies: Vec<i32>,
     mut recycled_relevant_nums: Vec<i32>,
 ) -> AssembledSnapshotEntities {
@@ -647,28 +775,24 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
 
     let remove_bits_each = (budget.profile.entity_num_bits() as usize) + 1;
     let old_ents_opt = budget.old_snap.map(|s| s.entities.as_slice());
-    let old_is_sorted =
-        old_ents_opt.is_some_and(|ents| ents.windows(2).all(|w| w[0].number < w[1].number));
+    let old_raw_valid = old_ents_opt
+        .zip(old_raw)
+        .and_then(|(ents, raws)| (raws.len() == ents.len()).then_some(raws));
+    if let Some(ents) = old_ents_opt {
+        debug_assert!(ents.windows(2).all(|w| w[0].number < w[1].number));
+    }
 
     let mut pending_removals = 0usize;
     if let Some(old_ents) = old_ents_opt {
-        if old_is_sorted {
-            let rel = &scratch.relevant_nums;
-            let mut rel_idx = 0usize;
-            for old_e in old_ents {
-                let num = old_e.number;
-                while rel_idx < rel.len() && rel[rel_idx] < num {
-                    rel_idx += 1;
-                }
-                if rel_idx >= rel.len() || rel[rel_idx] != num {
-                    pending_removals += 1;
-                }
+        let rel = &scratch.relevant_nums;
+        let mut rel_idx = 0usize;
+        for old_e in old_ents {
+            let num = old_e.number;
+            while rel_idx < rel.len() && rel[rel_idx] < num {
+                rel_idx += 1;
             }
-        } else {
-            for old_e in old_ents {
-                if scratch.relevant_nums.binary_search(&old_e.number).is_err() {
-                    pending_removals += 1;
-                }
+            if rel_idx >= rel.len() || rel[rel_idx] != num {
+                pending_removals += 1;
             }
         }
     }
@@ -680,11 +804,16 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     let default_baseline = EntityState::default();
 
     let track_sparse_cadence = budget.profile == ProtocolProfile::EtGoldNative;
+    let produce_raw = entity_raw_fields.is_some();
+    let use_external_last_sent = last_sent_override.is_some();
+
     let WorkerScratch {
         eligible,
         relevant_nums,
         all_visible_enemy_indices,
         updated_entities,
+        updated_raws,
+        updated_order,
         emitted_enemies,
         deferred_enemies,
         carry_bits,
@@ -693,23 +822,29 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         ..
     } = scratch;
     updated_entities.clear();
+    updated_raws.clear();
+    updated_order.clear();
     emitted_enemies.clear();
 
-    let last_sent_sorted = interest_state
-        .last_sent_entities
-        .windows(2)
-        .all(|w| w[0].number < w[1].number);
+    let (last_sent_slice, last_sent_raw_valid): (&[EntityState], Option<&[[u32; ENTITY_RAW_FIELDS]]>) =
+        match last_sent_override {
+            Some(Some((ents, raws))) => (ents, (raws.len() == ents.len()).then_some(raws)),
+            Some(None) => (&[], None),
+            None => (interest_state.last_sent_entities.as_slice(), None),
+        };
+    debug_assert!(last_sent_slice.windows(2).all(|w| w[0].number < w[1].number));
+
     // A throttled entity still costs bits until the client acknowledges its most
     // recently sent state (#184). Reserve those bits before spending the packet on
     // fresh updates (#272). A fresh update replaces its own carry, never both.
     let mut reserved_bits = 0usize;
     carry_bits.clear();
     if let Some(old) = old_ents_opt
-        && !interest_state.last_sent_entities.is_empty()
+        && !last_sent_slice.is_empty()
     {
         carry_bits.resize(entities.len(), 0);
-        let mut old_cursor = 0;
-        for last in &interest_state.last_sent_entities {
+        let mut old_cursor = 0usize;
+        for (last_idx, last) in last_sent_slice.iter().enumerate() {
             let num = last.number;
             let Some(idx) = grid
                 .entity_index(num)
@@ -717,20 +852,47 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             else {
                 continue;
             };
-            let ack = if old_is_sorted && last_sent_sorted {
-                advance_entity_state(old, &mut old_cursor, num)
-            } else {
-                find_entity_state(old, num, old_is_sorted)
-            };
+            let ack_idx = advance_entity_index(old, &mut old_cursor, num);
+            let ack = ack_idx.map(|i| &old[i]);
             if ack == Some(last) {
                 continue;
             }
-            let from = ack.unwrap_or_else(|| {
-                lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline)
-            });
-            if let Some(bits) =
+            let bits = if let Some(last_raws) = last_sent_raw_valid {
+                let to_raw = &last_raws[last_idx];
+                if let Some(ai) = ack_idx {
+                    if let Some(oraws) = old_raw_valid {
+                        delta_entity_bit_len_raw(&oraws[ai], to_raw, num, false, budget.profile)
+                    } else {
+                        measure_delta_entity_bits_with_to_raw(
+                            &old[ai],
+                            last,
+                            to_raw,
+                            &default_baseline,
+                            false,
+                            budget.profile,
+                        )
+                    }
+                } else if let Some(base_raw) = lookup_baseline_raw(num, flat_baselines_raw) {
+                    delta_entity_bit_len_raw(base_raw, to_raw, num, true, budget.profile)
+                } else {
+                    let base =
+                        lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline);
+                    measure_delta_entity_bits_with_to_raw(
+                        base,
+                        last,
+                        to_raw,
+                        &default_baseline,
+                        true,
+                        budget.profile,
+                    )
+                }
+            } else {
+                let from = ack.unwrap_or_else(|| {
+                    lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline)
+                });
                 measure_delta_entity_bits(delta_writer, from, last, ack.is_none(), budget.profile)
-            {
+            };
+            if let Some(bits) = bits {
                 carry_bits[idx] = bits;
                 reserved_bits += bits;
             }
@@ -752,33 +914,49 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             continue;
         }
 
-        let old_state = old_ents_opt.and_then(|ents| find_entity_state(ents, num, old_is_sorted));
+        let old_idx = old_ents_opt.and_then(|ents| find_entity_index(ents, num));
 
-        let (from_state, force) = if let Some(old) = old_state {
-            (old, false)
+        let delta_bits = if let Some(raws) = entity_raw_fields {
+            let to_raw = &raws[idx];
+            if let Some(oi) = old_idx {
+                if let Some(oraws) = old_raw_valid {
+                    delta_entity_bit_len_raw(&oraws[oi], to_raw, num, false, budget.profile)
+                } else {
+                    measure_delta_entity_bits_with_to_raw(
+                        &old_ents_opt.unwrap()[oi],
+                        &entity.state,
+                        to_raw,
+                        &default_baseline,
+                        false,
+                        budget.profile,
+                    )
+                }
+            } else if let Some(base_raw) = lookup_baseline_raw(num, flat_baselines_raw) {
+                delta_entity_bit_len_raw(base_raw, to_raw, num, true, budget.profile)
+            } else {
+                let base =
+                    lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline);
+                measure_delta_entity_bits_with_to_raw(
+                    base,
+                    &entity.state,
+                    to_raw,
+                    &default_baseline,
+                    true,
+                    budget.profile,
+                )
+            }
         } else {
-            let base = lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline);
-            (base, true)
+            let (from_state, force) = if let Some(oi) = old_idx {
+                (&old_ents_opt.unwrap()[oi], false)
+            } else {
+                let base =
+                    lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline);
+                (base, true)
+            };
+            measure_delta_entity_bits(delta_writer, from_state, &entity.state, force, budget.profile)
         };
 
-        let Some(delta_bits) = (if let Some(raws) = entity_raw_fields {
-            measure_delta_entity_bits_with_to_raw(
-                from_state,
-                &entity.state,
-                &raws[idx],
-                &default_baseline,
-                force,
-                budget.profile,
-            )
-        } else {
-            measure_delta_entity_bits(
-                delta_writer,
-                from_state,
-                &entity.state,
-                force,
-                budget.profile,
-            )
-        }) else {
+        let Some(delta_bits) = delta_bits else {
             continue;
         };
 
@@ -789,7 +967,12 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         reserved_bits = other_carries;
         available_bits -= delta_bits;
         used_delta_bits += delta_bits;
+        let slot = updated_entities.len() as u32;
         updated_entities.push(entity.state);
+        if produce_raw {
+            updated_raws.push(entity_raw_fields.unwrap()[idx]);
+            updated_order.push((num, slot));
+        }
         if track_sparse_cadence && (entity.is_player || entity.is_vehicle) {
             interest_state.record_fresh_cadence_sample(&entity.state);
         }
@@ -801,25 +984,27 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         }
     }
 
-    updated_entities.sort_by_key(|e| e.number);
+    if produce_raw {
+        updated_order.sort_unstable_by_key(|&(n, _)| n);
+    } else {
+        updated_entities.sort_by_key(|e| e.number);
+    }
 
     // Relevant entities not refreshed this tick are carried forward from the latest snapshot
-    // assembled for this client, not from its acknowledged delta base `old_snap`: with any latency
-    // the delta base lags a round trip behind, so carrying it verbatim rolls a throttled entity
-    // back to an older state (distant players and vehicles jump back and forth between their
-    // throttled updates) and drops entities first sent in a not-yet-acknowledged snapshot (they
-    // blink out). Such consistency carries cost delta bits against `old_snap` and are always
-    // sent; once the client acknowledges them they stay byte-identical (0 bits).
-    //
-    // A moving player whose latest state the client has acknowledged would freeze until its next
-    // throttled update, then jump: it is re-timed once as a bounded `TR_LINEAR_STOP`
-    // extrapolation when that fits the MTU budget.
+    // assembled for this client, not from its acknowledged delta base `old_snap`.
     if let (Some(old), Some(old_ents)) = (budget.old_snap, old_ents_opt) {
-        // Only optional extrapolation can spend the remainder. If mandatory carries
-        // alone exceed a shrinking budget, preserve continuity instead of rolling back.
         available_bits = available_bits.saturating_sub(reserved_bits);
         let fresh_count = updated_entities.len();
-        let last_sent = std::mem::take(&mut interest_state.last_sent_entities);
+        let owned_last_sent = if use_external_last_sent {
+            Vec::new()
+        } else {
+            std::mem::take(&mut interest_state.last_sent_entities)
+        };
+        let last_sent: &[EntityState] = match last_sent_override {
+            Some(Some((ents, _))) => ents,
+            Some(None) => &[],
+            None => owned_last_sent.as_slice(),
+        };
         let mut fresh_cursor = 0usize;
         let mut old_cursor = 0usize;
         let mut last_cursor = 0usize;
@@ -827,22 +1012,25 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             if updated_entities.len() >= budget.max_entities {
                 break;
             }
-            while fresh_cursor < fresh_count && updated_entities[fresh_cursor].number < num {
-                fresh_cursor += 1;
-            }
-            if fresh_cursor < fresh_count && updated_entities[fresh_cursor].number == num {
-                continue;
-            }
-            let old_state = if old_is_sorted {
-                advance_entity_state(old_ents, &mut old_cursor, num)
+            if produce_raw {
+                while fresh_cursor < fresh_count && updated_order[fresh_cursor].0 < num {
+                    fresh_cursor += 1;
+                }
+                if fresh_cursor < fresh_count && updated_order[fresh_cursor].0 == num {
+                    continue;
+                }
             } else {
-                old_ents.iter().find(|e| e.number == num)
-            };
-            let last_state = if last_sent_sorted {
-                advance_entity_state(&last_sent, &mut last_cursor, num)
-            } else {
-                last_sent.iter().find(|e| e.number == num)
-            };
+                while fresh_cursor < fresh_count && updated_entities[fresh_cursor].number < num {
+                    fresh_cursor += 1;
+                }
+                if fresh_cursor < fresh_count && updated_entities[fresh_cursor].number == num {
+                    continue;
+                }
+            }
+            let old_idx = advance_entity_index(old_ents, &mut old_cursor, num);
+            let old_state = old_idx.map(|i| &old_ents[i]);
+            let last_idx = advance_entity_index(last_sent, &mut last_cursor, num);
+            let last_state = last_idx.map(|i| &last_sent[i]);
             let Some(base) = last_state.or(old_state) else {
                 continue;
             };
@@ -850,15 +1038,20 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
                 continue;
             };
             if old_state != Some(base) {
-                // Already measured and reserved against this exact delta base above.
                 if let Some(&bits) = carry_bits.get(idx).filter(|&&bits| bits > 0) {
                     used_delta_bits += bits;
+                    let slot = updated_entities.len() as u32;
                     updated_entities.push(*base);
+                    if produce_raw {
+                        let raw = last_idx
+                            .and_then(|li| last_sent_raw_valid.map(|r| r[li]))
+                            .unwrap_or_else(|| base.raw_fields());
+                        updated_raws.push(raw);
+                        updated_order.push((num, slot));
+                    }
                 }
                 continue;
             }
-            // An acknowledged unchanged state costs nothing in the merge. Only
-            // moving players may need a new delta for bounded extrapolation.
             if !entities
                 .get(idx)
                 .is_some_and(|e| e.state.number == num && e.is_player)
@@ -868,9 +1061,15 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             let Some(carry) = extrapolated_carry_state(base, old.server_time) else {
                 continue;
             };
-            let Some(delta_bits) =
+            let carry_raw = produce_raw.then(|| carry.raw_fields());
+            let delta_bits = if let (Some(oi), Some(oraws), Some(cr)) =
+                (old_idx, old_raw_valid, carry_raw.as_ref())
+            {
+                delta_entity_bit_len_raw(&oraws[oi], cr, num, false, budget.profile)
+            } else {
                 measure_delta_entity_bits(delta_writer, base, &carry, false, budget.profile)
-            else {
+            };
+            let Some(delta_bits) = delta_bits else {
                 continue;
             };
             if delta_bits > available_bits {
@@ -878,11 +1077,22 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             }
             available_bits -= delta_bits;
             used_delta_bits += delta_bits;
+            let slot = updated_entities.len() as u32;
             updated_entities.push(carry);
+            if let Some(cr) = carry_raw {
+                updated_raws.push(cr);
+                updated_order.push((num, slot));
+            }
         }
-        interest_state.last_sent_entities = last_sent;
+        if !use_external_last_sent {
+            interest_state.last_sent_entities = owned_last_sent;
+        }
         if updated_entities.len() > fresh_count {
-            updated_entities.sort_by_key(|e| e.number);
+            if produce_raw {
+                updated_order.sort_unstable_by_key(|&(n, _)| n);
+            } else {
+                updated_entities.sort_by_key(|e| e.number);
+            }
         }
     }
 
@@ -900,17 +1110,35 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     deferred_enemies.dedup();
 
     let wire_bytes_used = (used_delta_bits + removal_overhead_bits).div_ceil(8);
-    let mut assembled = merge_carry_forward_entities_into(
-        updated_entities,
-        relevant_nums,
-        emitted_enemies,
-        deferred_enemies,
-        budget.old_snap,
-        budget.max_entities,
-        wire_bytes_used,
-        recycled_entities,
-        recycled_visible_enemies,
-    );
+    let mut assembled = if produce_raw {
+        merge_carry_forward_entities_with_raw_into(
+            updated_order,
+            updated_entities,
+            updated_raws,
+            relevant_nums,
+            emitted_enemies,
+            deferred_enemies,
+            budget.old_snap,
+            old_raw_valid,
+            budget.max_entities,
+            wire_bytes_used,
+            recycled_entities,
+            recycled_entities_raw,
+            recycled_visible_enemies,
+        )
+    } else {
+        merge_carry_forward_entities_into(
+            updated_entities,
+            relevant_nums,
+            emitted_enemies,
+            deferred_enemies,
+            budget.old_snap,
+            budget.max_entities,
+            wire_bytes_used,
+            recycled_entities,
+            recycled_visible_enemies,
+        )
+    };
     recycled_relevant_nums.clear();
     recycled_relevant_nums.extend_from_slice(relevant_nums);
     assembled.relevant_entity_nums = recycled_relevant_nums;
@@ -920,37 +1148,67 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     } else {
         interest_state.cadence_tracks.clear();
     }
-    interest_state.last_sent_entities.clear();
-    interest_state
-        .last_sent_entities
-        .extend_from_slice(&assembled.entities);
+    if !use_external_last_sent {
+        interest_state.last_sent_entities.clear();
+        interest_state
+            .last_sent_entities
+            .extend_from_slice(&assembled.entities);
+    }
     assembled
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
+    world: &dyn CollisionWorld,
+    grid: &SpatialGrid,
+    entities: &[TrackedEntity],
+    entity_raw_fields: Option<&[[u32; ENTITY_RAW_FIELDS]]>,
+    observer: &ObserverView,
+    observer_idx: Option<usize>,
+    interest_state: &mut ClientInterestState,
+    budget: &DynamicMtuBudget<'_>,
+    flat_baselines: Option<&[EntityState]>,
+    tick_ctx: Option<&TickContext<'_>>,
+    scratch: &mut WorkerScratch,
+    recycled_entities: Vec<EntityState>,
+    recycled_visible_enemies: Vec<i32>,
+    recycled_relevant_nums: Vec<i32>,
+) -> AssembledSnapshotEntities {
+    evaluate_observer_with_dynamic_mtu_raw_into(
+        world,
+        grid,
+        entities,
+        entity_raw_fields,
+        observer,
+        observer_idx,
+        interest_state,
+        budget,
+        None,
+        None,
+        flat_baselines,
+        None,
+        tick_ctx,
+        scratch,
+        recycled_entities,
+        Vec::new(),
+        recycled_visible_enemies,
+        recycled_relevant_nums,
+    )
 }
 
 /// Advance monotonic `cursor` through `states` (sorted ascending by `number`) to find `num`.
 #[inline]
-fn advance_entity_state<'a>(
-    states: &'a [EntityState],
-    cursor: &mut usize,
-    num: i32,
-) -> Option<&'a EntityState> {
+fn advance_entity_index(states: &[EntityState], cursor: &mut usize, num: i32) -> Option<usize> {
     while *cursor < states.len() && states[*cursor].number < num {
         *cursor += 1;
     }
-    states.get(*cursor).filter(|e| e.number == num)
+    (*cursor < states.len() && states[*cursor].number == num).then_some(*cursor)
 }
 
-/// Look up `num` in `states`, by binary search when they are sorted by `number`.
+/// Binary-search `num` in `states` (sorted ascending by `number`).
 #[inline]
-fn find_entity_state(states: &[EntityState], num: i32, sorted: bool) -> Option<&EntityState> {
-    if sorted {
-        states
-            .binary_search_by_key(&num, |e| e.number)
-            .ok()
-            .map(|idx| &states[idx])
-    } else {
-        states.iter().find(|e| e.number == num)
-    }
+fn find_entity_index(states: &[EntityState], num: i32) -> Option<usize> {
+    states.binary_search_by_key(&num, |e| e.number).ok()
 }
 
 /// Select relevant, visible entities for `observer` in descending priority order up to

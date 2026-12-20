@@ -118,7 +118,8 @@ impl BotRuntime {
         engine: &TerritoryEngine,
         player_by_slot: &SlotIndexMap,
     ) {
-        let mut profiles = Vec::with_capacity(self.manager.bot_count());
+        let mut profiles = std::mem::take(&mut self.strategic_profiles_scratch);
+        profiles.clear();
         for agent in self.manager.agents() {
             let Some(p_idx) = player_by_slot.get(agent.client_num) else {
                 continue;
@@ -209,6 +210,7 @@ impl BotRuntime {
                 }
             }
         }
+        self.strategic_profiles_scratch = profiles;
     }
 
     pub(super) fn run_egw_objective_strategic_pass(
@@ -220,7 +222,8 @@ impl BotRuntime {
             return;
         };
 
-        let mut profiles = Vec::with_capacity(self.manager.bot_count());
+        let mut profiles = std::mem::take(&mut self.strategic_profiles_scratch);
+        profiles.clear();
         for agent in self.manager.agents() {
             let Some(p_idx) = player_by_slot.get(agent.client_num) else {
                 continue;
@@ -309,6 +312,7 @@ impl BotRuntime {
                 }
             }
         }
+        self.strategic_profiles_scratch = profiles;
     }
 
     pub(super) fn sync_bot_fireteams(
@@ -316,19 +320,31 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
         fireteams: &mut ExpandedFireteamManager,
     ) -> bool {
-        let connected_humans: HashSet<i32> = ctx
-            .players
-            .iter()
-            .filter(|p| !p.is_bot)
-            .map(|p| p.slot_idx as i32)
-            .collect();
+        let mut connected_humans_dense = [false; crate::config::NATIVE_MAX_CLIENTS];
+        let mut has_overflow_human = false;
+        for p in ctx.players {
+            if !p.is_bot {
+                if let Some(flag) = connected_humans_dense.get_mut(p.slot_idx) {
+                    *flag = true;
+                } else {
+                    has_overflow_human = true;
+                }
+            }
+        }
         let mut changed = false;
         for (&slot, brain) in &mut self.brains {
             if brain.fireteam.fireteam_id.is_some() {
                 let status = brain
                     .fireteam
                     .sync_membership(fireteams, slot as i32, |cid| {
-                        connected_humans.contains(&cid)
+                        usize::try_from(cid).ok().is_some_and(|idx| {
+                            if let Some(&present) = connected_humans_dense.get(idx) {
+                                present
+                            } else {
+                                has_overflow_human
+                                    && ctx.players.iter().any(|p| !p.is_bot && p.slot_idx == idx)
+                            }
+                        })
                     });
                 if !matches!(
                     status,
@@ -458,9 +474,11 @@ impl BotRuntime {
         let now_u64 = ctx.level_time_ms.max(0) as u64;
 
         // Collect broadphase candidate counts first so `allocate_los_budgets` distributes traces
-        // fairly across scheduled bots.
-        let mut candidate_lists: Vec<(usize, Vec<VisibleCandidate>)> =
-            Vec::with_capacity(perception_bots.len());
+        // fairly across scheduled bots, reusing flat contiguous scratch buffers.
+        let mut cands_flat = std::mem::take(&mut self.perception_cands_flat_scratch);
+        cands_flat.clear();
+        let mut spans = std::mem::take(&mut self.perception_spans_scratch);
+        spans.clear();
         let mut los_requests = std::mem::take(&mut self.los_requests_scratch);
         los_requests.clear();
 
@@ -481,7 +499,7 @@ impl BotRuntime {
                 &mut self.spatial_scratch,
             );
 
-            let mut cands = Vec::with_capacity(self.spatial_scratch.len());
+            let start_idx = cands_flat.len();
             for entry in &self.spatial_scratch {
                 if entry.team == obs.team || entry.team == BotTeam::Spectator {
                     continue;
@@ -513,7 +531,7 @@ impl BotRuntime {
                     {
                         continue;
                     }
-                    cands.push(VisibleCandidate {
+                    cands_flat.push(VisibleCandidate {
                         entity_id: other.slot_idx as i32,
                         team: other.team,
                         origin: other.origin,
@@ -533,7 +551,7 @@ impl BotRuntime {
                     && !v.move_state.destroyed
                     && v.health > 0
                 {
-                    cands.push(VisibleCandidate {
+                    cands_flat.push(VisibleCandidate {
                         entity_id: v.entity_num,
                         team: entry.team,
                         origin: v.move_state.origin,
@@ -550,12 +568,15 @@ impl BotRuntime {
                     });
                 }
             }
+            let end_idx = cands_flat.len();
 
-            los_requests.push((slot, cands.len()));
-            candidate_lists.push((slot, cands));
+            los_requests.push((slot, end_idx - start_idx));
+            spans.push((slot, start_idx, end_idx));
         }
 
-        let granted = self.scheduler.allocate_los_budgets(&los_requests);
+        let mut granted = std::mem::take(&mut self.los_granted_scratch);
+        self.scheduler
+            .allocate_los_budgets_into(&los_requests, &mut granted);
         self.los_requests_scratch = los_requests;
         let mut budget_dense = [0usize; crate::config::NATIVE_MAX_CLIENTS];
         for &(slot, budget) in &granted {
@@ -567,7 +588,7 @@ impl BotRuntime {
         // linearized at most once per tick.
         let _ = self.sensory_events.make_contiguous();
 
-        for (slot, cands) in candidate_lists {
+        for &(slot, start_idx, end_idx) in &spans {
             let Some(p_idx) = player_by_slot.get(slot) else {
                 continue;
             };
@@ -606,7 +627,7 @@ impl BotRuntime {
             brain.sensory_cursor = self.sensory_sequence;
             let best = brain.perception.update(
                 &perc_obs,
-                &cands,
+                &cands_flat[start_idx..end_idx],
                 ctx.smoke_clouds,
                 &sensory_slice[start..],
                 &los,
@@ -628,22 +649,26 @@ impl BotRuntime {
                 );
             }
         }
+        self.los_granted_scratch = granted;
+        self.perception_spans_scratch = spans;
+        self.perception_cands_flat_scratch = cands_flat;
     }
 
-    pub(super) fn collect_local_obstacles(
+    pub(super) fn collect_local_obstacles_into(
         &mut self,
         slot: usize,
         obs: &BotPlayerObservation,
         player_by_slot: &SlotIndexMap,
         players: &[BotPlayerObservation],
-    ) -> Vec<LocalObstacle> {
+        out: &mut Vec<LocalObstacle>,
+    ) {
+        out.clear();
         self.spatial_grid.query_radius(
             obs.origin,
             128.0,
             spatial_flags::PLAYER_ALIVE,
             &mut self.spatial_scratch,
         );
-        let mut out = Vec::new();
         for entry in &self.spatial_scratch {
             if entry.id == slot {
                 continue;
@@ -664,7 +689,6 @@ impl BotRuntime {
                 });
             }
         }
-        out
     }
 
     #[allow(clippy::too_many_arguments)]

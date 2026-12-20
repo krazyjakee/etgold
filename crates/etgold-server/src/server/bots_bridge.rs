@@ -21,6 +21,33 @@ use crate::client::{ClientSlotState, ServerClient};
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
 
+/// Reusable per-tick snapshot buffers hoisted onto [`super::DedicatedServer`] so `tick_bots`
+/// avoids reallocating a dozen world-view `Vec`s every server tick.
+#[derive(Debug, Default)]
+pub(in crate::server) struct BotBridgeScratch {
+    pub(in crate::server) players: Vec<BotPlayerObservation>,
+    pub(in crate::server) vehicles: Vec<crate::bots::BotVehicleSnapshot>,
+    pub(in crate::server) smoke_clouds: Vec<crate::bots::SmokeCloud>,
+    pub(in crate::server) hazards: Vec<crate::bots::WorldHazard>,
+    pub(in crate::server) pickups: Vec<crate::bots::WorldPickup>,
+    pub(in crate::server) dynamite: crate::bots::BotDynamite,
+    pub(in crate::server) map_objectives: Vec<crate::objectives::BotMapObjective>,
+    pub(in crate::server) capture_flags: Vec<crate::objectives::BotCaptureFlag>,
+    pub(in crate::server) carryable_tasks: Vec<crate::objectives::BotCarryableTask>,
+    pub(in crate::server) dynamic_bridges: Vec<crate::objectives::BotDynamicBridge>,
+    pub(in crate::server) mg42_emplacements: Vec<crate::bots::mg42::BotMg42Emplacement>,
+    pub(in crate::server) shared_entities: Vec<crate::bots::classic_modes::ObservedSharedEntity>,
+}
+
+impl BotBridgeScratch {
+    pub(in crate::server) fn with_player_capacity(max_slots: usize) -> Self {
+        Self {
+            players: Vec::with_capacity(max_slots),
+            ..Self::default()
+        }
+    }
+}
+
 impl super::DedicatedServer {
     /// Whether ETGold's built-in Rust bot runtime owns bot simulation for the active map and
     /// `bot_engine` setting.
@@ -431,51 +458,73 @@ impl super::DedicatedServer {
             return;
         }
 
-        let mut players = std::mem::take(&mut self.bot_players_scratch);
-        self.collect_bot_player_observations_into(&mut players);
-        for obs in players.iter_mut().filter(|p| p.is_bot && p.wounded) {
+        let mut scratch = std::mem::take(&mut self.bot_bridge_scratch);
+        self.collect_bot_player_observations_into(&mut scratch.players);
+        for obs in scratch.players.iter_mut().filter(|p| p.is_bot && p.wounded) {
             obs.reinforce_remaining_ms = self
                 .hosts
                 .active()
                 .bot_reinforce_remaining_ms(obs.slot_idx as i32, self.state.level_time_ms)
                 .or_else(|| self.classic_reinforce_remaining_ms(obs.team.to_entity_team()));
         }
-        let vehicles = {
+        {
             let clients = &self.state.clients;
-            self.hosts.active().bot_vehicle_snapshots(&|cid| {
-                usize::try_from(cid)
-                    .ok()
-                    .and_then(|s| clients.get(s))
-                    .and_then(Option::as_ref)
-                    .is_some_and(|c| !c.is_bot && ServerState::is_live_client_state(c.state))
-            })
-        };
-        let smoke_clouds = self.hosts.active().bot_smoke_clouds();
-        let hazards = self.hosts.active().bot_world_hazards();
-        let pickups = self.hosts.active().bot_world_pickups();
-        let dynamite = self.hosts.active().bot_dynamite();
-        let map_objectives = self.hosts.active().bot_map_objectives();
-        let capture_flags = self.hosts.active().bot_capture_flags();
-        let carryable_tasks = self.hosts.active().bot_carryable_tasks();
-        let dynamic_bridges = self.hosts.active().bot_dynamic_bridges();
+            self.hosts.active().bot_vehicle_snapshots_into(
+                &|cid| {
+                    usize::try_from(cid)
+                        .ok()
+                        .and_then(|s| clients.get(s))
+                        .and_then(Option::as_ref)
+                        .is_some_and(|c| !c.is_bot && ServerState::is_live_client_state(c.state))
+                },
+                &mut scratch.vehicles,
+            );
+        }
+        self.hosts
+            .active()
+            .bot_smoke_clouds_into(&mut scratch.smoke_clouds);
+        self.hosts
+            .active()
+            .bot_world_hazards_into(&mut scratch.hazards);
+        self.hosts
+            .active()
+            .bot_world_pickups_into(&mut scratch.pickups);
+        self.hosts.active().bot_dynamite_into(&mut scratch.dynamite);
+        self.hosts
+            .active()
+            .bot_map_objectives_into(&mut scratch.map_objectives);
+        self.hosts
+            .active()
+            .bot_capture_flags_into(&mut scratch.capture_flags);
+        self.hosts
+            .active()
+            .bot_carryable_tasks_into(&mut scratch.carryable_tasks);
+        self.hosts
+            .active()
+            .bot_dynamic_bridges_into(&mut scratch.dynamic_bridges);
         if let Some(nav) = self.state.world.navmesh() {
-            self.bot_runtime.sync_dynamic_bridges(nav, &dynamic_bridges);
+            self.bot_runtime
+                .sync_dynamic_bridges(nav, &scratch.dynamic_bridges);
         }
         if self.bot_runtime.classic_observer.is_some() {
-            let shared_entities = self.hosts.active().bot_observed_shared_entities();
+            self.hosts
+                .active()
+                .bot_observed_shared_entities_into(&mut scratch.shared_entities);
             self.bot_runtime.observe_classic_world(
                 self.state.level_time_ms,
-                &shared_entities,
-                &players,
-                &dynamite.armed,
+                &scratch.shared_entities,
+                &scratch.players,
+                &scratch.dynamite.armed,
                 self.state.world.navmesh(),
             );
         }
         if self.state.mode == etgold_net::EtGoldServerMode::Native {
             self.bot_runtime
-                .sync_native_objectives(&map_objectives, &capture_flags);
+                .sync_native_objectives(&scratch.map_objectives, &scratch.capture_flags);
         }
-        let mg42_emplacements = self.hosts.active().bot_mg42_emplacements();
+        self.hosts
+            .active()
+            .bot_mg42_emplacements_into(&mut scratch.mg42_emplacements);
         let team_landmines = (
             self.hosts
                 .active()
@@ -498,18 +547,18 @@ impl super::DedicatedServer {
                 friendly_fire,
                 world: self.state.world.collision(),
                 navmesh: self.state.world.navmesh(),
-                players: &players,
-                vehicles: &vehicles,
-                smoke_clouds: &smoke_clouds,
-                hazards: &hazards,
-                pickups: &pickups,
-                armed_dynamite: &dynamite.armed,
-                unarmed_dynamite: &dynamite.unarmed,
+                players: &scratch.players,
+                vehicles: &scratch.vehicles,
+                smoke_clouds: &scratch.smoke_clouds,
+                hazards: &scratch.hazards,
+                pickups: &scratch.pickups,
+                armed_dynamite: &scratch.dynamite.armed,
+                unarmed_dynamite: &scratch.dynamite.unarmed,
                 team_landmines,
-                map_objectives: &map_objectives,
-                capture_flags: &capture_flags,
-                carryable_tasks: &carryable_tasks,
-                mg42_emplacements: &mg42_emplacements,
+                map_objectives: &scratch.map_objectives,
+                capture_flags: &scratch.capture_flags,
+                carryable_tasks: &scratch.carryable_tasks,
+                mg42_emplacements: &scratch.mg42_emplacements,
             };
             let use_standalone_ft =
                 self.native_fireteams_enabled() && self.territory_engine.is_none();
@@ -573,9 +622,9 @@ impl super::DedicatedServer {
         }
 
         if self.bot_debug.has_active_subscribers() {
-            self.publish_bot_debug_snapshots(&players);
+            self.publish_bot_debug_snapshots(&scratch.players);
         }
-        self.bot_players_scratch = players;
+        self.bot_bridge_scratch = scratch;
     }
 
     pub(in crate::server) fn bot_debug_auth_for_slot(

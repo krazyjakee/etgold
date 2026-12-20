@@ -71,8 +71,9 @@ pub struct TrackedEntity {
     pub is_vehicle: bool,
     /// Client entity numbers of externally exposed occupants seated in this vehicle (e.g. tank top
     /// MG gunner, transport truck rear-bed passengers) who must be replicated whenever this
-    /// vehicle is visible to an observer.
-    pub vehicle_exposed_occupants: Vec<i32>,
+    /// vehicle is visible to an observer. Stored inline (`([i32; 8], len)`) to avoid per-vehicle
+    /// heap allocations on every tick.
+    pub vehicle_exposed_occupants: ([i32; 8], u8),
     /// Local bounding box minimum in native Z-up Quake units.
     pub mins: Vec3,
     /// Local bounding box maximum in native Z-up Quake units.
@@ -110,7 +111,7 @@ impl TrackedEntity {
             team,
             is_player,
             is_vehicle: false,
-            vehicle_exposed_occupants: Vec::new(),
+            vehicle_exposed_occupants: ([0; 8], 0),
             mins,
             maxs,
             estimated_wire_bytes: DEFAULT_ENTITY_WIRE_BYTES,
@@ -146,10 +147,27 @@ impl TrackedEntity {
     /// Mark this entity as a drivable vehicle with the list of currently exposed occupant client
     /// entity numbers (replicated whenever the vehicle passes LOS filtering).
     #[must_use]
-    pub fn with_vehicle(mut self, exposed_occupants: Vec<i32>) -> Self {
+    pub fn with_vehicle(mut self, exposed_occupants: impl IntoIterator<Item = i32>) -> Self {
         self.is_vehicle = true;
-        self.vehicle_exposed_occupants = exposed_occupants;
+        let mut buf = [0i32; 8];
+        let mut len = 0u8;
+        for occ in exposed_occupants {
+            if (len as usize) >= buf.len() {
+                break;
+            }
+            buf[len as usize] = occ;
+            len += 1;
+        }
+        self.vehicle_exposed_occupants = (buf, len);
         self
+    }
+
+    /// Active slice of externally exposed vehicle occupant client entity numbers.
+    #[inline]
+    #[must_use]
+    pub fn exposed_occupants(&self) -> &[i32] {
+        let len = usize::from(self.vehicle_exposed_occupants.1).min(8);
+        &self.vehicle_exposed_occupants.0[..len]
     }
 
     /// Canonical world-space Z-up origin for this entity (`pos.tr_base`, falling back to `origin`).

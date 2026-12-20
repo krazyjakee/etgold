@@ -14,12 +14,10 @@
 //!
 //! [`CollisionWorld`]: etgold_physics::CollisionWorld
 
-use std::collections::HashMap;
-
 use etgold_physics::{CONTENTS_BODY, ClipMap, PmFlags, PmType, PmoveWorld, TraceResult};
 use glam::Vec3;
 
-use super::NativeVehicleGameHost;
+use super::{DensePlayerMap, NativeVehicleGameHost};
 use crate::config::NATIVE_MAX_CLIENTS;
 use crate::vehicles::player::NativePlayer;
 
@@ -93,9 +91,9 @@ fn collect_solid_bodies_into<'a>(
     );
 }
 
-/// Compact, L1-resident cache of living on-foot player bodies rebuilt at most once per server
-/// tick and updated in `O(1)` after each `pmove`, avoiding `O(N)` `HashMap<i32, NativePlayer>`
-/// traversals on every incoming 60–125 Hz usercmd.
+/// Compact, L1-resident X-sorted cache of living on-foot player bodies rebuilt at most once per
+/// server tick and kept sorted via insertion-sort updates after each `pmove`, enabling
+/// `O(log N + K)` X-range sweeps on every incoming 60–125 Hz usercmd.
 #[derive(Debug, Clone)]
 pub(in crate::vehicles) struct PlayerSolidCache {
     valid_frame: Option<i32>,
@@ -121,21 +119,57 @@ impl PlayerSolidCache {
         self.valid_frame = None;
     }
 
-    fn rebuild(&mut self, players: &HashMap<i32, NativePlayer>, frame_time: i32) {
+    #[inline]
+    fn set_slot_index(&mut self, entity_num: i32, idx: usize) {
+        if let Ok(slot) = usize::try_from(entity_num)
+            && slot < self.slot_index.len()
+            && idx < usize::from(u16::MAX)
+        {
+            self.slot_index[slot] = idx as u16;
+        }
+    }
+
+    /// Re-establish ascending `origin.x` order for the entry at `idx` using insertion-sort swaps
+    /// (`O(1)` when a player's `pmove` step didn't cross another player's X coordinate).
+    fn restore_sorted_pos(&mut self, mut idx: usize) {
+        while idx > 0 && self.bodies[idx].origin.x < self.bodies[idx - 1].origin.x {
+            self.bodies.swap(idx, idx - 1);
+            let moved_right = self.bodies[idx].entity_num;
+            let moved_left = self.bodies[idx - 1].entity_num;
+            self.set_slot_index(moved_right, idx);
+            self.set_slot_index(moved_left, idx - 1);
+            idx -= 1;
+        }
+        while idx + 1 < self.bodies.len()
+            && self.bodies[idx].origin.x > self.bodies[idx + 1].origin.x
+        {
+            self.bodies.swap(idx, idx + 1);
+            let moved_left = self.bodies[idx].entity_num;
+            let moved_right = self.bodies[idx + 1].entity_num;
+            self.set_slot_index(moved_left, idx);
+            self.set_slot_index(moved_right, idx + 1);
+            idx += 1;
+        }
+    }
+
+    fn rebuild(&mut self, players: &DensePlayerMap, frame_time: i32) {
         self.bodies.clear();
         self.slot_index.fill(u16::MAX);
         for (&num, p) in players {
             if !has_solid_body(p) {
                 continue;
             }
-            let idx = self.bodies.len();
             self.bodies.push(PlayerBody {
                 entity_num: num,
                 origin: p.pm_ps.origin,
                 mins: p.pm_ps.mins,
                 maxs: p.pm_ps.maxs,
             });
-            if let Ok(slot) = usize::try_from(num)
+        }
+        self.bodies
+            .sort_by(|a, b| a.origin.x.total_cmp(&b.origin.x));
+        for (idx, body) in self.bodies.iter().enumerate() {
+            if let Ok(slot) = usize::try_from(body.entity_num)
                 && slot < self.slot_index.len()
                 && idx < usize::from(u16::MAX)
             {
@@ -167,12 +201,15 @@ impl PlayerSolidCache {
                 maxs: player.pm_ps.maxs,
             };
             if existing != u16::MAX {
-                self.bodies[usize::from(existing)] = body;
+                let idx = usize::from(existing);
+                self.bodies[idx] = body;
+                self.restore_sorted_pos(idx);
             } else {
                 let idx = self.bodies.len();
-                self.bodies.push(body);
                 if idx < usize::from(u16::MAX) {
+                    self.bodies.push(body);
                     self.slot_index[slot] = idx as u16;
+                    self.restore_sorted_pos(idx);
                 } else {
                     self.invalidate();
                 }
@@ -180,14 +217,16 @@ impl PlayerSolidCache {
         } else if existing != u16::MAX {
             let idx = usize::from(existing);
             self.slot_index[slot] = u16::MAX;
-            self.bodies.swap_remove(idx);
-            if let Some(moved) = self.bodies.get(idx) {
-                if let Ok(moved_slot) = usize::try_from(moved.entity_num)
-                    && moved_slot < self.slot_index.len()
+            self.bodies.remove(idx);
+            for shifted_idx in idx..self.bodies.len() {
+                let shifted_num = self.bodies[shifted_idx].entity_num;
+                if let Ok(shifted_slot) = usize::try_from(shifted_num)
+                    && shifted_slot < self.slot_index.len()
                 {
-                    self.slot_index[moved_slot] = idx as u16;
+                    self.slot_index[shifted_slot] = shifted_idx as u16;
                 } else {
                     self.invalidate();
+                    return;
                 }
             }
         }
@@ -201,7 +240,7 @@ impl PlayerSolidCache {
         out: &mut Vec<PlayerBody>,
     ) {
         out.clear();
-        if !origin.is_finite() {
+        if !origin.is_finite() || self.bodies.is_empty() {
             return;
         }
         let speed = if velocity.is_finite() {
@@ -211,7 +250,13 @@ impl PlayerSolidCache {
         };
         let radius = BODY_QUERY_RADIUS + speed * BODY_QUERY_CMD_SECONDS;
         let radius_sq = radius * radius;
-        for &body in &self.bodies {
+        let min_x = origin.x - radius;
+        let max_x = origin.x + radius;
+        let start = self.bodies.partition_point(|b| b.origin.x < min_x);
+        for &body in &self.bodies[start..] {
+            if body.origin.x > max_x {
+                break;
+            }
             if body.entity_num != mover_num && body.origin.distance_squared(origin) <= radius_sq {
                 out.push(body);
             }

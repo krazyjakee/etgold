@@ -56,6 +56,13 @@ const SPOT_COOLDOWN_MS: i32 = 1_000;
 const FORCE_ENTNFO_MIN_INTERVAL_MS: i32 = 150;
 /// `level.ccLayers`: native maps have no command map layers (no `z` per entity).
 const CC_LAYERS: bool = false;
+/// Minimum total living players before staggering the 1 Hz teammate LOS sweep across ticks.
+/// Small lobbies and unit tests finish in microseconds in one pass; 16–256p matches time-slice
+/// viewers across the 1000 ms refresh window to eliminate periodic 1 Hz tick spikes.
+const LOS_STAGGER_MIN_PLAYERS: usize = 9;
+/// Number of tick slices across which a staggered teammate LOS sweep distributes its viewers
+/// (at 20 Hz, 16 slices complete in ~800 ms, before the 1000 ms `entnfo` publish boundary).
+const LOS_SWEEP_SLICES: usize = 16;
 
 /// Target actively spotted by a teammate for the team minimap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,6 +75,76 @@ pub(in crate::vehicles) enum SpottedTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActiveSpot {
     expires_at_ms: i32,
+}
+
+/// Precomputed PVS leaf `(cluster, area)` for a single 3D point.
+#[derive(Debug, Clone, Copy, Default)]
+struct CachedPvsPoint {
+    cluster: i32,
+    area: i32,
+}
+
+impl CachedPvsPoint {
+    #[inline]
+    fn sample(world: &dyn CollisionWorld, point: Vec3, has_clusters: bool) -> Self {
+        if !point.is_finite() {
+            return Self {
+                cluster: -1,
+                area: -1,
+            };
+        }
+        let leaf = world.point_leafnum(point);
+        if has_clusters {
+            Self {
+                cluster: world.leaf_cluster(leaf),
+                area: world.leaf_area(leaf),
+            }
+        } else {
+            Self {
+                cluster: 0,
+                area: world.leaf_area(leaf),
+            }
+        }
+    }
+}
+
+/// Precomputed PVS samples for one [`PlayerLosEntry`] (`eye`, `origin`, `head`, `feet`).
+#[derive(Debug, Clone, Copy, Default)]
+struct PlayerPvsEntry {
+    eye: CachedPvsPoint,
+    origin: CachedPvsPoint,
+    head: CachedPvsPoint,
+    feet: CachedPvsPoint,
+}
+
+/// Precomputed PVS samples for one [`VehicleLosTarget`] (`center`, `roof`).
+#[derive(Debug, Clone, Copy, Default)]
+struct VehiclePvsEntry {
+    center: CachedPvsPoint,
+    roof: CachedPvsPoint,
+}
+
+/// Incremental time-sliced teammate LOS sweep state + reusable scratch buffers so large servers
+/// amortize the `O(N^2)` teammate spotting work smoothly across ticks with zero per-sweep heap
+/// churn.
+#[derive(Debug, Clone, Default)]
+struct IncrementalLosSweep {
+    active: bool,
+    has_clusters: bool,
+    active_slots: [bool; 2],
+    sole_human: [Option<i32>; 2],
+    cursor: [usize; 2],
+    team_players: [Vec<PlayerLosEntry>; 2],
+    team_player_pvs: [Vec<PlayerPvsEntry>; 2],
+    vehicle_targets: Vec<VehicleLosTarget>,
+    vehicle_pvs: Vec<VehiclePvsEntry>,
+    player_sightings: [Vec<Option<TeamSighting>>; 2],
+    player_spotted: [Vec<bool>; 2],
+    player_saturated: [Vec<bool>; 2],
+    remaining_players: [usize; 2],
+    vehicle_sightings: [Vec<Option<TeamSighting>>; 2],
+    vehicle_saturated: [Vec<bool>; 2],
+    remaining_vehicles: [usize; 2],
 }
 
 /// Per-level feed bookkeeping.
@@ -93,6 +170,13 @@ pub(in crate::vehicles) struct TeamFeedsState {
     force_entnfo_update: bool,
     /// `true` once at least one `entnfo` sweep has run on this level.
     has_sent_entnfo: bool,
+    /// Staggered incremental teammate LOS sweep and scratch buffers.
+    los_sweep: IncrementalLosSweep,
+    lists_scratch: [Vec<MapEntity>; 2],
+    contacts_scratch: [Vec<EnemyContact>; 2],
+    visible_contacts_scratch: Vec<MapEntity>,
+    tinfo_rows_scratch: Vec<TeamInfoRow>,
+    tinfo_recipients_scratch: Vec<i32>,
 }
 
 /// Sightings of one enemy target by members of a viewing team.
@@ -154,12 +238,9 @@ struct EnemyContact {
     sighting: Option<TeamSighting>,
 }
 
-/// `[Axis, Allies]` own-team map lists and `[Axis, Allies]` enemy contacts.
-type TeamMapLists = ([Vec<MapEntity>; 2], [Vec<EnemyContact>; 2]);
-
 /// Precomputed living on-map player data for the per-viewer LOS pass (eliminates inner-loop
 /// `HashMap` lookups across up to `64 × 64` team pairs).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct PlayerLosEntry {
     cid: i32,
     origin: Vec3,
@@ -258,6 +339,7 @@ impl RadarSweep {
 }
 
 /// Precomputed enemy vehicle bounds for the per-viewer LOS pass.
+#[derive(Debug, Clone, Copy)]
 struct VehicleLosTarget {
     entity_num: i32,
     enemy_for: [bool; 2],
@@ -328,6 +410,64 @@ fn visible_point(
     point: Vec3,
 ) -> bool {
     if !world.in_pvs(eye, point) {
+        return false;
+    }
+    let tr = world.trace_world_and_entities(
+        eye,
+        point,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        viewer,
+        MASK_SHOT,
+        false,
+    );
+    tr.fraction >= 1.0 || tr.entity_num == target
+}
+
+/// Fast PVS visibility test using precomputed `(cluster, area)` samples and the viewer's cached
+/// cluster PVS row (`O(1)` bit test + `areas_connected`).
+#[inline]
+fn cached_pvs_visible(
+    world: &dyn CollisionWorld,
+    has_clusters: bool,
+    viewer_pvs: CachedPvsPoint,
+    viewer_row: Option<&[u8]>,
+    target_pvs: CachedPvsPoint,
+) -> bool {
+    if has_clusters {
+        if viewer_pvs.cluster < 0 || target_pvs.cluster < 0 {
+            return false;
+        }
+        if let Some(row) = viewer_row {
+            let c2 = target_pvs.cluster as usize;
+            let byte = c2 >> 3;
+            if byte >= row.len() || (row[byte] & (1u8 << (c2 & 7))) == 0 {
+                return false;
+            }
+        }
+        world.areas_connected(viewer_pvs.area, target_pvs.area)
+    } else if viewer_pvs.area >= 0 && target_pvs.area >= 0 {
+        world.areas_connected(viewer_pvs.area, target_pvs.area)
+    } else {
+        true
+    }
+}
+
+/// Visibility test using cached viewer/target PVS samples before issuing a `MASK_SHOT` ray trace.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn visible_point_cached(
+    world: &dyn CollisionWorld,
+    has_clusters: bool,
+    viewer: i32,
+    target: i32,
+    eye: Vec3,
+    viewer_pvs: CachedPvsPoint,
+    viewer_row: Option<&[u8]>,
+    point: Vec3,
+    target_pvs: CachedPvsPoint,
+) -> bool {
+    if !cached_pvs_visible(world, has_clusters, viewer_pvs, viewer_row, target_pvs) {
         return false;
     }
     let tr = world.trace_world_and_entities(
@@ -472,6 +612,10 @@ impl NativeVehicleGameHost {
             self.team_feeds.has_sent_entnfo = true;
             self.team_feeds.last_map_update_ms = level_time;
             self.send_map_entity_info(engine);
+        } else if self.players.len() >= LOS_STAGGER_MIN_PLAYERS {
+            // Amortize the 1 Hz teammate LOS sweep across ticks on large servers so there is no
+            // periodic 1 Hz LOS spike on the `entnfo` publish tick.
+            self.step_staggered_los_sweep(level_time, engine.collision_world());
         }
     }
 
@@ -482,8 +626,10 @@ impl NativeVehicleGameHost {
             return;
         };
         let order = self.sorted_feed_clients();
-        let mut rows = Vec::new();
-        let mut recipients = Vec::new();
+        let mut rows = std::mem::take(&mut self.team_feeds.tinfo_rows_scratch);
+        let mut recipients = std::mem::take(&mut self.team_feeds.tinfo_recipients_scratch);
+        rows.clear();
+        recipients.clear();
         for cid in order {
             let Some(p) = self.players.get(&cid) else {
                 continue;
@@ -505,15 +651,16 @@ impl NativeVehicleGameHost {
         }
         let cmds = tinfo_commands(&rows);
         let joined = cmds.join("\n");
-        if self.team_feeds.tinfo_sent[slot] == joined {
-            return;
-        }
-        self.team_feeds.tinfo_sent[slot] = joined;
-        for cid in recipients {
-            for cmd in &cmds {
-                engine.send_server_command(cid, cmd);
+        if self.team_feeds.tinfo_sent[slot] != joined {
+            self.team_feeds.tinfo_sent[slot] = joined;
+            for &cid in &recipients {
+                for cmd in &cmds {
+                    engine.send_server_command(cid, cmd);
+                }
             }
         }
+        self.team_feeds.tinfo_rows_scratch = rows;
+        self.team_feeds.tinfo_recipients_scratch = recipients;
     }
 
     /// Whether vehicle `idx` is an intact, non-dormant enemy vehicle for `viewer_team` (crewed by
@@ -591,10 +738,8 @@ impl NativeVehicleGameHost {
 
         let mut best: Option<(f32, SpottedTarget, &'static str)> = None;
 
-        // 1. Check enemy players under the crosshair.
-        let mut cids: Vec<i32> = self.players.keys().copied().collect();
-        cids.sort_unstable();
-        for cid in cids {
+        // 1. Check enemy players under the crosshair (iterated in sorted client order).
+        for &cid in self.players.active_client_ids() {
             if cid == spotter {
                 continue;
             }
@@ -698,54 +843,332 @@ impl NativeVehicleGameHost {
         true
     }
 
-    /// g_teammapdata.c:G_UpdateTeamMapData: rebuild the Axis / Allies command map lists for team
-    /// slots with at least one human recipient (`active_slots`).
-    ///
-    /// * players (not in limbo) on their own team's list, wounded ones as `ME_PLAYER_REVIVE`;
-    /// * repairable bridges on the building team’s list, keyed by objective slot;
-    /// * armed landmines on their team's list and, once spotted, on the enemy's
-    ///   (`G_UpdateTeamMapData_LandMine`);
-    /// * enemy players detected by the team's operational radar,
-    /// * enemy players and enemy vehicles actively spotted via `+activate` / `spot`
-    ///   (visible to the whole team) or currently within another teammate's view frustum + LOS
-    ///   (visible to teammates other than the sole observer).
-    fn team_map_entities(
+    /// Compute `(active_slots, sole_human)` for non-spectator human clients.
+    fn entnfo_human_slots(&self) -> ([bool; 2], [Option<i32>; 2]) {
+        let mut human_counts = [0usize; 2];
+        let mut sole_human = [None; 2];
+        for (&cid, p) in &self.players {
+            if self.votes.is_bot_client(cid) || p.spectator {
+                continue;
+            }
+            if let Some(slot) = team_slot(p.team) {
+                human_counts[slot] += 1;
+                sole_human[slot] = (human_counts[slot] == 1).then_some(cid);
+            }
+        }
+        ([human_counts[0] > 0, human_counts[1] > 0], sole_human)
+    }
+
+    /// Snapshot living players, enemy vehicles, active-spot saturation flags, and precomputed PVS
+    /// `(cluster, area)` tuples into `self.team_feeds.los_sweep` for either an incremental
+    /// time-sliced sweep or an immediate single-pass sweep.
+    fn prepare_los_sweep(
         &mut self,
         now: i32,
         world: &dyn CollisionWorld,
-        cids: &[i32],
         active_slots: [bool; 2],
         sole_human: [Option<i32>; 2],
-    ) -> TeamMapLists {
-        let mut lists: [Vec<MapEntity>; 2] = [Vec::new(), Vec::new()];
-        let mut contacts: [Vec<EnemyContact>; 2] = [Vec::new(), Vec::new()];
+    ) {
+        let has_clusters = world.num_clusters() > 0;
         let on_map = |p: &NativePlayer| !p.spectator && !in_limbo(p) && p.health > GIB_HEALTH;
+        let mut sweep = std::mem::take(&mut self.team_feeds.los_sweep);
+        sweep.active = true;
+        sweep.has_clusters = has_clusters;
+        sweep.active_slots = active_slots;
+        sweep.sole_human = sole_human;
+        sweep.cursor = [0, 0];
+        sweep.team_players[0].clear();
+        sweep.team_players[1].clear();
+        sweep.team_player_pvs[0].clear();
+        sweep.team_player_pvs[1].clear();
+        sweep.vehicle_targets.clear();
+        sweep.vehicle_pvs.clear();
 
-        // Pre-collect living on-map players per team in flat arrays so the LOS pass never touches
-        // `self.players` (`HashMap`) inside the nested viewer × target loop.
-        let mut team_players: [Vec<PlayerLosEntry>; 2] = [Vec::new(), Vec::new()];
-        for &cid in cids {
-            let p = &self.players[&cid];
+        for (&cid, p) in &self.players {
             if let Some(slot) = team_slot(p.team)
                 && on_map(p)
+                && p.health > 0
             {
-                if active_slots[slot] {
-                    lists[slot].push(player_map_entity(cid, p));
+                let o = p.pm_ps.origin;
+                let head = o + Vec3::new(0.0, 0.0, p.pm_ps.maxs.z);
+                let feet = o + Vec3::new(0.0, 0.0, p.pm_ps.mins.z);
+                let (eye, angles) = Self::viewer_eye_and_angles(p);
+                sweep.team_players[slot].push(PlayerLosEntry {
+                    cid,
+                    origin: o,
+                    head,
+                    feet,
+                    yaw: p.pm_ps.view_angles.y as i32,
+                    eye,
+                    angles,
+                    is_sole_human: sole_human[slot] == Some(cid),
+                });
+                sweep.team_player_pvs[slot].push(PlayerPvsEntry {
+                    eye: CachedPvsPoint::sample(world, eye, has_clusters),
+                    origin: CachedPvsPoint::sample(world, o, has_clusters),
+                    head: CachedPvsPoint::sample(world, head, has_clusters),
+                    feet: CachedPvsPoint::sample(world, feet, has_clusters),
+                });
+            }
+        }
+
+        for (idx, v) in self.vehicles.iter().enumerate() {
+            let enemy_axis = active_slots[0] && self.is_enemy_vehicle(idx, EntityTeam::Axis);
+            let enemy_allies = active_slots[1] && self.is_enemy_vehicle(idx, EntityTeam::Allies);
+            if !enemy_axis && !enemy_allies {
+                continue;
+            }
+            let (vmin, vmax) = vehicle_world_bounds_with_spec(&v.move_state, &v.spec);
+            let center = (vmin + vmax) * 0.5;
+            let roof = Vec3::new(center.x, center.y, vmax.z);
+            let radius = center.distance(roof) + 1.0;
+            sweep.vehicle_targets.push(VehicleLosTarget {
+                entity_num: v.entity_num,
+                enemy_for: [enemy_axis, enemy_allies],
+                center,
+                roof,
+                radius,
+            });
+            sweep.vehicle_pvs.push(VehiclePvsEntry {
+                center: CachedPvsPoint::sample(world, center, has_clusters),
+                roof: CachedPvsPoint::sample(world, roof, has_clusters),
+            });
+        }
+
+        sweep.remaining_players = [0, 0];
+        sweep.remaining_vehicles = [0, 0];
+        for slot in 0..2 {
+            sweep.player_sightings[slot].clear();
+            sweep.player_spotted[slot].clear();
+            sweep.player_saturated[slot].clear();
+            sweep.vehicle_sightings[slot].clear();
+            sweep.vehicle_saturated[slot].clear();
+            if !active_slots[slot] {
+                continue;
+            }
+            let spots = &self.team_feeds.active_spots[slot];
+            let enemies = &sweep.team_players[1 - slot];
+            sweep.player_sightings[slot].resize(enemies.len(), None);
+            sweep.player_spotted[slot].reserve(enemies.len());
+            sweep.player_saturated[slot].reserve(enemies.len());
+            for enemy in enemies {
+                let spotted = spots
+                    .get(&SpottedTarget::Player(enemy.cid))
+                    .is_some_and(|s| now < s.expires_at_ms);
+                sweep.player_spotted[slot].push(spotted);
+                sweep.player_saturated[slot].push(spotted);
+                if !spotted {
+                    sweep.remaining_players[slot] += 1;
                 }
-                if p.health > 0 {
-                    let o = p.pm_ps.origin;
-                    let (eye, angles) = Self::viewer_eye_and_angles(p);
-                    team_players[slot].push(PlayerLosEntry {
-                        cid,
-                        origin: o,
-                        head: o + Vec3::new(0.0, 0.0, p.pm_ps.maxs.z),
-                        feet: o + Vec3::new(0.0, 0.0, p.pm_ps.mins.z),
-                        yaw: p.pm_ps.view_angles.y as i32,
-                        eye,
-                        angles,
-                        is_sole_human: sole_human[slot] == Some(cid),
-                    });
+            }
+
+            sweep.vehicle_sightings[slot].resize(sweep.vehicle_targets.len(), None);
+            sweep.vehicle_saturated[slot].reserve(sweep.vehicle_targets.len());
+            for vt in &sweep.vehicle_targets {
+                let skip = !vt.enemy_for[slot]
+                    || spots
+                        .get(&SpottedTarget::Vehicle(vt.entity_num))
+                        .is_some_and(|s| now < s.expires_at_ms);
+                sweep.vehicle_saturated[slot].push(skip);
+                if !skip {
+                    sweep.remaining_vehicles[slot] += 1;
                 }
+            }
+        }
+        self.team_feeds.los_sweep = sweep;
+    }
+
+    /// Advance up to `max_viewers_per_team` viewers in `self.team_feeds.los_sweep` (pass
+    /// `usize::MAX` to drain the remainder). Observer PVS cluster row is fetched once per viewer
+    /// outside the target loop.
+    fn advance_los_sweep(&mut self, world: &dyn CollisionWorld, max_viewers_per_team: usize) {
+        let sweep = &mut self.team_feeds.los_sweep;
+        if !sweep.active {
+            return;
+        }
+        let has_clusters = sweep.has_clusters;
+        for slot in 0..2 {
+            if !sweep.active_slots[slot] {
+                continue;
+            }
+            let total_viewers = sweep.team_players[slot].len();
+            let start = sweep.cursor[slot];
+            if start >= total_viewers {
+                continue;
+            }
+            if sweep.remaining_players[slot] == 0 && sweep.remaining_vehicles[slot] == 0 {
+                sweep.cursor[slot] = total_viewers;
+                continue;
+            }
+            let end = start.saturating_add(max_viewers_per_team).min(total_viewers);
+            let sole = sweep.sole_human[slot];
+            let enemy_slot = 1 - slot;
+
+            for v_idx in start..end {
+                if sweep.remaining_players[slot] == 0 && sweep.remaining_vehicles[slot] == 0 {
+                    sweep.cursor[slot] = total_viewers;
+                    break;
+                }
+                let viewer = sweep.team_players[slot][v_idx];
+                // When this viewer is the sole human on their team, their own LOS never creates a
+                // passive minimap reveal for another human teammate.
+                if viewer.is_sole_human || !viewer.eye.is_finite() || !viewer.angles.is_finite() {
+                    continue;
+                }
+                let viewer_pvs = sweep.team_player_pvs[slot][v_idx].eye;
+                let viewer_row = if has_clusters && viewer_pvs.cluster >= 0 {
+                    world.cluster_pvs(viewer_pvs.cluster)
+                } else {
+                    None
+                };
+                let frustum = ViewFrustum::new(viewer.eye, viewer.angles, TEAM_LOS_FRUSTUM_DEG);
+
+                if sweep.remaining_players[slot] > 0 {
+                    const PLAYER_BOUND_RADIUS: f32 = 64.0;
+                    const PLAYER_MAX_DIST: f32 = SPOT_MAX_RANGE + PLAYER_BOUND_RADIUS;
+                    const PLAYER_MAX_DIST_SQ: f32 = PLAYER_MAX_DIST * PLAYER_MAX_DIST;
+                    let enemies = &sweep.team_players[enemy_slot];
+                    let enemy_pvs_list = &sweep.team_player_pvs[enemy_slot];
+                    for (t_idx, target) in enemies.iter().enumerate() {
+                        if sweep.player_saturated[slot][t_idx] || !target.origin.is_finite() {
+                            continue;
+                        }
+                        if viewer.eye.distance_squared(target.origin) > PLAYER_MAX_DIST_SQ
+                            || !frustum.intersects_sphere(target.origin, PLAYER_BOUND_RADIUS)
+                        {
+                            continue;
+                        }
+                        let t_pvs = enemy_pvs_list[t_idx];
+                        // Check center and head before feet so enemies behind waist-high cover
+                        // resolve on the first trace.
+                        let seen = [
+                            (target.origin, t_pvs.origin),
+                            (target.head, t_pvs.head),
+                            (target.feet, t_pvs.feet),
+                        ]
+                        .into_iter()
+                        .any(|(pt, pt_pvs)| {
+                            pt.is_finite()
+                                && frustum.contains_point(pt)
+                                && visible_point_cached(
+                                    world,
+                                    has_clusters,
+                                    viewer.cid,
+                                    target.cid,
+                                    viewer.eye,
+                                    viewer_pvs,
+                                    viewer_row,
+                                    pt,
+                                    pt_pvs,
+                                )
+                        });
+                        if seen {
+                            TeamSighting::record_slot(
+                                &mut sweep.player_sightings[slot][t_idx],
+                                viewer.cid,
+                            );
+                            if sweep.player_sightings[slot][t_idx]
+                                .is_some_and(|s| s.is_saturated(sole))
+                            {
+                                sweep.player_saturated[slot][t_idx] = true;
+                                sweep.remaining_players[slot] -= 1;
+                            }
+                        }
+                    }
+                }
+
+                if sweep.remaining_vehicles[slot] > 0 {
+                    for (vt_idx, vt) in sweep.vehicle_targets.iter().enumerate() {
+                        if sweep.vehicle_saturated[slot][vt_idx] || !vt.center.is_finite() {
+                            continue;
+                        }
+                        let max_dist = SPOT_MAX_RANGE + vt.radius;
+                        if viewer.eye.distance_squared(vt.center) > max_dist * max_dist
+                            || !frustum.intersects_sphere(vt.center, vt.radius)
+                        {
+                            continue;
+                        }
+                        let v_pvs = sweep.vehicle_pvs[vt_idx];
+                        let seen = [(vt.center, v_pvs.center), (vt.roof, v_pvs.roof)]
+                            .into_iter()
+                            .any(|(pt, pt_pvs)| {
+                                pt.is_finite()
+                                    && frustum.contains_point(pt)
+                                    && visible_point_cached(
+                                        world,
+                                        has_clusters,
+                                        viewer.cid,
+                                        vt.entity_num,
+                                        viewer.eye,
+                                        viewer_pvs,
+                                        viewer_row,
+                                        pt,
+                                        pt_pvs,
+                                    )
+                            });
+                        if seen {
+                            TeamSighting::record_slot(
+                                &mut sweep.vehicle_sightings[slot][vt_idx],
+                                viewer.cid,
+                            );
+                            if sweep.vehicle_sightings[slot][vt_idx]
+                                .is_some_and(|s| s.is_saturated(sole))
+                            {
+                                sweep.vehicle_saturated[slot][vt_idx] = true;
+                                sweep.remaining_vehicles[slot] -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if sweep.cursor[slot] < end {
+                sweep.cursor[slot] = end;
+            }
+        }
+    }
+
+    /// Run one time-sliced chunk of the staggered teammate LOS sweep during non-publish ticks on
+    /// large servers.
+    fn step_staggered_los_sweep(&mut self, now: i32, world: &dyn CollisionWorld) {
+        let (active_slots, sole_human) = self.entnfo_human_slots();
+        if !active_slots[0] && !active_slots[1] {
+            self.team_feeds.los_sweep.active = false;
+            return;
+        }
+        if !self.team_feeds.los_sweep.active {
+            self.prepare_los_sweep(now, world, active_slots, sole_human);
+        }
+        let max_team_viewers = self.team_feeds.los_sweep.team_players[0]
+            .len()
+            .max(self.team_feeds.los_sweep.team_players[1].len());
+        let batch = max_team_viewers.div_ceil(LOS_SWEEP_SLICES).max(1);
+        self.advance_los_sweep(world, batch);
+    }
+
+    /// g_teammapdata.c:G_UpdateTeamMapData: rebuild the Axis / Allies command map lists for team
+    /// slots with at least one human recipient (`active_slots`), reusing scratch buffers and
+    /// consuming any staggered LOS sweep completed across the refresh window.
+    fn populate_team_map_entities(
+        &mut self,
+        now: i32,
+        world: &dyn CollisionWorld,
+        active_slots: [bool; 2],
+        sole_human: [Option<i32>; 2],
+    ) {
+        let mut lists = std::mem::take(&mut self.team_feeds.lists_scratch);
+        let mut contacts = std::mem::take(&mut self.team_feeds.contacts_scratch);
+        lists[0].clear();
+        lists[1].clear();
+        contacts[0].clear();
+        contacts[1].clear();
+        let on_map = |p: &NativePlayer| !p.spectator && !in_limbo(p) && p.health > GIB_HEALTH;
+
+        for (&cid, p) in &self.players {
+            if let Some(slot) = team_slot(p.team)
+                && on_map(p)
+                && active_slots[slot]
+            {
+                lists[slot].push(player_map_entity(cid, p));
             }
         }
 
@@ -773,161 +1196,17 @@ impl NativeVehicleGameHost {
             }
         }
 
-        // Precompute enemy vehicle LOS points once before iterating over viewers.
-        let mut vehicle_targets = Vec::new();
-        for (idx, v) in self.vehicles.iter().enumerate() {
-            let enemy_axis = active_slots[0] && self.is_enemy_vehicle(idx, EntityTeam::Axis);
-            let enemy_allies = active_slots[1] && self.is_enemy_vehicle(idx, EntityTeam::Allies);
-            if !enemy_axis && !enemy_allies {
-                continue;
-            }
-            let (vmin, vmax) = vehicle_world_bounds_with_spec(&v.move_state, &v.spec);
-            let center = (vmin + vmax) * 0.5;
-            let roof = Vec3::new(center.x, center.y, vmax.z);
-            let radius = center.distance(roof) + 1.0;
-            vehicle_targets.push(VehicleLosTarget {
-                entity_num: v.entity_num,
-                enemy_for: [enemy_axis, enemy_allies],
-                center,
-                roof,
-                radius,
-            });
+        // Start a fresh sweep if none was staggered across earlier ticks (small lobby, first tick,
+        // or forced active spot before staggering began), then finish any remaining viewers.
+        if !self.team_feeds.los_sweep.active
+            || self.team_feeds.los_sweep.active_slots != active_slots
+            || self.team_feeds.los_sweep.sole_human != sole_human
+        {
+            self.prepare_los_sweep(now, world, active_slots, sole_human);
         }
+        self.advance_los_sweep(world, usize::MAX);
 
-        // Precompute active-spot & saturation flags in dense arrays indexed by target position
-        // so the viewer × target LOS loop performs zero `HashMap` lookups and exits early once
-        // every enemy player and vehicle is saturated.
-        let mut player_sightings: [Vec<Option<TeamSighting>>; 2] = [Vec::new(), Vec::new()];
-        let mut player_spotted: [Vec<bool>; 2] = [Vec::new(), Vec::new()];
-        let mut player_saturated: [Vec<bool>; 2] = [Vec::new(), Vec::new()];
-        let mut remaining_players = [0usize; 2];
-
-        let mut vehicle_sightings: [Vec<Option<TeamSighting>>; 2] = [Vec::new(), Vec::new()];
-        let mut vehicle_saturated: [Vec<bool>; 2] = [Vec::new(), Vec::new()];
-        let mut remaining_vehicles = [0usize; 2];
-
-        for slot in 0..2 {
-            if !active_slots[slot] {
-                continue;
-            }
-            let spots = &self.team_feeds.active_spots[slot];
-            let enemies = &team_players[1 - slot];
-            player_sightings[slot] = vec![None; enemies.len()];
-            player_spotted[slot] = Vec::with_capacity(enemies.len());
-            player_saturated[slot] = Vec::with_capacity(enemies.len());
-            for enemy in enemies {
-                let spotted = spots
-                    .get(&SpottedTarget::Player(enemy.cid))
-                    .is_some_and(|s| now < s.expires_at_ms);
-                player_spotted[slot].push(spotted);
-                player_saturated[slot].push(spotted);
-                if !spotted {
-                    remaining_players[slot] += 1;
-                }
-            }
-
-            vehicle_sightings[slot] = vec![None; vehicle_targets.len()];
-            vehicle_saturated[slot] = Vec::with_capacity(vehicle_targets.len());
-            for vt in &vehicle_targets {
-                let skip = !vt.enemy_for[slot]
-                    || spots
-                        .get(&SpottedTarget::Vehicle(vt.entity_num))
-                        .is_some_and(|s| now < s.expires_at_ms);
-                vehicle_saturated[slot].push(skip);
-                if !skip {
-                    remaining_vehicles[slot] += 1;
-                }
-            }
-        }
-
-        // Gather live teammate LOS sightings for enemy players and enemy vehicles.
-        for slot in 0..2 {
-            if !active_slots[slot] {
-                continue;
-            }
-            let enemies = &team_players[1 - slot];
-            let sole = sole_human[slot];
-            for viewer in &team_players[slot] {
-                if remaining_players[slot] == 0 && remaining_vehicles[slot] == 0 {
-                    break;
-                }
-                // When this viewer is the sole human on their team, their own LOS never creates a
-                // passive minimap reveal for another human teammate.
-                if viewer.is_sole_human || !viewer.eye.is_finite() || !viewer.angles.is_finite() {
-                    continue;
-                }
-                let frustum = ViewFrustum::new(viewer.eye, viewer.angles, TEAM_LOS_FRUSTUM_DEG);
-
-                if remaining_players[slot] > 0 {
-                    const PLAYER_BOUND_RADIUS: f32 = 64.0;
-                    const PLAYER_MAX_DIST: f32 = SPOT_MAX_RANGE + PLAYER_BOUND_RADIUS;
-                    const PLAYER_MAX_DIST_SQ: f32 = PLAYER_MAX_DIST * PLAYER_MAX_DIST;
-                    for (t_idx, target) in enemies.iter().enumerate() {
-                        if player_saturated[slot][t_idx] || !target.origin.is_finite() {
-                            continue;
-                        }
-                        if viewer.eye.distance_squared(target.origin) > PLAYER_MAX_DIST_SQ
-                            || !frustum.intersects_sphere(target.origin, PLAYER_BOUND_RADIUS)
-                        {
-                            continue;
-                        }
-                        // Check center and head before feet so enemies behind waist-high cover
-                        // resolve on the first trace.
-                        let seen =
-                            [target.origin, target.head, target.feet]
-                                .into_iter()
-                                .any(|pt| {
-                                    pt.is_finite()
-                                        && frustum.contains_point(pt)
-                                        && visible_point_player(
-                                            world, viewer.cid, target.cid, viewer.eye, pt,
-                                        )
-                                });
-                        if seen {
-                            TeamSighting::record_slot(
-                                &mut player_sightings[slot][t_idx],
-                                viewer.cid,
-                            );
-                            if player_sightings[slot][t_idx].is_some_and(|s| s.is_saturated(sole)) {
-                                player_saturated[slot][t_idx] = true;
-                                remaining_players[slot] -= 1;
-                            }
-                        }
-                    }
-                }
-
-                if remaining_vehicles[slot] > 0 {
-                    for (v_idx, vt) in vehicle_targets.iter().enumerate() {
-                        if vehicle_saturated[slot][v_idx] || !vt.center.is_finite() {
-                            continue;
-                        }
-                        let max_dist = SPOT_MAX_RANGE + vt.radius;
-                        if viewer.eye.distance_squared(vt.center) > max_dist * max_dist
-                            || !frustum.intersects_sphere(vt.center, vt.radius)
-                        {
-                            continue;
-                        }
-                        let seen = [vt.center, vt.roof].into_iter().any(|pt| {
-                            pt.is_finite()
-                                && frustum.contains_point(pt)
-                                && visible_point(world, viewer.cid, vt.entity_num, viewer.eye, pt)
-                        });
-                        if seen {
-                            TeamSighting::record_slot(
-                                &mut vehicle_sightings[slot][v_idx],
-                                viewer.cid,
-                            );
-                            if vehicle_sightings[slot][v_idx].is_some_and(|s| s.is_saturated(sole))
-                            {
-                                vehicle_saturated[slot][v_idx] = true;
-                                remaining_vehicles[slot] -= 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        let sweep = &self.team_feeds.los_sweep;
         for (slot, team) in [(0usize, EntityTeam::Axis), (1usize, EntityTeam::Allies)] {
             if !active_slots[slot] {
                 self.team_feeds.radar[slot] = RadarSweep::default();
@@ -937,12 +1216,22 @@ impl NativeVehicleGameHost {
                 now,
                 team,
                 &self.objectives,
-                &team_players[1 - slot],
+                &sweep.team_players[1 - slot],
                 world,
             );
-            for (t_idx, enemy) in team_players[1 - slot].iter().enumerate() {
-                let actively_spotted = player_spotted[slot][t_idx];
-                let sighting = player_sightings[slot][t_idx];
+            let spots = &self.team_feeds.active_spots[slot];
+            for (t_idx, enemy) in sweep.team_players[1 - slot].iter().enumerate() {
+                // Skip enemies who died/disconnected mid-stagger; use latest origin/yaw.
+                let Some(live_p) = self.players.get(&enemy.cid) else {
+                    continue;
+                };
+                if live_p.spectator || in_limbo(live_p) || live_p.health <= 0 {
+                    continue;
+                }
+                let actively_spotted = spots
+                    .get(&SpottedTarget::Player(enemy.cid))
+                    .is_some_and(|s| now < s.expires_at_ms);
+                let sighting = sweep.player_sightings[slot][t_idx];
                 if !actively_spotted && sighting.is_none() {
                     continue;
                 }
@@ -954,22 +1243,22 @@ impl NativeVehicleGameHost {
                         } else {
                             ME_RADAR_CONTACT
                         },
-                        org: enemy.origin,
-                        yaw: enemy.yaw,
+                        org: live_p.pm_ps.origin,
+                        yaw: live_p.pm_ps.view_angles.y as i32,
                         data: enemy.cid,
                     },
                     actively_spotted,
                     sighting,
                 });
             }
-            let spots = &self.team_feeds.active_spots[slot];
             let mut vt_cursor = 0usize;
             for (idx, v) in self.vehicles.iter().enumerate() {
-                let in_targets = vehicle_targets
+                let in_targets = sweep
+                    .vehicle_targets
                     .get(vt_cursor)
                     .is_some_and(|vt| vt.entity_num == v.entity_num);
                 let sighting = if in_targets {
-                    let s = vehicle_sightings[slot][vt_cursor];
+                    let s = sweep.vehicle_sightings[slot][vt_cursor];
                     vt_cursor += 1;
                     s
                 } else {
@@ -1002,7 +1291,10 @@ impl NativeVehicleGameHost {
             }
         }
 
-        (lists, contacts)
+        // Reset incremental sweep so the next 1000 ms window begins fresh.
+        self.team_feeds.los_sweep.active = false;
+        self.team_feeds.lists_scratch = lists;
+        self.team_feeds.contacts_scratch = contacts;
     }
 
     /// g_teammapdata.c:G_SendMapEntityInfo to every human client. Spectators get nothing (ET
@@ -1011,50 +1303,30 @@ impl NativeVehicleGameHost {
     /// stale icons clear.
     fn send_map_entity_info(&mut self, engine: &mut dyn GameEngineBridge) {
         let now = self.team_feeds.last_frame_ms;
-        let mut cids: Vec<i32> = self.players.keys().copied().collect();
-        cids.sort_unstable();
 
         // Bots never receive `entnfo`; skip team slots with zero non-spectator human recipients.
-        let mut human_counts = [0usize; 2];
-        let mut sole_human = [None; 2];
-        for &cid in &cids {
-            if self.votes.is_bot_client(cid) {
-                continue;
-            }
-            if let Some(p) = self.players.get(&cid)
-                && !p.spectator
-                && let Some(slot) = team_slot(p.team)
-            {
-                human_counts[slot] += 1;
-                sole_human[slot] = (human_counts[slot] == 1).then_some(cid);
-            }
-        }
-        let active_slots = [human_counts[0] > 0, human_counts[1] > 0];
-        let (lists, contacts) = if active_slots[0] || active_slots[1] {
-            self.team_map_entities(
-                now,
-                engine.collision_world(),
-                &cids,
-                active_slots,
-                sole_human,
-            )
+        let (active_slots, sole_human) = self.entnfo_human_slots();
+        if active_slots[0] || active_slots[1] {
+            self.populate_team_map_entities(now, engine.collision_world(), active_slots, sole_human);
         } else {
-            ([Vec::new(), Vec::new()], [Vec::new(), Vec::new()])
-        };
+            self.team_feeds.los_sweep.active = false;
+            self.team_feeds.lists_scratch[0].clear();
+            self.team_feeds.lists_scratch[1].clear();
+            self.team_feeds.contacts_scratch[0].clear();
+            self.team_feeds.contacts_scratch[1].clear();
+        }
 
-        let mut visible_contacts = Vec::new();
-        for cid in cids {
+        let mut visible_contacts = std::mem::take(&mut self.team_feeds.visible_contacts_scratch);
+        let mut to_send: Vec<(i32, Option<String>)> = Vec::new();
+        for (&cid, p) in &self.players {
             if self.votes.is_bot_client(cid) {
                 continue;
             }
-            let Some(p) = self.players.get(&cid) else {
-                continue;
-            };
             let cmd = if !p.spectator
                 && let Some(slot) = team_slot(p.team)
             {
                 visible_contacts.clear();
-                for c in &contacts[slot] {
+                for c in &self.team_feeds.contacts_scratch[slot] {
                     if c.actively_spotted
                         || c.sighting.is_some_and(|s| s.seen_by_other_teammate(cid))
                     {
@@ -1070,10 +1342,20 @@ impl NativeVehicleGameHost {
                         visible_contacts.push(*contact);
                     }
                 }
-                entnfo_command(p.team, &lists[slot], &visible_contacts, CC_LAYERS)
+                entnfo_command(
+                    p.team,
+                    &self.team_feeds.lists_scratch[slot],
+                    &visible_contacts,
+                    CC_LAYERS,
+                )
             } else {
                 None
             };
+            to_send.push((cid, cmd));
+        }
+        self.team_feeds.visible_contacts_scratch = visible_contacts;
+
+        for (cid, cmd) in to_send {
             match cmd {
                 Some(cmd) => {
                     self.team_feeds.entnfo_live.insert(cid);

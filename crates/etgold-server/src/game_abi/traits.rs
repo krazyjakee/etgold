@@ -422,6 +422,11 @@ pub trait GameHost {
     fn tracked_entities(&self) -> Vec<TrackedEntity> {
         Vec::new()
     }
+    /// Reusable-buffer variant of [`Self::tracked_entities`] that clears and populates `out`.
+    fn tracked_entities_into(&self, out: &mut Vec<TrackedEntity>) {
+        out.clear();
+        out.extend(self.tracked_entities());
+    }
     /// Export spatial sound events emitted on the most recent frame for LOS-aware coarse audio
     /// quantization.
     fn last_sound_events(&self) -> Vec<VehicleSoundEvent> {
@@ -469,17 +474,41 @@ pub trait GameHost {
     ) -> Vec<crate::bots::BotVehicleSnapshot> {
         Vec::new()
     }
+    /// Reusable-buffer variant of [`Self::bot_vehicle_snapshots`].
+    fn bot_vehicle_snapshots_into(
+        &self,
+        is_human_client: &dyn Fn(i32) -> bool,
+        out: &mut Vec<crate::bots::BotVehicleSnapshot>,
+    ) {
+        out.clear();
+        out.extend(self.bot_vehicle_snapshots(is_human_client));
+    }
     /// Export active `WP_SMOKE_BOMB` occlusion spheres for bot perception.
     fn bot_smoke_clouds(&self) -> Vec<crate::bots::SmokeCloud> {
         Vec::new()
+    }
+    /// Reusable-buffer variant of [`Self::bot_smoke_clouds`].
+    fn bot_smoke_clouds_into(&self, out: &mut Vec<crate::bots::SmokeCloud>) {
+        out.clear();
+        out.extend(self.bot_smoke_clouds());
     }
     /// Export active explosive/strike world hazards for bot evasion.
     fn bot_world_hazards(&self) -> Vec<crate::bots::WorldHazard> {
         Vec::new()
     }
+    /// Reusable-buffer variant of [`Self::bot_world_hazards`].
+    fn bot_world_hazards_into(&self, out: &mut Vec<crate::bots::WorldHazard>) {
+        out.clear();
+        out.extend(self.bot_world_hazards());
+    }
     /// Export dropped health/ammo supply packs for bot sustain detours.
     fn bot_world_pickups(&self) -> Vec<crate::bots::WorldPickup> {
         Vec::new()
+    }
+    /// Reusable-buffer variant of [`Self::bot_world_pickups`].
+    fn bot_world_pickups_into(&self, out: &mut Vec<crate::bots::WorldPickup>) {
+        out.clear();
+        out.extend(self.bot_world_pickups());
     }
     /// Return a player's active vehicle seat binding for multi-crew bot AI.
     fn bot_player_seat(&self, _client_num: i32) -> Option<etgold_net::PlayerVehicleSeat> {
@@ -498,6 +527,14 @@ pub trait GameHost {
     fn bot_dynamite(&self) -> crate::bots::BotDynamite {
         crate::bots::BotDynamite::default()
     }
+    /// Reusable-buffer variant of [`Self::bot_dynamite`].
+    fn bot_dynamite_into(&self, out: &mut crate::bots::BotDynamite) {
+        let fresh = self.bot_dynamite();
+        out.armed.clear();
+        out.armed.extend(fresh.armed);
+        out.unarmed.clear();
+        out.unarmed.extend(fresh.unarmed);
+    }
     /// Current scenario-specific route or interaction for a bot on foot.
     fn bot_scenario_goal(&self, _client_num: i32) -> Option<crate::bots::BotScenarioGoal> {
         None
@@ -506,23 +543,48 @@ pub trait GameHost {
     fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
         Vec::new()
     }
+    /// Reusable-buffer variant of [`Self::bot_map_objectives`].
+    fn bot_map_objectives_into(&self, out: &mut Vec<crate::objectives::BotMapObjective>) {
+        out.clear();
+        out.extend(self.bot_map_objectives());
+    }
     /// Export unlocked `egw_capture_flag` forward spawns bots can contest or defend.
     fn bot_capture_flags(&self) -> Vec<crate::objectives::BotCaptureFlag> {
         Vec::new()
     }
+    /// Reusable-buffer variant of [`Self::bot_capture_flags`].
+    fn bot_capture_flags_into(&self, out: &mut Vec<crate::objectives::BotCaptureFlag>) {
+        out.clear();
+        out.extend(self.bot_capture_flags());
+    }
     /// Export unlocked `egw_carryable` / `egw_dropoff_zone` tasks for bot carry/deliver/return AI.
     fn bot_carryable_tasks(&self) -> Vec<crate::objectives::BotCarryableTask> {
         Vec::new()
+    }
+    /// Reusable-buffer variant of [`Self::bot_carryable_tasks`].
+    fn bot_carryable_tasks_into(&self, out: &mut Vec<crate::objectives::BotCarryableTask>) {
+        out.clear();
+        out.extend(self.bot_carryable_tasks());
     }
     /// Export live `effect "bridge"` objectives so bot dynamic navmesh gating toggles spans as
     /// they are built or destroyed.
     fn bot_dynamic_bridges(&self) -> Vec<crate::objectives::BotDynamicBridge> {
         Vec::new()
     }
+    /// Reusable-buffer variant of [`Self::bot_dynamic_bridges`].
+    fn bot_dynamic_bridges_into(&self, out: &mut Vec<crate::objectives::BotDynamicBridge>) {
+        out.clear();
+        out.extend(self.bot_dynamic_bridges());
+    }
     /// Export Native `misc_mg42` emplacements (pose, arc, team lock, damage, gunner) for bot
     /// gunners (R4).
     fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
         Vec::new()
+    }
+    /// Reusable-buffer variant of [`Self::bot_mg42_emplacements`].
+    fn bot_mg42_emplacements_into(&self, out: &mut Vec<crate::bots::mg42::BotMg42Emplacement>) {
+        out.clear();
+        out.extend(self.bot_mg42_emplacements());
     }
     /// Export ABI-stable [`crate::bots::classic_modes::ObservedSharedEntity`] records (including
     /// `entityShared_t` `linked`, `contents`, `bmodel`, `svFlags`, and unlinked or `SVF_NOCLIENT`
@@ -536,6 +598,14 @@ pub trait GameHost {
                 crate::bots::classic_modes::ObservedSharedEntity::from_snapshot_entry(&entry)
             })
             .collect()
+    }
+    /// Reusable-buffer variant of [`Self::bot_observed_shared_entities`].
+    fn bot_observed_shared_entities_into(
+        &self,
+        out: &mut Vec<crate::bots::classic_modes::ObservedSharedEntity>,
+    ) {
+        out.clear();
+        out.extend(self.bot_observed_shared_entities());
     }
     /// Award XP in `skill` (`0..7`) to `client_num` for an engine-level event (e.g. territory
     /// sector capture, forward spawn construction, squad rally deployment).

@@ -18,9 +18,9 @@ use crate::game_abi::{
     SnapshotEntityEntry, cluster_areas_visible_in_pvs, collect_box_cluster_areas,
 };
 use crate::interest::{
-    AssembledSnapshotEntities, ClientInterestState, DEFAULT_MTU_PAYLOAD_LIMIT,
-    DEFAULT_MTU_TRAILER_RESERVE, DynamicMtuBudget, EntityTeam, ObserverChaseCamera, ObserverView,
-    TrackedEntity,
+    AssembledSnapshotEntities, DEFAULT_MTU_PAYLOAD_LIMIT, DEFAULT_MTU_TRAILER_RESERVE,
+    DynamicMtuBudget, EntityTeam, ObserverChaseCamera, ObserverView, TrackedEntity,
+    evaluate_observer_with_dynamic_mtu_raw_into,
 };
 use crate::pure::{ClientDownload, MAX_DOWNLOAD_WINDOW};
 
@@ -55,6 +55,75 @@ pub(super) struct EntryPvsCache {
     start: u32,
     len: u32,
     point_fallback: bool,
+}
+
+pub(super) type SnapshotDebugInfo = (
+    i32,
+    i32,
+    i32,
+    i16,
+    i16,
+    Vec3,
+    usize,
+    i32,
+    i32,
+    i32,
+    i32,
+    i32,
+);
+
+pub(super) struct ReadyClient {
+    slot_idx: usize,
+    client_state: ClientSlotState,
+    profile: ProtocolProfile,
+    outgoing_seq: i32,
+    reliable_seq: i32,
+    dl_msg: Option<DownloadMessage>,
+    ps: Option<PlayerState>,
+}
+
+pub(super) struct ClassicPvsJob {
+    rc_idx: usize,
+    slot_idx: usize,
+    client_state: ClientSlotState,
+    profile: ProtocolProfile,
+    outgoing_seq: i32,
+    reliable_seq: i32,
+    ps: Option<PlayerState>,
+    visible_entities: Vec<EntityState>,
+    visible_enemies: Vec<i32>,
+    snapshot: Option<Snapshot>,
+}
+
+pub(super) struct TxWorkItem {
+    slot_idx: usize,
+    dl_msg: Option<DownloadMessage>,
+    snap: Option<Snapshot>,
+    tx_dgram: Vec<u8>,
+    addr: SocketAddr,
+    res: Result<(), NetError>,
+    debug_info: Option<SnapshotDebugInfo>,
+    has_more_fragments: bool,
+    encoded: bool,
+}
+
+pub(super) struct NativeTxJob {
+    slot_idx: usize,
+    client_state: ClientSlotState,
+    profile: ProtocolProfile,
+    outgoing_seq: i32,
+    reliable_seq: i32,
+    obs_idx: Option<usize>,
+    ps: Option<PlayerState>,
+    dl_msg: Option<DownloadMessage>,
+    assembled: AssembledSnapshotEntities,
+    sparse_delays: Vec<(i32, i32)>,
+    tx_dgram: Vec<u8>,
+    addr: SocketAddr,
+    res: Result<(), NetError>,
+    debug_info: Option<SnapshotDebugInfo>,
+    has_more_fragments: bool,
+    encoded: bool,
 }
 
 impl super::DedicatedServer {
@@ -147,18 +216,9 @@ impl super::DedicatedServer {
             }
         }
 
-        // Poll active `.pk3` downloads and gather snapshot-eligible clients.
-        struct ReadyClient {
-            slot_idx: usize,
-            client_state: ClientSlotState,
-            profile: ProtocolProfile,
-            outgoing_seq: i32,
-            reliable_seq: i32,
-            dl_msg: Option<DownloadMessage>,
-            ps: Option<PlayerState>,
-        }
-
-        let mut ready_clients: Vec<ReadyClient> = Vec::with_capacity(client_slots);
+        // Poll active `.pk3` downloads and gather snapshot-eligible clients into reusable scratch.
+        let mut ready_clients = std::mem::take(&mut self.ready_clients_scratch);
+        ready_clients.clear();
         let mut snap_ready_indices = std::mem::take(&mut self.snap_ready_indices_scratch);
         snap_ready_indices.clear();
         for slot_idx in 0..client_slots {
@@ -237,19 +297,23 @@ impl super::DedicatedServer {
 
         // Emit snapshots for BOTH `Active` and `Primed` clients when no download block is
         // being streamed (`SNAPFLAG_NOT_ACTIVE` for `Primed`):
-        // - Native mode runs `InterestEngine` (spatial CSR grid, LOS enemy occlusion, dynamic
-        //   MTU byte packing, Protocol 84 carry-forward, and coarse sound routing).
+        // - Native mode fuses `InterestEngine` (precomputed PVS, lazy LOS, dynamic MTU raw-field
+        //   packing, zero-copy `snapshot_ring` carry-forward) with `area_mask`, sound routing,
+        //   and `write_snapshot_with_raw` datagram encoding into a SINGLE parallel dispatch.
         // - Classic mode preserves exact `SVF_*` / bmodel AABB PVS / `snapshot_callback_ext` /
         //   `MAX_SNAPSHOT_ENTITIES` (256) parity.
-        let mut snapshots: Vec<Option<Snapshot>> = (0..ready_clients.len()).map(|_| None).collect();
+        let mut snapshots = std::mem::take(&mut self.snapshots_scratch);
+        snapshots.clear();
+        let mut native_fused_sent = false;
 
         if !snap_ready_indices.is_empty() {
-            let owned_tracked;
+            let mut scratch_tracked = None;
             let tracked: &[TrackedEntity] = if let Some(pre) = precomputed_tracked {
                 pre
             } else if self.state.mode == EtGoldServerMode::Native {
-                owned_tracked = self.hosts.active().tracked_entities();
-                &owned_tracked
+                let mut buf = std::mem::take(&mut self.tracked_entities_scratch);
+                self.hosts.active().tracked_entities_into(&mut buf);
+                scratch_tracked.insert(buf).as_slice()
             } else {
                 &[]
             };
@@ -271,167 +335,370 @@ impl super::DedicatedServer {
                 && (!tracked.is_empty() || snapshot_entries.is_empty());
 
             if use_interest_engine {
+                native_fused_sent = true;
                 let sound_events = self.hosts.active().last_sound_events();
                 self.interest_engine.rebuild_grid(tracked);
 
                 let mut observer_views = std::mem::take(&mut self.observer_views_scratch);
-                let mut observer_states = std::mem::take(&mut self.observer_states_scratch);
-                let mut assembled_list = std::mem::take(&mut self.assembled_list_scratch);
-                let mut valid_indices = std::mem::take(&mut self.valid_indices_scratch);
+                let mut native_jobs = std::mem::take(&mut self.native_tx_jobs_scratch);
                 observer_views.clear();
-                observer_states.clear();
-                valid_indices.clear();
 
-                let mut valid_count = 0usize;
-                for &rc_idx in &snap_ready_indices {
-                    let rc = &ready_clients[rc_idx];
-                    let Some(ps) = rc.ps.as_ref() else {
+                let view_distance = self
+                    .state
+                    .config
+                    .effective_view_distance(DEFAULT_NATIVE_VIEW_DISTANCE);
+                let mut active_native_jobs = 0usize;
+
+                for rc in ready_clients.drain(..) {
+                    let slot_idx = rc.slot_idx;
+                    let has_snap = rc.ps.is_some();
+                    let Some(addr) = self.state.clients[slot_idx].as_ref().and_then(|client| {
+                        (matches!(
+                            client.state,
+                            ClientSlotState::Primed | ClientSlotState::Active
+                        ) && (rc.dl_msg.is_some()
+                            || has_snap
+                            || client.reliable_sent != client.reliable_sequence))
+                            .then_some(client.addr)
+                    }) else {
                         continue;
                     };
-                    let (eye_origin, chase_camera) = self
-                        .hosts
-                        .active()
-                        .client_observer_eyes(ps, self.state.world.collision());
-                    let view_distance = self
-                        .state
-                        .config
-                        .effective_view_distance(DEFAULT_NATIVE_VIEW_DISTANCE);
-                    observer_views.push(ObserverView {
-                        client_num: ps.client_num,
-                        eye_origin,
-                        chase_camera,
-                        velocity: ps.velocity,
-                        team: team_from_player_state(ps),
-                        view_distance,
-                        byte_budget: DEFAULT_MTU_PAYLOAD_LIMIT
-                            .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE),
-                    });
-                    let (interest_state, recycled_ents) =
-                        self.state.clients[rc.slot_idx].as_mut().map_or_else(
-                            || (ClientInterestState::new(), Vec::new()),
-                            |c| {
-                                let state = std::mem::take(&mut c.interest_state);
-                                let (ents, _) = c.take_reusable_snapshot_buffers();
-                                (state, ents)
-                            },
-                        );
-                    observer_states.push(interest_state);
-                    if valid_count < assembled_list.len() {
-                        assembled_list[valid_count].entities = recycled_ents;
+
+                    let obs_idx = if let Some(ps) = rc.ps.as_ref() {
+                        let (eye_origin, chase_camera) = self
+                            .hosts
+                            .active()
+                            .client_observer_eyes(ps, self.state.world.collision());
+                        let idx = observer_views.len();
+                        observer_views.push(ObserverView {
+                            client_num: ps.client_num,
+                            eye_origin,
+                            chase_camera,
+                            velocity: ps.velocity,
+                            team: team_from_player_state(ps),
+                            view_distance,
+                            byte_budget: DEFAULT_MTU_PAYLOAD_LIMIT
+                                .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE),
+                        });
+                        Some(idx)
                     } else {
-                        assembled_list.push(AssembledSnapshotEntities {
-                            entities: recycled_ents,
-                            ..AssembledSnapshotEntities::default()
+                        None
+                    };
+
+                    let tx_dgram = self.pop_tx_buf();
+                    if active_native_jobs < native_jobs.len() {
+                        let job = &mut native_jobs[active_native_jobs];
+                        job.slot_idx = slot_idx;
+                        job.client_state = rc.client_state;
+                        job.profile = rc.profile;
+                        job.outgoing_seq = rc.outgoing_seq;
+                        job.reliable_seq = rc.reliable_seq;
+                        job.obs_idx = obs_idx;
+                        job.ps = rc.ps;
+                        job.dl_msg = rc.dl_msg;
+                        job.sparse_delays.clear();
+                        job.tx_dgram = tx_dgram;
+                        job.addr = addr;
+                        job.res = Ok(());
+                        job.debug_info = None;
+                        job.has_more_fragments = false;
+                        job.encoded = false;
+                    } else {
+                        native_jobs.push(NativeTxJob {
+                            slot_idx,
+                            client_state: rc.client_state,
+                            profile: rc.profile,
+                            outgoing_seq: rc.outgoing_seq,
+                            reliable_seq: rc.reliable_seq,
+                            obs_idx,
+                            ps: rc.ps,
+                            dl_msg: rc.dl_msg,
+                            assembled: AssembledSnapshotEntities::default(),
+                            sparse_delays: Vec::new(),
+                            tx_dgram,
+                            addr,
+                            res: Ok(()),
+                            debug_info: None,
+                            has_more_fragments: false,
+                            encoded: false,
                         });
                     }
-                    valid_indices.push(rc_idx);
-                    valid_count += 1;
+                    active_native_jobs += 1;
                 }
 
-                {
-                    let baselines_map = self.state.world.baselines();
-                    let budgets: Vec<DynamicMtuBudget<'_>> = valid_indices
-                        .iter()
-                        .map(|&rc_idx| {
-                            let rc = &ready_clients[rc_idx];
-                            let old_snap = self.state.clients[rc.slot_idx]
-                                .as_ref()
-                                .and_then(ServerClient::delta_reference_snapshot);
-                            let max_entities = if matches!(
-                                rc.profile,
-                                ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
-                            ) {
-                                MAX_SNAPSHOT_ENTITIES
-                            } else {
-                                usize::MAX
-                            };
-                            DynamicMtuBudget {
-                                old_snap,
-                                baselines: baselines_map,
-                                profile: rc.profile,
-                                remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT
-                                    .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE)
-                                    .saturating_sub(128),
-                                max_entities,
-                            }
-                        })
-                        .collect();
-                    self.interest_engine
-                        .evaluate_batch_with_mtu_and_baselines_into(
-                            self.state.world.collision(),
-                            tracked,
-                            &observer_views,
-                            &budgets,
-                            &self.state.flat_baselines,
-                            &mut observer_states,
-                            &mut assembled_list[..valid_count],
-                        );
-                }
-
-                let mut sparse_delays_scratch = std::mem::take(&mut self.sparse_delays_scratch);
-                for (i, state) in observer_states.drain(..).enumerate() {
-                    let rc_idx = valid_indices[i];
-                    let obs_view = observer_views[i];
-                    let assembled = &mut assembled_list[i];
-                    let rc = &mut ready_clients[rc_idx];
-                    self.suspicion.update_visible_enemies(
-                        rc.slot_idx as i32,
-                        &assembled.visible_enemies,
-                        self.state.level_time_ms,
+                if active_native_jobs > 0 {
+                    debug_assert!(
+                        native_jobs[..active_native_jobs]
+                            .windows(2)
+                            .all(|w| w[0].slot_idx < w[1].slot_idx)
                     );
-                    if rc.profile == ProtocolProfile::EtGoldNative {
-                        state.collect_sparse_interp_delays(&mut sparse_delays_scratch);
-                        self.hosts.active_mut().set_client_sparse_interp_delays(
-                            rc.slot_idx as i32,
-                            &sparse_delays_scratch,
-                        );
-                    } else {
-                        self.hosts
-                            .active_mut()
-                            .set_client_sparse_interp_delays(rc.slot_idx as i32, &[]);
-                    }
-                    if let Some(client) = self.state.clients[rc.slot_idx].as_mut() {
-                        client.interest_state = state;
-                        client.routed_sounds.clear();
-                        for ev in &sound_events {
-                            client.routed_sounds.push(
-                                assembled.route_sound_origin(ev.vehicle_entity_num, ev.origin),
+                    debug_assert!(
+                        native_jobs[..active_native_jobs]
+                            .iter()
+                            .all(|j| j.slot_idx < self.state.clients.len())
+                    );
+
+                    let log_heartbeat = self.frame_count.is_multiple_of(20);
+                    let level_time_ms = self.state.level_time_ms;
+                    let snap_flag_server_bit = self.state.snap_flag_server_bit;
+                    let clients_ptr = SyncMutPtr(self.state.clients.as_mut_ptr());
+                    let jobs_ptr = SyncMutPtr(native_jobs.as_mut_ptr());
+                    let world = self.state.world.collision();
+                    let baselines_map = self.state.world.baselines();
+                    let flat_baselines = self.state.flat_baselines.as_slice();
+                    let flat_baselines_raw = self.state.flat_baselines_raw.as_slice();
+                    let obs_views_slice = observer_views.as_slice();
+                    let sound_events_slice = sound_events.as_slice();
+
+                    self.interest_engine.run_fused_mtu_and_encode(
+                        world,
+                        tracked,
+                        obs_views_slice,
+                        active_native_jobs,
+                        8,
+                        |job_idx, grid, tick_ctx, entity_raw_fields, scratch| {
+                            // SAFETY: `run_fused_mtu_and_encode` partitions
+                            // `0..active_native_jobs` into strictly disjoint indices, and every
+                            // `native_jobs[i].slot_idx` is strictly ascending and in-bounds of
+                            // `self.state.clients`, so each worker gets exclusive access to its
+                            // own `NativeTxJob` and `Option<ServerClient>`.
+                            let (job, client_slot) = unsafe {
+                                let job = &mut *jobs_ptr.add(job_idx);
+                                let client_slot = &mut *clients_ptr.add(job.slot_idx);
+                                (job, client_slot)
+                            };
+                            let Some(client) = client_slot.as_mut() else {
+                                return;
+                            };
+
+                            if let Some(obs_i) = job.obs_idx
+                                && let Some(ps) = job.ps.take()
+                            {
+                                let obs_view = obs_views_slice[obs_i];
+                                let max_entities = if matches!(
+                                    job.profile,
+                                    ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
+                                ) {
+                                    MAX_SNAPSHOT_ENTITIES
+                                } else {
+                                    usize::MAX
+                                };
+                                let recycled_entities =
+                                    std::mem::take(&mut job.assembled.entities);
+                                let recycled_entities_raw =
+                                    std::mem::take(&mut job.assembled.entities_raw);
+                                let recycled_enemies =
+                                    std::mem::take(&mut job.assembled.visible_enemies);
+                                let recycled_relevant =
+                                    std::mem::take(&mut job.assembled.relevant_entity_nums);
+
+                                {
+                                    let (interest_state, old_ref, last_sent_ref) =
+                                        client.interest_and_ring_refs();
+                                    let budget = DynamicMtuBudget {
+                                        old_snap: old_ref.map(|(s, _)| s),
+                                        baselines: baselines_map,
+                                        profile: job.profile,
+                                        remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT
+                                            .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE)
+                                            .saturating_sub(128),
+                                        max_entities,
+                                    };
+                                    job.assembled = evaluate_observer_with_dynamic_mtu_raw_into(
+                                        world,
+                                        grid,
+                                        tracked,
+                                        Some(entity_raw_fields),
+                                        &obs_view,
+                                        Some(obs_i),
+                                        interest_state,
+                                        &budget,
+                                        old_ref.map(|(_, r)| r),
+                                        Some(last_sent_ref),
+                                        Some(flat_baselines),
+                                        Some(flat_baselines_raw),
+                                        Some(tick_ctx),
+                                        scratch,
+                                        recycled_entities,
+                                        recycled_entities_raw,
+                                        recycled_enemies,
+                                        recycled_relevant,
+                                    );
+                                }
+
+                                client.routed_sounds.clear();
+                                for ev in sound_events_slice {
+                                    client.routed_sounds.push(
+                                        job.assembled
+                                            .route_sound_origin(ev.vehicle_entity_num, ev.origin),
+                                    );
+                                }
+                                if job.profile == ProtocolProfile::EtGoldNative {
+                                    client
+                                        .interest_state
+                                        .collect_sparse_interp_delays(&mut job.sparse_delays);
+                                } else {
+                                    job.sparse_delays.clear();
+                                }
+
+                                let area_mask = compute_observer_area_mask(
+                                    world,
+                                    ps.origin,
+                                    obs_view.eye_origin,
+                                    obs_view.chase_camera,
+                                );
+                                let mut snap_flags = snap_flag_server_bit;
+                                if job.client_state == ClientSlotState::Primed {
+                                    snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                                }
+                                let snap_entities = std::mem::take(&mut job.assembled.entities);
+                                let snap_raw = std::mem::take(&mut job.assembled.entities_raw);
+                                let snap = Snapshot {
+                                    server_time: level_time_ms,
+                                    message_num: job.outgoing_seq,
+                                    delta_num: -1,
+                                    snap_flags,
+                                    area_mask,
+                                    player_state: ps,
+                                    entities: snap_entities,
+                                    server_command_num: job.reliable_seq,
+                                    valid: true,
+                                };
+                                if log_heartbeat {
+                                    job.debug_info = Some((
+                                        snap.player_state.command_time,
+                                        snap.player_state.pm_type,
+                                        snap.player_state.pm_flags,
+                                        snap.player_state.stats[0],
+                                        snap.player_state.persistant[3],
+                                        snap.player_state.origin,
+                                        snap.entities.len(),
+                                        client.last_raw_usercmd_time,
+                                        client.netchan.outgoing_sequence,
+                                        client.delta_message,
+                                        client.reliable_sequence,
+                                        client.reliable_acknowledge,
+                                    ));
+                                }
+                                match client.build_paced_outbound_datagram_with_raw_into(
+                                    scratch.snapshot_writer(),
+                                    job.dl_msg.as_ref(),
+                                    Some((snap, snap_raw)),
+                                    flat_baselines,
+                                    flat_baselines_raw,
+                                    now,
+                                    &mut job.tx_dgram,
+                                ) {
+                                    Ok((evicted_ents, evicted_raw)) => {
+                                        job.assembled.entities = evicted_ents;
+                                        job.assembled.entities_raw = evicted_raw;
+                                        client.interest_state.last_sent_snapshot_seq =
+                                            Some(job.outgoing_seq);
+                                        job.has_more_fragments = client.has_unsent_fragments();
+                                        job.res = Ok(());
+                                    }
+                                    Err(err) => {
+                                        job.res = Err(err);
+                                    }
+                                }
+                                job.encoded = true;
+                            } else {
+                                job.res = client.build_paced_outbound_datagram_into(
+                                    scratch.snapshot_writer(),
+                                    None,
+                                    job.dl_msg.as_ref(),
+                                    None,
+                                    flat_baselines,
+                                    now,
+                                    &mut job.tx_dgram,
+                                );
+                                job.has_more_fragments = client.has_unsent_fragments();
+                                job.encoded = true;
+                            }
+                        },
+                    );
+
+                    for job in &mut native_jobs[..active_native_jobs] {
+                        if job.obs_idx.is_some() {
+                            if let Some(client) = self.state.clients[job.slot_idx].as_ref() {
+                                self.suspicion.update_visible_enemies(
+                                    job.slot_idx as i32,
+                                    client.interest_state.visible_enemies(),
+                                    self.state.level_time_ms,
+                                );
+                            }
+                            self.hosts.active_mut().set_client_sparse_interp_delays(
+                                job.slot_idx as i32,
+                                &job.sparse_delays,
                             );
                         }
+                        let tx_dgram = std::mem::take(&mut job.tx_dgram);
+                        let debug_info = job.debug_info.take();
+                        let res = std::mem::replace(&mut job.res, Ok(()));
+                        job.dl_msg = None;
+                        job.ps = None;
+                        if !job.encoded {
+                            self.recycle_tx_buf(tx_dgram);
+                            continue;
+                        }
+                        match res {
+                            Ok(()) => {
+                                if let Some((
+                                    cmd_time,
+                                    pm_type,
+                                    pm_flags,
+                                    health,
+                                    team,
+                                    origin,
+                                    ents,
+                                    last_ucmd,
+                                    out_seq,
+                                    delta_msg,
+                                    rel_seq,
+                                    rel_ack,
+                                )) = debug_info
+                                {
+                                    tracing::debug!(
+                                        client_num = job.slot_idx,
+                                        level_time = self.state.level_time_ms,
+                                        cmd_time,
+                                        pm_type,
+                                        pm_flags,
+                                        health,
+                                        team,
+                                        origin = ?origin.to_array(),
+                                        last_ucmd,
+                                        out_seq,
+                                        delta_msg,
+                                        rel_seq,
+                                        rel_ack,
+                                        ents,
+                                        fragmented = job.has_more_fragments,
+                                        "snapshot heartbeat"
+                                    );
+                                }
+                                self.tx_batch.push((tx_dgram, job.addr));
+                                if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                                    self.flush_tx_batch();
+                                }
+                            }
+                            Err(err) => {
+                                self.recycle_tx_buf(tx_dgram);
+                                tracing::warn!(
+                                    client_num = job.slot_idx,
+                                    addr = %job.addr,
+                                    %err,
+                                    "failed to build outbound snapshot datagram"
+                                );
+                            }
+                        }
                     }
-
-                    let Some(ps) = rc.ps.take() else {
-                        continue;
-                    };
-                    let area_mask = compute_observer_area_mask(
-                        self.state.world.collision(),
-                        ps.origin,
-                        obs_view.eye_origin,
-                        obs_view.chase_camera,
-                    );
-
-                    let mut snap_flags = self.state.snap_flag_server_bit;
-                    if rc.client_state == ClientSlotState::Primed {
-                        snap_flags |= SNAPFLAG_NOT_ACTIVE;
-                    }
-                    snapshots[rc_idx] = Some(Snapshot {
-                        server_time: self.state.level_time_ms,
-                        message_num: rc.outgoing_seq,
-                        delta_num: -1,
-                        snap_flags,
-                        area_mask,
-                        player_state: ps,
-                        entities: std::mem::take(&mut assembled.entities),
-                        server_command_num: rc.reliable_seq,
-                        valid: true,
-                    });
                 }
-                self.sparse_delays_scratch = sparse_delays_scratch;
+
                 self.observer_views_scratch = observer_views;
-                self.observer_states_scratch = observer_states;
-                self.assembled_list_scratch = assembled_list;
-                self.valid_indices_scratch = valid_indices;
+                self.native_tx_jobs_scratch = native_jobs;
             } else {
+                snapshots.resize_with(ready_clients.len(), || None);
                 let mut player_teams = [EntityTeam::Neutral; NATIVE_MAX_CLIENTS];
                 for slot_idx in 0..client_slots.min(NATIVE_MAX_CLIENTS) {
                     if self.state.clients[slot_idx]
@@ -496,21 +763,8 @@ impl super::DedicatedServer {
 
                 let has_snapshot_callbacks = snapshot_entries.iter().any(|e| e.snapshot_callback);
                 if !has_snapshot_callbacks {
-                    struct ClassicPvsJob {
-                        rc_idx: usize,
-                        slot_idx: usize,
-                        client_state: ClientSlotState,
-                        profile: ProtocolProfile,
-                        outgoing_seq: i32,
-                        reliable_seq: i32,
-                        ps: Option<PlayerState>,
-                        visible_entities: Vec<EntityState>,
-                        visible_enemies: Vec<i32>,
-                        snapshot: Option<Snapshot>,
-                    }
-
-                    let mut pvs_jobs: Vec<ClassicPvsJob> =
-                        Vec::with_capacity(snap_ready_indices.len());
+                    let mut pvs_jobs = std::mem::take(&mut self.classic_pvs_jobs_scratch);
+                    pvs_jobs.clear();
                     for &rc_idx in &snap_ready_indices {
                         let rc = &mut ready_clients[rc_idx];
                         let Some(ps) = rc.ps.take() else {
@@ -652,7 +906,7 @@ impl super::DedicatedServer {
                         );
 
                         // Apply suspicion updates sequentially in ascending `slot_idx` order.
-                        for job in pvs_jobs {
+                        for job in pvs_jobs.drain(..) {
                             self.suspicion.update_visible_enemies(
                                 job.slot_idx as i32,
                                 &job.visible_enemies,
@@ -661,6 +915,7 @@ impl super::DedicatedServer {
                             snapshots[job.rc_idx] = job.snapshot;
                         }
                     }
+                    self.classic_pvs_jobs_scratch = pvs_jobs;
                 } else {
                     for &rc_idx in &snap_ready_indices {
                         let rc = &mut ready_clients[rc_idx];
@@ -787,184 +1042,172 @@ impl super::DedicatedServer {
                     }
                 }
             }
+            if let Some(buf) = scratch_tracked {
+                self.tracked_entities_scratch = buf;
+            }
         }
         self.snap_ready_indices_scratch = snap_ready_indices;
 
-        // Encode outbound messages in parallel across the persistent worker pool (each worker
-        // reuses its own `MAX_MSGLEN` `MsgWriter` and reads `self.state.flat_baselines`), then
-        // submit completed datagrams via batched `UdpTransport::send_batch`.
-        type SnapshotDebugInfo = (
-            i32,
-            i32,
-            i32,
-            i16,
-            i16,
-            Vec3,
-            usize,
-            i32,
-            i32,
-            i32,
-            i32,
-            i32,
-        );
-        struct TxWorkItem {
-            slot_idx: usize,
-            dl_msg: Option<DownloadMessage>,
-            snap: Option<Snapshot>,
-            tx_dgram: Vec<u8>,
-            addr: SocketAddr,
-            res: Result<(), NetError>,
-            debug_info: Option<SnapshotDebugInfo>,
-            has_more_fragments: bool,
-            encoded: bool,
-        }
-
-        let mut tx_jobs: Vec<TxWorkItem> = Vec::with_capacity(ready_clients.len());
-        for (rc, snap) in ready_clients.into_iter().zip(snapshots) {
-            let slot_idx = rc.slot_idx;
-            let Some(addr) = self.state.clients[slot_idx].as_ref().and_then(|client| {
-                (matches!(
-                    client.state,
-                    ClientSlotState::Primed | ClientSlotState::Active
-                ) && (rc.dl_msg.is_some()
-                    || snap.is_some()
-                    || client.reliable_sent != client.reliable_sequence))
-                    .then_some(client.addr)
-            }) else {
-                continue;
-            };
-            let tx_dgram = self.pop_tx_buf();
-            tx_jobs.push(TxWorkItem {
-                slot_idx,
-                dl_msg: rc.dl_msg,
-                snap,
-                tx_dgram,
-                addr,
-                res: Ok(()),
-                debug_info: None,
-                has_more_fragments: false,
-                encoded: false,
-            });
-        }
-
-        if !tx_jobs.is_empty() {
-            debug_assert!(tx_jobs.windows(2).all(|w| w[0].slot_idx < w[1].slot_idx));
-            debug_assert!(
-                tx_jobs
-                    .iter()
-                    .all(|j| j.slot_idx < self.state.clients.len())
-            );
-
-            let log_heartbeat = self.frame_count.is_multiple_of(20);
-            let clients_ptr = SyncMutPtr(self.state.clients.as_mut_ptr());
-            let jobs_ptr = SyncMutPtr(tx_jobs.as_mut_ptr());
-            let flat_baselines = self.state.flat_baselines.as_slice();
-
-            self.interest_engine
-                .par_for_each_with_writer(tx_jobs.len(), 8, |job_idx, writer| {
-                    // SAFETY: `par_for_each_with_writer` partitions `0..tx_jobs.len()` into
-                    // strictly disjoint indices, and every `tx_jobs[i].slot_idx` is strictly
-                    // ascending and in-bounds of `self.state.clients`, so each worker gets
-                    // exclusive access to its own `TxWorkItem` and `Option<ServerClient>`.
-                    let (job, client_slot) = unsafe {
-                        let job = &mut *jobs_ptr.add(job_idx);
-                        let client_slot = &mut *clients_ptr.add(job.slot_idx);
-                        (job, client_slot)
-                    };
-                    let Some(client) = client_slot.as_mut() else {
-                        return;
-                    };
-                    job.debug_info = if log_heartbeat {
-                        job.snap.as_ref().map(|s| {
-                            (
-                                s.player_state.command_time,
-                                s.player_state.pm_type,
-                                s.player_state.pm_flags,
-                                s.player_state.stats[0],
-                                s.player_state.persistant[3],
-                                s.player_state.origin,
-                                s.entities.len(),
-                                client.last_raw_usercmd_time,
-                                client.netchan.outgoing_sequence,
-                                client.delta_message,
-                                client.reliable_sequence,
-                                client.reliable_acknowledge,
-                            )
-                        })
-                    } else {
-                        None
-                    };
-                    job.res = client.build_paced_outbound_datagram_into(
-                        writer,
-                        None,
-                        job.dl_msg.as_ref(),
-                        job.snap.take(),
-                        flat_baselines,
-                        now,
-                        &mut job.tx_dgram,
-                    );
-                    job.has_more_fragments = client.has_unsent_fragments();
-                    job.encoded = true;
-                });
-
-            for job in tx_jobs {
-                if !job.encoded {
-                    self.recycle_tx_buf(job.tx_dgram);
+        if !native_fused_sent {
+            if snapshots.len() < ready_clients.len() {
+                snapshots.resize_with(ready_clients.len(), || None);
+            }
+            // Encode outbound messages in parallel across the persistent worker pool (each worker
+            // reuses its own `MAX_MSGLEN` `MsgWriter` and reads `self.state.flat_baselines`), then
+            // submit completed datagrams via batched `UdpTransport::send_batch`.
+            let mut tx_jobs = std::mem::take(&mut self.tx_jobs_scratch);
+            tx_jobs.clear();
+            for (rc, snap) in ready_clients.drain(..).zip(snapshots.drain(..)) {
+                let slot_idx = rc.slot_idx;
+                let Some(addr) = self.state.clients[slot_idx].as_ref().and_then(|client| {
+                    (matches!(
+                        client.state,
+                        ClientSlotState::Primed | ClientSlotState::Active
+                    ) && (rc.dl_msg.is_some()
+                        || snap.is_some()
+                        || client.reliable_sent != client.reliable_sequence))
+                        .then_some(client.addr)
+                }) else {
                     continue;
-                }
-                match job.res {
-                    Ok(()) => {
-                        if let Some((
-                            cmd_time,
-                            pm_type,
-                            pm_flags,
-                            health,
-                            team,
-                            origin,
-                            ents,
-                            last_ucmd,
-                            out_seq,
-                            delta_msg,
-                            rel_seq,
-                            rel_ack,
-                        )) = job.debug_info
-                        {
-                            tracing::debug!(
-                                client_num = job.slot_idx,
-                                level_time = self.state.level_time_ms,
+                };
+                let tx_dgram = self.pop_tx_buf();
+                tx_jobs.push(TxWorkItem {
+                    slot_idx,
+                    dl_msg: rc.dl_msg,
+                    snap,
+                    tx_dgram,
+                    addr,
+                    res: Ok(()),
+                    debug_info: None,
+                    has_more_fragments: false,
+                    encoded: false,
+                });
+            }
+
+            if !tx_jobs.is_empty() {
+                debug_assert!(tx_jobs.windows(2).all(|w| w[0].slot_idx < w[1].slot_idx));
+                debug_assert!(
+                    tx_jobs
+                        .iter()
+                        .all(|j| j.slot_idx < self.state.clients.len())
+                );
+
+                let log_heartbeat = self.frame_count.is_multiple_of(20);
+                let clients_ptr = SyncMutPtr(self.state.clients.as_mut_ptr());
+                let jobs_ptr = SyncMutPtr(tx_jobs.as_mut_ptr());
+                let flat_baselines = self.state.flat_baselines.as_slice();
+
+                self.interest_engine
+                    .par_for_each_with_writer(tx_jobs.len(), 8, |job_idx, writer| {
+                        // SAFETY: `par_for_each_with_writer` partitions `0..tx_jobs.len()` into
+                        // strictly disjoint indices, and every `tx_jobs[i].slot_idx` is strictly
+                        // ascending and in-bounds of `self.state.clients`, so each worker gets
+                        // exclusive access to its own `TxWorkItem` and `Option<ServerClient>`.
+                        let (job, client_slot) = unsafe {
+                            let job = &mut *jobs_ptr.add(job_idx);
+                            let client_slot = &mut *clients_ptr.add(job.slot_idx);
+                            (job, client_slot)
+                        };
+                        let Some(client) = client_slot.as_mut() else {
+                            return;
+                        };
+                        job.debug_info = if log_heartbeat {
+                            job.snap.as_ref().map(|s| {
+                                (
+                                    s.player_state.command_time,
+                                    s.player_state.pm_type,
+                                    s.player_state.pm_flags,
+                                    s.player_state.stats[0],
+                                    s.player_state.persistant[3],
+                                    s.player_state.origin,
+                                    s.entities.len(),
+                                    client.last_raw_usercmd_time,
+                                    client.netchan.outgoing_sequence,
+                                    client.delta_message,
+                                    client.reliable_sequence,
+                                    client.reliable_acknowledge,
+                                )
+                            })
+                        } else {
+                            None
+                        };
+                        job.res = client.build_paced_outbound_datagram_into(
+                            writer,
+                            None,
+                            job.dl_msg.as_ref(),
+                            job.snap.take(),
+                            flat_baselines,
+                            now,
+                            &mut job.tx_dgram,
+                        );
+                        job.has_more_fragments = client.has_unsent_fragments();
+                        job.encoded = true;
+                    });
+
+                for job in tx_jobs.drain(..) {
+                    if !job.encoded {
+                        self.recycle_tx_buf(job.tx_dgram);
+                        continue;
+                    }
+                    match job.res {
+                        Ok(()) => {
+                            if let Some((
                                 cmd_time,
                                 pm_type,
                                 pm_flags,
                                 health,
                                 team,
-                                origin = ?origin.to_array(),
+                                origin,
+                                ents,
                                 last_ucmd,
                                 out_seq,
                                 delta_msg,
                                 rel_seq,
                                 rel_ack,
-                                ents,
-                                fragmented = job.has_more_fragments,
-                                "snapshot heartbeat"
+                            )) = job.debug_info
+                            {
+                                tracing::debug!(
+                                    client_num = job.slot_idx,
+                                    level_time = self.state.level_time_ms,
+                                    cmd_time,
+                                    pm_type,
+                                    pm_flags,
+                                    health,
+                                    team,
+                                    origin = ?origin.to_array(),
+                                    last_ucmd,
+                                    out_seq,
+                                    delta_msg,
+                                    rel_seq,
+                                    rel_ack,
+                                    ents,
+                                    fragmented = job.has_more_fragments,
+                                    "snapshot heartbeat"
+                                );
+                            }
+                            self.tx_batch.push((job.tx_dgram, job.addr));
+                            if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                                self.flush_tx_batch();
+                            }
+                        }
+                        Err(err) => {
+                            self.recycle_tx_buf(job.tx_dgram);
+                            tracing::warn!(
+                                client_num = job.slot_idx,
+                                addr = %job.addr,
+                                %err,
+                                "failed to build outbound snapshot datagram"
                             );
                         }
-                        self.tx_batch.push((job.tx_dgram, job.addr));
-                        if self.tx_batch.len() >= MAX_BATCH_SIZE {
-                            self.flush_tx_batch();
-                        }
-                    }
-                    Err(err) => {
-                        self.recycle_tx_buf(job.tx_dgram);
-                        tracing::warn!(
-                            client_num = job.slot_idx,
-                            addr = %job.addr,
-                            %err,
-                            "failed to build outbound snapshot datagram"
-                        );
                     }
                 }
             }
+            self.tx_jobs_scratch = tx_jobs;
         }
+        ready_clients.clear();
+        snapshots.clear();
+        self.ready_clients_scratch = ready_clients;
+        self.snapshots_scratch = snapshots;
 
         // 5. Stream UDP `.pk3` blocks.
         self.pump_udp_downloads(now);

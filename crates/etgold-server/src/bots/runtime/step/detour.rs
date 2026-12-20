@@ -21,6 +21,7 @@ use crate::bots::path::NavWaypoint;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
 use crate::bots::runtime::{BotRuntime, PROACTIVE_WALL_PROBE_INTERVAL_MS, WALL_DETOUR_INTERVAL_MS};
 use crate::bots::traversal::segment_intersects_aabb_3d;
+#[cfg(test)]
 use crate::objectives::BotMapObjective;
 
 /// Player hull for probing: W:ET standing XY extents (slightly shrunk so a hull already touching
@@ -255,28 +256,76 @@ pub(super) fn find_wall_detour(
     origin: Vec3,
     target: Vec3,
 ) -> Option<Vec<Vec3>> {
+    find_wall_detour_budgeted(world, origin, target, None)
+}
+
+/// Budgeted variant of [`find_wall_detour`]. When `trace_budget` is `Some`, decrements the
+/// remaining trace budget for probes performed and aborts early if the tick budget is exhausted.
+pub(super) fn find_wall_detour_budgeted(
+    world: &dyn CollisionWorld,
+    origin: Vec3,
+    target: Vec3,
+    mut trace_budget: Option<&mut usize>,
+) -> Option<Vec<Vec3>> {
     let to = Vec2::new(target.x - origin.x, target.y - origin.y);
     let dist = to.length();
     if !origin.is_finite() || !target.is_finite() || dist < 8.0 {
         return None;
     }
+    if let Some(budget) = trace_budget.as_deref_mut() {
+        if *budget < 2 {
+            return None;
+        }
+        *budget -= 1;
+    }
     let dir = to / dist;
     let ahead = dist.min(WALL_LOOKAHEAD);
-    let blocked = world.box_trace(
-        origin,
-        origin + dir.extend(0.0) * ahead,
-        PROBE_MINS,
-        PROBE_MAXS,
-        0,
-        MASK_PLAYERSOLID,
-    );
+    let end = origin + dir.extend(0.0) * ahead;
+    let blocked = world.box_trace(origin, end, PROBE_MINS, PROBE_MAXS, 0, MASK_PLAYERSOLID);
     if blocked.start_solid || blocked.all_solid {
         return None;
     }
+    // Fast-path unobstructed flat terrain: when the forward hull sweep is completely clear, a
+    // single destination floor + water check catches the common open-ground case in 2 traces
+    // instead of running the 5-step `walk_far` loop (10 traces).
+    if blocked.fraction >= 1.0 {
+        if let Some(budget) = trace_budget.as_deref_mut() {
+            *budget = budget.saturating_sub(1);
+        }
+        let down = world.box_trace(
+            end + Vec3::Z * 18.0,
+            end - Vec3::Z * MAX_DROP,
+            Vec3::new(-17.0, -17.0, -24.0),
+            Vec3::new(17.0, 17.0, 40.0),
+            0,
+            MASK_PLAYERSOLID,
+        );
+        if !down.start_solid
+            && !down.all_solid
+            && down.fraction < 1.0
+            && down.plane_normal.z >= etgold_nav::DEFAULT_MIN_WALK_NORMAL
+            && (down.end_pos.z - origin.z).abs() <= 18.0
+            && (world.point_contents(down.end_pos + Vec3::Z * 4.0, 0) & MASK_WATER) == 0
+        {
+            return None;
+        }
+    }
     // A horizontal sweep can hit an ordinary uphill road, or clear a drop straight
     // into the river. Check the actual grade and footing along the approach.
-    if (blocked.plane_normal.z >= etgold_nav::DEFAULT_MIN_WALK_NORMAL || blocked.fraction >= 1.0)
-        && walk_far(world, origin, dir, ahead).is_some()
+    if blocked.plane_normal.z >= etgold_nav::DEFAULT_MIN_WALK_NORMAL || blocked.fraction >= 1.0 {
+        let walk_traces = ((ahead / STEP).ceil() as usize).saturating_mul(2);
+        if let Some(budget) = trace_budget.as_deref_mut() {
+            if *budget == 0 {
+                return None;
+            }
+            *budget = budget.saturating_sub(walk_traces);
+        }
+        if walk_far(world, origin, dir, ahead).is_some() {
+            return None;
+        }
+    }
+    if let Some(budget) = trace_budget.as_deref()
+        && *budget == 0
     {
         return None;
     }
@@ -297,12 +346,18 @@ pub(super) fn find_wall_detour(
     let start = if n == Vec2::ZERO {
         origin
     } else {
+        if let Some(budget) = trace_budget.as_deref_mut() {
+            *budget = budget.saturating_sub(2);
+        }
         walk(world, origin, n, 6.0).unwrap_or(origin)
     };
 
     // Bound speculative forward walks across both sides and all backoff attempts.
     // Long unbroken cliffs otherwise incur the full nested search for every bot.
-    let mut steps_left = 256;
+    let initial_steps = trace_budget
+        .as_deref()
+        .map_or(256, |b| ((*b / 2).min(256)) as i32);
+    let mut steps_left = initial_steps;
     let mut probe_tangents =
         |from: Vec3, max_follow: f32, clearance: f32| -> Option<(f32, [Vec3; 2])> {
             let mut best: Option<(f32, [Vec3; 2])> = None;
@@ -358,36 +413,48 @@ pub(super) fn find_wall_detour(
             best
         };
 
-    if let Some((_, [p, beyond])) = probe_tangents(start, MAX_FOLLOW, clear_dist) {
-        return Some(vec![p, beyond]);
-    }
-
-    // Both tangents hit side walls (e.g. inside an HQ garage bay or sandbagged corner): back away
-    // along the blocking surface normal (or opposite travel direction) until either the way toward
-    // the target opens up or a side sweep clears the enclosure.
-    let back_dir = if n != Vec2::ZERO { n } else { -dir };
-    let mut b = start;
-    let mut backed = 0.0;
-    while backed < MAX_BACKOFF {
-        let Some(next_b) = walk_far(world, b, back_dir, TURN_SPACING) else {
-            break;
-        };
-        b = next_b;
-        backed += TURN_SPACING;
-        let to_t = Vec2::new(target.x - b.x, target.y - b.y);
-        let d_t = to_t.length();
-        if d_t >= 1.0 {
-            let fwd_dir = to_t / d_t;
-            if let Some(beyond) = walk_far(world, b, fwd_dir, d_t.min(clear_dist + backed)) {
-                return Some(vec![b, beyond]);
+    let res = if let Some((_, [p, beyond])) = probe_tangents(start, MAX_FOLLOW, clear_dist) {
+        Some(vec![p, beyond])
+    } else {
+        // Both tangents hit side walls (e.g. inside an HQ garage bay or sandbagged corner): back
+        // away along the blocking surface normal (or opposite travel direction) until either the
+        // way toward the target opens up or a side sweep clears the enclosure.
+        let back_dir = if n != Vec2::ZERO { n } else { -dir };
+        let mut b = start;
+        let mut backed = 0.0;
+        let mut escaped = None;
+        while backed < MAX_BACKOFF && steps_left > 0 {
+            let Some(next_b) = walk_far(world, b, back_dir, TURN_SPACING) else {
+                break;
+            };
+            steps_left -= (TURN_SPACING / STEP).ceil() as i32;
+            b = next_b;
+            backed += TURN_SPACING;
+            let to_t = Vec2::new(target.x - b.x, target.y - b.y);
+            let d_t = to_t.length();
+            if d_t >= 1.0 {
+                let fwd_dir = to_t / d_t;
+                let probe_dist = d_t.min(clear_dist + backed);
+                steps_left -= (probe_dist / STEP).ceil() as i32;
+                if let Some(beyond) = walk_far(world, b, fwd_dir, probe_dist) {
+                    escaped = Some(vec![b, beyond]);
+                    break;
+                }
+            }
+            if let Some((_, [p, beyond])) =
+                probe_tangents(b, MAX_BACKOFF_FOLLOW, clear_dist + backed)
+            {
+                escaped = Some(vec![b, p, beyond]);
+                break;
             }
         }
-        if let Some((_, [p, beyond])) = probe_tangents(b, MAX_BACKOFF_FOLLOW, clear_dist + backed) {
-            return Some(vec![b, p, beyond]);
-        }
+        escaped
+    };
+    if let Some(budget) = trace_budget {
+        let steps_used = (initial_steps - steps_left).max(0) as usize;
+        *budget = budget.saturating_sub(steps_used.saturating_mul(2));
     }
-
-    None
+    res
 }
 
 /// A grounded wall-follow probe sinks to the riverbed. When pinned at the waterline,
@@ -446,13 +513,24 @@ const VEHICLE_Z_SLACK: f32 = 48.0;
 
 /// Yaw-only XY footprint of a vehicle hull, inflated by [`VEHICLE_CLEARANCE`].
 #[derive(Debug, Clone, Copy)]
-pub(super) struct HullFootprint {
+pub(in crate::bots::runtime) struct HullFootprint {
     center: Vec2,
     fwd: Vec2,
     left: Vec2,
     half: Vec2,
     z_min: f32,
     z_max: f32,
+}
+
+/// Precomputed world-space hull cached once per server tick across all bots so `sin_cos()` and
+/// objective/vehicle/mover scans do not repeat per bot.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::bots::runtime) struct TickHull {
+    pub(super) footprint: HullFootprint,
+    pub(super) origin_xy: Vec2,
+    pub(super) vehicle_entity: Option<i32>,
+    pub(super) is_classic_mover: bool,
+    pub(super) obj_z_range: Option<(f32, f32)>,
 }
 
 impl HullFootprint {
@@ -572,6 +650,7 @@ impl HullFootprint {
 /// Maximum distance to the centre of a hull considered for local recovery.
 const SEARCH_RADIUS: f32 = 640.0;
 
+#[cfg(test)]
 pub(super) fn nearby_hulls(
     ctx: &BotWorldContext<'_>,
     origin: Vec3,
@@ -600,6 +679,7 @@ pub(super) fn nearby_hulls(
 
 /// The work list also includes construction sites whose boxes describe the *future*
 /// structure. Only a currently destroyable objective has its intact boxes in play.
+#[cfg(test)]
 fn add_objective_hulls(
     hulls: &mut Vec<HullFootprint>,
     objectives: &[BotMapObjective],
@@ -725,37 +805,85 @@ pub(super) fn find_hull_detour(
 }
 
 impl BotRuntime {
+    /// Precompute world-space [`HullFootprint`] entries (including `sin_cos()`) once per tick for
+    /// all live vehicles, intact destructible objectives, and solid Classic `script_mover` brushes.
+    pub(in crate::bots::runtime) fn rebuild_tick_hulls(&mut self, ctx: &BotWorldContext<'_>) {
+        self.tick_hulls_scratch.clear();
+        for v in ctx.vehicles {
+            if let Some(fp) = HullFootprint::new(
+                v.move_state.origin,
+                v.move_state.hull_angles.y,
+                v.spec.hull_mins,
+                v.spec.hull_maxs,
+            ) {
+                self.tick_hulls_scratch.push(TickHull {
+                    footprint: fp,
+                    origin_xy: v.move_state.origin.truncate(),
+                    vehicle_entity: Some(v.entity_num),
+                    is_classic_mover: false,
+                    obj_z_range: None,
+                });
+            }
+        }
+        for obj in ctx.map_objectives {
+            if !obj.destroyable_by.contains(&true) {
+                continue;
+            }
+            for &(mins, maxs) in &obj.solid_boxes {
+                if let Some(fp) = HullFootprint::new(obj.pos, obj.yaw_deg, mins, maxs) {
+                    self.tick_hulls_scratch.push(TickHull {
+                        footprint: fp,
+                        origin_xy: obj.pos.truncate(),
+                        vehicle_entity: None,
+                        is_classic_mover: false,
+                        obj_z_range: Some((obj.pos.z + mins.z, obj.pos.z + maxs.z)),
+                    });
+                }
+            }
+        }
+        if let Some(observer) = self.classic_observer.as_ref() {
+            for (&model_idx, entry) in &observer.inline_models {
+                if entry.kind != BspInlineEntityKind::ScriptMover {
+                    continue;
+                }
+                let Some(tracked) = observer.tracked_brushes.get(&model_idx) else {
+                    continue;
+                };
+                if !tracked.solid
+                    || tracked.absmin.x >= tracked.absmax.x
+                    || tracked.absmin.y >= tracked.absmax.y
+                    || tracked.absmin.z >= tracked.absmax.z
+                {
+                    continue;
+                }
+                let center = (tracked.absmin + tracked.absmax) * 0.5;
+                let half = (tracked.absmax - tracked.absmin) * 0.5;
+                if let Some(fp) = HullFootprint::new(center, 0.0, -half, half) {
+                    self.tick_hulls_scratch.push(TickHull {
+                        footprint: fp,
+                        origin_xy: center.truncate(),
+                        vehicle_entity: None,
+                        is_classic_mover: true,
+                        obj_z_range: None,
+                    });
+                }
+            }
+        }
+    }
+
     /// Returns `true` if a live solid Classic breakable (`func_explosive` glass/grate/crate)
     /// intersects `origin -> target`, meaning the bot should shoot/melee through it rather than
     /// wall-following around it.
     fn segment_blocked_by_classic_breakable(&self, origin: Vec3, target: Vec3) -> bool {
-        let Some(observer) = self.classic_observer.as_ref() else {
+        if self.tick_classic_pure_breakables_scratch.is_empty() {
             return false;
-        };
+        }
         let eye_off = Vec3::new(0.0, 0.0, 24.0);
         let pad = Vec3::splat(16.0);
-        for (&model_idx, entry) in &observer.inline_models {
-            if entry.kind != BspInlineEntityKind::Breakable {
-                continue;
-            }
-            let Some(tracked) = observer.tracked_brushes.get(&model_idx) else {
-                continue;
-            };
-            if !tracked.solid
-                || tracked.absmin.x >= tracked.absmax.x
-                || tracked.absmin.y >= tracked.absmax.y
-                || tracked.absmin.z >= tracked.absmax.z
-            {
-                continue;
-            }
-            if segment_intersects_aabb_3d(
-                origin + eye_off,
-                target + eye_off,
-                tracked.absmin - pad,
-                tracked.absmax + pad,
-            )
-            .is_some()
-            {
+        let start = origin + eye_off;
+        let end = target + eye_off;
+        for &(absmin, absmax) in &self.tick_classic_pure_breakables_scratch {
+            if segment_intersects_aabb_3d(start, end, absmin - pad, absmax + pad).is_some() {
                 return true;
             }
         }
@@ -771,6 +899,10 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
     ) -> bool {
         if obs.on_ladder || obs.water_level >= 2 {
+            return false;
+        }
+        let remaining_budget = self.scheduler.remaining_detour_traces();
+        if remaining_budget == 0 {
             return false;
         }
         let Some(brain) = self.brains.get_mut(&slot) else {
@@ -804,7 +936,12 @@ impl BotRuntime {
         if self.segment_blocked_by_classic_breakable(obs.origin, wp.pos) {
             return false;
         }
-        let Some(points) = find_wall_detour(ctx.world, obs.origin, wp.pos) else {
+        let mut budget_left = remaining_budget;
+        let points =
+            find_wall_detour_budgeted(ctx.world, obs.origin, wp.pos, Some(&mut budget_left));
+        self.scheduler
+            .record_detour_traces(remaining_budget.saturating_sub(budget_left));
+        let Some(points) = points else {
             return false;
         };
         if let Some(brain) = self.brains.get_mut(&slot) {
@@ -897,74 +1034,78 @@ impl BotRuntime {
         /// Proactive probing only reacts to hulls whose centre is this close.
         const PROACTIVE_RADIUS: f32 = 384.0;
 
-        let riding_mover = self
-            .manager
-            .agent(slot)
-            .is_some_and(|a| a.locomotion.traversal().ride.is_active());
-        let has_classic_movers = !riding_mover && self.classic_observer.is_some();
-        if ctx.vehicles.is_empty() && ctx.map_objectives.is_empty() && !has_classic_movers {
+        if self.tick_hulls_scratch.is_empty() {
             return false;
         }
-        let radius = if proactive {
-            PROACTIVE_RADIUS
-        } else {
-            SEARCH_RADIUS
-        };
-        let mut hulls = nearby_hulls(ctx, obs.origin, radius, ignore_vehicle);
-        if has_classic_movers && let Some(observer) = self.classic_observer.as_ref() {
-            for (&model_idx, entry) in &observer.inline_models {
-                if entry.kind != BspInlineEntityKind::ScriptMover {
-                    continue;
-                }
-                let Some(tracked) = observer.tracked_brushes.get(&model_idx) else {
-                    continue;
-                };
-                if !tracked.solid
-                    || tracked.absmin.x >= tracked.absmax.x
-                    || tracked.absmin.y >= tracked.absmax.y
-                    || tracked.absmin.z >= tracked.absmax.z
-                {
-                    continue;
-                }
-                let center = (tracked.absmin + tracked.absmax) * 0.5;
-                if center.truncate().distance(obs.origin.truncate()) > radius {
-                    continue;
-                }
-                let half = (tracked.absmax - tracked.absmin) * 0.5;
-                if let Some(fp) = HullFootprint::new(center, 0.0, -half, half) {
-                    hulls.push(fp);
-                }
-            }
-        }
-        if hulls.is_empty() {
-            return false;
-        }
-        let Some(agent) = self.manager.agent_mut(slot) else {
-            return false;
-        };
-        let Some(wp) = agent.locomotion.current_waypoint() else {
-            return false;
-        };
-        if !hulls.iter().any(|h| h.blocks_segment(obs.origin, wp.pos)) {
-            return false;
-        }
-        let Some(brain) = self.brains.get_mut(&slot) else {
+        // Hoist cooldown and active-waypoint checks before filtering any hulls.
+        let Some(brain) = self.brains.get(&slot) else {
             return false;
         };
         if ctx.level_time_ms.saturating_sub(brain.last_detour_ms) < WALL_DETOUR_INTERVAL_MS {
             return false;
         }
+        let (wp, riding_mover) = {
+            let Some(agent) = self.manager.agent(slot) else {
+                return false;
+            };
+            let Some(wp) = agent.locomotion.current_waypoint() else {
+                return false;
+            };
+            (wp, agent.locomotion.traversal().ride.is_active())
+        };
+        let radius = if proactive {
+            PROACTIVE_RADIUS
+        } else {
+            SEARCH_RADIUS
+        };
+        let radius_sq = radius * radius;
+        let origin_xy = obs.origin.truncate();
+        let probe_min_z = obs.origin.z + PROBE_MINS.z;
+        let probe_max_z = obs.origin.z + PROBE_MAXS.z;
+
+        self.detour_hulls_scratch.clear();
+        for hull in &self.tick_hulls_scratch {
+            if hull.is_classic_mover && riding_mover {
+                continue;
+            }
+            if ignore_vehicle.is_some() && hull.vehicle_entity == ignore_vehicle {
+                continue;
+            }
+            if hull.origin_xy.distance_squared(origin_xy) > radius_sq {
+                continue;
+            }
+            if let Some((min_z, max_z)) = hull.obj_z_range
+                && (max_z <= probe_min_z || min_z >= probe_max_z)
+            {
+                continue;
+            }
+            self.detour_hulls_scratch.push(hull.footprint);
+        }
+        if self.detour_hulls_scratch.is_empty() {
+            return false;
+        }
+        if !self
+            .detour_hulls_scratch
+            .iter()
+            .any(|h| h.blocks_segment(obs.origin, wp.pos))
+        {
+            return false;
+        }
+        let Some(brain) = self.brains.get_mut(&slot) else {
+            return false;
+        };
         brain.last_detour_ms = ctx.level_time_ms;
         let Some(agent) = self.manager.agent_mut(slot) else {
             return false;
         };
+        let hulls = &self.detour_hulls_scratch;
         agent
             .locomotion
             .skip_waypoints_while(|wp| hulls.iter().any(|h| h.blocks_point(wp.pos)));
         let Some(points) = agent
             .locomotion
             .current_waypoint()
-            .and_then(|wp| find_hull_detour(ctx.world, &hulls, obs.origin, wp.pos))
+            .and_then(|wp| find_hull_detour(ctx.world, hulls, obs.origin, wp.pos))
         else {
             return false;
         };

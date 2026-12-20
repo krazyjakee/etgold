@@ -25,7 +25,7 @@ use etgold_bsp::{EgwManifest, EgwNavMesh};
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use etgold_net::{
     ClientMessage, EtGoldServerMode, MAX_BATCH_SIZE, MAX_MSGLEN, MAX_PACKETLEN, MsgWriter,
-    UdpTransport, UdpTransportConfig,
+    Snapshot, UdpTransport, UdpTransportConfig,
 };
 use etgold_physics::VehicleDefRegistry;
 use etgold_quicdl::QuicDlServer;
@@ -37,7 +37,7 @@ use crate::anticheat::{
     SuspicionTracker,
 };
 use crate::bots::omnibot_compat::BotEngine;
-use crate::bots::{BotCvarOverrides, BotDebugPublisher, BotPlayerObservation, BotRuntime};
+use crate::bots::{BotCvarOverrides, BotDebugPublisher, BotRuntime};
 use crate::challenge::ChallengeTable;
 use crate::client::ClientSlotState;
 use crate::config::{
@@ -50,8 +50,8 @@ use crate::fingerprint::{
 };
 use crate::game_abi::{BuiltinClassicGameHost, GameEngineBridge, GameHost, NativeGameHost};
 use crate::interest::{
-    AssembledSnapshotEntities, ClientInterestState, DEFAULT_CELL_SIZE, FAR_ENTITY_DISTANCE,
-    InterestEngine, ObserverView, QuantizedSoundOrigin,
+    DEFAULT_CELL_SIZE, FAR_ENTITY_DISTANCE, InterestEngine, ObserverView, QuantizedSoundOrigin,
+    TrackedEntity,
 };
 use crate::map_load_cache::{DiscoverableMapsCache, InfoBroadcastCoalescer};
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard};
@@ -72,7 +72,7 @@ use engine_bridge::{
     GameHostPair, OobReplyCache, ServerState, register_server_cvars, sync_server_config_cvar,
 };
 pub use io_helpers::discover_qagame_library;
-use snapshots::EntryPvsCache;
+use snapshots::{ClassicPvsJob, EntryPvsCache, NativeTxJob, ReadyClient, TxWorkItem};
 
 /// Upper bound on UDP datagrams processed per [`DedicatedServer::poll_network`] call so a flood
 /// cannot starve simulation frames (scaled up dynamically with `max_clients`).
@@ -221,12 +221,14 @@ pub struct DedicatedServer {
     pvs_entries_scratch: Vec<EntryPvsCache>,
     pvs_leaves_scratch: Vec<(i32, i32)>,
     snap_ready_indices_scratch: Vec<usize>,
+    ready_clients_scratch: Vec<ReadyClient>,
+    snapshots_scratch: Vec<Option<Snapshot>>,
+    classic_pvs_jobs_scratch: Vec<ClassicPvsJob>,
+    tx_jobs_scratch: Vec<TxWorkItem>,
+    native_tx_jobs_scratch: Vec<NativeTxJob>,
     observer_views_scratch: Vec<ObserverView>,
-    observer_states_scratch: Vec<ClientInterestState>,
-    assembled_list_scratch: Vec<AssembledSnapshotEntities>,
-    valid_indices_scratch: Vec<usize>,
-    sparse_delays_scratch: Vec<(i32, i32)>,
-    bot_players_scratch: Vec<BotPlayerObservation>,
+    tracked_entities_scratch: Vec<TrackedEntity>,
+    bot_bridge_scratch: bots_bridge::BotBridgeScratch,
     frame_count: u64,
     shutting_down: bool,
 }
@@ -405,6 +407,7 @@ impl DedicatedServer {
             active_client_count: 0,
             active_bot_count: 0,
             flat_baselines: Vec::new(),
+            flat_baselines_raw: Vec::new(),
             oob_cache: OobReplyCache {
                 dirty: true,
                 ..OobReplyCache::default()
@@ -535,12 +538,14 @@ impl DedicatedServer {
             pvs_entries_scratch: Vec::with_capacity(256),
             pvs_leaves_scratch: Vec::with_capacity(512),
             snap_ready_indices_scratch: Vec::with_capacity(max_slots),
+            ready_clients_scratch: Vec::with_capacity(max_slots),
+            snapshots_scratch: Vec::with_capacity(max_slots),
+            classic_pvs_jobs_scratch: Vec::with_capacity(max_slots),
+            tx_jobs_scratch: Vec::with_capacity(max_slots),
+            native_tx_jobs_scratch: Vec::with_capacity(max_slots),
             observer_views_scratch: Vec::with_capacity(max_slots),
-            observer_states_scratch: Vec::with_capacity(max_slots),
-            assembled_list_scratch: Vec::with_capacity(max_slots),
-            valid_indices_scratch: Vec::with_capacity(max_slots),
-            sparse_delays_scratch: Vec::with_capacity(64),
-            bot_players_scratch: Vec::with_capacity(max_slots),
+            tracked_entities_scratch: Vec::with_capacity(256),
+            bot_bridge_scratch: bots_bridge::BotBridgeScratch::with_player_capacity(max_slots),
             frame_count: 0,
             shutting_down: false,
         })
@@ -868,11 +873,12 @@ impl DedicatedServer {
         });
         let need_demo = self.demo_buffer.is_enabled() && self.state.active_client_count() > 0;
         if self.state.mode == EtGoldServerMode::Native {
-            let tracked = if need_demo || has_snapshot_clients {
-                self.hosts.active().tracked_entities()
+            let mut tracked = std::mem::take(&mut self.tracked_entities_scratch);
+            if need_demo || has_snapshot_clients {
+                self.hosts.active().tracked_entities_into(&mut tracked);
             } else {
-                Vec::new()
-            };
+                tracked.clear();
+            }
             let snapshot_entries = if tracked.is_empty() && (need_demo || has_snapshot_clients) {
                 self.hosts.active().snapshot_entities_with_meta()
             } else {
@@ -890,6 +896,7 @@ impl DedicatedServer {
                 &snapshot_entries,
                 (!tracked.is_empty()).then_some(tracked.as_slice()),
             );
+            self.tracked_entities_scratch = tracked;
         } else {
             let snapshot_entries = if need_demo || has_snapshot_clients {
                 self.hosts.active().snapshot_entities_with_meta()

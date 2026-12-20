@@ -66,7 +66,13 @@ pub(super) fn resolve_default_weapon(
     {
         obs.next_weapon.clamp(0, 255) as u8
     } else if weapon_combat_spec(obs.weapon).category == WeaponCategory::Utility {
-        let inventory = obs.owned_weapons_ammo();
+        let mut inv_buf = [crate::bots::combat::OwnedWeaponAmmo {
+            weapon_id: 0,
+            clip: 0,
+            reserve: 0,
+        };
+            crate::bots::runtime::observation::MAX_TRACKED_COMBAT_WEAPONS];
+        let inv_len = obs.fill_owned_weapons_ammo(&mut inv_buf);
         let idle_ctx = WeaponSelectContext {
             target_distance: 512.0,
             target_is_vehicle: false,
@@ -77,7 +83,7 @@ pub(super) fn resolve_default_weapon(
             disable_rifle_nade: true,
             is_deployed_heavy: obs.deployed_heavy,
         };
-        select_best_weapon(&inventory, &idle_ctx).unwrap_or(obs.weapon)
+        select_best_weapon(&inv_buf[..inv_len], &idle_ctx).unwrap_or(obs.weapon)
     } else {
         obs.weapon
     }
@@ -154,23 +160,20 @@ impl BotRuntime {
 
         // Mounted MG42 emplacement controller: real arc, damage state, and idle / overheat /
         // reassignment dismounts.
-        let visible_enemies: Vec<Vec3> = self
-            .brains
-            .get(&slot)
-            .map(|b| {
-                b.perception
-                    .targets()
-                    .values()
-                    .filter(|t| t.currently_visible)
-                    .map(|t| t.last_known_pos + Vec3::new(0.0, 0.0, t.posture.torso_height()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        self.mg42_enemies_scratch.clear();
+        if let Some(b) = self.brains.get(&slot) {
+            for t in b.perception.targets().values() {
+                if t.currently_visible {
+                    self.mg42_enemies_scratch
+                        .push(t.last_known_pos + Vec3::new(0.0, 0.0, t.posture.torso_height()));
+                }
+            }
+        }
         let native = self.mg42.step_mounted(
             slot,
             obs,
             agent_team,
-            !visible_enemies.is_empty(),
+            !self.mg42_enemies_scratch.is_empty(),
             ctx.mg42_emplacements,
             ctx.level_time_ms,
         );
@@ -180,7 +183,7 @@ impl BotRuntime {
             barrel_heat: obs.weapon_heat_frac,
             intact: native.intact,
             health_fraction: (obs.health as f32 / obs.max_health.max(1) as f32).clamp(0.0, 1.0),
-            visible_enemies: &visible_enemies,
+            visible_enemies: &self.mg42_enemies_scratch,
             incoming_damage_dir: None,
         };
         let brain = self.brains.entry(slot).or_default();
@@ -325,8 +328,15 @@ impl BotRuntime {
                     .iter()
                     .find(|v| v.entity_num == target.entity_id)
             {
-                let owned_ids = obs.usable_anti_armor_weapon_ids(ctx.level_time_ms);
-                match evaluate_infantry_vs_vehicle(obs.origin, agent_class, &owned_ids, enemy_veh) {
+                let mut ids_buf =
+                    [0i32; crate::bots::runtime::observation::MAX_TRACKED_COMBAT_WEAPONS + 4];
+                let ids_len = obs.fill_usable_anti_armor_weapon_ids(ctx.level_time_ms, &mut ids_buf);
+                match evaluate_infantry_vs_vehicle(
+                    obs.origin,
+                    agent_class,
+                    &ids_buf[..ids_len],
+                    enemy_veh,
+                ) {
                     AntiArmorDecision::EngageHull { weapon, aim_point } => {
                         let wp = weapon as u8;
                         tick_out.cmd.weapon = wp;
@@ -352,13 +362,29 @@ impl BotRuntime {
                     // Prevent scoped-rifle vs `pm_forced_weapon_switches` unscope loops while
                     // moving fast (`pmove` forces unscope when speed > 127 u/s and not walking).
                     let moving_fast = obs.velocity.length() > 110.0;
-                    let mut inventory = obs.owned_weapons_ammo();
-                    if moving_fast {
-                        inventory.retain(|item| {
-                            weapon_combat_spec(item.weapon_id).category
+                    let mut inv_buf = [crate::bots::combat::OwnedWeaponAmmo {
+                        weapon_id: 0,
+                        clip: 0,
+                        reserve: 0,
+                    };
+                        crate::bots::runtime::observation::MAX_TRACKED_COMBAT_WEAPONS];
+                    let raw_len = obs.fill_owned_weapons_ammo(&mut inv_buf);
+                    let inv_len = if moving_fast {
+                        let mut write = 0usize;
+                        for read in 0..raw_len {
+                            let item = inv_buf[read];
+                            if weapon_combat_spec(item.weapon_id).category
                                 != WeaponCategory::ScopedRifle
-                        });
-                    }
+                            {
+                                inv_buf[write] = item;
+                                write += 1;
+                            }
+                        }
+                        write
+                    } else {
+                        raw_len
+                    };
+                    let inventory = &inv_buf[..inv_len];
                     let in_flight_weapon = if (obs.weaponstate == WeaponState::Dropping as i32
                         || obs.weaponstate == WeaponState::DroppingToReload as i32)
                         && obs.next_weapon > 0
@@ -377,7 +403,7 @@ impl BotRuntime {
                         disable_rifle_nade: overrides.disable_rifle_nade,
                         is_deployed_heavy: obs.deployed_heavy,
                     };
-                    if let Some(best_wp) = select_best_weapon(&inventory, &wp_ctx) {
+                    if let Some(best_wp) = select_best_weapon(inventory, &wp_ctx) {
                         tick_out.cmd.weapon = best_wp;
                     }
                 }

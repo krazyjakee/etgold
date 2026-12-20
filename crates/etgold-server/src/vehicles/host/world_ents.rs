@@ -754,6 +754,13 @@ impl NativeVehicleGameHost {
 
     /// [`Self::world_ent_states`] with their interest flags.
     pub(in crate::vehicles) fn world_ent_tracked(&self) -> Vec<TrackedEntity> {
+        let mut out = Vec::new();
+        self.append_world_ent_tracked(&mut out);
+        out
+    }
+
+    /// Append world entity tracked records directly into `out` without an intermediate `Vec`.
+    pub(in crate::vehicles) fn append_world_ent_tracked(&self, out: &mut Vec<TrackedEntity>) {
         let cap = self.world_ents.speakers.len()
             + self.world_ents.hurts.len()
             + self.world_ents.doors.len()
@@ -762,7 +769,7 @@ impl NativeVehicleGameHost {
             + self.world_ents.models.len()
             + self.world_ents.markers.len()
             + 1;
-        let mut out = Vec::with_capacity(cap);
+        out.reserve(cap);
         if let Some(number) = self.world_ents.game_manager {
             let mut es = EntityState {
                 number,
@@ -878,6 +885,5 @@ impl NativeVehicleGameHost {
                 TrackedEntity::new(es, m.def.team, false, Vec3::ZERO, Vec3::ZERO).with_broadcast(),
             );
         }
-        out
     }
 }

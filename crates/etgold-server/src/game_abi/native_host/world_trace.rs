@@ -1,4 +1,9 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+
+thread_local! {
+    static LEAFNUM_SCRATCH: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
 
 use etgold_physics::{
     CONTENTS_BODY, CONTENTS_SOLID, ClipMap, CollisionWorld, ENTITYNUM_NONE, LinkedEntity,
@@ -20,12 +25,16 @@ pub(crate) fn collect_box_cluster_areas(
     out: &mut Vec<(i32, i32)>,
 ) {
     let start = out.len();
-    for leaf in world.box_leafnums(absmin, absmax, 128) {
-        let pair = (world.leaf_cluster(leaf), world.leaf_area(leaf));
-        if !out[start..].contains(&pair) {
-            out.push(pair);
+    LEAFNUM_SCRATCH.with(|cell| {
+        let mut leaves = cell.borrow_mut();
+        world.box_leafnums_into(absmin, absmax, 128, &mut leaves);
+        for &leaf in leaves.iter() {
+            let pair = (world.leaf_cluster(leaf), world.leaf_area(leaf));
+            if !out[start..].contains(&pair) {
+                out.push(pair);
+            }
         }
-    }
+    });
 }
 
 /// Check PVS + area-portal visibility for an entity using precomputed `(cluster, area)` pairs,
@@ -90,35 +99,38 @@ fn collect_box_areas_impl(
     absmax: Vec3,
     mut cluster_areas_out: Option<&mut Vec<(i32, i32)>>,
 ) -> (i32, i32) {
-    let leaves = world.box_leafnums(absmin, absmax, 128);
-    let start = cluster_areas_out.as_ref().map_or(0, |v| v.len());
-    let mut area1 = -1i32;
-    let mut area2 = -1i32;
-    for leaf in leaves {
-        let area = world.leaf_area(leaf);
-        if let Some(out) = cluster_areas_out.as_deref_mut() {
-            let pair = (world.leaf_cluster(leaf), area);
-            if !out[start..].contains(&pair) {
-                out.push(pair);
+    LEAFNUM_SCRATCH.with(|cell| {
+        let mut leaves = cell.borrow_mut();
+        world.box_leafnums_into(absmin, absmax, 128, &mut leaves);
+        let start = cluster_areas_out.as_ref().map_or(0, |v| v.len());
+        let mut area1 = -1i32;
+        let mut area2 = -1i32;
+        for &leaf in leaves.iter() {
+            let area = world.leaf_area(leaf);
+            if let Some(out) = cluster_areas_out.as_deref_mut() {
+                let pair = (world.leaf_cluster(leaf), area);
+                if !out[start..].contains(&pair) {
+                    out.push(pair);
+                }
+            }
+            if area < 0 {
+                continue;
+            }
+            if area1 < 0 {
+                area1 = area;
+            } else if area != area1 && area2 < 0 {
+                area2 = area;
+                if cluster_areas_out.is_none() {
+                    break;
+                }
             }
         }
-        if area < 0 {
-            continue;
+        if area1 >= 0 && area2 >= 0 {
+            (area1.min(area2), area1.max(area2))
+        } else {
+            (area1, area2)
         }
-        if area1 < 0 {
-            area1 = area;
-        } else if area != area1 && area2 < 0 {
-            area2 = area;
-            if cluster_areas_out.is_none() {
-                break;
-            }
-        }
-    }
-    if area1 >= 0 && area2 >= 0 {
-        (area1.min(area2), area1.max(area2))
-    } else {
-        (area1, area2)
-    }
+    })
 }
 
 pub(super) fn link_shared_entity(

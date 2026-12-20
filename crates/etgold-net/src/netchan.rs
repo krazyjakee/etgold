@@ -373,6 +373,82 @@ impl Netchan {
     }
 }
 
+/// Shared in-place W:ET / ET:Legacy XOR scrambler starting at an even byte offset `start`.
+fn xor_scramble(
+    payload: &mut [u8],
+    start: usize,
+    mut key: u8,
+    cmd: &[u8],
+    strip_high_ascii: bool,
+) {
+    debug_assert_eq!(start & 1, 0);
+    if payload.len() <= start {
+        return;
+    }
+
+    let cmd_bytes = cmd.split(|&b| b == 0).next().unwrap_or(&[]);
+    let tail = &mut payload[start..];
+
+    if cmd_bytes.is_empty() {
+        for byte in tail.iter_mut() {
+            *byte ^= key;
+        }
+        return;
+    }
+
+    let cmd_len = cmd_bytes.len();
+    if cmd_len <= 1024 {
+        let mut safe_buf = [0u8; 1024];
+        for (dst, &src) in safe_buf[..cmd_len].iter_mut().zip(cmd_bytes.iter()) {
+            *dst = sanitize_net_byte(src, strip_high_ascii);
+        }
+        let safe = &safe_buf[..cmd_len];
+        let mut index = 0usize;
+        let mut chunks = tail.chunks_exact_mut(2);
+        for pair in &mut chunks {
+            if index + 1 < cmd_len {
+                key ^= safe[index];
+                pair[0] ^= key;
+                key ^= safe[index + 1] << 1;
+                pair[1] ^= key;
+                index += 2;
+            } else {
+                if index >= cmd_len {
+                    index = 0;
+                }
+                key ^= safe[index];
+                pair[0] ^= key;
+                index += 1;
+                if index >= cmd_len {
+                    index = 0;
+                }
+                key ^= safe[index] << 1;
+                pair[1] ^= key;
+                index += 1;
+            }
+        }
+        if let Some(last) = chunks.into_remainder().first_mut() {
+            if index >= cmd_len {
+                index = 0;
+            }
+            key ^= safe[index];
+            *last ^= key;
+        }
+        return;
+    }
+
+    let mut index = 0usize;
+    for (i, byte) in tail.iter_mut().enumerate() {
+        if index >= cmd_len {
+            index = 0;
+        }
+        let safe = sanitize_net_byte(cmd_bytes[index], strip_high_ascii);
+        key ^= safe.wrapping_shl((i & 1) as u32);
+        index += 1;
+        *byte ^= key;
+    }
+}
+
 /// Apply W:ET 2.60b / ET:Legacy client-to-server XOR scrambling (`CL_Netchan_Encode`) to a
 /// client payload buffer (unframed: starts with Huffman-encoded `server_id`,
 /// `message_acknowledge`, `reliable_acknowledge`).
@@ -389,29 +465,14 @@ pub fn netchan_encode(
     server_command: impl AsRef<[u8]>,
     strip_high_ascii: bool,
 ) {
-    if payload.len() <= CL_ENCODE_START {
-        return;
-    }
-
-    let cmd_bytes = server_command
-        .as_ref()
-        .split(|&b| b == 0)
-        .next()
-        .unwrap_or(&[]);
-    let mut index = 0usize;
-    let mut key = ((challenge ^ server_id ^ message_acknowledge) & 0xff) as u8;
-
-    for (i, byte) in payload.iter_mut().enumerate().skip(CL_ENCODE_START) {
-        if !cmd_bytes.is_empty() {
-            if index >= cmd_bytes.len() {
-                index = 0;
-            }
-            let safe = sanitize_net_byte(cmd_bytes[index], strip_high_ascii);
-            key ^= safe.wrapping_shl((i & 1) as u32);
-            index += 1;
-        }
-        *byte ^= key;
-    }
+    let key = ((challenge ^ server_id ^ message_acknowledge) & 0xff) as u8;
+    xor_scramble(
+        payload,
+        CL_ENCODE_START,
+        key,
+        server_command.as_ref(),
+        strip_high_ascii,
+    );
 }
 
 /// Convenience variant of [`netchan_encode`] that reads the Huffman-encoded `(server_id,
@@ -461,33 +522,17 @@ pub fn netchan_decode(
     client_command: impl AsRef<[u8]>,
     strip_high_ascii: bool,
 ) {
-    if payload.len() <= CL_DECODE_START {
-        return;
-    }
-
-    let cmd_bytes = client_command
-        .as_ref()
-        .split(|&b| b == 0)
-        .next()
-        .unwrap_or(&[]);
-
-    let mut index = 0usize;
-    let mut key = ((challenge ^ sequence) & 0xff) as u8;
-
     // Note: in `CL_Netchan_Decode`, `i` runs from `msg->readcount (4) + CL_DECODE_START (4) = 8`
     // in the full packet. Because `4` is even, `(i & 1)` for `i = 4..payload.len()` has identical
     // parity to `(i + 4) & 1`.
-    for (i, byte) in payload.iter_mut().enumerate().skip(CL_DECODE_START) {
-        if !cmd_bytes.is_empty() {
-            if index >= cmd_bytes.len() {
-                index = 0;
-            }
-            let safe = sanitize_net_byte(cmd_bytes[index], strip_high_ascii);
-            key ^= safe.wrapping_shl((i & 1) as u32);
-            index += 1;
-        }
-        *byte ^= key;
-    }
+    let key = ((challenge ^ sequence) & 0xff) as u8;
+    xor_scramble(
+        payload,
+        CL_DECODE_START,
+        key,
+        client_command.as_ref(),
+        strip_high_ascii,
+    );
 }
 
 /// Convenience variant of [`netchan_decode`] that reads the Huffman-encoded `reliable_acknowledge`

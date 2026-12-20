@@ -48,7 +48,7 @@ fn make_entity(
         maxs: PLAYER_MAXS,
         estimated_wire_bytes: wire_bytes,
         is_vehicle: false,
-        vehicle_exposed_occupants: Vec::new(),
+        vehicle_exposed_occupants: ([0; 8], 0),
         single_client: None,
         broadcast: false,
         full_rate: false,

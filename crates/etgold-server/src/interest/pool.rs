@@ -9,9 +9,10 @@ use etgold_net::protocol::ENTITY_RAW_FIELDS;
 use etgold_net::{EntityState, MsgWriter};
 use etgold_physics::CollisionWorld;
 
-use super::grid::{DEFAULT_CELL_SIZE, ObserverView, SpatialGrid, TrackedEntity};
+use super::grid::{DEFAULT_CELL_SIZE, EntityTeam, ObserverView, SpatialGrid, TrackedEntity};
 use super::los::{
-    PrecomputedObserverPeeks, PrecomputedTargetSamples, SymmetricRayCache, TickContext,
+    ObserverPvs, PointPvs, PrecomputedObserverPeeks, PrecomputedTargetSamples, SymmetricRayCache,
+    TargetBaseGeom, TickContext, WorldPvsMode,
 };
 use super::mtu::{AssembledSnapshotEntities, DynamicMtuBudget};
 use super::priority::{
@@ -340,15 +341,73 @@ unsafe fn run_batch_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch) {
     }
 }
 
+#[inline]
+const fn team_bit(team: EntityTeam) -> u8 {
+    match team {
+        EntityTeam::Axis => 0b01,
+        EntityTeam::Allies => 0b10,
+        EntityTeam::Neutral => 0,
+    }
+}
+
+#[inline]
+const fn has_opposing_team(team: EntityTeam, other_mask: u8) -> bool {
+    match team {
+        EntityTeam::Axis => (other_mask & 0b10) != 0,
+        EntityTeam::Allies => (other_mask & 0b01) != 0,
+        EntityTeam::Neutral => false,
+    }
+}
+
+#[inline]
+fn precompute_entity_pvs(
+    world: &dyn CollisionWorld,
+    geom: &TargetBaseGeom,
+) -> (PointPvs, PointPvs) {
+    if !geom.valid {
+        return (PointPvs::default(), PointPvs::default());
+    }
+    let origin_pvs = PointPvs::compute(world, geom.origin);
+    let center_pvs = if geom.center.distance_squared(geom.origin) <= 1e-4 {
+        origin_pvs
+    } else {
+        PointPvs::compute(world, geom.center)
+    };
+    (origin_pvs, center_pvs)
+}
+
+#[inline]
+fn precompute_observer_pvs(world: &dyn CollisionWorld, obs: &ObserverView) -> ObserverPvs {
+    let eye = PointPvs::compute(world, obs.eye_origin);
+    let (chase_eye, chase_pivot) = match obs.chase_camera {
+        Some(c) if c.eye_origin.is_finite() => (
+            Some(PointPvs::compute(world, c.eye_origin)),
+            c.pivot_origin
+                .filter(|p| p.is_finite())
+                .map(|p| PointPvs::compute(world, p)),
+        ),
+        _ => (None, None),
+    };
+    ObserverPvs {
+        eye,
+        chase_eye,
+        chase_pivot,
+    }
+}
+
 struct BatchPrecomputeJob<'a> {
     next_item: AtomicUsize,
     entity_count: usize,
     total_items: usize,
+    compute_raw_fields: bool,
+    entity_combat_team_mask: u8,
     world: &'a dyn CollisionWorld,
     entities: &'a [TrackedEntity],
     observers: &'a [ObserverView],
-    target_samples_ptr: *mut PrecomputedTargetSamples,
+    entity_pvs_ptr: *mut (PointPvs, PointPvs),
+    entity_base_geom_ptr: *mut TargetBaseGeom,
     entity_raw_fields_ptr: *mut [u32; ENTITY_RAW_FIELDS],
+    observer_pvs_ptr: *mut ObserverPvs,
     observer_peeks_ptr: *mut PrecomputedObserverPeeks,
     observer_chase_peeks_ptr: *mut Option<PrecomputedObserverPeeks>,
 }
@@ -369,38 +428,86 @@ unsafe fn run_batch_precompute_job(ctx_ptr: *const (), _scratch: &mut WorkerScra
         for item in start..end {
             if item < job.entity_count {
                 let entity = &job.entities[item];
-                let raw = entity.state.raw_fields();
-                let sample = if entity.is_player || entity.is_vehicle {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        PrecomputedTargetSamples::compute(job.world, entity)
-                    }))
-                    .unwrap_or_default()
-                } else {
-                    PrecomputedTargetSamples::default()
-                };
+                let geom = TargetBaseGeom::compute(entity);
+                let pvs = precompute_entity_pvs(job.world, &geom);
                 // SAFETY: `fetch_add` partitions `0..job.total_items` into strictly disjoint
-                // ranges and `item < job.entity_count == target_samples.len()`, which matches
-                // `entity_raw_fields.len()`.
+                // ranges and `item < job.entity_count`.
                 unsafe {
-                    *job.target_samples_ptr.add(item) = sample;
-                    *job.entity_raw_fields_ptr.add(item) = raw;
+                    *job.entity_base_geom_ptr.add(item) = geom;
+                    *job.entity_pvs_ptr.add(item) = pvs;
+                    if job.compute_raw_fields {
+                        *job.entity_raw_fields_ptr.add(item) = entity.state.raw_fields();
+                    }
                 }
             } else {
                 let obs_idx = item - job.entity_count;
                 let obs = &job.observers[obs_idx];
-                let (peeks, chase) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    (
-                        PrecomputedObserverPeeks::compute(job.world, obs),
-                        PrecomputedObserverPeeks::compute_chase(job.world, obs),
-                    )
-                }))
-                .unwrap_or((PrecomputedObserverPeeks::default(), None));
+                let obs_pvs = precompute_observer_pvs(job.world, obs);
+                let need_peeks = has_opposing_team(obs.team, job.entity_combat_team_mask);
+                let (peeks, chase) = if need_peeks {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (
+                            PrecomputedObserverPeeks::compute(job.world, obs),
+                            PrecomputedObserverPeeks::compute_chase(job.world, obs),
+                        )
+                    }))
+                    .unwrap_or((PrecomputedObserverPeeks::default(), None))
+                } else {
+                    (PrecomputedObserverPeeks::compute_eye_only(obs), None)
+                };
                 // SAFETY: `fetch_add` partitions `0..job.total_items` into strictly disjoint
                 // ranges and `obs_idx < observers.len()`.
                 unsafe {
+                    *job.observer_pvs_ptr.add(obs_idx) = obs_pvs;
                     *job.observer_peeks_ptr.add(obs_idx) = peeks;
                     *job.observer_chase_peeks_ptr.add(obs_idx) = chase;
                 }
+            }
+        }
+    }
+}
+
+struct ParFusedEvalJob<'a, F> {
+    next_idx: AtomicUsize,
+    count: usize,
+    grid: &'a SpatialGrid,
+    tick_ctx: &'a TickContext<'a>,
+    entity_raw_fields: &'a [[u32; ENTITY_RAW_FIELDS]],
+    f: &'a F,
+}
+
+unsafe fn run_par_fused_eval_job<F>(ctx_ptr: *const (), scratch: &mut WorkerScratch)
+where
+    F: Fn(
+            usize,
+            &SpatialGrid,
+            &TickContext<'_>,
+            &[[u32; ENTITY_RAW_FIELDS]],
+            &mut WorkerScratch,
+        ) + Sync,
+{
+    // SAFETY: `ctx_ptr` points to a live `ParFusedEvalJob<F>` on the dispatching thread's stack
+    // for the entire duration of `InterestWorkerPool::dispatch`.
+    let job = unsafe { &*ctx_ptr.cast::<ParFusedEvalJob<'_, F>>() };
+
+    loop {
+        let start = job
+            .next_idx
+            .fetch_add(WORK_STEAL_BATCH_SIZE, Ordering::Relaxed);
+        if start >= job.count {
+            break;
+        }
+        let end = (start + WORK_STEAL_BATCH_SIZE).min(job.count);
+        for idx in start..end {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (job.f)(idx, job.grid, job.tick_ctx, job.entity_raw_fields, scratch);
+            }))
+            .is_err();
+            if panicked {
+                tracing::error!(
+                    item_idx = idx,
+                    "worker panicked during fused interest + snapshot encode dispatch"
+                );
             }
         }
     }
@@ -522,8 +629,12 @@ unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch
 
 #[derive(Debug, Default)]
 struct TickPrecomputeBuffers {
-    target_samples: Vec<PrecomputedTargetSamples>,
+    world_pvs_mode: WorldPvsMode,
+    entity_pvs: Vec<(PointPvs, PointPvs)>,
+    entity_base_geom: Vec<TargetBaseGeom>,
+    target_samples: Vec<OnceLock<PrecomputedTargetSamples>>,
     entity_raw_fields: Vec<[u32; ENTITY_RAW_FIELDS]>,
+    observer_pvs: Vec<ObserverPvs>,
     observer_peeks: Vec<PrecomputedObserverPeeks>,
     observer_chase_peeks: Vec<Option<PrecomputedObserverPeeks>>,
     entity_to_observer: Vec<u32>,
@@ -538,14 +649,45 @@ impl TickPrecomputeBuffers {
         grid: &SpatialGrid,
         entities: &[TrackedEntity],
         observers: &[ObserverView],
+        compute_raw_fields: bool,
     ) {
-        self.target_samples
-            .resize(entities.len(), PrecomputedTargetSamples::default());
-        self.entity_raw_fields
-            .resize(entities.len(), [0u32; ENTITY_RAW_FIELDS]);
+        self.world_pvs_mode = WorldPvsMode::detect(world);
+        self.entity_pvs
+            .resize(entities.len(), (PointPvs::default(), PointPvs::default()));
+        self.entity_base_geom
+            .resize(entities.len(), TargetBaseGeom::default());
+        for slot in &mut self.target_samples {
+            let _ = slot.take();
+        }
+        if self.target_samples.len() < entities.len() {
+            self.target_samples
+                .resize_with(entities.len(), OnceLock::new);
+        }
+        if compute_raw_fields {
+            self.entity_raw_fields
+                .resize(entities.len(), [0u32; ENTITY_RAW_FIELDS]);
+        }
+        self.observer_pvs
+            .resize(observers.len(), ObserverPvs::default());
         self.observer_peeks
             .resize(observers.len(), PrecomputedObserverPeeks::default());
         self.observer_chase_peeks.resize(observers.len(), None);
+
+        let mut observer_team_mask = 0u8;
+        for obs in observers {
+            observer_team_mask |= team_bit(obs.team);
+        }
+        let mut entity_combat_team_mask = 0u8;
+        if observer_team_mask != 0 {
+            for ent in entities {
+                if ent.is_player || ent.is_vehicle {
+                    entity_combat_team_mask |= team_bit(ent.team);
+                    if entity_combat_team_mask == 0b11 {
+                        break;
+                    }
+                }
+            }
+        }
 
         let total_items = entities.len() + observers.len();
         if total_items > PARALLEL_PRECOMPUTE_THRESHOLD && pool.background_worker_count() > 0 {
@@ -553,11 +695,15 @@ impl TickPrecomputeBuffers {
                 next_item: AtomicUsize::new(0),
                 entity_count: entities.len(),
                 total_items,
+                compute_raw_fields,
+                entity_combat_team_mask,
                 world,
                 entities,
                 observers,
-                target_samples_ptr: self.target_samples.as_mut_ptr(),
+                entity_pvs_ptr: self.entity_pvs.as_mut_ptr(),
+                entity_base_geom_ptr: self.entity_base_geom.as_mut_ptr(),
                 entity_raw_fields_ptr: self.entity_raw_fields.as_mut_ptr(),
+                observer_pvs_ptr: self.observer_pvs.as_mut_ptr(),
                 observer_peeks_ptr: self.observer_peeks.as_mut_ptr(),
                 observer_chase_peeks_ptr: self.observer_chase_peeks.as_mut_ptr(),
             };
@@ -568,27 +714,26 @@ impl TickPrecomputeBuffers {
                 pool.dispatch((&raw const job).cast::<()>(), run_batch_precompute_job);
             }
         } else {
-            for ((slot, raw_slot), entity) in self
-                .target_samples
-                .iter_mut()
-                .zip(self.entity_raw_fields.iter_mut())
-                .zip(entities.iter())
-            {
-                entity.state.raw_fields_into(raw_slot);
-                *slot = if entity.is_player || entity.is_vehicle {
-                    PrecomputedTargetSamples::compute(world, entity)
-                } else {
-                    PrecomputedTargetSamples::default()
-                };
+            for (idx, entity) in entities.iter().enumerate() {
+                let geom = TargetBaseGeom::compute(entity);
+                self.entity_pvs[idx] = precompute_entity_pvs(world, &geom);
+                self.entity_base_geom[idx] = geom;
+                if compute_raw_fields {
+                    entity
+                        .state
+                        .raw_fields_into(&mut self.entity_raw_fields[idx]);
+                }
             }
-            for ((peek_slot, chase_slot), obs) in self
-                .observer_peeks
-                .iter_mut()
-                .zip(self.observer_chase_peeks.iter_mut())
-                .zip(observers.iter())
-            {
-                *peek_slot = PrecomputedObserverPeeks::compute(world, obs);
-                *chase_slot = PrecomputedObserverPeeks::compute_chase(world, obs);
+            for (obs_idx, obs) in observers.iter().enumerate() {
+                self.observer_pvs[obs_idx] = precompute_observer_pvs(world, obs);
+                if has_opposing_team(obs.team, entity_combat_team_mask) {
+                    self.observer_peeks[obs_idx] = PrecomputedObserverPeeks::compute(world, obs);
+                    self.observer_chase_peeks[obs_idx] =
+                        PrecomputedObserverPeeks::compute_chase(world, obs);
+                } else {
+                    self.observer_peeks[obs_idx] = PrecomputedObserverPeeks::compute_eye_only(obs);
+                    self.observer_chase_peeks[obs_idx] = None;
+                }
             }
         }
 
@@ -612,7 +757,11 @@ impl TickPrecomputeBuffers {
 
     fn as_context(&self) -> TickContext<'_> {
         TickContext {
+            world_pvs_mode: self.world_pvs_mode,
+            entity_pvs: &self.entity_pvs,
+            entity_base_geom: &self.entity_base_geom,
             target_samples: &self.target_samples,
+            observer_pvs: &self.observer_pvs,
             observer_peeks: &self.observer_peeks,
             observer_chase_peeks: &self.observer_chase_peeks,
             entity_to_observer: &self.entity_to_observer,
@@ -751,6 +900,67 @@ impl InterestEngine {
         );
     }
 
+    /// Prepare per-tick PVS/LOS/raw-field context for `observers`, then execute a single fused
+    /// parallel dispatch across `job_count` items, supplying each worker with its reusable
+    /// [`WorkerScratch`] (including its `MAX_MSGLEN` [`MsgWriter`]).
+    pub(crate) fn run_fused_mtu_and_encode<F>(
+        &mut self,
+        world: &dyn CollisionWorld,
+        entities: &[TrackedEntity],
+        observers: &[ObserverView],
+        job_count: usize,
+        min_parallel: usize,
+        f: F,
+    ) where
+        F: Fn(
+                usize,
+                &SpatialGrid,
+                &TickContext<'_>,
+                &[[u32; ENTITY_RAW_FIELDS]],
+                &mut WorkerScratch,
+            ) + Sync,
+    {
+        if job_count == 0 {
+            return;
+        }
+        if !observers.is_empty() {
+            self.precompute
+                .prepare(&mut self.pool, world, &self.grid, entities, observers, true);
+        }
+        let tick_ctx = self.precompute.as_context();
+        let entity_raw_fields = self.precompute.entity_raw_fields.as_slice();
+
+        if job_count <= min_parallel || self.pool.background_worker_count() == 0 {
+            for idx in 0..job_count {
+                f(
+                    idx,
+                    &self.grid,
+                    &tick_ctx,
+                    entity_raw_fields,
+                    &mut self.pool.caller_scratch,
+                );
+            }
+            return;
+        }
+
+        let job = ParFusedEvalJob {
+            next_idx: AtomicUsize::new(0),
+            count: job_count,
+            grid: &self.grid,
+            tick_ctx: &tick_ctx,
+            entity_raw_fields,
+            f: &f,
+        };
+        // SAFETY: `job` lives on our stack until `dispatch` completes and joins all workers at
+        // the epoch barrier; `F: Sync` permits concurrent execution across workers.
+        unsafe {
+            self.pool.dispatch(
+                (&raw const job).cast::<()>(),
+                run_par_fused_eval_job::<F>,
+            );
+        }
+    }
+
     /// Execute `f(idx, writer)` for every `idx` in `0..count` using this engine's persistent
     /// worker pool and per-worker reusable [`MsgWriter`] (`MAX_MSGLEN` capacity).
     ///
@@ -800,7 +1010,7 @@ fn evaluate_batch_inner(
         return Vec::new();
     }
 
-    precompute.prepare(pool, world, grid, entities, &observers[..count]);
+    precompute.prepare(pool, world, grid, entities, &observers[..count], false);
     let tick_ctx = precompute.as_context();
     let mut results = vec![InterestResult::default(); count];
 
@@ -875,7 +1085,7 @@ fn evaluate_batch_with_mtu_into_inner(
         return;
     }
 
-    precompute.prepare(pool, world, grid, entities, &observers[..count]);
+    precompute.prepare(pool, world, grid, entities, &observers[..count], true);
     let tick_ctx = precompute.as_context();
     let entity_raw_fields = precompute.entity_raw_fields.as_slice();
 
