@@ -3,6 +3,13 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.6]
+
+### Fixed
+
+- On hosted Native matches, engineers on either team can build contested objectives such as Railgun’s Depot Yard MG nest and command post. Once one team starts building, the other must wait for construction to decay or the finished structure to be destroyed (#227).
+- Construction flags, supplies, collision and mounted guns now follow the same build and destruction state. The server sends flags and their supports on the same update schedule, including for distant players (#227).
+
 ## [0.3.5]
 
 ### Changed

@@ -43,6 +43,13 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.6",
+        &[
+            "Both teams can build contested objectives in hosted Native matches",
+            "Construction flags and supplies stay together as sites change hands",
+        ],
+    ),
+    (
         "0.3.5",
         &[
             "Native objective matches respect each map's arena time limit",
