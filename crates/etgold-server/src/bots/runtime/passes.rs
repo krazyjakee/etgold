@@ -254,8 +254,6 @@ impl BotRuntime {
                     EgwObjectiveDirective::AssaultObjective { .. }
                         | EgwObjectiveDirective::DefendObjective { .. }
                         | EgwObjectiveDirective::CaptureFlag { .. }
-                        | EgwObjectiveDirective::CollectCarryable { .. }
-                        | EgwObjectiveDirective::DeliverCarryable { .. }
                 )
             {
                 prev_driver_assigns.insert(slot, prev);
@@ -291,6 +289,7 @@ impl BotRuntime {
             for assignment in assignments {
                 if let Ok(slot) = usize::try_from(assignment.client_num) {
                     let chosen = if let Some(prev) = prev_driver_assigns.remove(&slot)
+                        && !assignment.directive.is_runner(ctx.carryable_tasks)
                         && let Some(p_idx) = player_by_slot.get(slot)
                         && assignment.priority <= prev.priority + 35.0
                         && prev

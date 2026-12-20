@@ -164,6 +164,17 @@ pub enum EgwObjectiveDirective {
 }
 
 impl EgwObjectiveDirective {
+    /// A runner has a timed pickup or is already carrying the objective.
+    pub(crate) fn is_runner(&self, tasks: &[crate::objectives::BotCarryableTask]) -> bool {
+        match self {
+            Self::CollectCarryable { carryable_id, .. } => tasks
+                .iter()
+                .any(|task| task.dropped && task.id == *carryable_id),
+            Self::DeliverCarryable { .. } => true,
+            _ => false,
+        }
+    }
+
     /// World-space Z-up navigation destination for this directive.
     #[inline]
     #[must_use]

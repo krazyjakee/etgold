@@ -154,9 +154,12 @@ impl EgwObjectiveDirector {
 
         state.assign_defuse_interrupts(armed_dynamite);
         state.assign_carryable_carriers_and_returns(carryable_tasks);
+        // A dropped item can time out. Send one runner before allocating specialists
+        // or sending both nearest attackers to the first item still at home.
+        state.assign_carryable_pickups(carryable_tasks, true);
         state.assign_engineer_tasks();
         state.assign_covert_satchels();
-        state.assign_carryable_pickups(carryable_tasks);
+        state.assign_carryable_pickups(carryable_tasks, false);
         state.assign_capture_flags(capture_flags);
         state.assign_fire_support();
         state.assign_hint_spots();
@@ -486,25 +489,44 @@ impl TeamPlanState<'_> {
     }
 
     /// Assign unassigned attackers to pick up unlocked, uncarried `egw_carryable` items.
-    fn assign_carryable_pickups(&mut self, carryable_tasks: &[BotCarryableTask]) {
+    fn assign_carryable_pickups(&mut self, carryable_tasks: &[BotCarryableTask], dropped: bool) {
         let my_entity_team = self.team.to_entity_team();
-        for task in carryable_tasks {
-            if task.carrier_client_num.is_some() {
-                continue;
-            }
-            if task.allowed_team.is_some_and(|t| t != my_entity_team) {
-                continue;
-            }
+        let mut pickups: Vec<_> = carryable_tasks
+            .iter()
+            .filter(|t| {
+                t.dropped == dropped
+                    && t.carrier_client_num.is_none()
+                    && t.allowed_team.is_none_or(|team| team == my_entity_team)
+            })
+            .collect();
+        if dropped && pickups.len() > 1 {
+            let distance = |task: &BotCarryableTask| {
+                self.team_bots
+                    .iter()
+                    .filter(|bot| !self.assigned.contains_key(&bot.client_num))
+                    .map(|bot| bot.origin.distance_squared(task.pos))
+                    .fold(f32::INFINITY, f32::min)
+            };
+            pickups.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        }
+        for task in pickups {
             let is_win = self.map.is_win_id(&task.dropoff_id) || self.map.is_win_id(&task.id);
             let (candidates, _) = self.nearest_unassigned(task.pos);
-            for client_num in candidates.into_iter().flatten() {
+            let runners = if dropped { 1 } else { 2 };
+            for client_num in candidates.into_iter().flatten().take(runners) {
                 self.assigned.insert(
                     client_num,
                     EgwObjectiveAssignment {
                         client_num,
                         role: TacticalRole::Attack,
                         posture: self.posture,
-                        priority: if is_win { 158.0 } else { 115.0 },
+                        priority: if dropped {
+                            195.0
+                        } else if is_win {
+                            158.0
+                        } else {
+                            115.0
+                        },
                         directive: EgwObjectiveDirective::CollectCarryable {
                             carryable_id: task.id.clone(),
                             pickup_pos: task.pos,

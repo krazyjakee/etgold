@@ -104,6 +104,7 @@ impl BotRuntime {
             }
 
             let mut desired_goal: Option<(Vec3, Option<u64>)> = None;
+            let mut runner = false;
             let mut classic_route_waypoints: Vec<Vec3> = Vec::new();
             if territory_engine.is_none()
                 && let Some(assign) = self
@@ -112,6 +113,7 @@ impl BotRuntime {
                     .and_then(|b| b.objective_assignment.as_ref())
             {
                 let pos = assign.directive.target_pos();
+                runner = assign.directive.is_runner(ctx.carryable_tasks);
                 let gid =
                     blackboard_goal_id_str_usize("egw_obj", assign.directive.target_label(), slot);
                 desired_goal = Some((pos, Some(gid)));
@@ -232,15 +234,21 @@ impl BotRuntime {
                 travel_goal.is_some_and(|g| g.distance(obs.origin) >= BOARD_MIN_GOAL_DIST);
             let mut claimed_seat_goal: Option<u64> = None;
             // MG42 gunners (R4) do not get pulled away to vehicles.
-            if obs.seat.is_none() && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
-                if let Some(rep) = find_vehicle_repair_directive(
-                    obs.origin,
-                    agent_team,
-                    agent_class,
-                    None,
-                    ctx.vehicles,
-                    1_200.0,
-                ) {
+            if obs.seat.is_none()
+                && !ctx.vehicles.is_empty()
+                && self.mg42.job_gun(slot).is_none()
+                && (!runner || goal_far)
+            {
+                if !runner
+                    && let Some(rep) = find_vehicle_repair_directive(
+                        obs.origin,
+                        agent_team,
+                        agent_class,
+                        None,
+                        ctx.vehicles,
+                        1_200.0,
+                    )
+                {
                     let gid = blackboard_goal_id_i1("veh_rep", rep.vehicle_entity);
                     if self.blackboard.can_reserve(
                         agent_team,
