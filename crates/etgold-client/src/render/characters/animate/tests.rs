@@ -5,7 +5,9 @@ use super::attachments::{
     resolve_native_tier_settings, should_use_player_impostor,
 };
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
-use crate::render::characters::budget::CharacterAnimLod;
+use crate::render::characters::budget::{
+    CharacterAnimLod, CharacterAnimLodBudget, RigView, character_pose_key_for_lod,
+};
 use crate::render::presets::{RenderSettings, VisualPreset};
 
 fn profile_for(tier: HardwareTier) -> HardwareProfileState {
@@ -31,6 +33,41 @@ fn runtime_native_tier_settings_honor_preset_and_tier_budgets() {
     assert!(high_classic.max_smooth_anim_characters <= 8);
     assert!(low_etgold.player_impostors_enabled);
     assert_eq!(low_etgold.max_smooth_anim_characters, 6);
+}
+
+#[test]
+fn distant_runner_leaves_idle_billboard_and_keeps_changing_pose() {
+    use etgold_models::LerpFrame;
+
+    for tier in [HardwareTier::Software, HardwareTier::Low] {
+        let budget = CharacterAnimLodBudget::from_tier(tier);
+        let distant = budget.classify_distance(budget.freeze_distance + 100.0);
+        let billboard = |lod| {
+            should_use_player_impostor(lod, budget.impostor_silhouette, false, false, false)
+        };
+        assert!(billboard(distant.for_locomotion(false, true)));
+        let running = distant.for_locomotion(false, false);
+        assert!(!billboard(running));
+        assert_eq!(running, CharacterAnimLod::Throttled);
+        let pose = |frame| {
+            let legs = LerpFrame {
+                frame,
+                old_frame: frame - 1,
+                ..default()
+            };
+            character_pose_key_for_lod(
+                &legs,
+                &legs,
+                glam::Vec3::ZERO,
+                RigView::FULL,
+                false,
+                running,
+                false,
+                budget.impostor_silhouette,
+            )
+        };
+        assert_ne!(pose(5), pose(7));
+    }
 }
 
 #[test]
