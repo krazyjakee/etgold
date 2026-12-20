@@ -70,14 +70,23 @@ pub fn zoom_progress_fraction(weapon: Option<WeaponId>, zoom_fov_deg: f32) -> Op
     Some(((out_fov - zoom_fov_deg) / span).clamp(0.0, 1.0))
 }
 
-/// Formats a Q3 view yaw into a binocular compass bearing string (e.g. `"NE 045°"`).
-#[must_use]
-pub fn format_compass_bearing(yaw_deg: f32) -> String {
+/// Writes a Q3 view yaw as a binocular compass bearing string (e.g. `"NE 045°"`) into `out`.
+pub fn write_compass_bearing(out: &mut String, yaw_deg: f32) {
+    use std::fmt::Write as _;
+
     let heading = crate::ui::compass::heading_deg(yaw_deg);
     let deg = (heading.round() as i32).rem_euclid(360);
     let octant = (((heading + 22.5).rem_euclid(360.0) / 45.0).floor() as usize) % 8;
     const CARDINALS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-    format!("{} {:03}°", CARDINALS[octant], deg)
+    let _ = write!(out, "{} {:03}°", CARDINALS[octant], deg);
+}
+
+/// Formats a Q3 view yaw into a binocular compass bearing string (e.g. `"NE 045°"`).
+#[must_use]
+pub fn format_compass_bearing(yaw_deg: f32) -> String {
+    let mut out = String::with_capacity(8);
+    write_compass_bearing(&mut out, yaw_deg);
+    out
 }
 
 fn srgba_to_linear_vec4(c: [f32; 4]) -> Vec4 {

@@ -714,6 +714,14 @@ fn update_timer_readouts_system(
     }
 }
 
+/// Cached `cg_lagometer` cvar value so disabled lagometers skip per-frame lookups and deque churn.
+#[derive(Default)]
+struct LagometerCvarCache {
+    generation: Option<u64>,
+    enabled: bool,
+    root_hidden: bool,
+}
+
 /// `CG_DrawLagometer`: frame interpolation (top) and snapshot ping / drops (bottom).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_lagometer_system(
@@ -722,6 +730,7 @@ fn update_lagometer_system(
     cvars: Res<CvarStore>,
     netgraph: Res<NetGraphHistory>,
     layout: Option<Res<HudLayout>>,
+    mut cvar_cache: Local<LagometerCvarCache>,
     mut frames: Local<VecDeque<i32>>,
     mut snaps_buf: Local<Vec<NetGraphSample>>,
     mut root: Query<&mut Node, (With<LagometerRoot>, Without<LagBar>)>,
@@ -738,8 +747,24 @@ fn update_lagometer_system(
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
     }
-    let visible = cvars.0.get_i32("cg_lagometer").unwrap_or(0) != 0
-        && hud.feedback.lag_frame_offset_ms.is_some()
+    let generation = cvars.0.generation();
+    if cvar_cache.generation != Some(generation) {
+        cvar_cache.generation = Some(generation);
+        cvar_cache.enabled = cvars.0.get_i32("cg_lagometer").unwrap_or(0) != 0;
+    }
+    if !cvar_cache.enabled {
+        if !cvar_cache.root_hidden {
+            for mut node in &mut root {
+                if node.display != Display::None {
+                    node.display = Display::None;
+                }
+            }
+            frames.clear();
+            cvar_cache.root_hidden = true;
+        }
+        return;
+    }
+    let visible = hud.feedback.lag_frame_offset_ms.is_some()
         && layout.as_ref().is_none_or(|l| l.draws("lagometer"));
     for mut node in &mut root {
         let display = if visible {
@@ -751,6 +776,7 @@ fn update_lagometer_system(
             node.display = display;
         }
     }
+    cvar_cache.root_hidden = !visible;
     if let Some(offset) = hud.feedback.lag_frame_offset_ms {
         frames.push_back(offset);
         while frames.len() > LAG_COLUMNS {

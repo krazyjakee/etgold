@@ -1,5 +1,7 @@
 //! Reticle root nodes: quad reticles, GPU scope optics and their zoom / bearing readouts.
 
+use std::fmt::Write as _;
+
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
 use bevy::window::PrimaryWindow;
@@ -21,8 +23,8 @@ use super::reticle::{
     mortar_reticle_quads, reticle_for, scope_reticle_quads, select_reticle_weapon,
 };
 use super::scope_material::{
-    RETICLE_BINOC, RETICLE_SCOPE, ScopeReticleMaterial, ScopeReticleUniform,
-    format_compass_bearing, optical_magnification, zoom_progress_fraction,
+    RETICLE_BINOC, RETICLE_SCOPE, ScopeReticleMaterial, ScopeReticleUniform, optical_magnification,
+    write_compass_bearing, zoom_progress_fraction,
 };
 use super::{ReticleRoot, ScopeBearingLabel, ScopeGpuRoot, ScopeGpuSurface, ScopeZoomLabel};
 
@@ -389,6 +391,7 @@ pub(super) fn update_gpu_scope_optics_system(
             Without<ScopeZoomLabel>,
         ),
     >,
+    mut scratch: Local<String>,
 ) {
     let Ok(mut root_vis) = gpu_root.single_mut() else {
         return;
@@ -479,9 +482,10 @@ pub(super) fn update_gpu_scope_optics_system(
     if let Ok((mut node, mut text, mut font, mut vis)) = zoom_label.single_mut() {
         if zoom_frac.is_some() {
             let mag = optical_magnification(base_fov, zoom_fov);
-            let label = format!("{mag:.1}x");
-            if text.0 != label {
-                text.0 = label;
+            scratch.clear();
+            let _ = write!(&mut *scratch, "{mag:.1}x");
+            if text.0 != *scratch {
+                text.0.clone_from(&scratch);
             }
             if font.font_size != desired_font {
                 font.font_size = desired_font;
@@ -521,9 +525,10 @@ pub(super) fn update_gpu_scope_optics_system(
     // Compass bearing tucked neatly beneath the lower binocular bridge.
     if let Ok((mut node, mut text, mut font, mut vis)) = bearing_label.single_mut() {
         if matches!(kind, Reticle::Binoculars) {
-            let bearing = format_compass_bearing(p.yaw);
-            if text.0 != bearing {
-                text.0 = bearing;
+            scratch.clear();
+            write_compass_bearing(&mut scratch, p.yaw);
+            if text.0 != *scratch {
+                text.0.clone_from(&scratch);
             }
             if font.font_size != desired_font {
                 font.font_size = desired_font;

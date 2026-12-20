@@ -33,8 +33,8 @@ pub(crate) use live::update_hud_extras_state_system;
 pub use live::{HudExtrasState, clip_fraction};
 pub use mortar::{MortarImpactMarker, MortarReticleMarkers, MortarTracker, is_set_mortar};
 use nodes::{
-    load_hud_extras_images_system, spawn_hud_extras_system, update_extra_texts_system,
-    update_hud_extras_nodes_system,
+    HudExtrasImagesLoader, load_hud_extras_images_system, should_load_hud_extras_images,
+    spawn_hud_extras_system, update_extra_texts_system, update_hud_extras_nodes_system,
 };
 pub use skills::skill_available;
 
@@ -105,6 +105,7 @@ impl Plugin for HudExtrasPlugin {
         app.init_resource::<HudExtrasState>()
             .init_resource::<MortarTracker>()
             .init_resource::<BannerPrint>()
+            .init_resource::<HudExtrasImagesLoader>()
             .add_systems(
                 Startup,
                 spawn_hud_extras_system.after(crate::ui::hud::spawn_hud_system),
@@ -113,6 +114,7 @@ impl Plugin for HudExtrasPlugin {
                 Update,
                 (
                     load_hud_extras_images_system
+                        .run_if(should_load_hud_extras_images)
                         .after(crate::ui::vfs_assets::load_ui_vfs_assets_system)
                         .before(crate::ui::vfs_assets::apply_vfs_image_slots_system),
                     update_hud_extras_state_system

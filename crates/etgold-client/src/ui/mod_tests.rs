@@ -212,18 +212,34 @@ mod egui_gate_tests {
             .resource_mut::<quickmessage::QuickMessageMenu>()
             .open = None;
 
-        // Territory match active enables Territory egui overlays.
-        app.world_mut()
-            .resource_mut::<crate::bridge::ClientGameSession>()
-            .cgame
-            .state
-            .territory
-            .apply_configstring(
+        // Territory match, active capture zone, and projected capture markers are all native
+        // `bevy_ui`, so pure Territory gameplay still executes zero egui passes.
+        {
+            let state = &mut app
+                .world_mut()
+                .resource_mut::<crate::bridge::ClientGameSession>()
+                .cgame
+                .state;
+            state.territory.apply_configstring(
                 etgold_cgame::territory::CS_TERRITORY_META,
                 "v=1;m=0;rc=1;lc=0;at=0;lt=0;as=0;ls=0;af=-1;w=0;wh=0:0",
                 1000,
             );
-        assert!(gate_visible(&mut app));
+            state.active_capture_zone = Some(etgold_cgame::ActiveCaptureZoneHud {
+                region_index: 0,
+                point_index: 0,
+                region_name: "Depot".to_owned(),
+                point_name: "A".to_owned(),
+                owner: etgold_cgame::Team::Free,
+                capturing_team: etgold_cgame::Team::Allies,
+                progress: 0.5,
+                progress_pct: 50,
+                contested: false,
+                cut_off: false,
+                rate_pct_per_sec: 10.0,
+            });
+        }
+        assert!(!gate_visible(&mut app));
     }
 
     #[test]

@@ -1,7 +1,5 @@
 //! `bevy_ui` nodes of the extra HUD components and their per-frame updates.
 
-use std::sync::Arc;
-
 use bevy::prelude::*;
 
 use crate::input::KeyBindTable;
@@ -11,7 +9,9 @@ use crate::ui::hud::{HudAnchor, HudVitalsGroup, layout, rgba, spawn_quake_text, 
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::theme;
-use crate::ui::vfs_assets::{UiVfsImages, VfsImageSlot, ensure_ui_image, vfs_image_bundle};
+use crate::ui::vfs_assets::{
+    AsyncUiImageBatchLoader, UiVfsImages, VfsImageSlot, vfs_image_bundle,
+};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
 use super::live::{HudExtrasState, artillery_hint_text};
@@ -269,28 +269,32 @@ pub(super) fn spawn_hud_extras_system(
     });
 }
 
-/// Loads the skill / mortar art not in the stock UI image list.
+#[derive(Resource, Default)]
+pub(super) struct HudExtrasImagesLoader(AsyncUiImageBatchLoader);
+
+pub(super) fn should_load_hud_extras_images(
+    vfs: Option<Res<MapVfsResource>>,
+    loader: Res<HudExtrasImagesLoader>,
+) -> bool {
+    loader.0.needs_run(vfs.as_deref())
+}
+
+/// Loads the skill / mortar art not in the stock UI image list off-thread when the VFS changes.
 pub(super) fn load_hud_extras_images_system(
     vfs: Option<Res<MapVfsResource>>,
     mut images: ResMut<Assets<Image>>,
     mut ui_images: ResMut<UiVfsImages>,
-    mut loaded_from: Local<Option<usize>>,
+    mut loader: ResMut<HudExtrasImagesLoader>,
 ) {
-    let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
-    if source == *loaded_from {
-        return;
-    }
-    *loaded_from = source;
-    let Some(vfs) = vfs else {
-        return;
-    };
-    for path in SKILL_PICS
-        .iter()
-        .copied()
-        .chain([SKILL_STAR, MORTAR_TARGET, MORTAR_TARGET_ARROW])
-    {
-        let _ = ensure_ui_image(&vfs, path, &mut images, &mut ui_images);
-    }
+    loader.0.poll_or_spawn(
+        vfs.as_deref(),
+        SKILL_PICS
+            .iter()
+            .copied()
+            .chain([SKILL_STAR, MORTAR_TARGET, MORTAR_TARGET_ARROW]),
+        &mut images,
+        &mut ui_images,
+    );
 }
 
 pub(super) fn display(on: bool) -> Display {

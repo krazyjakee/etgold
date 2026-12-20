@@ -4,18 +4,14 @@ use bevy_egui::{EguiContexts, egui};
 use etgold_cgame::GameStateKind;
 use glam::Vec2;
 
-use super::math::{
-    CompassCvarCache, EXPANDED_SIZE, active_capture_zone_bar_rect_stacked, compass_pass_flags,
-    truncate_caption,
-};
+use super::math::{CompassCvarCache, EXPANDED_SIZE, compass_pass_flags, truncate_caption};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::ui::command_map::guidance::{local_capture, local_viewer};
 use crate::ui::command_map::{
     AutomapState, CommandMapData, ExpandedView, LiveMapView, MapIcon, MapIconPriority,
     MapPaintOptions, MapPaintScratch, MapShape, MapTextures, collect_map_icons_into,
-    format_map_distance, objective_breathe_alpha, paint_active_capture_zone_bar,
-    paint_map_background, paint_map_icons, primary_objective_summary, priority_accent_color,
+    format_map_distance, objective_breathe_alpha, paint_map_background, paint_map_icons,
+    primary_objective_summary, priority_accent_color,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::resolve_hud_scale_from_cvar;
@@ -55,8 +51,8 @@ pub struct CompassCache {
     cvars: CompassCvarCache,
 }
 
-/// Draws the on-demand expanded automap (`+mapexpand`) and active territory capture-zone bar when
-/// active. Never runs during normal gameplay (gated by `any_egui_overlay_visible`).
+/// Draws the on-demand expanded automap (`+mapexpand`) when held. Never runs during normal
+/// gameplay (gated by `any_egui_overlay_visible`; the active capture-zone bar is native `bevy_ui`).
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_compass_system(
     mut contexts: EguiContexts,
@@ -69,7 +65,6 @@ pub fn render_compass_system(
     mut automap: ResMut<AutomapState>,
     data: Res<CommandMapData>,
     fireteams: Res<FireteamTable>,
-    layout: Res<crate::ui::hud_layout::HudLayout>,
     mortar: Option<Res<crate::ui::hud_extras::MortarTracker>>,
     time: Option<Res<Time<Real>>>,
     scroll: Option<Res<AccumulatedMouseScroll>>,
@@ -88,20 +83,15 @@ pub fn render_compass_system(
         return;
     }
     cache.cvars.refresh(&cvars.0);
-    let viewer = local_viewer(&session);
-    let native_zone = viewer.and_then(|(team, origin)| local_capture(state, team, origin));
-    let zone = viewer
-        .and_then(|(team, _)| crate::ui::command_map::guidance::territory_capture(state, team))
-        .or(native_zone.as_ref());
-    let (_, draw_expanded, draw_capture_bar) = compass_pass_flags(
+    let (_, draw_expanded, _) = compass_pass_flags(
         cache.cvars.draw_2d,
         cache.cvars.draw_compass,
         automap.visible,
         automap.expanded,
         false,
-        zone.is_some(),
+        false,
     );
-    if !draw_expanded && !draw_capture_bar {
+    if !draw_expanded {
         return;
     }
     let CompassCache {
@@ -111,7 +101,7 @@ pub fn render_compass_system(
         expanded_scratch,
         cvars: cvar_cache,
     } = &mut *cache;
-    if draw_expanded && (data.is_changed() || textures.synced.is_none()) {
+    if data.is_changed() || textures.synced.is_none() {
         textures.sync(&mut contexts, &data);
     }
     let textures = &*textures;
@@ -122,23 +112,6 @@ pub fn render_compass_system(
     let hud_scale = resolve_hud_scale_from_cvar(cvar_cache.hud_scale, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
-
-    if draw_capture_bar && let Some(zone) = zone {
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Background,
-            egui::Id::new("etgold_compass"),
-        ));
-        let status_rect = state.territory.is_active().then(|| {
-            let ov = state.territory.map_overlay_ref();
-            let has_dom = ov.hold_team.is_some() && ov.hold_progress_pct > 0;
-            crate::ui::territory_hud::territory_status_occupied_rect(content, &vs, &layout, has_dom)
-        });
-        let bar_rect = active_capture_zone_bar_rect_stacked(content, &vs, status_rect.flatten());
-        paint_active_capture_zone_bar(&painter, bar_rect, zone, now_secs);
-    }
-    if !draw_expanded {
-        return;
-    }
     let coords = data.effective_coords(state);
     let Some(c) = coords.as_ref() else {
         return;

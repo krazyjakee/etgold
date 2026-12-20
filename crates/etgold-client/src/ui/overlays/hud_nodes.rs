@@ -1,7 +1,5 @@
 //! HUD-parented overlay nodes: cursor hint icon + bar, powerup icon, breath bar, weapon flash.
 
-use std::sync::Arc;
-
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
 use etgold_cgame::CGameModule;
@@ -17,7 +15,7 @@ use crate::ui::hud::{HudAnchor, HudDynamicIcon, HudRoot, rgba, visible_if};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::theme::{HUD_BG, HUD_BORDER};
-use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image};
+use crate::ui::vfs_assets::{AsyncUiImageBatchLoader, UiVfsImages};
 
 use super::cursor_hint::{
     CursorHintInput, CursorHintResolver, ResolvedCursorHint, cursor_hint_needs_dynamic_colliders,
@@ -167,25 +165,29 @@ pub(super) fn spawn_overlays_system(
     });
 }
 
-/// Loads the hint / reticle / powerup art into [`UiVfsImages`] when the VFS is (re)mounted.
+#[derive(Resource, Default)]
+pub(super) struct OverlayImagesLoader(AsyncUiImageBatchLoader);
+
+pub(super) fn should_load_overlay_images(
+    vfs: Option<Res<MapVfsResource>>,
+    loader: Res<OverlayImagesLoader>,
+) -> bool {
+    loader.0.needs_run(vfs.as_deref())
+}
+
+/// Loads the hint / reticle / powerup art into [`UiVfsImages`] off-thread when the VFS changes.
 pub(super) fn load_overlay_images_system(
     vfs: Option<Res<MapVfsResource>>,
     mut images: ResMut<Assets<Image>>,
     mut ui_images: ResMut<UiVfsImages>,
-    mut loaded_from: Local<Option<usize>>,
+    mut loader: ResMut<OverlayImagesLoader>,
 ) {
-    let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
-    if source == *loaded_from {
-        return;
-    }
-    *loaded_from = source;
-    let Some(vfs) = vfs else {
-        return;
-    };
-    // Shared with the popups / command map / stock UI loads: each VFS image is decoded once.
-    for path in overlay_image_paths() {
-        let _ = ensure_ui_image(&vfs, path, &mut images, &mut ui_images);
-    }
+    loader.0.poll_or_spawn(
+        vfs.as_deref(),
+        overlay_image_paths(),
+        &mut images,
+        &mut ui_images,
+    );
 }
 
 /// Snapshot of the player-state fields the overlays read.

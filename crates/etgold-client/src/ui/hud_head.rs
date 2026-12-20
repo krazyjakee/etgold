@@ -178,6 +178,11 @@ pub struct HudHeadPreview {
     last_frame_key: Option<(usize, usize, u8)>,
     last_render_step: Option<u32>,
     rendered_dead: bool,
+    cvar_gen: Option<u64>,
+    draw_2d: bool,
+    pending_teardown: bool,
+    pending_respawn: bool,
+    pending_render: bool,
 }
 
 /// Optional renderer asset stores shared by offscreen 3D character previews (HUD head portrait
@@ -359,15 +364,11 @@ const HUD_HEAD_RENDER_HZ: f32 = 20.0;
 /// MD3 backlerp quantization buckets per keyframe (3 substeps at 8-15 fps = 24-45 Hz max).
 const HUD_HEAD_BACKLERP_STEPS: f32 = 3.0;
 
-/// Keeps the 3D HUD character head in sync with the local player's team, class, rank, and health.
-///
-/// Asset stores are only mutably borrowed when spawning/respawning a rig or when a quantized MD3
-/// animation substep actually advances, preventing per-frame `Assets<*>` change-detection churn.
-/// The offscreen `HudHeadCamera` activates only on frames where the portrait pose updates (~20 Hz)
-/// and idles completely while hidden or once a dead pose has been rendered.
+/// Lightweight per-frame HUD head tick that advances timers and toggles `HudHeadCamera`
+/// without borrowing [`PreviewCharacterAssets`] (`ResMut<Assets<Mesh>>`, etc.) or marking
+/// [`HudHeadPreview`] changed on steady/between-step frames.
 #[allow(clippy::too_many_arguments)]
-pub fn sync_hud_head_system(
-    mut commands: Commands,
+pub fn tick_hud_head_system(
     screen: Option<Res<State<UiScreen>>>,
     overlays: Option<Res<crate::ui::state::UiOverlays>>,
     cvars: Option<Res<crate::ui::state::CvarStore>>,
@@ -375,10 +376,7 @@ pub fn sync_hud_head_system(
     hud: Res<HudViewModel>,
     time: Res<Time<Real>>,
     mut preview: ResMut<HudHeadPreview>,
-    mut assets: PreviewCharacterAssets,
     mut cameras: Query<&mut Camera, With<MultiviewCamera>>,
-    mut roots: Query<&mut Transform, With<HudHeadRigRoot>>,
-    mut acc_transforms: Query<&mut Transform, Without<HudHeadRigRoot>>,
 ) {
     // Auto-disable the secondary 20 Hz 3D HUD head portrait camera on Low/Software tiers or
     // <=4-thread CPUs (the HUD cleanly shows the 2D class fallback icon instead).
@@ -391,17 +389,28 @@ pub fn sync_hud_head_system(
     });
     let in_game = !low_end && screen.is_some_and(|s| *s.get() == UiScreen::InGame);
     let wanted = if in_game { hud_head_key(&hud) } else { None };
+    let p = preview.bypass_change_detection();
+    p.pending_teardown = false;
+    p.pending_respawn = false;
+    p.pending_render = false;
+
     let Some(wanted) = wanted else {
-        if preview.camera.is_some() || preview.image.is_some() {
-            teardown_hud_head(&mut commands, &mut preview, assets.images.as_deref_mut());
+        if p.camera.is_some() || p.image.is_some() {
+            p.pending_teardown = true;
         }
         return;
     };
-    let preview = &mut *preview;
 
-    let draw_2d = cvars
-        .as_deref()
-        .is_none_or(|c| c.0.get_i32("cg_draw2D").unwrap_or(1) != 0);
+    let draw_2d = if let Some(cvars) = cvars.as_deref() {
+        let generation = cvars.0.generation();
+        if p.cvar_gen != Some(generation) {
+            p.cvar_gen = Some(generation);
+            p.draw_2d = cvars.0.get_i32("cg_draw2D").unwrap_or(1) != 0;
+        }
+        p.draw_2d
+    } else {
+        true
+    };
     let obscured = overlays
         .as_deref()
         .is_some_and(|o| o.show_limbo || o.show_settings || o.show_console);
@@ -410,20 +419,101 @@ pub fn sync_hud_head_system(
     // Detect damage flinch from HP drop.
     let dt = time.delta_secs().clamp(0.0, 0.1);
     let mut needs_render = false;
-    if preview.last_health > 0 && hud.health < preview.last_health {
-        preview.pain_timer = PAIN_FLASH_SECS;
+    if p.last_health > 0 && hud.health < p.last_health {
+        p.pain_timer = PAIN_FLASH_SECS;
         needs_render = true;
-    } else if preview.pain_timer > 0.0 {
-        preview.pain_timer = (preview.pain_timer - dt).max(0.0);
+    } else if p.pain_timer > 0.0 {
+        p.pain_timer = (p.pain_timer - dt).max(0.0);
     }
     if hud.health > 0 {
-        preview.rendered_dead = false;
+        p.rendered_dead = false;
     }
-    preview.last_health = hud.health;
-    preview.anim_elapsed += dt;
+    p.last_health = hud.health;
+    p.anim_elapsed += dt;
 
-    // Respawn rig on team/class/rank change. Only touch asset ResMuts inside this branch!
-    if preview.key != Some(wanted) {
+    if p.key != Some(wanted) {
+        p.pending_respawn = true;
+        p.pending_render = portrait_visible;
+        return;
+    }
+
+    if !portrait_visible || !p.rig_ready {
+        if let Some(cam_ent) = p.camera
+            && let Ok(mut cam) = cameras.get_mut(cam_ent)
+            && cam.is_active
+        {
+            cam.is_active = false;
+        }
+        return;
+    }
+
+    let step = (p.anim_elapsed * HUD_HEAD_RENDER_HZ).floor() as u32;
+    let is_dead = hud.health <= 0;
+    if is_dead {
+        if !p.rendered_dead {
+            needs_render = true;
+            p.rendered_dead = true;
+        }
+    } else if p.last_render_step != Some(step) {
+        p.last_render_step = Some(step);
+        needs_render = true;
+    }
+
+    if !needs_render {
+        if let Some(cam_ent) = p.camera
+            && let Ok(mut cam) = cameras.get_mut(cam_ent)
+            && cam.is_active
+        {
+            cam.is_active = false;
+        }
+        return;
+    }
+
+    if let Some(cam_ent) = p.camera
+        && let Ok(mut cam) = cameras.get_mut(cam_ent)
+        && !cam.is_active
+    {
+        cam.is_active = true;
+    }
+    p.pending_render = true;
+}
+
+fn hud_head_needs_sync(preview: Res<HudHeadPreview>) -> bool {
+    preview.pending_teardown || preview.pending_respawn || preview.pending_render
+}
+
+/// Spawns/tears down the 3D HUD character head rig or updates its quantized 20 Hz pose and MD3
+/// facial expression. Gated by [`hud_head_needs_sync`] so steady frames between 20 Hz renders
+/// never lock [`PreviewCharacterAssets`].
+#[allow(clippy::too_many_arguments)]
+pub fn sync_hud_head_system(
+    mut commands: Commands,
+    hud: Res<HudViewModel>,
+    mut preview: ResMut<HudHeadPreview>,
+    mut assets: PreviewCharacterAssets,
+    mut cameras: Query<&mut Camera, With<MultiviewCamera>>,
+    mut roots: Query<&mut Transform, With<HudHeadRigRoot>>,
+    mut acc_transforms: Query<&mut Transform, Without<HudHeadRigRoot>>,
+) {
+    if preview.pending_teardown {
+        if preview.camera.is_some() || preview.image.is_some() {
+            teardown_hud_head(&mut commands, &mut preview, assets.images.as_deref_mut());
+        }
+        let p = preview.bypass_change_detection();
+        p.pending_teardown = false;
+        p.pending_respawn = false;
+        p.pending_render = false;
+        return;
+    }
+
+    // Respawn rig on team/class/rank change (triggers change detection so the portrait slot binds).
+    if preview.pending_respawn {
+        let Some(wanted) = hud_head_key(&hud) else {
+            let p = preview.bypass_change_detection();
+            p.pending_respawn = false;
+            p.pending_render = false;
+            return;
+        };
         let a = &mut assets;
         let (
             Some(meshes),
@@ -450,6 +540,8 @@ pub fn sync_hud_head_system(
             return;
         };
 
+        let preview = &mut *preview;
+        preview.pending_respawn = false;
         if let Some(root) = preview.root.take() {
             commands.entity(root).try_despawn();
         }
@@ -465,10 +557,12 @@ pub fn sync_hud_head_system(
         characters.sync_vfs(&vfs.vfs);
         let Some(character) = characters.get_or_load(&vfs.vfs, wanted.char_path) else {
             preview.key = Some(wanted);
+            preview.pending_render = false;
             return;
         };
         let Some((head_model, head_skin)) = &character.head else {
             preview.key = Some(wanted);
+            preview.pending_render = false;
             return;
         };
 
@@ -585,8 +679,8 @@ pub fn sync_hud_head_system(
         };
 
         let layer = hud_head_layers();
-        // The head is re-posed every frame by `update_bevy_mesh_in_place`, so its meshes must
-        // keep a `MAIN_WORLD` copy (Bevy panics on `attribute_mut` of an extracted GPU-only mesh).
+        // The head is re-posed by `update_bevy_mesh_in_place`, so its meshes must keep a
+        // `MAIN_WORLD` copy (Bevy panics on `attribute_mut` of an extracted GPU-only mesh).
         let head_parts = md3_parts_q3_animated(
             head_model,
             initial_frame,
@@ -639,48 +733,31 @@ pub fn sync_hud_head_system(
         preview.root = Some(root);
         preview.character = Some(character);
         preview.key = Some(wanted);
-        needs_render = true;
-    }
 
-    if !portrait_visible || !preview.rig_ready {
         if let Some(cam_ent) = preview.camera
             && let Ok(mut cam) = cameras.get_mut(cam_ent)
-            && cam.is_active
         {
-            cam.is_active = false;
+            let active = preview.rig_ready && preview.pending_render;
+            if cam.is_active != active {
+                cam.is_active = active;
+            }
         }
-        return;
+        if !preview.rig_ready || !preview.pending_render {
+            preview.pending_render = false;
+            return;
+        }
     }
 
-    let step = (preview.anim_elapsed * HUD_HEAD_RENDER_HZ).floor() as u32;
+    // Pose-only 20 Hz updates bypass change detection so `sync_hud_head_portrait_node_system`
+    // stays idle while the render target handle and `rig_ready` flag haven't changed.
+    let preview = preview.bypass_change_detection();
+    if !preview.pending_render || !preview.rig_ready {
+        preview.pending_render = false;
+        return;
+    }
+    preview.pending_render = false;
+
     let is_dead = hud.health <= 0;
-    if is_dead {
-        if !preview.rendered_dead {
-            needs_render = true;
-            preview.rendered_dead = true;
-        }
-    } else if preview.last_render_step != Some(step) {
-        preview.last_render_step = Some(step);
-        needs_render = true;
-    }
-
-    if !needs_render {
-        if let Some(cam_ent) = preview.camera
-            && let Ok(mut cam) = cameras.get_mut(cam_ent)
-            && cam.is_active
-        {
-            cam.is_active = false;
-        }
-        return;
-    }
-
-    if let Some(cam_ent) = preview.camera
-        && let Ok(mut cam) = cameras.get_mut(cam_ent)
-        && !cam.is_active
-    {
-        cam.is_active = true;
-    }
-
     // Animate subtle `CG_DrawHead` yaw sway, dead tilt, and MD3 facial expression frames.
     if let Some(root) = preview.root
         && let Ok(mut tf) = roots.get_mut(root)
@@ -749,6 +826,7 @@ pub fn sync_hud_head_system(
 #[allow(clippy::type_complexity)]
 pub fn sync_hud_head_portrait_node_system(
     preview: Res<HudHeadPreview>,
+    mut initialized: Local<bool>,
     mut portrait_nodes: Query<(&mut ImageNode, &mut Visibility), With<HudHeadPortraitImage>>,
     mut fallbacks: Query<
         &mut Visibility,
@@ -762,6 +840,10 @@ pub fn sync_hud_head_portrait_node_system(
         With<crate::ui::hud::HudPortraitFrame>,
     >,
 ) {
+    if *initialized && !preview.is_changed() {
+        return;
+    }
+    *initialized = true;
     let active_image = preview.rig_ready.then(|| preview.image.clone()).flatten();
     let head_visible = active_image.is_some();
     for (mut img_node, mut vis) in &mut portrait_nodes {
@@ -793,6 +875,10 @@ pub fn sync_hud_head_portrait_node_system(
     }
 }
 
+fn hud_head_preview_changed(preview: Res<HudHeadPreview>) -> bool {
+    preview.is_changed()
+}
+
 /// Bevy plugin for the 3D HUD character head portrait.
 pub struct HudHeadPlugin;
 
@@ -800,7 +886,12 @@ impl Plugin for HudHeadPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HudHeadPreview>().add_systems(
             Update,
-            (sync_hud_head_system, sync_hud_head_portrait_node_system).chain(),
+            (
+                tick_hud_head_system,
+                sync_hud_head_system.run_if(hud_head_needs_sync),
+                sync_hud_head_portrait_node_system.run_if(hud_head_preview_changed),
+            )
+                .chain(),
         );
     }
 }

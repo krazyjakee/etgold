@@ -5,13 +5,15 @@
 //! override) when a [`MapVfsResource`] is mounted. Missing files simply leave the slot empty
 //! and the procedural `bevy_ui` / egui fallback visible.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::LazyLock;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_egui::{EguiContexts, EguiTextureHandle, EguiUserTextures, egui};
 use etgold_shader::{BlendFactor, BlendFunc};
 use etgold_vfs::Vfs;
@@ -659,50 +661,575 @@ pub fn load_base_vfs_font(
     Some(LoadedEtFont { info, pages })
 }
 
+/// Lazily loads and caches the stock crosshair texture (and its `_alt` overlay if present)
+/// for `draw_crosshair` (`cg_drawCrosshair`), enhancing only the active sprite on demand.
+pub fn ensure_crosshair_loaded(
+    vfs: &Vfs,
+    draw_crosshair: i32,
+    images: &mut Assets<Image>,
+    ui_images: &mut UiVfsImages,
+) -> bool {
+    let Some(base) = crosshair_path(draw_crosshair) else {
+        return false;
+    };
+    let alt = format!("{base}_alt");
+    let mut loaded_any = false;
+    for path in [base.as_str(), alt.as_str()] {
+        if ui_images.contains(path) || ui_images.is_known_missing(path) {
+            continue;
+        }
+        if let Some(image) = load_crosshair_image(vfs, path, images) {
+            ui_images.insert(path, image);
+            loaded_any = true;
+        } else {
+            ui_images.mark_missing(path);
+        }
+    }
+    loaded_any
+}
+
+struct DecodedUiImage {
+    path: String,
+    size: UVec2,
+    image: Image,
+    needs_egui: bool,
+}
+
+enum DecodedBatchEntry {
+    Direct(DecodedUiImage),
+    Alias {
+        alias: String,
+        target: String,
+        target_image: DecodedUiImage,
+    },
+    Missing(String),
+}
+
+struct DecodedFont {
+    info: crate::ui::fonts::EtFontInfo,
+    pages: Vec<(Image, UVec2)>,
+}
+
+struct Stage2DecodeOutput {
+    source: u64,
+    images: Vec<DecodedUiImage>,
+    hud_font: Option<DecodedFont>,
+    hud_small_font: Option<DecodedFont>,
+}
+
+struct CrosshairDecodeOutput {
+    source: u64,
+    images: Vec<DecodedUiImage>,
+    missing: Vec<String>,
+}
+
+/// Output of an off-thread [`AsyncUiImageBatchLoader`] decode pass.
+pub struct UiImageBatchOutput {
+    source: u64,
+    entries: Vec<DecodedBatchEntry>,
+}
+
+/// Reusable off-thread VFS UI image batch loader for secondary HUD modules (`popups`,
+/// `hud_extras`, `overlays`). Decodes on [`AsyncComputeTaskPool`] when available (or inline in
+/// headless worlds) and exposes a cheap read-only [`Self::needs_run`] predicate for `.run_if`.
+#[derive(Default)]
+pub struct AsyncUiImageBatchLoader {
+    loaded_source: Option<u64>,
+    task: Option<Task<UiImageBatchOutput>>,
+}
+
+impl AsyncUiImageBatchLoader {
+    /// Cheap read-only predicate for `.run_if(...)`: returns `true` only while a background
+    /// decode is in flight or when the mounted VFS layer signature changed since the last load.
+    #[must_use]
+    pub fn needs_run(&self, vfs: Option<&MapVfsResource>) -> bool {
+        if self.task.is_some() {
+            return true;
+        }
+        let source = vfs.map(|v| v.vfs.active_layer_signature());
+        source != self.loaded_source
+    }
+
+    /// Polls any in-flight decode task, or starts decoding missing `paths` for the current VFS.
+    pub fn poll_or_spawn<'a>(
+        &mut self,
+        vfs: Option<&MapVfsResource>,
+        paths: impl IntoIterator<Item = &'a str>,
+        images: &mut Assets<Image>,
+        ui_images: &mut UiVfsImages,
+    ) {
+        let current_source = vfs.map(|v| v.vfs.active_layer_signature());
+        if let Some(task) = self.task.as_mut() {
+            if let Some(out) = bevy::tasks::futures::check_ready(task) {
+                self.task = None;
+                if Some(out.source) == current_source {
+                    for entry in out.entries {
+                        commit_batch_entry(entry, images, ui_images);
+                    }
+                    self.loaded_source = current_source;
+                    return;
+                }
+            } else if current_source == self.loaded_source {
+                return;
+            } else {
+                self.task = None;
+            }
+        }
+
+        if current_source == self.loaded_source {
+            return;
+        }
+        let Some(vfs) = vfs else {
+            self.loaded_source = None;
+            return;
+        };
+        let Some(sig) = current_source else {
+            self.loaded_source = None;
+            return;
+        };
+
+        let pending_paths: Vec<String> = paths
+            .into_iter()
+            .filter(|p| !ui_images.contains(p) && !ui_images.is_known_missing(p))
+            .map(str::to_owned)
+            .collect();
+        if pending_paths.is_empty() {
+            self.loaded_source = Some(sig);
+            return;
+        }
+
+        if let Some(pool) = AsyncComputeTaskPool::try_get() {
+            let vfs_clone = vfs.clone();
+            self.loaded_source = Some(sig);
+            self.task = Some(pool.spawn(async move {
+                let entries = pending_paths
+                    .iter()
+                    .map(|p| decode_batch_entry(&vfs_clone, p))
+                    .collect();
+                UiImageBatchOutput {
+                    source: sig,
+                    entries,
+                }
+            }));
+        } else {
+            for path in &pending_paths {
+                let _ = ensure_ui_image(vfs, path, images, ui_images);
+            }
+            self.loaded_source = Some(sig);
+        }
+    }
+}
+
+/// Tracks in-flight off-thread Stage-2 HUD & lazy-crosshair decode tasks for
+/// [`load_ui_vfs_assets_system`] so [`should_run_load_ui_vfs_assets`] can skip idle frames
+/// without borrowing `Assets<Image>` or `UiVfsImages` mutably.
+#[derive(Resource, Default)]
+pub struct UiVfsAsyncState {
+    stage2_task: Option<(u64, Task<Stage2DecodeOutput>)>,
+    crosshair_task: Option<(u64, i32, Task<CrosshairDecodeOutput>)>,
+    verified_crosshair: Option<(u64, u64)>,
+}
+
+fn build_decoded_ui_image(path: String, rgba: RgbaImage) -> DecodedUiImage {
+    let size = UVec2::new(rgba.width(), rgba.height());
+    let needs_egui = needs_egui_premultiply(rgba.as_raw());
+    let image = build_ui_image(size, rgba.into_raw());
+    DecodedUiImage {
+        path,
+        size,
+        image,
+        needs_egui,
+    }
+}
+
+fn decode_vfs_ui_image_for_shader_off_thread(
+    vfs: &MapVfsResource,
+    store_path: &str,
+    tex_path: &str,
+    shader_filter: bool,
+    known_filter_fallback: bool,
+) -> Option<DecodedUiImage> {
+    let mut rgba = read_and_decode_vfs_image(&vfs.vfs, tex_path)?;
+    if shader_filter || (known_filter_fallback && is_fully_opaque(&rgba)) {
+        rgba = convert_filter_mask_to_alpha(rgba);
+    }
+    Some(build_decoded_ui_image(store_path.to_owned(), rgba))
+}
+
+fn decode_batch_entry(vfs: &MapVfsResource, path: &str) -> DecodedBatchEntry {
+    if is_menu_ui_image_path(path) {
+        return match read_and_decode_base_vfs_image(&vfs.vfs, path) {
+            Some(rgba) => DecodedBatchEntry::Direct(build_decoded_ui_image(path.to_owned(), rgba)),
+            None => DecodedBatchEntry::Missing(path.to_owned()),
+        };
+    }
+    let shader_filter = shader_uses_filter_mask(vfs, path);
+    let known_filter_fallback = is_known_filter_reticle_path(path);
+    if let Some(decoded) = decode_vfs_ui_image_for_shader_off_thread(
+        vfs,
+        path,
+        path,
+        shader_filter,
+        known_filter_fallback,
+    ) {
+        return DecodedBatchEntry::Direct(decoded);
+    }
+    if let Some(aliased) = resolve_shader_map_path(vfs, path) {
+        if shader_filter || known_filter_fallback {
+            return match decode_vfs_ui_image_for_shader_off_thread(
+                vfs,
+                path,
+                aliased,
+                shader_filter,
+                known_filter_fallback,
+            ) {
+                Some(decoded) => DecodedBatchEntry::Direct(decoded),
+                None => DecodedBatchEntry::Missing(path.to_owned()),
+            };
+        }
+        return match read_and_decode_vfs_image(&vfs.vfs, aliased) {
+            Some(rgba) => DecodedBatchEntry::Alias {
+                alias: path.to_owned(),
+                target: aliased.to_owned(),
+                target_image: build_decoded_ui_image(aliased.to_owned(), rgba),
+            },
+            None => DecodedBatchEntry::Missing(path.to_owned()),
+        };
+    }
+    DecodedBatchEntry::Missing(path.to_owned())
+}
+
+fn commit_decoded_ui_image(decoded: DecodedUiImage, images: &mut Assets<Image>) -> UiVfsImage {
+    let handle = images.add(decoded.image);
+    if !decoded.needs_egui {
+        UiVfsImage::shared(handle, decoded.size)
+    } else {
+        UiVfsImage {
+            handle,
+            egui_handle: images.reserve_handle(),
+            size: decoded.size,
+        }
+    }
+}
+
+fn commit_batch_entry(
+    entry: DecodedBatchEntry,
+    images: &mut Assets<Image>,
+    ui_images: &mut UiVfsImages,
+) {
+    match entry {
+        DecodedBatchEntry::Direct(decoded) => {
+            if !ui_images.contains(&decoded.path) {
+                let path = decoded.path.clone();
+                let uploaded = commit_decoded_ui_image(decoded, images);
+                ui_images.insert(&path, uploaded);
+            }
+        }
+        DecodedBatchEntry::Alias {
+            alias,
+            target,
+            target_image,
+        } => {
+            if !ui_images.contains(&alias) {
+                let uploaded = if let Some(existing) = ui_images.get(&target) {
+                    existing.clone()
+                } else {
+                    let img = commit_decoded_ui_image(target_image, images);
+                    ui_images.insert(&target, img.clone());
+                    img
+                };
+                ui_images.insert_alias(&alias, uploaded);
+            }
+        }
+        DecodedBatchEntry::Missing(path) => {
+            if !ui_images.contains(&path) {
+                ui_images.mark_missing(&path);
+            }
+        }
+    }
+}
+
+fn decode_vfs_font_off_thread(vfs: &Vfs, dat_path: &str) -> Option<DecodedFont> {
+    let bytes = vfs.read_bytes(dat_path).ok()?;
+    let info = parse_et_font_dat(&bytes)?;
+    let mut pages = Vec::new();
+    for page in info.pages() {
+        let rgba = read_and_decode_vfs_image(vfs, &page)?;
+        let size = UVec2::new(rgba.width(), rgba.height());
+        let image = build_ui_image(size, rgba.into_raw());
+        pages.push((image, size));
+    }
+    Some(DecodedFont { info, pages })
+}
+
+fn commit_decoded_font(decoded: DecodedFont, images: &mut Assets<Image>) -> LoadedEtFont {
+    let pages = decoded
+        .pages
+        .into_iter()
+        .map(|(img, size)| (images.add(img), size))
+        .collect();
+    LoadedEtFont {
+        info: decoded.info,
+        pages,
+    }
+}
+
+fn decode_hud_stage_off_thread(vfs: &MapVfsResource, source: u64) -> Stage2DecodeOutput {
+    let mut decoded_images = Vec::new();
+    for path in UI_VFS_IMAGE_PATHS {
+        match *path {
+            "textures/skies_sd/wurzburg_clouds"
+            | "ui/assets/clouds"
+            | "ui/assets/background_mask" => continue,
+            p if is_menu_ui_image_path(p) => continue,
+            // Stock crosshairs are enhanced lazily on demand for the active `cg_drawCrosshair`.
+            p if is_crosshair_image_path(p) => continue,
+            _ => {
+                if let Some(img) = decode_vfs_ui_image_for_shader_off_thread(
+                    vfs,
+                    path,
+                    path,
+                    shader_uses_filter_mask(vfs, path),
+                    is_known_filter_reticle_path(path),
+                ) {
+                    decoded_images.push(img);
+                }
+            }
+        }
+    }
+    let hud_font = decode_vfs_font_off_thread(&vfs.vfs, ET_HUD_FONT_DAT);
+    let hud_small_font = decode_vfs_font_off_thread(&vfs.vfs, ET_HUD_SMALL_FONT_DAT);
+    Stage2DecodeOutput {
+        source,
+        images: decoded_images,
+        hud_font,
+        hud_small_font,
+    }
+}
+
+fn commit_stage2_output(
+    out: Stage2DecodeOutput,
+    images: &mut Assets<Image>,
+    ui_images: &mut UiVfsImages,
+    fonts: &mut EtVfsFonts,
+) {
+    for decoded in out.images {
+        if !ui_images.contains(&decoded.path) {
+            let path = decoded.path.clone();
+            let uploaded = commit_decoded_ui_image(decoded, images);
+            ui_images.insert(&path, uploaded);
+        }
+    }
+    fonts.hud = out.hud_font.map(|f| commit_decoded_font(f, images));
+    fonts.hud_small = out.hud_small_font.map(|f| commit_decoded_font(f, images));
+    ui_images.hud_loaded = true;
+    info!(
+        "UI: loaded {}/{} stock HUD/menu images from VFS (crosshairs lazy; glyph fonts: \
+         ariblk27={}, ariblk16={}, courbd30={}, courbd21={})",
+        ui_images.len(),
+        UI_VFS_IMAGE_PATHS.len(),
+        fonts.hud.is_some(),
+        fonts.hud_small.is_some(),
+        fonts.menu.is_some(),
+        fonts.menu_small.is_some(),
+    );
+}
+
+fn decode_crosshair_slot_off_thread(
+    vfs: &Vfs,
+    source: u64,
+    paths: Vec<String>,
+) -> CrosshairDecodeOutput {
+    let mut images = Vec::new();
+    let mut missing = Vec::new();
+    for path in paths {
+        if let Some(raw) = read_and_decode_vfs_image(vfs, &path) {
+            let rgba = enhance_crosshair_rgba(raw);
+            let size = UVec2::new(rgba.width(), rgba.height());
+            let needs_egui = needs_egui_premultiply(rgba.as_raw());
+            let image = build_alpha_weighted_mip_image(rgba);
+            images.push(DecodedUiImage {
+                path,
+                size,
+                image,
+                needs_egui,
+            });
+        } else {
+            missing.push(path);
+        }
+    }
+    CrosshairDecodeOutput {
+        source,
+        images,
+        missing,
+    }
+}
+
+fn active_stock_crosshair_slot(cvars: Option<&crate::ui::state::CvarStore>) -> Option<i32> {
+    let reg = &cvars?.0;
+    let custom_mode = reg.get_i32("cg_customCrosshair").unwrap_or(0);
+    if (1..=4).contains(&custom_mode) {
+        return None;
+    }
+    let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(1);
+    (draw >= 0).then(|| draw.rem_euclid(10))
+}
+
+fn need_hud_stage_assets(
+    screen: Option<&State<crate::ui::UiScreen>>,
+    overlays: Option<&crate::ui::UiOverlays>,
+    map_load: Option<&crate::render::MapLoadState>,
+) -> bool {
+    screen.is_none_or(|s| {
+        !matches!(
+            *s.get(),
+            crate::ui::UiScreen::MainMenu | crate::ui::UiScreen::FirstLaunchWizard
+        )
+    }) || overlays.is_some_and(|o| o.show_settings)
+        || map_load.is_some_and(crate::render::MapLoadState::is_loading)
+}
+
+/// Cheap read-only `.run_if(...)` predicate for [`load_ui_vfs_assets_system`], skipping idle
+/// frames without borrowing `Assets<Image>`, `UiVfsImages`, or `EtVfsFonts` mutably.
+#[allow(clippy::too_many_arguments)]
+pub fn should_run_load_ui_vfs_assets(
+    vfs: Option<Res<MapVfsResource>>,
+    screen: Option<Res<State<crate::ui::UiScreen>>>,
+    overlays: Option<Res<crate::ui::UiOverlays>>,
+    map_load: Option<Res<crate::render::MapLoadState>>,
+    cvars: Option<Res<crate::ui::state::CvarStore>>,
+    ui_images: Res<UiVfsImages>,
+    async_state: Option<Res<UiVfsAsyncState>>,
+    user_textures: Option<Res<EguiUserTextures>>,
+) -> bool {
+    if async_state
+        .as_deref()
+        .is_some_and(|s| s.stage2_task.is_some() || s.crosshair_task.is_some())
+    {
+        return true;
+    }
+    if vfs.as_ref().is_some_and(|v| v.is_changed()) || vfs.is_some() != ui_images.source.is_some() {
+        return true;
+    }
+    if user_textures.as_ref().is_some_and(|u| u.is_changed()) && !ui_images.egui_queue.is_empty() {
+        return true;
+    }
+    let Some(vfs) = vfs.as_deref() else {
+        return false;
+    };
+    let sig = vfs.vfs.active_layer_signature();
+    if ui_images.source != Some(sig) {
+        return true;
+    }
+    if !need_hud_stage_assets(
+        screen.as_deref(),
+        overlays.as_deref(),
+        map_load.as_deref(),
+    ) {
+        return false;
+    }
+    if !ui_images.hud_loaded {
+        return true;
+    }
+    if let Some(cvars) = cvars.as_deref() {
+        let cvar_gen = cvars.0.generation();
+        if async_state
+            .as_deref()
+            .is_none_or(|s| s.verified_crosshair != Some((sig, cvar_gen)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// (Re)loads stock UI images and glyph fonts whenever the mounted VFS changes:
 /// - **Stage 1 (immediate):** Front-end menu art (`clouds`, `background_mask`, logos) and menu
-///   fonts so cold launch -> interactive Main Menu skips decoding 125+ HUD images & 17×512px
-///   crosshairs (~23 MB VRAM).
-/// - **Stage 2 (deferred):** In-game HUD/weapon/rank/mod/crosshair images and HUD fonts load once
-///   leaving `MainMenu`, opening Settings, or starting a map load.
+///   fonts so cold launch -> interactive Main Menu skips decoding 125+ HUD images.
+/// - **Stage 2 (deferred, async on `AsyncComputeTaskPool`):** In-game HUD/weapon/rank/mod images
+///   and HUD fonts load off-thread once leaving `MainMenu`, opening Settings, or starting a map.
+/// - **Stock crosshairs (lazy, on-demand):** Only the active `cg_drawCrosshair` (+ `_alt`) is
+///   enhanced to `512×512` with mipmaps when classic sprite crosshairs are active.
 #[allow(clippy::too_many_arguments)]
 pub fn load_ui_vfs_assets_system(
     vfs: Option<Res<MapVfsResource>>,
     screen: Option<Res<State<crate::ui::UiScreen>>>,
     overlays: Option<Res<crate::ui::UiOverlays>>,
     map_load: Option<Res<crate::render::MapLoadState>>,
+    cvars: Option<Res<crate::ui::state::CvarStore>>,
     mut images: ResMut<Assets<Image>>,
     mut ui_images: ResMut<UiVfsImages>,
     mut fonts: ResMut<EtVfsFonts>,
+    mut async_state: Option<ResMut<UiVfsAsyncState>>,
     user_textures: Option<Res<EguiUserTextures>>,
 ) {
-    let vfs_changed = vfs.as_ref().is_some_and(|v| v.is_changed());
-    let user_changed = user_textures.as_ref().is_some_and(|u| u.is_changed());
-    if !vfs_changed
-        && !user_changed
-        && ui_images.hud_loaded
-        && vfs.is_some() == ui_images.source.is_some()
-    {
-        return;
-    }
-
     let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
-    let need_hud_stage = screen.as_deref().is_none_or(|s| {
-        !matches!(
-            *s.get(),
-            crate::ui::UiScreen::MainMenu | crate::ui::UiScreen::FirstLaunchWizard
-        )
-    }) || overlays.as_deref().is_some_and(|o| o.show_settings)
-        || map_load
-            .as_deref()
-            .is_some_and(crate::render::MapLoadState::is_loading);
+    let need_hud_stage = need_hud_stage_assets(
+        screen.as_deref(),
+        overlays.as_deref(),
+        map_load.as_deref(),
+    );
+
+    // Poll any in-flight Stage-2 or lazy-crosshair background tasks first.
+    if let Some(state) = async_state.as_deref_mut() {
+        if let Some((task_sig, task)) = state.stage2_task.as_mut() {
+            let task_sig = *task_sig;
+            if Some(task_sig) != source {
+                state.stage2_task = None;
+            } else if let Some(out) = bevy::tasks::futures::check_ready(task) {
+                state.stage2_task = None;
+                if Some(out.source) == ui_images.source {
+                    commit_stage2_output(out, &mut images, &mut ui_images, &mut fonts);
+                }
+            }
+        }
+        if let Some((task_sig, _, task)) = state.crosshair_task.as_mut() {
+            let task_sig = *task_sig;
+            if Some(task_sig) != source {
+                state.crosshair_task = None;
+            } else if let Some(out) = bevy::tasks::futures::check_ready(task) {
+                state.crosshair_task = None;
+                if Some(out.source) == ui_images.source {
+                    for decoded in out.images {
+                        if !ui_images.contains(&decoded.path) {
+                            let path = decoded.path.clone();
+                            let uploaded = commit_decoded_ui_image(decoded, &mut images);
+                            ui_images.insert(&path, uploaded);
+                        }
+                    }
+                    for path in out.missing {
+                        if !ui_images.contains(&path) {
+                            ui_images.mark_missing(&path);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if source == ui_images.source {
         if need_hud_stage
-            && !ui_images.hud_loaded
             && let Some(vfs) = vfs.as_deref()
+            && let Some(sig) = source
         {
-            load_hud_stage_assets(vfs, &mut images, &mut ui_images, &mut fonts);
+            if !ui_images.hud_loaded {
+                start_or_run_hud_stage(
+                    vfs,
+                    sig,
+                    &mut images,
+                    &mut ui_images,
+                    &mut fonts,
+                    async_state.as_deref_mut(),
+                );
+            }
+            maybe_load_active_crosshair(
+                vfs,
+                sig,
+                cvars.as_deref(),
+                &mut images,
+                &mut ui_images,
+                async_state.as_deref_mut(),
+            );
         }
         // `EguiUserTextures` only changes when egui registers a new texture.
         if let (Some(vfs), Some(user)) = (vfs.as_deref(), user_textures.as_ref())
@@ -723,6 +1250,11 @@ pub fn load_ui_vfs_assets_system(
         return;
     }
 
+    if let Some(state) = async_state.as_deref_mut() {
+        state.stage2_task = None;
+        state.crosshair_task = None;
+        state.verified_crosshair = None;
+    }
     ui_images.images.clear();
     ui_images.missing.clear();
     ui_images.egui_queue.clear();
@@ -754,11 +1286,27 @@ pub fn load_ui_vfs_assets_system(
     fonts.menu = load_base_vfs_font(&vfs.vfs, ET_MENU_FONT_DAT, &mut images);
     fonts.menu_small = load_base_vfs_font(&vfs.vfs, ET_MENU_SMALL_FONT_DAT, &mut images);
 
-    if need_hud_stage {
-        load_hud_stage_assets(&vfs, &mut images, &mut ui_images, &mut fonts);
+    if need_hud_stage && let Some(sig) = source {
+        start_or_run_hud_stage(
+            &vfs,
+            sig,
+            &mut images,
+            &mut ui_images,
+            &mut fonts,
+            async_state.as_deref_mut(),
+        );
+        maybe_load_active_crosshair(
+            &vfs,
+            sig,
+            cvars.as_deref(),
+            &mut images,
+            &mut ui_images,
+            async_state.as_deref_mut(),
+        );
     } else {
         info!(
-            "UI: loaded {} front-end menu images from VFS (HUD/crosshairs deferred; menu fonts: courbd30={}, courbd21={})",
+            "UI: loaded {} front-end menu images from VFS (HUD/crosshairs deferred; menu fonts: \
+             courbd30={}, courbd21={})",
             ui_images.len(),
             fonts.menu.is_some(),
             fonts.menu_small.is_some(),
@@ -766,45 +1314,87 @@ pub fn load_ui_vfs_assets_system(
     }
 }
 
-fn load_hud_stage_assets(
+fn start_or_run_hud_stage(
     vfs: &MapVfsResource,
+    sig: u64,
     images: &mut Assets<Image>,
     ui_images: &mut UiVfsImages,
     fonts: &mut EtVfsFonts,
+    async_state: Option<&mut UiVfsAsyncState>,
 ) {
-    for path in UI_VFS_IMAGE_PATHS {
-        let loaded = match *path {
-            "textures/skies_sd/wurzburg_clouds"
-            | "ui/assets/clouds"
-            | "ui/assets/background_mask" => continue,
-            p if is_menu_ui_image_path(p) => continue,
-            p if is_crosshair_image_path(p) => load_crosshair_image(&vfs.vfs, path, images),
-            _ => load_vfs_ui_image_for_shader(
-                vfs,
-                path,
-                shader_uses_filter_mask(vfs, path),
-                is_known_filter_reticle_path(path),
-                images,
-                true,
-            ),
-        };
-        if let Some(image) = loaded {
-            ui_images.insert(path, image);
+    if let Some(state) = async_state
+        && let Some(pool) = AsyncComputeTaskPool::try_get()
+    {
+        if state.stage2_task.as_ref().is_some_and(|(s, _)| *s == sig) {
+            return;
         }
+        let vfs_clone = vfs.clone();
+        state.stage2_task = Some((
+            sig,
+            pool.spawn(async move { decode_hud_stage_off_thread(&vfs_clone, sig) }),
+        ));
+        return;
     }
-    fonts.hud = load_vfs_font(&vfs.vfs, ET_HUD_FONT_DAT, images);
-    fonts.hud_small = load_vfs_font(&vfs.vfs, ET_HUD_SMALL_FONT_DAT, images);
-    ui_images.hud_loaded = true;
-    info!(
-        "UI: loaded {}/{} stock HUD/menu images from VFS (glyph fonts: ariblk27={}, \
-         ariblk16={}, courbd30={}, courbd21={})",
-        ui_images.len(),
-        UI_VFS_IMAGE_PATHS.len(),
-        fonts.hud.is_some(),
-        fonts.hud_small.is_some(),
-        fonts.menu.is_some(),
-        fonts.menu_small.is_some(),
-    );
+    let out = decode_hud_stage_off_thread(vfs, sig);
+    commit_stage2_output(out, images, ui_images, fonts);
+}
+
+fn maybe_load_active_crosshair(
+    vfs: &MapVfsResource,
+    sig: u64,
+    cvars: Option<&crate::ui::state::CvarStore>,
+    images: &mut Assets<Image>,
+    ui_images: &mut UiVfsImages,
+    mut async_state: Option<&mut UiVfsAsyncState>,
+) {
+    let cvar_gen = cvars.map(|c| c.0.generation());
+    if let (Some(state), Some(cvar_gen)) = (async_state.as_deref(), cvar_gen)
+        && state.verified_crosshair == Some((sig, cvar_gen))
+    {
+        return;
+    }
+    let Some(slot) = active_stock_crosshair_slot(cvars) else {
+        if let (Some(state), Some(cvar_gen)) = (async_state.as_deref_mut(), cvar_gen) {
+            state.verified_crosshair = Some((sig, cvar_gen));
+        }
+        return;
+    };
+    let Some(base) = crosshair_path(slot) else {
+        return;
+    };
+    let alt = format!("{base}_alt");
+    let needed: Vec<String> = [base, alt]
+        .into_iter()
+        .filter(|p| !ui_images.contains(p) && !ui_images.is_known_missing(p))
+        .collect();
+    if needed.is_empty() {
+        if let (Some(state), Some(cvar_gen)) = (async_state.as_deref_mut(), cvar_gen) {
+            state.verified_crosshair = Some((sig, cvar_gen));
+        }
+        return;
+    }
+    if let Some(state) = async_state.as_deref_mut()
+        && let Some(pool) = AsyncComputeTaskPool::try_get()
+    {
+        if state
+            .crosshair_task
+            .as_ref()
+            .is_some_and(|(s, sl, _)| *s == sig && *sl == slot)
+        {
+            return;
+        }
+        let vfs_arc = std::sync::Arc::clone(&vfs.vfs);
+        state.crosshair_task = Some((
+            sig,
+            slot,
+            pool.spawn(async move { decode_crosshair_slot_off_thread(&vfs_arc, sig, needed) }),
+        ));
+        return;
+    }
+    ensure_crosshair_loaded(&vfs.vfs, slot, images, ui_images);
+    if let (Some(state), Some(cvar_gen)) = (async_state.as_deref_mut(), cvar_gen) {
+        state.verified_crosshair = Some((sig, cvar_gen));
+    }
 }
 
 /// `bevy_ui` image node fed from a VFS image (hidden while the image is missing).
