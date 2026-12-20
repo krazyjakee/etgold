@@ -1,6 +1,285 @@
+use std::cell::RefCell;
+
 use glam::Vec3;
 
-use super::types::{EgwNavMesh, NavLink, NavPoly, NavPolyRef, NavTile};
+use super::types::{EgwNavMesh, MAX_NAV_VERTS_PER_POLY, NavLink, NavPoly, NavPolyRef, NavTile};
+
+/// Minimum polygon count in a [`NavTile`] before building a flat CSR 2D sub-grid.
+const TILE_SUBGRID_THRESHOLD: usize = 32;
+
+/// Maximum sub-grid cells per axis (`32 × 32 = 1024` cells max).
+const TILE_SUBGRID_MAX_DIM: usize = 32;
+
+/// Polygons overlapping more than this many sub-cells are stored in `unbounded`.
+const TILE_SUBGRID_MAX_CELLS_PER_POLY: usize = 64;
+
+/// Power-of-2 direct-mapped thread-local sub-grid cache capacity (covers `MAX_NAV_TILES = 256`).
+const TILE_SUBGRID_CACHE_SLOTS: usize = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TileSubGridKey {
+    polys_ptr: usize,
+    polys_len: usize,
+    verts_ptr: usize,
+    verts_len: usize,
+    tx: u16,
+    ty: u16,
+    min_x_bits: u32,
+    min_y_bits: u32,
+    max_x_bits: u32,
+    max_y_bits: u32,
+    poly_fp: u64,
+}
+
+#[inline]
+fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ (x >> 33)
+}
+
+#[inline]
+fn tile_subgrid_key(tile: &NavTile) -> (TileSubGridKey, usize) {
+    let n = tile.polys.len();
+    let mut fp = n as u64;
+    if n > 0 {
+        for idx in [0, n / 4, n / 2, (n * 3) / 4, n - 1] {
+            let p = &tile.polys[idx];
+            let lo = (u64::from(p.mins.x.to_bits()) << 32) | u64::from(p.mins.y.to_bits());
+            let hi = (u64::from(p.maxs.x.to_bits()) << 32) | u64::from(p.maxs.y.to_bits());
+            fp = mix64(fp ^ lo ^ hi.rotate_left(17));
+        }
+    }
+    let key = TileSubGridKey {
+        polys_ptr: tile.polys.as_ptr() as usize,
+        polys_len: n,
+        verts_ptr: tile.verts.as_ptr() as usize,
+        verts_len: tile.verts.len(),
+        tx: tile.tx,
+        ty: tile.ty,
+        min_x_bits: tile.mins.x.to_bits(),
+        min_y_bits: tile.mins.y.to_bits(),
+        max_x_bits: tile.maxs.x.to_bits(),
+        max_y_bits: tile.maxs.y.to_bits(),
+        poly_fp: fp,
+    };
+    let slot = ((key.polys_ptr >> 6) ^ usize::from(key.tx) ^ (usize::from(key.ty) << 4))
+        & (TILE_SUBGRID_CACHE_SLOTS - 1);
+    (key, slot)
+}
+
+/// Flat CSR 2D XY spatial sub-grid over a single [`NavTile`]'s polygons.
+struct TileSubGrid {
+    origin_x: f32,
+    origin_y: f32,
+    cell_dx: f32,
+    cell_dy: f32,
+    inv_cell_dx: f32,
+    inv_cell_dy: f32,
+    cols: usize,
+    rows: usize,
+    offsets: Vec<u32>,
+    entries: Vec<u16>,
+    unbounded: Vec<u16>,
+}
+
+impl TileSubGrid {
+    fn build(tile: &NavTile) -> Option<Self> {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for poly in &tile.polys {
+            if poly.mins.x.is_finite()
+                && poly.mins.y.is_finite()
+                && poly.maxs.x.is_finite()
+                && poly.maxs.y.is_finite()
+                && poly.mins.x <= poly.maxs.x
+                && poly.mins.y <= poly.maxs.y
+            {
+                min_x = min_x.min(poly.mins.x);
+                min_y = min_y.min(poly.mins.y);
+                max_x = max_x.max(poly.maxs.x);
+                max_y = max_y.max(poly.maxs.y);
+            }
+        }
+        if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+            return None;
+        }
+        let span_x = (max_x - min_x).max(1.0);
+        let span_y = (max_y - min_y).max(1.0);
+        let dim = ((tile.polys.len() as f32 * 0.5).sqrt().ceil() as usize)
+            .clamp(4, TILE_SUBGRID_MAX_DIM);
+        let cell_dx = span_x / dim as f32;
+        let cell_dy = span_y / dim as f32;
+        if !cell_dx.is_finite() || cell_dx <= 0.0 || !cell_dy.is_finite() || cell_dy <= 0.0 {
+            return None;
+        }
+        let inv_cell_dx = 1.0 / cell_dx;
+        let inv_cell_dy = 1.0 / cell_dy;
+        let cols = dim;
+        let rows = dim;
+        let cell_count = cols * rows;
+        let max_c = (cols - 1) as isize;
+        let max_r = (rows - 1) as isize;
+
+        let mut offsets = vec![0_u32; cell_count + 1];
+        let mut unbounded = Vec::new();
+
+        for (poly_idx, poly) in tile.polys.iter().enumerate() {
+            let Ok(poly_u16) = u16::try_from(poly_idx) else {
+                break;
+            };
+            if !(poly.mins.x.is_finite()
+                && poly.mins.y.is_finite()
+                && poly.maxs.x.is_finite()
+                && poly.maxs.y.is_finite()
+                && poly.mins.x <= poly.maxs.x
+                && poly.mins.y <= poly.maxs.y)
+            {
+                unbounded.push(poly_u16);
+                continue;
+            }
+            let c0 = (((poly.mins.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c)
+                as usize;
+            let c1 = (((poly.maxs.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c)
+                as usize;
+            let r0 = (((poly.mins.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r)
+                as usize;
+            let r1 = (((poly.maxs.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r)
+                as usize;
+            if (c1 - c0 + 1) * (r1 - r0 + 1) > TILE_SUBGRID_MAX_CELLS_PER_POLY {
+                unbounded.push(poly_u16);
+                continue;
+            }
+            for r in r0..=r1 {
+                let row_base = r * cols;
+                for c in c0..=c1 {
+                    offsets[row_base + c + 1] += 1;
+                }
+            }
+        }
+
+        let mut running = 0_u32;
+        for slot in &mut offsets {
+            running += *slot;
+            *slot = running;
+        }
+        let mut entries = vec![0_u16; running as usize];
+        let mut cursors = offsets[..cell_count].to_vec();
+
+        for (poly_idx, poly) in tile.polys.iter().enumerate() {
+            let Ok(poly_u16) = u16::try_from(poly_idx) else {
+                break;
+            };
+            if !(poly.mins.x.is_finite()
+                && poly.mins.y.is_finite()
+                && poly.maxs.x.is_finite()
+                && poly.maxs.y.is_finite()
+                && poly.mins.x <= poly.maxs.x
+                && poly.mins.y <= poly.maxs.y)
+            {
+                continue;
+            }
+            let c0 = (((poly.mins.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c)
+                as usize;
+            let c1 = (((poly.maxs.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c)
+                as usize;
+            let r0 = (((poly.mins.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r)
+                as usize;
+            let r1 = (((poly.maxs.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r)
+                as usize;
+            if (c1 - c0 + 1) * (r1 - r0 + 1) > TILE_SUBGRID_MAX_CELLS_PER_POLY {
+                continue;
+            }
+            for r in r0..=r1 {
+                let row_base = r * cols;
+                for c in c0..=c1 {
+                    let cell = row_base + c;
+                    let pos = cursors[cell] as usize;
+                    entries[pos] = poly_u16;
+                    cursors[cell] = (pos + 1) as u32;
+                }
+            }
+        }
+
+        Some(Self {
+            origin_x: min_x,
+            origin_y: min_y,
+            cell_dx,
+            cell_dy,
+            inv_cell_dx,
+            inv_cell_dy,
+            cols,
+            rows,
+            offsets,
+            entries,
+            unbounded,
+        })
+    }
+
+    #[inline]
+    fn cell_slice(&self, c: usize, r: usize) -> &[u16] {
+        let cell = r * self.cols + c;
+        let lo = self.offsets[cell] as usize;
+        let hi = self.offsets[cell + 1] as usize;
+        &self.entries[lo..hi]
+    }
+}
+
+struct TileSubGridCache {
+    slots: Vec<Option<(TileSubGridKey, TileSubGrid)>>,
+    marks: Vec<u32>,
+    stamp: u32,
+}
+
+impl TileSubGridCache {
+    const fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            marks: Vec::new(),
+            stamp: 0,
+        }
+    }
+
+    #[inline]
+    fn begin_marks(&mut self, poly_count: usize) -> u32 {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.marks.fill(0);
+            self.stamp = 1;
+        }
+        if self.marks.len() < poly_count {
+            self.marks.resize(poly_count, 0);
+        }
+        self.stamp
+    }
+
+    fn get_or_build(&mut self, tile: &NavTile) -> Option<(&TileSubGrid, &mut Vec<u32>, u32)> {
+        if self.slots.is_empty() {
+            self.slots
+                .resize_with(TILE_SUBGRID_CACHE_SLOTS, || None);
+        }
+        let (key, slot_idx) = tile_subgrid_key(tile);
+        let hit = self.slots[slot_idx]
+            .as_ref()
+            .is_some_and(|(k, _)| *k == key);
+        if !hit {
+            let built = TileSubGrid::build(tile)?;
+            self.slots[slot_idx] = Some((key, built));
+        }
+        let stamp = self.begin_marks(tile.polys.len());
+        let (_, grid) = self.slots[slot_idx].as_ref()?;
+        Some((grid, &mut self.marks, stamp))
+    }
+}
+
+thread_local! {
+    static TILE_SUBGRID_CACHE: RefCell<TileSubGridCache> =
+        const { RefCell::new(TileSubGridCache::new()) };
+}
 
 impl EgwNavMesh {
     /// Total number of walkable polygons across all tiles.
@@ -118,27 +397,57 @@ impl EgwNavMesh {
                 ty_lo,
                 ty_hi,
             } => {
+                // Visit the tile containing `(pos.x, pos.y)` first to tighten `best_dist_sq`
+                // immediately so neighboring tiles cull on their AABBs.
+                let home_tx = (((pos.x - self.origin_xy[0]) / self.tile_size).floor() as isize)
+                    .clamp(tx_lo as isize, tx_hi as isize) as usize;
+                let home_ty = (((pos.y - self.origin_xy[1]) / self.tile_size).floor() as isize)
+                    .clamp(ty_lo as isize, ty_hi as isize) as usize;
+
                 let mut dense_ok = true;
-                'grid: for ty in ty_lo..=ty_hi {
-                    for tx in tx_lo..=tx_hi {
-                        let direct_idx = ty * cols + tx;
-                        let Some(tile) = self.tiles.get(direct_idx) else {
-                            dense_ok = false;
-                            break 'grid;
-                        };
-                        if usize::from(tile.tx) != tx || usize::from(tile.ty) != ty {
-                            dense_ok = false;
-                            break 'grid;
+                let home_idx = home_ty * cols + home_tx;
+                if let Some(tile) = self.tiles.get(home_idx)
+                    && usize::from(tile.tx) == home_tx
+                    && usize::from(tile.ty) == home_ty
+                {
+                    scan_nearest_in_tile(
+                        home_idx,
+                        tile,
+                        pos,
+                        required_area_mask,
+                        min_clearance,
+                        &mut best_dist_sq,
+                        &mut best,
+                    );
+                } else {
+                    dense_ok = false;
+                }
+
+                if dense_ok {
+                    'grid: for ty in ty_lo..=ty_hi {
+                        for tx in tx_lo..=tx_hi {
+                            if tx == home_tx && ty == home_ty {
+                                continue;
+                            }
+                            let direct_idx = ty * cols + tx;
+                            let Some(tile) = self.tiles.get(direct_idx) else {
+                                dense_ok = false;
+                                break 'grid;
+                            };
+                            if usize::from(tile.tx) != tx || usize::from(tile.ty) != ty {
+                                dense_ok = false;
+                                break 'grid;
+                            }
+                            scan_nearest_in_tile(
+                                direct_idx,
+                                tile,
+                                pos,
+                                required_area_mask,
+                                min_clearance,
+                                &mut best_dist_sq,
+                                &mut best,
+                            );
                         }
-                        scan_nearest_in_tile(
-                            direct_idx,
-                            tile,
-                            pos,
-                            required_area_mask,
-                            min_clearance,
-                            &mut best_dist_sq,
-                            &mut best,
-                        );
                     }
                 }
                 if dense_ok {
@@ -300,37 +609,76 @@ impl EgwNavMesh {
 #[must_use]
 pub fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, pos: Vec3) -> Vec3 {
     let count = poly.verts.len();
-    if count < 3 {
+    if count < 3 || count > MAX_NAV_VERTS_PER_POLY {
         return poly.center;
     }
-    let Some(&v0) = tile.verts.get(usize::from(poly.verts[0])) else {
-        return poly.center;
-    };
-    let normal = poly.normal.normalize_or_zero();
-    if normal != Vec3::ZERO {
-        let proj = pos - normal * (pos - v0).dot(normal);
-        let mut inside = true;
-        for i in 0..count {
-            let Some(&a) = tile.verts.get(usize::from(poly.verts[i])) else {
-                inside = false;
-                break;
-            };
-            let Some(&b) = tile.verts.get(usize::from(poly.verts[(i + 1) % count])) else {
-                inside = false;
-                break;
-            };
-            let inward = normal.cross(b - a);
-            if (proj - a).dot(inward) < -1e-4 {
-                inside = false;
-                break;
+
+    // Copy the <= 8 polygon vertices onto the stack once to avoid repeated bounds-checked
+    // indirect indexing into `tile.verts` across the interior and edge-projection loops.
+    let mut pts = [Vec3::ZERO; MAX_NAV_VERTS_PER_POLY];
+    let mut all_valid = true;
+    for i in 0..count {
+        if let Some(&v) = tile.verts.get(usize::from(poly.verts[i])) {
+            pts[i] = v;
+        } else {
+            if i == 0 {
+                return poly.center;
             }
-        }
-        if inside {
-            return proj;
+            all_valid = false;
+            break;
         }
     }
 
-    let mut best_pt = v0;
+    let n_len_sq = poly.normal.length_squared();
+    let normal = if (n_len_sq - 1.0).abs() <= 1e-4 {
+        poly.normal
+    } else {
+        poly.normal.normalize_or_zero()
+    };
+
+    if all_valid {
+        let v0 = pts[0];
+        if normal != Vec3::ZERO {
+            let proj = pos - normal * (pos - v0).dot(normal);
+            let mut inside = true;
+            for i in 0..count {
+                let a = pts[i];
+                let b = pts[if i + 1 < count { i + 1 } else { 0 }];
+                let inward = normal.cross(b - a);
+                if (proj - a).dot(inward) < -1e-4 {
+                    inside = false;
+                    break;
+                }
+            }
+            if inside {
+                return proj;
+            }
+        }
+
+        let mut best_pt = v0;
+        let mut best_dist_sq = f32::INFINITY;
+        for i in 0..count {
+            let a = pts[i];
+            let b = pts[if i + 1 < count { i + 1 } else { 0 }];
+            let ab = b - a;
+            let len_sq = ab.length_squared();
+            let t = if len_sq > 1e-12 {
+                ((pos - a).dot(ab) / len_sq).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let cand = a + ab * t;
+            let dist_sq = pos.distance_squared(cand);
+            if dist_sq < best_dist_sq {
+                best_dist_sq = dist_sq;
+                best_pt = cand;
+            }
+        }
+        return best_pt;
+    }
+
+    // Fallback for malformed tiles with partially out-of-range vertex indices.
+    let mut best_pt = pts[0];
     let mut best_dist_sq = f32::INFINITY;
     for i in 0..count {
         let Some(&a) = tile.verts.get(usize::from(poly.verts[i])) else {
@@ -374,6 +722,88 @@ fn aabb_overlaps(a_mins: Vec3, a_maxs: Vec3, b_mins: Vec3, b_maxs: Vec3) -> bool
         && a_mins.z <= b_maxs.z
 }
 
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn test_poly_nearest(
+    tile_u16: u16,
+    poly_u16: u16,
+    tile: &NavTile,
+    poly: &NavPoly,
+    pos: Vec3,
+    required_area_mask: u32,
+    min_clearance: f32,
+    best_dist_sq: &mut f32,
+    best: &mut Option<(NavPolyRef, Vec3)>,
+) {
+    if (poly.area_flags & required_area_mask) != required_area_mask {
+        return;
+    }
+    if poly.clearance_radius < min_clearance {
+        return;
+    }
+    if aabb_distance_squared(pos, poly.mins, poly.maxs) > *best_dist_sq {
+        return;
+    }
+    let closest = closest_point_on_poly(tile, poly, pos);
+    let dist_sq = pos.distance_squared(closest);
+    let cand_ref = NavPolyRef::new(tile_u16, poly_u16);
+    let is_better = match *best {
+        None => dist_sq <= *best_dist_sq,
+        Some((prev_ref, _)) => {
+            dist_sq < *best_dist_sq || (dist_sq == *best_dist_sq && cand_ref < prev_ref)
+        }
+    };
+    if is_better {
+        *best_dist_sq = dist_sq;
+        *best = Some((cand_ref, closest));
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn visit_subgrid_cell(
+    subgrid: &TileSubGrid,
+    c: usize,
+    row: usize,
+    tile_u16: u16,
+    tile: &NavTile,
+    pos: Vec3,
+    required_area_mask: u32,
+    min_clearance: f32,
+    marks: &mut [u32],
+    stamp: u32,
+    best_dist_sq: &mut f32,
+    best: &mut Option<(NavPolyRef, Vec3)>,
+) {
+    let cmin_x = subgrid.origin_x + c as f32 * subgrid.cell_dx - 1e-3;
+    let cmax_x = cmin_x + subgrid.cell_dx + 2e-3;
+    let cmin_y = subgrid.origin_y + row as f32 * subgrid.cell_dy - 1e-3;
+    let cmax_y = cmin_y + subgrid.cell_dy + 2e-3;
+    let dx = (cmin_x - pos.x).max(0.0).max(pos.x - cmax_x);
+    let dy = (cmin_y - pos.y).max(0.0).max(pos.y - cmax_y);
+    if dx * dx + dy * dy > *best_dist_sq {
+        return;
+    }
+    for &poly_u16 in subgrid.cell_slice(c, row) {
+        let p_idx = usize::from(poly_u16);
+        if marks[p_idx] == stamp {
+            continue;
+        }
+        marks[p_idx] = stamp;
+        test_poly_nearest(
+            tile_u16,
+            poly_u16,
+            tile,
+            &tile.polys[p_idx],
+            pos,
+            required_area_mask,
+            min_clearance,
+            best_dist_sq,
+            best,
+        );
+    }
+}
+
 fn scan_nearest_in_tile(
     tile_idx: usize,
     tile: &NavTile,
@@ -389,24 +819,199 @@ fn scan_nearest_in_tile(
     let Ok(tile_u16) = u16::try_from(tile_idx) else {
         return;
     };
+
+    if tile.polys.len() > TILE_SUBGRID_THRESHOLD {
+        let handled = TILE_SUBGRID_CACHE.with_borrow_mut(|cache| {
+            let Some((subgrid, marks, stamp)) = cache.get_or_build(tile) else {
+                return false;
+            };
+
+            for &poly_u16 in &subgrid.unbounded {
+                let poly = &tile.polys[usize::from(poly_u16)];
+                test_poly_nearest(
+                    tile_u16,
+                    poly_u16,
+                    tile,
+                    poly,
+                    pos,
+                    required_area_mask,
+                    min_clearance,
+                    best_dist_sq,
+                    best,
+                );
+            }
+
+            let cc = (((pos.x - subgrid.origin_x) * subgrid.inv_cell_dx).floor() as isize)
+                .clamp(0, (subgrid.cols - 1) as isize) as usize;
+            let cr = (((pos.y - subgrid.origin_y) * subgrid.inv_cell_dy).floor() as isize)
+                .clamp(0, (subgrid.rows - 1) as isize) as usize;
+            let max_ring = cc
+                .max(subgrid.cols - 1 - cc)
+                .max(cr.max(subgrid.rows - 1 - cr));
+
+            visit_subgrid_cell(
+                subgrid,
+                cc,
+                cr,
+                tile_u16,
+                tile,
+                pos,
+                required_area_mask,
+                min_clearance,
+                marks,
+                stamp,
+                best_dist_sq,
+                best,
+            );
+            for ring in 1..=max_ring {
+                let min_dx = {
+                    let right = if cc + ring < subgrid.cols {
+                        (subgrid.origin_x + (cc + ring) as f32 * subgrid.cell_dx - 1e-3 - pos.x)
+                            .max(0.0)
+                    } else {
+                        f32::INFINITY
+                    };
+                    let left = if cc >= ring {
+                        (pos.x
+                            - (subgrid.origin_x
+                                + (cc - ring + 1) as f32 * subgrid.cell_dx
+                                + 1e-3))
+                            .max(0.0)
+                    } else {
+                        f32::INFINITY
+                    };
+                    right.min(left)
+                };
+                let min_dy = {
+                    let top = if cr + ring < subgrid.rows {
+                        (subgrid.origin_y + (cr + ring) as f32 * subgrid.cell_dy - 1e-3 - pos.y)
+                            .max(0.0)
+                    } else {
+                        f32::INFINITY
+                    };
+                    let bot = if cr >= ring {
+                        (pos.y
+                            - (subgrid.origin_y
+                                + (cr - ring + 1) as f32 * subgrid.cell_dy
+                                + 1e-3))
+                            .max(0.0)
+                    } else {
+                        f32::INFINITY
+                    };
+                    top.min(bot)
+                };
+                let min_ring_d = min_dx.min(min_dy);
+                if min_ring_d * min_ring_d > *best_dist_sq {
+                    break;
+                }
+
+                let c_lo = cc.saturating_sub(ring);
+                let c_hi = (cc + ring).min(subgrid.cols - 1);
+                if cr + ring < subgrid.rows {
+                    let ry = cr + ring;
+                    for c in c_lo..=c_hi {
+                        visit_subgrid_cell(
+                            subgrid,
+                            c,
+                            ry,
+                            tile_u16,
+                            tile,
+                            pos,
+                            required_area_mask,
+                            min_clearance,
+                            marks,
+                            stamp,
+                            best_dist_sq,
+                            best,
+                        );
+                    }
+                }
+                if cr >= ring {
+                    let ry = cr - ring;
+                    for c in c_lo..=c_hi {
+                        visit_subgrid_cell(
+                            subgrid,
+                            c,
+                            ry,
+                            tile_u16,
+                            tile,
+                            pos,
+                            required_area_mask,
+                            min_clearance,
+                            marks,
+                            stamp,
+                            best_dist_sq,
+                            best,
+                        );
+                    }
+                }
+                let mid_r_lo = if cr >= ring { cr - ring + 1 } else { 0 };
+                let mid_r_hi = if cr + ring < subgrid.rows {
+                    cr + ring - 1
+                } else {
+                    subgrid.rows - 1
+                };
+                if mid_r_lo <= mid_r_hi {
+                    if cc >= ring {
+                        let cx = cc - ring;
+                        for row in mid_r_lo..=mid_r_hi {
+                            visit_subgrid_cell(
+                                subgrid,
+                                cx,
+                                row,
+                                tile_u16,
+                                tile,
+                                pos,
+                                required_area_mask,
+                                min_clearance,
+                                marks,
+                                stamp,
+                                best_dist_sq,
+                                best,
+                            );
+                        }
+                    }
+                    if cc + ring < subgrid.cols {
+                        let cx = cc + ring;
+                        for row in mid_r_lo..=mid_r_hi {
+                            visit_subgrid_cell(
+                                subgrid,
+                                cx,
+                                row,
+                                tile_u16,
+                                tile,
+                                pos,
+                                required_area_mask,
+                                min_clearance,
+                                marks,
+                                stamp,
+                                best_dist_sq,
+                                best,
+                            );
+                        }
+                    }
+                }
+            }
+            true
+        });
+        if handled {
+            return;
+        }
+    }
+
     for (poly_idx, poly) in tile.polys.iter().enumerate() {
-        if (poly.area_flags & required_area_mask) != required_area_mask {
-            continue;
-        }
-        if poly.clearance_radius < min_clearance {
-            continue;
-        }
-        if aabb_distance_squared(pos, poly.mins, poly.maxs) > *best_dist_sq {
-            continue;
-        }
-        let closest = closest_point_on_poly(tile, poly, pos);
-        let dist_sq = pos.distance_squared(closest);
-        if dist_sq <= *best_dist_sq
-            && (best.is_none() || dist_sq < *best_dist_sq)
-            && let Ok(poly_u16) = u16::try_from(poly_idx)
-        {
-            *best_dist_sq = dist_sq;
-            *best = Some((NavPolyRef::new(tile_u16, poly_u16), closest));
+        if let Ok(poly_u16) = u16::try_from(poly_idx) {
+            test_poly_nearest(
+                tile_u16,
+                poly_u16,
+                tile,
+                poly,
+                pos,
+                required_area_mask,
+                min_clearance,
+                best_dist_sq,
+                best,
+            );
         }
     }
 }
@@ -424,6 +1029,52 @@ fn push_overlapping_tile_polys(
     let Ok(tile_u16) = u16::try_from(tile_idx) else {
         return;
     };
+
+    if tile.polys.len() > TILE_SUBGRID_THRESHOLD {
+        let start_len = out.len();
+        let handled = TILE_SUBGRID_CACHE.with_borrow_mut(|cache| {
+            let Some((subgrid, marks, stamp)) = cache.get_or_build(tile) else {
+                return false;
+            };
+            for &poly_u16 in &subgrid.unbounded {
+                let poly = &tile.polys[usize::from(poly_u16)];
+                if aabb_overlaps(poly.mins, poly.maxs, mins, maxs) {
+                    out.push(NavPolyRef::new(tile_u16, poly_u16));
+                }
+            }
+            let max_c = (subgrid.cols - 1) as isize;
+            let max_r = (subgrid.rows - 1) as isize;
+            let c0 = (((mins.x - subgrid.origin_x) * subgrid.inv_cell_dx).floor() as isize)
+                .clamp(0, max_c) as usize;
+            let c1 = (((maxs.x - subgrid.origin_x) * subgrid.inv_cell_dx).floor() as isize)
+                .clamp(0, max_c) as usize;
+            let r0 = (((mins.y - subgrid.origin_y) * subgrid.inv_cell_dy).floor() as isize)
+                .clamp(0, max_r) as usize;
+            let r1 = (((maxs.y - subgrid.origin_y) * subgrid.inv_cell_dy).floor() as isize)
+                .clamp(0, max_r) as usize;
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    for &poly_u16 in subgrid.cell_slice(c, r) {
+                        let p_idx = usize::from(poly_u16);
+                        if marks[p_idx] == stamp {
+                            continue;
+                        }
+                        marks[p_idx] = stamp;
+                        let poly = &tile.polys[p_idx];
+                        if aabb_overlaps(poly.mins, poly.maxs, mins, maxs) {
+                            out.push(NavPolyRef::new(tile_u16, poly_u16));
+                        }
+                    }
+                }
+            }
+            true
+        });
+        if handled {
+            out[start_len..].sort_unstable_by_key(|r| r.poly_idx);
+            return;
+        }
+    }
+
     for (poly_idx, poly) in tile.polys.iter().enumerate() {
         if aabb_overlaps(poly.mins, poly.maxs, mins, maxs)
             && let Ok(poly_u16) = u16::try_from(poly_idx)

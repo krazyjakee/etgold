@@ -41,6 +41,9 @@ pub struct OrientedBox {
     pub axes: [Vec3; 3],
     /// Non-negative half extents along [`Self::axes`].
     pub half_extents: Vec3,
+    /// Local-space box centre `(lo + hi) * 0.5` used by [`Self::update_origin`] for exact
+    /// translation-only updates without recomputing trigonometric axes or SAT planes.
+    local_center: Vec3,
     /// Precomputed unique SAT separating axes between this box and an axis-aligned mover.
     sat_axes: [Vec3; MAX_SAT_AXES],
     /// Number of valid entries in [`Self::sat_axes`].
@@ -81,11 +84,30 @@ impl OrientedBox {
             center,
             axes,
             half_extents,
+            local_center,
             sat_axes,
             sat_axis_count: sat_axis_count as u8,
             sat_hull_radii,
             sat_center_dots,
         })
+    }
+
+    /// Translation-only update: move this box to `new_origin` while preserving its orientation,
+    /// extents, and precomputed SAT axes/radii.
+    ///
+    /// Produces bit-identical `center` and `sat_center_dots` to calling [`Self::new`] with the
+    /// same `(angles_deg, mins, maxs)` and `new_origin`.
+    #[inline]
+    pub fn update_origin(&mut self, new_origin: Vec3) {
+        let center = new_origin
+            + self.axes[0] * self.local_center.x
+            + self.axes[1] * self.local_center.y
+            + self.axes[2] * self.local_center.z;
+        self.center = center;
+        let axis_count = usize::from(self.sat_axis_count);
+        for i in 0..axis_count {
+            self.sat_center_dots[i] = self.sat_axes[i].dot(center);
+        }
     }
 
     /// Projection radius of the box onto unit direction `n` (`Σ eₖ |n · aₖ|`).

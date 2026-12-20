@@ -86,20 +86,20 @@ fn triangle_edge_bevels(a: Vec3, b: Vec3, c: Vec3) -> ([ClipPlane; 2], usize) {
 }
 
 /// Position test (`start == end`) for an axial box or capsule inside a heightfield triangle prism.
+///
+/// The caller must already have verified that the 4 shared axial XY quad planes are `<= 0.0`.
 pub(super) fn position_test_heightfield_triangle(
     a: Vec3,
     b: Vec3,
     c: Vec3,
     bottom_z: f32,
-    xy_planes: &[ClipPlane; 5],
+    diag_plane: &ClipPlane,
     tw: &EgwTraceWork,
     trace: &mut TraceResult,
 ) {
-    for edge_plane in xy_planes {
-        let (e_dist, e_start, _) = tw.clip_plane(edge_plane);
-        if e_start.dot(edge_plane.normal) - e_dist > 0.0 {
-            return;
-        }
+    let (e_dist, e_start, _) = tw.clip_plane(diag_plane);
+    if e_start.dot(diag_plane.normal) - e_dist > 0.0 {
+        return;
     }
 
     let raw_normal = (b - a).cross(c - a);
@@ -110,6 +110,17 @@ pub(super) fn position_test_heightfield_triangle(
     let top_plane = ClipPlane::new(n_top, n_top.dot(a));
     let (dist, startp, _) = tw.clip_plane(&top_plane);
     if startp.dot(n_top) - dist > 0.0 {
+        return;
+    }
+
+    let bottom_plane = ClipPlane {
+        normal: Vec3::NEG_Z,
+        dist: -bottom_z,
+        plane_type: 3,
+        signbits: 4,
+    };
+    let (bot_dist, bot_start, _) = tw.clip_plane(&bottom_plane);
+    if -bot_start.z - bot_dist > 0.0 {
         return;
     }
 
@@ -135,17 +146,6 @@ pub(super) fn position_test_heightfield_triangle(
         }
     }
 
-    let bottom_plane = ClipPlane {
-        normal: Vec3::NEG_Z,
-        dist: -bottom_z,
-        plane_type: 3,
-        signbits: 4,
-    };
-    let (bot_dist, bot_start, _) = tw.clip_plane(&bottom_plane);
-    if -bot_start.z - bot_dist > 0.0 {
-        return;
-    }
-
     trace.start_solid = true;
     trace.all_solid = true;
     trace.fraction = 0.0;
@@ -156,10 +156,13 @@ pub(super) fn position_test_heightfield_triangle(
 ///
 /// Uses the triangle's upward surface plane, an axial `+Z` ridge-crest bevel (`tri_max_z`),
 /// strictly supporting slanted X-Z / Y-Z edge bevels for sloped top edges, a solid bottom bound
-/// (`bottom_z`), and the 5 unique vertical XY domain/bevel planes (`-X`, `+X`, `-Y`, `+Y`, and
-/// the precomputed quad diagonal). Vertical seam edges clip the triangle's XY footprint without
-/// emitting phantom wall normals during smooth horizontal or uphill movement across adjacent
-/// triangles and tiles.
+/// (`bottom_z`), and the 5 pre-evaluated vertical XY domain/bevel planes (`-X`, `+X`, `-Y`, `+Y`,
+/// and the precomputed quad diagonal). Vertical seam edges clip the triangle's XY footprint
+/// without emitting phantom wall normals during smooth horizontal or uphill movement across
+/// adjacent triangles and tiles.
+///
+/// The caller must already have rejected any plane in `xy_dists` with
+/// `d1 > 0.0 && (d2 > 0.0 || d2 >= d1)`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn trace_through_heightfield_triangle(
     a: Vec3,
@@ -168,22 +171,10 @@ pub(super) fn trace_through_heightfield_triangle(
     bottom_z: f32,
     surface_flags: u32,
     xy_planes: &[ClipPlane; 5],
+    xy_dists: &[(f32, f32); 5],
     tw: &EgwTraceWork,
     trace: &mut TraceResult,
 ) {
-    // Pre-evaluate the 5 precomputed vertical XY planes so sweeps strictly outside this
-    // triangle's XY prism reject before computing `raw_normal` or `triangle_edge_bevels`.
-    let mut xy_dists = [(0.0_f32, 0.0_f32); 5];
-    for (slot, edge_plane) in xy_dists.iter_mut().zip(xy_planes.iter()) {
-        let (e_dist, e_start, e_end) = tw.clip_plane(edge_plane);
-        let d1 = e_start.dot(edge_plane.normal) - e_dist;
-        let d2 = e_end.dot(edge_plane.normal) - e_dist;
-        if d1 > 0.0 && (d2 > 0.0 || d2 >= d1) {
-            return;
-        }
-        *slot = (d1, d2);
-    }
-
     let raw_normal = (b - a).cross(c - a);
     let n_top = raw_normal.normalize_or_zero();
     if n_top.z <= 1e-6 {
@@ -222,11 +213,9 @@ pub(super) fn trace_through_heightfield_triangle(
         leave_frac = leave_frac.min(f);
     }
 
-    // Axial `+Z` top bevel and slanted edge bevels eliminate phantom solid wedges over convex
-    // hilltops, spikes, and sloped diagonal/axial ridges when sweeping a non-zero box or capsule.
-    // A zero-extent point ray (`tw.is_point`) has no Minkowski expansion so the prism's top plane
-    // and vertical XY planes are already exact.
-    if !tw.is_point && n_top.z < 0.9999 {
+    // Axial `+Z` top bevel eliminates phantom solid wedges over convex hilltops and spikes.
+    let need_edge_bevels = !tw.is_point && n_top.z < 0.9999;
+    if need_edge_bevels {
         let tri_max_z = a.z.max(b.z).max(c.z);
         let bevel_plane = ClipPlane {
             normal: Vec3::Z,
@@ -272,6 +261,52 @@ pub(super) fn trace_through_heightfield_triangle(
             let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
             leave_frac = leave_frac.min(f);
         }
+    }
+
+    // Evaluate bottom plane before `triangle_edge_bevels` so sweeps strictly below the solid crust
+    // reject without constructing slanted edge bevels.
+    let bottom_plane = ClipPlane {
+        normal: Vec3::NEG_Z,
+        dist: -bottom_z,
+        plane_type: 3,
+        signbits: 4,
+    };
+    let (bot_dist, bot_start, bot_end) = tw.clip_plane(&bottom_plane);
+    let d1_bot = -bot_start.z - bot_dist;
+    let d2_bot = -bot_end.z - bot_dist;
+    if d1_bot > 0.0 && d2_bot >= 0.0 {
+        return;
+    }
+
+    // Defer slanted `triangle_edge_bevels` until after bottom-plane and XY-interval rejection checks.
+    if need_edge_bevels {
+        let mut min_leave = leave_frac;
+        if d1_bot <= 0.0 && d2_bot > 0.0 {
+            min_leave = min_leave.min((d1_bot / (d1_bot - d2_bot)).min(1.0));
+        }
+        let mut xy_max_clip = -1.0_f32;
+        let mut xy_any_startout = false;
+        for &(d1, d2) in xy_dists {
+            if d1 > 0.0 {
+                xy_any_startout = true;
+            }
+            if d1 <= 0.0 && d2 <= 0.0 {
+                continue;
+            }
+            if d1 > d2 {
+                let f_clip_edge = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
+                xy_max_clip = xy_max_clip.max(f_clip_edge);
+            } else {
+                min_leave = min_leave.min((d1 / (d1 - d2)).min(1.0));
+            }
+        }
+        if top_entered {
+            if xy_max_clip >= min_leave || xy_max_clip >= trace.fraction {
+                return;
+            }
+        } else if (startout || d1_bot > 0.0 || xy_any_startout) && min_leave <= 0.0 {
+            return;
+        }
 
         let (edge_bevels, num_bevels) = triangle_edge_bevels(a, b, c);
         for &bevel in &edge_bevels[..num_bevels] {
@@ -309,24 +344,12 @@ pub(super) fn trace_through_heightfield_triangle(
         }
     }
 
-    // Bottom plane bounds solid ground depth below the tile.
-    let bottom_plane = ClipPlane {
-        normal: Vec3::NEG_Z,
-        dist: -bottom_z,
-        plane_type: 3,
-        signbits: 4,
-    };
-    let (bot_dist, bot_start, bot_end) = tw.clip_plane(&bottom_plane);
-    let d1_bot = -bot_start.z - bot_dist;
-    let d2_bot = -bot_end.z - bot_dist;
+    // Apply bottom plane clipping (in exact post-edge-bevel order).
     if d2_bot > 0.0 {
         getout = true;
     }
     if d1_bot > 0.0 {
         startout = true;
-    }
-    if d1_bot > 0.0 && d2_bot >= 0.0 {
-        return;
     }
     if d1_bot > 0.0 && d2_bot < d1_bot {
         let f_exact = (d1_bot / (d1_bot - d2_bot)).max(0.0);
@@ -341,8 +364,8 @@ pub(super) fn trace_through_heightfield_triangle(
     }
 
     // Five unique vertical XY domain/bevel planes (`-X`, `+X`, `-Y`, `+Y`, and quad diagonal),
-    // reusing the signed distances pre-evaluated above.
-    for (edge_plane, &(d1, d2)) in xy_planes.iter().zip(&xy_dists) {
+    // reusing the signed distances pre-evaluated by the caller.
+    for (edge_plane, &(d1, d2)) in xy_planes.iter().zip(xy_dists.iter()) {
         if d2 > 0.0 {
             getout = true;
         }

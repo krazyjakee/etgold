@@ -47,33 +47,62 @@ impl EgwHeightfieldCollider {
 
                 let tri_a_bottom_z = v00.z.min(v10.z).min(v11.z) - super::TERRAIN_THICKNESS;
                 let mut xy_planes = self.quad_xy_planes_a(v00, v11);
-                trace_through_heightfield_triangle(
-                    v00,
-                    v10,
-                    v11,
-                    tri_a_bottom_z,
-                    self.surface_flags,
-                    &xy_planes,
-                    tw,
-                    trace,
-                );
-                if trace.fraction == 0.0 {
-                    break;
+                let mut xy_dists = [(0.0_f32, 0.0_f32); 5];
+                let mut quad_rejected = false;
+                for (slot, edge_plane) in xy_dists[..4].iter_mut().zip(xy_planes[..4].iter()) {
+                    let (e_dist, e_start, e_end) = tw.clip_plane(edge_plane);
+                    let d1 = e_start.dot(edge_plane.normal) - e_dist;
+                    let d2 = e_end.dot(edge_plane.normal) - e_dist;
+                    if d1 > 0.0 && (d2 > 0.0 || d2 >= d1) {
+                        quad_rejected = true;
+                        break;
+                    }
+                    *slot = (d1, d2);
+                }
+                if quad_rejected {
+                    continue;
+                }
+                let (da_dist, da_start, da_end) = tw.clip_plane(&xy_planes[4]);
+                let d1_da = da_start.dot(xy_planes[4].normal) - da_dist;
+                let d2_da = da_end.dot(xy_planes[4].normal) - da_dist;
+                if !(d1_da > 0.0 && (d2_da > 0.0 || d2_da >= d1_da)) {
+                    xy_dists[4] = (d1_da, d2_da);
+                    trace_through_heightfield_triangle(
+                        v00,
+                        v10,
+                        v11,
+                        tri_a_bottom_z,
+                        self.surface_flags,
+                        &xy_planes,
+                        &xy_dists,
+                        tw,
+                        trace,
+                    );
+                    if trace.fraction == 0.0 {
+                        break;
+                    }
                 }
                 let tri_b_bottom_z = v00.z.min(v11.z).min(v01.z) - super::TERRAIN_THICKNESS;
                 xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
-                trace_through_heightfield_triangle(
-                    v00,
-                    v11,
-                    v01,
-                    tri_b_bottom_z,
-                    self.surface_flags,
-                    &xy_planes,
-                    tw,
-                    trace,
-                );
-                if trace.fraction == 0.0 {
-                    break;
+                let (db_dist, db_start, db_end) = tw.clip_plane(&xy_planes[4]);
+                let d1_db = db_start.dot(xy_planes[4].normal) - db_dist;
+                let d2_db = db_end.dot(xy_planes[4].normal) - db_dist;
+                if !(d1_db > 0.0 && (d2_db > 0.0 || d2_db >= d1_db)) {
+                    xy_dists[4] = (d1_db, d2_db);
+                    trace_through_heightfield_triangle(
+                        v00,
+                        v11,
+                        v01,
+                        tri_b_bottom_z,
+                        self.surface_flags,
+                        &xy_planes,
+                        &xy_dists,
+                        tw,
+                        trace,
+                    );
+                    if trace.fraction == 0.0 {
+                        break;
+                    }
                 }
             }
             if trace.fraction == 0.0 {

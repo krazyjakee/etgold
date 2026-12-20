@@ -450,6 +450,84 @@ pub(crate) struct CellSpan {
     pub(crate) poly: Option<NavPolyRef>,
 }
 
+/// Flat CSR storage for per-column [`CellSpan`]s, replacing `Vec<Vec<CellSpan>>` to eliminate
+/// up to a million per-column heap allocations during navmesh baking.
+pub(crate) struct SpanColumns {
+    offsets: Vec<u32>,
+    spans: Vec<CellSpan>,
+}
+
+impl SpanColumns {
+    pub(crate) fn with_capacity(num_cols: usize, estimated_spans: usize) -> Self {
+        let mut offsets = Vec::with_capacity(num_cols.saturating_add(1));
+        offsets.push(0);
+        Self {
+            offsets,
+            spans: Vec::with_capacity(estimated_spans),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_column_drain(&mut self, col_spans: &mut Vec<CellSpan>) {
+        self.spans.extend(col_spans.drain(..));
+        self.offsets.push(self.spans.len() as u32);
+    }
+
+    #[inline]
+    pub(crate) fn push_empty_column(&mut self) {
+        self.offsets.push(self.spans.len() as u32);
+    }
+
+    #[inline]
+    pub(crate) fn total_spans(&self) -> usize {
+        self.spans.len()
+    }
+
+    #[inline]
+    pub(crate) fn col_range(&self, col_idx: usize) -> std::ops::Range<usize> {
+        self.offsets[col_idx] as usize..self.offsets[col_idx + 1] as usize
+    }
+
+    #[inline]
+    pub(crate) fn col_len(&self, col_idx: usize) -> usize {
+        (self.offsets[col_idx + 1] - self.offsets[col_idx]) as usize
+    }
+
+    #[inline]
+    pub(crate) fn is_col_empty(&self, col_idx: usize) -> bool {
+        self.offsets[col_idx] == self.offsets[col_idx + 1]
+    }
+
+    #[inline]
+    pub(crate) fn col(&self, col_idx: usize) -> &[CellSpan] {
+        let lo = self.offsets[col_idx] as usize;
+        let hi = self.offsets[col_idx + 1] as usize;
+        &self.spans[lo..hi]
+    }
+
+    #[inline]
+    pub(crate) fn col_mut(&mut self, col_idx: usize) -> &mut [CellSpan] {
+        let lo = self.offsets[col_idx] as usize;
+        let hi = self.offsets[col_idx + 1] as usize;
+        &mut self.spans[lo..hi]
+    }
+
+    #[inline]
+    pub(crate) fn flat_index(&self, col_idx: usize, local_span: usize) -> usize {
+        self.offsets[col_idx] as usize + local_span
+    }
+
+    #[inline]
+    pub(crate) fn span(&self, flat_idx: usize) -> &CellSpan {
+        &self.spans[flat_idx]
+    }
+
+    #[inline]
+    pub(crate) fn span_mut(&mut self, flat_idx: usize) -> &mut CellSpan {
+        &mut self.spans[flat_idx]
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PolyRect {
     pub(crate) tile_idx: usize,

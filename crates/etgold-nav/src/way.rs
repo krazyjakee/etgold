@@ -235,15 +235,15 @@ impl WayGraph {
         if !pos.is_finite() || !max_dist.is_finite() || max_dist < 0.0 {
             return None;
         }
-        let mut best: Option<(usize, f32)> = None;
+        let mut best_idx: Option<usize> = None;
         let mut best_sq = max_dist * max_dist;
         for (idx, wp) in self.waypoints.iter().enumerate() {
             let d_sq = pos.distance_squared(wp.position);
-            if d_sq <= best_sq && (best.is_none() || d_sq < best_sq) {
+            if d_sq <= best_sq && (best_idx.is_none() || d_sq < best_sq) {
                 best_sq = d_sq;
-                best = Some((idx, d_sq.sqrt()));
+                best_idx = Some(idx);
             }
         }
-        best
+        best_idx.map(|idx| (idx, best_sq.sqrt()))
     }
 }

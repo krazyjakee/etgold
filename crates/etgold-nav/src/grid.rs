@@ -6,7 +6,7 @@ use glam::Vec3;
 
 use crate::config::{
     BakeDeadline, CellSpan, DIR_OFFSETS, DIR_OPPOSITE, MASK_WALKABLE_SOLID, NavBakeConfig,
-    NavBakeError, TileGridSpec,
+    NavBakeError, SpanColumns, TileGridSpec,
 };
 
 /// Strategy controlling horizontal clearance shortcuts and stair-bridge fallback during
@@ -33,7 +33,7 @@ pub(crate) fn connect_span_neighbors(
     config: &NavBakeConfig,
     deadline: BakeDeadline,
     mode: SpanLinkMode<'_>,
-    columns: &mut [Vec<CellSpan>],
+    columns: &mut SpanColumns,
 ) -> Result<(), NavBakeError> {
     let sin_max = (1.0 - config.min_walk_normal * config.min_walk_normal)
         .max(0.0)
@@ -51,7 +51,7 @@ pub(crate) fn connect_span_neighbors(
             col_idx += 1;
             let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
             let idx_a = gy * global_cols + gx;
-            if columns[idx_a].is_empty() {
+            if columns.is_col_empty(idx_a) {
                 continue;
             }
             for dir in [1_usize, 2_usize] {
@@ -64,7 +64,7 @@ pub(crate) fn connect_span_neighbors(
                 let nx = nx as usize;
                 let ny = ny as usize;
                 let idx_b = ny * global_cols + nx;
-                if columns[idx_b].is_empty() {
+                if columns.is_col_empty(idx_b) {
                     continue;
                 }
                 let nwx = grid.origin_xy[0] + (nx as f32 + 0.5) * grid.cell_size;
@@ -78,15 +78,18 @@ pub(crate) fn connect_span_neighbors(
                 };
                 let enable_stair_bridge = matches!(mode, SpanLinkMode::WithStairBridge);
 
-                let a_count = columns[idx_a].len();
+                let range_a = columns.col_range(idx_a);
+                let range_b = columns.col_range(idx_b);
+                let a_count = range_a.len();
                 let opp = DIR_OPPOSITE[dir];
 
                 for sa in 0..a_count {
-                    let span_a = &columns[idx_a][sa];
+                    let flat_a = range_a.start + sa;
+                    let span_a = columns.span(flat_a);
                     let mut best_direct: Option<(usize, f32)> = None;
                     let mut best_stair: Option<(usize, f32)> = None;
 
-                    for (sb, span_b) in columns[idx_b].iter().enumerate() {
+                    for (sb, span_b) in columns.col(idx_b).iter().enumerate() {
                         if span_b.neighbors[opp].is_some() {
                             continue;
                         }
@@ -111,8 +114,9 @@ pub(crate) fn connect_span_neighbors(
                     }
 
                     if let Some((sb, _)) = best_direct {
-                        let span_a = &columns[idx_a][sa];
-                        let span_b = &columns[idx_b][sb];
+                        let flat_b = range_b.start + sb;
+                        let span_a = columns.span(flat_a);
+                        let span_b = columns.span(flat_b);
                         let passable = !pair_needs_clearance
                             || horizontal_step_clear(
                                 world, wx, wy, nwx, nwy, span_a, span_b, config,
@@ -122,11 +126,11 @@ pub(crate) fn connect_span_neighbors(
                                 && (span_a.z - span_b.z).abs() >= 6.0
                                 && span_a.normal.z > 0.98
                                 && span_b.normal.z > 0.98;
-                            columns[idx_a][sa].neighbors[dir] = Some(sb);
-                            columns[idx_b][sb].neighbors[opp] = Some(sa);
+                            columns.span_mut(flat_a).neighbors[dir] = Some(sb);
+                            columns.span_mut(flat_b).neighbors[opp] = Some(sa);
                             if is_step {
-                                columns[idx_a][sa].area_flags |= NAV_AREA_STAIR;
-                                columns[idx_b][sb].area_flags |= NAV_AREA_STAIR;
+                                columns.span_mut(flat_a).area_flags |= NAV_AREA_STAIR;
+                                columns.span_mut(flat_b).area_flags |= NAV_AREA_STAIR;
                             }
                             continue;
                         }
@@ -136,13 +140,14 @@ pub(crate) fn connect_span_neighbors(
                     // stair treads (`STEPSIZE < |dz| <= max_stair_link_height`), verify an
                     // intermediate walkable tread exists at the midpoint.
                     if let Some((sb, _)) = best_stair {
-                        let span_a = &columns[idx_a][sa];
-                        let span_b = &columns[idx_b][sb];
+                        let flat_b = range_b.start + sb;
+                        let span_a = columns.span(flat_a);
+                        let span_b = columns.span(flat_b);
                         if midpoint_stair_clear(world, wx, wy, nwx, nwy, span_a, span_b, config) {
-                            columns[idx_a][sa].neighbors[dir] = Some(sb);
-                            columns[idx_b][sb].neighbors[opp] = Some(sa);
-                            columns[idx_a][sa].area_flags |= NAV_AREA_STAIR;
-                            columns[idx_b][sb].area_flags |= NAV_AREA_STAIR;
+                            columns.span_mut(flat_a).neighbors[dir] = Some(sb);
+                            columns.span_mut(flat_b).neighbors[opp] = Some(sa);
+                            columns.span_mut(flat_a).area_flags |= NAV_AREA_STAIR;
+                            columns.span_mut(flat_b).area_flags |= NAV_AREA_STAIR;
                         }
                     }
                 }

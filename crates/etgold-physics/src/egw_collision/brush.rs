@@ -4,7 +4,8 @@ use etgold_bsp::EgwCollisionBrush;
 use glam::Vec3;
 
 use crate::clipmap::{
-    ClipPlane, TraceResult, TraceSphere, test_box_in_brush_planes, trace_through_brush_planes,
+    BrushClipMode, ClipPlane, TraceResult, TraceSphere, test_box_in_brush_planes,
+    trace_through_brush_planes,
 };
 
 /// Single outward clipping plane and surface flags of an [`EgwBrush`].
@@ -158,6 +159,11 @@ pub(super) struct EgwTraceWork {
     offsets: [Vec3; 8],
     pub(super) brush_mask: u32,
     sphere: Option<TraceSphere>,
+    start_minus_off: Vec3,
+    start_plus_off: Vec3,
+    end_minus_off: Vec3,
+    end_plus_off: Vec3,
+    upright_capsule: bool,
     /// `true` when tracing a zero-extent point ray (`mins == maxs == ZERO`, no capsule sphere).
     pub(super) is_point: bool,
 }
@@ -173,7 +179,7 @@ impl EgwTraceWork {
     ) -> Self {
         let is_point = sphere.is_none() && size_mins == Vec3::ZERO && size_maxs == Vec3::ZERO;
         let mut offsets = [Vec3::ZERO; 8];
-        if !is_point {
+        if !is_point && sphere.is_none() {
             for (bits, slot) in offsets.iter_mut().enumerate() {
                 *slot = Vec3::new(
                     if (bits & 1) != 0 {
@@ -194,6 +200,20 @@ impl EgwTraceWork {
                 );
             }
         }
+
+        let (start_minus_off, start_plus_off, end_minus_off, end_plus_off, upright_capsule) =
+            if let Some(s) = sphere {
+                let upright = s.offset.x == 0.0 && s.offset.y == 0.0 && s.offset.z > 0.0;
+                (
+                    start - s.offset,
+                    start + s.offset,
+                    end - s.offset,
+                    end + s.offset,
+                    upright,
+                )
+            } else {
+                (start, start, end, end, false)
+            };
 
         let half_ext = if is_point {
             // 4x SURFACE_CLIP_EPSILON keeps grazing hits safe without pulling 1u neighbor cells.
@@ -229,7 +249,38 @@ impl EgwTraceWork {
             offsets,
             brush_mask,
             sphere,
+            start_minus_off,
+            start_plus_off,
+            end_minus_off,
+            end_plus_off,
+            upright_capsule,
             is_point,
+        }
+    }
+
+    #[inline]
+    pub(super) fn brush_clip_mode(&self) -> BrushClipMode<'_> {
+        if let Some(s) = self.sphere {
+            BrushClipMode::Capsule {
+                radius: s.radius,
+                offset: s.offset,
+                upright: self.upright_capsule,
+                start_minus_off: self.start_minus_off,
+                start_plus_off: self.start_plus_off,
+                end_minus_off: self.end_minus_off,
+                end_plus_off: self.end_plus_off,
+            }
+        } else if self.is_point {
+            BrushClipMode::Point {
+                start: self.start,
+                end: self.end,
+            }
+        } else {
+            BrushClipMode::Box {
+                start: self.start,
+                end: self.end,
+                offsets: &self.offsets,
+            }
         }
     }
 
@@ -240,11 +291,15 @@ impl EgwTraceWork {
         }
         if let Some(s) = self.sphere {
             let dist = plane.dist + s.radius;
-            let t = plane.normal.dot(s.offset);
-            if t > 0.0 {
-                (dist, self.start - s.offset, self.end - s.offset)
+            let use_minus = if self.upright_capsule {
+                plane.normal.z > 0.0
             } else {
-                (dist, self.start + s.offset, self.end + s.offset)
+                plane.normal.dot(s.offset) > 0.0
+            };
+            if use_minus {
+                (dist, self.start_minus_off, self.end_minus_off)
+            } else {
+                (dist, self.start_plus_off, self.end_plus_off)
             }
         } else {
             let dist = plane.dist - self.offsets[(plane.signbits & 7) as usize].dot(plane.normal);
@@ -266,8 +321,8 @@ pub(super) fn test_box_in_brush(
         brush.contents,
         tw.bounds_mins,
         tw.bounds_maxs,
-        |plane| tw.clip_plane(plane),
-        brush.sides(sides_pool).iter().map(|side| Some(&side.plane)),
+        tw.brush_clip_mode(),
+        brush.sides(sides_pool).iter().map(|side| &side.plane),
         trace,
     );
 }
@@ -285,11 +340,11 @@ pub(super) fn trace_through_brush(
         brush.contents,
         tw.bounds_mins,
         tw.bounds_maxs,
-        |plane| tw.clip_plane(plane),
+        tw.brush_clip_mode(),
         brush
             .sides(sides_pool)
             .iter()
-            .map(|side| Some((&side.plane, side.surface_flags))),
+            .map(|side| (&side.plane, side.surface_flags)),
         trace,
     );
 }

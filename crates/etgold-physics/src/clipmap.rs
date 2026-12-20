@@ -19,7 +19,7 @@ mod capsule;
 mod load;
 mod tree;
 
-pub(crate) use tree::{test_box_in_brush_planes, trace_through_brush_planes};
+pub(crate) use tree::{BrushClipMode, test_box_in_brush_planes, trace_through_brush_planes};
 
 /// Result of a swept box/ray trace matching id Tech 3 `trace_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -127,10 +127,18 @@ impl ClipPlane {
     }
 }
 
-/// Internal BSP node in the collision tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Sentinel [`ClipPlane`] marking an out-of-bounds plane index from a malformed BSP.
+pub(crate) const INVALID_CLIP_PLANE: ClipPlane = ClipPlane {
+    normal: Vec3::ZERO,
+    dist: 0.0,
+    plane_type: u8::MAX,
+    signbits: 0,
+};
+
+/// Internal BSP node in the collision tree with its splitting [`ClipPlane`] embedded inline.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct ClipNode {
-    plane_num: usize,
+    plane: ClipPlane,
     children: [i32; 2],
 }
 
@@ -143,10 +151,10 @@ struct ClipLeaf {
     num_patches: u32,
 }
 
-/// Single side of a convex collision brush.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Single side of a convex collision brush with its [`ClipPlane`] embedded inline.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct ClipBrushSide {
-    plane_num: usize,
+    plane: ClipPlane,
     surface_flags: u32,
 }
 
@@ -156,8 +164,8 @@ struct ClipBrush {
     contents: u32,
     mins: Vec3,
     maxs: Vec3,
-    first_side: usize,
-    num_sides: usize,
+    first_side: u32,
+    num_sides: u32,
 }
 
 /// Worldspawn (`0`) or inline brush model (`1..`) collision entry.
@@ -270,16 +278,22 @@ pub(crate) struct TraceWork {
     brush_mask: u32,
     /// Capsule used instead of the box when set (`tw->sphere.use`).
     pub(crate) sphere: Option<TraceSphere>,
+    /// Precomputed `start - sphere.offset` for capsule plane clipping.
+    start_minus_off: Vec3,
+    /// Precomputed `start + sphere.offset` for capsule plane clipping.
+    start_plus_off: Vec3,
+    /// Precomputed `end - sphere.offset` for capsule plane clipping.
+    end_minus_off: Vec3,
+    /// Precomputed `end + sphere.offset` for capsule plane clipping.
+    end_plus_off: Vec3,
+    /// `true` when `sphere` is an upright capsule (`offset == (0, 0, z)` with `z > 0.0`).
+    upright_capsule: bool,
     /// `tw->maxOffset = size[1][0] + size[1][1] + size[1][2]`: `CM_TraceThroughTree` expands
     /// every non-axial node plane by this (not by the projected extents).
     pub(crate) max_offset: f32,
 }
 
 impl TraceWork {
-    fn new(start: Vec3, end: Vec3, size_mins: Vec3, size_maxs: Vec3, brush_mask: u32) -> Self {
-        Self::with_sphere(start, end, size_mins, size_maxs, brush_mask, None)
-    }
-
     fn with_sphere(
         start: Vec3,
         end: Vec3,
@@ -296,39 +310,60 @@ impl TraceWork {
         );
 
         let mut offsets = [Vec3::ZERO; 8];
-        for (bits, slot) in offsets.iter_mut().enumerate() {
-            *slot = Vec3::new(
-                if (bits & 1) != 0 {
-                    size_maxs.x
-                } else {
-                    size_mins.x
-                },
-                if (bits & 2) != 0 {
-                    size_maxs.y
-                } else {
-                    size_mins.y
-                },
-                if (bits & 4) != 0 {
-                    size_maxs.z
-                } else {
-                    size_mins.z
-                },
-            );
+        if !is_point {
+            for (bits, slot) in offsets.iter_mut().enumerate() {
+                *slot = Vec3::new(
+                    if (bits & 1) != 0 {
+                        size_maxs.x
+                    } else {
+                        size_mins.x
+                    },
+                    if (bits & 2) != 0 {
+                        size_maxs.y
+                    } else {
+                        size_mins.y
+                    },
+                    if (bits & 4) != 0 {
+                        size_maxs.z
+                    } else {
+                        size_mins.z
+                    },
+                );
+            }
         }
 
-        let (bounds_mins, bounds_maxs) = if let Some(s) = sphere {
+        let (
+            bounds_mins,
+            bounds_maxs,
+            start_minus_off,
+            start_plus_off,
+            end_minus_off,
+            end_plus_off,
+            upright_capsule,
+        ) = if let Some(s) = sphere {
             // `CM_CalcTraceBounds` capsule branch (conservative: whole sweep, +1 epsilon).
             let half = s.offset.abs() + Vec3::splat(s.radius);
             // Tree traversal / broadphase must enclose both the box and the capsule.
             extents = extents.max(half);
+            let upright = s.offset.x == 0.0 && s.offset.y == 0.0 && s.offset.z > 0.0;
             (
                 start.min(end) - half - Vec3::splat(1.0),
                 start.max(end) + half + Vec3::splat(1.0),
+                start - s.offset,
+                start + s.offset,
+                end - s.offset,
+                end + s.offset,
+                upright,
             )
         } else {
             (
                 start.min(end) + size_mins - Vec3::splat(1.0),
                 start.max(end) + size_maxs + Vec3::splat(1.0),
+                start,
+                start,
+                end,
+                end,
+                false,
             )
         };
 
@@ -342,13 +377,40 @@ impl TraceWork {
             is_point,
             brush_mask,
             sphere,
+            start_minus_off,
+            start_plus_off,
+            end_minus_off,
+            end_plus_off,
+            upright_capsule,
             max_offset: size_maxs.x + size_maxs.y + size_maxs.z,
         }
     }
 
+    /// Build a hoisted [`BrushClipMode`] selecting point, box, or capsule evaluation once per brush.
     #[inline]
-    pub(crate) fn offset_for_plane(&self, plane: &ClipPlane) -> Vec3 {
-        self.offsets[(plane.signbits & 7) as usize]
+    pub(crate) fn brush_clip_mode(&self) -> BrushClipMode<'_> {
+        if let Some(s) = self.sphere {
+            BrushClipMode::Capsule {
+                radius: s.radius,
+                offset: s.offset,
+                upright: self.upright_capsule,
+                start_minus_off: self.start_minus_off,
+                start_plus_off: self.start_plus_off,
+                end_minus_off: self.end_minus_off,
+                end_plus_off: self.end_plus_off,
+            }
+        } else if self.is_point {
+            BrushClipMode::Point {
+                start: self.start,
+                end: self.end,
+            }
+        } else {
+            BrushClipMode::Box {
+                start: self.start,
+                end: self.end,
+                offsets: &self.offsets,
+            }
+        }
     }
 
     /// Expanded plane distance and the (possibly capsule-offset) start/end points to test against
@@ -366,12 +428,18 @@ impl TraceWork {
     ) -> (f32, Vec3, Vec3) {
         if let Some(s) = self.sphere {
             let dist = plane_dist + s.radius;
-            let t = normal.dot(s.offset);
-            if t > 0.0 {
-                (dist, self.start - s.offset, self.end - s.offset)
+            let use_minus = if self.upright_capsule {
+                normal.z > 0.0
             } else {
-                (dist, self.start + s.offset, self.end + s.offset)
+                normal.dot(s.offset) > 0.0
+            };
+            if use_minus {
+                (dist, self.start_minus_off, self.end_minus_off)
+            } else {
+                (dist, self.start_plus_off, self.end_plus_off)
             }
+        } else if self.is_point {
+            (plane_dist, self.start, self.end)
         } else {
             let dist = plane_dist - self.offsets[(signbits & 7) as usize].dot(normal);
             (dist, self.start, self.end)
@@ -457,7 +525,6 @@ pub(super) fn next_clipmap_cache_id() -> u64 {
 /// Static IBSP v47 collision data owned by [`ClipMapBackend::Ibsp`].
 #[derive(Debug, Clone, Default)]
 struct IbspClipData {
-    planes: Vec<ClipPlane>,
     nodes: Vec<ClipNode>,
     leaves: Vec<ClipLeaf>,
     leaf_brushes: Vec<u32>,

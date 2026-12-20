@@ -133,7 +133,7 @@ fn build_max_z_pyramid(
     width: usize,
     height: usize,
     inv_cell_sum: f32,
-    data: &EgwHeightfieldTileData,
+    heights: &[f32],
     cutout_mask: Option<&EgwHeightfieldCutoutMask>,
 ) -> Vec<MaxZMipLevel> {
     let quad_w = width - 1;
@@ -156,16 +156,18 @@ fn build_max_z_pyramid(
             let gx1 = (gx0 + HF_MIP_FACTOR).min(quad_w);
             let mut m = f32::NEG_INFINITY;
             for gy in gy0..gy1 {
+                let row0 = gy * width;
+                let row1 = row0 + width;
                 for gx in gx0..gx1 {
                     if let Some(mask) = cutout_mask
                         && cell_is_cutout_in_mask(mask, quad_w, quad_h, gx, gy)
                     {
                         continue;
                     }
-                    let z00 = data.grid_height(gx, gy);
-                    let z10 = data.grid_height(gx + 1, gy);
-                    let z01 = data.grid_height(gx, gy + 1);
-                    let z11 = data.grid_height(gx + 1, gy + 1);
+                    let z00 = heights[row0 + gx];
+                    let z10 = heights[row0 + gx + 1];
+                    let z01 = heights[row1 + gx];
+                    let z11 = heights[row1 + gx + 1];
                     let q_max = z00.max(z10).max(z01).max(z11);
                     let q_min = z00.min(z10).min(z01).min(z11);
                     let clip_z_pad = SURFACE_CLIP_EPSILON * (1.0 + (q_max - q_min) * inv_cell_sum);
@@ -309,7 +311,9 @@ pub(super) struct EgwHeightfieldCollider {
     pub(super) splat_layers: Option<EgwTileSplatLayers>,
     cutout_mask: Option<EgwHeightfieldCutoutMask>,
     pub(super) mip_levels: Vec<MaxZMipLevel>,
-    data: EgwHeightfieldTileData,
+    /// Pre-decoded row-major `f32` grid heights (`width * height`), exact match to
+    /// `EgwHeightfieldTileData::grid_height`.
+    heights: Vec<f32>,
 }
 
 impl EgwHeightfieldCollider {
@@ -358,12 +362,18 @@ impl EgwHeightfieldCollider {
         let diag_b_signbits = ClipPlane::new(-diag_a_normal, 0.0).signbits;
         let inv_cell_dx = 1.0 / cell_dx;
         let inv_cell_dy = 1.0 / cell_dy;
+        let data_min_z = entry.data.min_z;
+        let data_z_span = entry.data.max_z - data_min_z;
+        let heights: Vec<f32> = entry.data.samples[..sample_count]
+            .iter()
+            .map(|&raw| data_min_z + (f32::from(raw) / f32::from(u16::MAX)) * data_z_span)
+            .collect();
         let cutout_mask = entry.cutout_mask.filter(|m| !m.is_empty());
         let mip_levels = build_max_z_pyramid(
             width,
             height,
             inv_cell_dx + inv_cell_dy,
-            &entry.data,
+            &heights,
             cutout_mask.as_ref(),
         );
         let all_surface_flags = layer_surface_flags
@@ -393,8 +403,13 @@ impl EgwHeightfieldCollider {
             splat_layers: entry.splat_layers,
             cutout_mask,
             mip_levels,
-            data: entry.data,
+            heights,
         })
+    }
+
+    #[inline]
+    fn grid_height(&self, gx: usize, gy: usize) -> f32 {
+        self.heights[gy * self.width + gx]
     }
 
     #[inline]
@@ -490,11 +505,11 @@ impl EgwHeightfieldCollider {
     }
 
     #[inline]
-    fn vertex(&self, gx: usize, gy: usize) -> Vec3 {
+    pub(super) fn vertex(&self, gx: usize, gy: usize) -> Vec3 {
         Vec3::new(
             self.min_x + (gx as f32) * self.cell_dx,
             self.min_y + (gy as f32) * self.cell_dy,
-            self.data.grid_height(gx, gy),
+            self.grid_height(gx, gy),
         )
     }
 
@@ -567,10 +582,12 @@ impl EgwHeightfieldCollider {
         let fx = (gx_f - cx as f32).clamp(0.0, 1.0);
         let fy = (gy_f - cy as f32).clamp(0.0, 1.0);
 
-        let z00 = self.data.grid_height(cx, cy);
-        let z10 = self.data.grid_height(cx + 1, cy);
-        let z01 = self.data.grid_height(cx, cy + 1);
-        let z11 = self.data.grid_height(cx + 1, cy + 1);
+        let row0 = cy * self.width;
+        let row1 = row0 + self.width;
+        let z00 = self.heights[row0 + cx];
+        let z10 = self.heights[row0 + cx + 1];
+        let z01 = self.heights[row1 + cx];
+        let z11 = self.heights[row1 + cx + 1];
 
         let (z, tri_min_z) = if fx >= fy {
             // Triangle A: (v00, v10, v11)
@@ -651,35 +668,43 @@ impl EgwHeightfieldCollider {
         if (CONTENTS_SOLID & tw.brush_mask) == 0 || !tw.start.is_finite() || !tw.end.is_finite() {
             return;
         }
-        if tw.bounds_maxs.x < self.min_x
-            || tw.bounds_mins.x > self.max_x
-            || tw.bounds_maxs.y < self.min_y
-            || tw.bounds_mins.y > self.max_y
-            || tw.bounds_maxs.z < self.bottom_z
-            || tw.bounds_mins.z > self.max_z
-        {
+        let Some((cx0, cx1, cy0, cy1)) =
+            self.overlapping_cell_range(tw.bounds_mins, tw.bounds_maxs)
+        else {
             return;
-        }
+        };
 
         let prev_frac = trace.fraction;
-        if let Some(top_idx) = self.mip_levels.len().checked_sub(1) {
-            let top = &self.mip_levels[top_idx];
-            self.trace_mip_region(
-                top_idx,
-                0,
-                top.cols,
-                0,
-                top.rows,
-                tw,
-                trace,
-                early_exit_frac,
-            );
+        if cx0 == cx1 && cy0 == cy1 {
+            self.trace_quad(cx0, cy0, tw, trace, early_exit_frac);
+        } else if ((cx1 - cx0) <= 3 && (cy1 - cy0) <= 3)
+            || (tw.delta.x == 0.0 && tw.delta.y == 0.0)
+            || self.mip_levels.is_empty()
+        {
+            self.trace_fine_region(cx0, cx1 + 1, cy0, cy1 + 1, tw, trace, early_exit_frac);
         } else {
-            self.trace_fine_region(
-                0,
-                self.width - 1,
-                0,
-                self.height - 1,
+            let mut chosen_idx = self.mip_levels.len() - 1;
+            for (lvl_idx, level) in self.mip_levels.iter().enumerate() {
+                let bc0 = cx0 / level.block_quads;
+                let bc1 = (cx1 / level.block_quads).min(level.cols - 1);
+                let br0 = cy0 / level.block_quads;
+                let br1 = (cy1 / level.block_quads).min(level.rows - 1);
+                if bc1 - bc0 < 4 && br1 - br0 < 4 {
+                    chosen_idx = lvl_idx;
+                    break;
+                }
+            }
+            let level = &self.mip_levels[chosen_idx];
+            let bc0 = cx0 / level.block_quads;
+            let bc1 = (cx1 / level.block_quads).min(level.cols - 1);
+            let br0 = cy0 / level.block_quads;
+            let br1 = (cy1 / level.block_quads).min(level.rows - 1);
+            self.trace_mip_region(
+                chosen_idx,
+                bc0,
+                bc1 + 1,
+                br0,
+                br1 + 1,
                 tw,
                 trace,
                 early_exit_frac,
@@ -792,6 +817,143 @@ impl EgwHeightfieldCollider {
         );
     }
 
+    /// Test both triangles of fine quad `(cx, cy)` against `tw`, evaluating the 4 shared axial XY
+    /// quad planes once per quad and returning `-1.0` on early abort or the updated `trace.fraction`.
+    #[inline]
+    fn trace_quad(
+        &self,
+        cx: usize,
+        cy: usize,
+        tw: &EgwTraceWork,
+        trace: &mut TraceResult,
+        early_exit_frac: f32,
+    ) -> f32 {
+        if self.is_cell_cutout(cx, cy) {
+            return trace.fraction;
+        }
+        let row0 = cy * self.width;
+        let row1 = row0 + self.width;
+        let z00 = self.heights[row0 + cx];
+        let z10 = self.heights[row0 + cx + 1];
+        let z01 = self.heights[row1 + cx];
+        let z11 = self.heights[row1 + cx + 1];
+
+        let quad_max_z = z00.max(z10).max(z01).max(z11);
+        let quad_min_z = z00.min(z10).min(z01).min(z11);
+        // `SURFACE_CLIP_EPSILON` pulls hits back along the triangle top normal by up to
+        // `SURFACE_CLIP_EPSILON / n_top.z`, which can exceed `quad_max_z` on steeper quads
+        // sharing a vertex with an already-hit neighbor.
+        let clip_z_pad = SURFACE_CLIP_EPSILON
+            * (1.0 + (quad_max_z - quad_min_z) * (self.inv_cell_dx + self.inv_cell_dy));
+        if tw.bounds_mins.z > quad_max_z + clip_z_pad
+            || tw.bounds_maxs.z < quad_min_z - TERRAIN_THICKNESS
+        {
+            return trace.fraction;
+        }
+
+        let x0 = self.min_x + (cx as f32) * self.cell_dx;
+        let x1 = self.min_x + ((cx + 1) as f32) * self.cell_dx;
+        let y0 = self.min_y + (cy as f32) * self.cell_dy;
+        let y1 = self.min_y + ((cy + 1) as f32) * self.cell_dy;
+
+        // For sloped rays, cull fine quads whose max Z lies strictly below the ray segment
+        // while passing over `[x0, x1] x [y0, y1]`.
+        if tw.delta.z.abs() > 1e-3 {
+            let Some(local_min_z) = ray_min_z_in_xy_box(tw, x0, y0, x1, y1, trace.fraction) else {
+                return trace.fraction;
+            };
+            if local_min_z > quad_max_z + clip_z_pad {
+                return trace.fraction;
+            }
+        }
+
+        let v00 = Vec3::new(x0, y0, z00);
+        let v11 = Vec3::new(x1, y1, z11);
+        let mut xy_planes = self.quad_xy_planes_a(v00, v11);
+
+        // Evaluate the 4 shared axial XY planes once per quad; if any strictly rejects the sweep,
+        // neither Triangle A nor Triangle B can intersect.
+        let mut xy_dists = [(0.0_f32, 0.0_f32); 5];
+        for (slot, edge_plane) in xy_dists[..4].iter_mut().zip(xy_planes[..4].iter()) {
+            let (e_dist, e_start, e_end) = tw.clip_plane(edge_plane);
+            let d1 = e_start.dot(edge_plane.normal) - e_dist;
+            let d2 = e_end.dot(edge_plane.normal) - e_dist;
+            if d1 > 0.0 && (d2 > 0.0 || d2 >= d1) {
+                return trace.fraction;
+            }
+            *slot = (d1, d2);
+        }
+
+        // Diagonal plane for Triangle A `(v00, v10, v11)`.
+        let diag_a = xy_planes[4];
+        let (da_dist, da_start, da_end) = tw.clip_plane(&diag_a);
+        let d1_da = da_start.dot(diag_a.normal) - da_dist;
+        let d2_da = da_end.dot(diag_a.normal) - da_dist;
+        if !(d1_da > 0.0 && (d2_da > 0.0 || d2_da >= d1_da)) {
+            xy_dists[4] = (d1_da, d2_da);
+            let v10 = Vec3::new(x1, y0, z10);
+            let tri_a_bottom_z = z00.min(z10).min(z11) - TERRAIN_THICKNESS;
+            trace_through_heightfield_triangle(
+                v00,
+                v10,
+                v11,
+                tri_a_bottom_z,
+                self.surface_flags,
+                &xy_planes,
+                &xy_dists,
+                tw,
+                trace,
+            );
+            if trace.fraction == 0.0
+                || (early_exit_frac > 0.0
+                    && (trace.all_solid
+                        || trace.start_solid
+                        || trace.fraction < early_exit_frac))
+            {
+                return -1.0;
+            }
+        }
+
+        // Diagonal plane for Triangle B `(v00, v11, v01)`. For point rays, reuse `(-d1_da, -d2_da)`.
+        let diag_b = self.diag_b_plane(diag_a.dist);
+        let (d1_db, d2_db) = if tw.is_point {
+            (-d1_da, -d2_da)
+        } else {
+            let (db_dist, db_start, db_end) = tw.clip_plane(&diag_b);
+            (
+                db_start.dot(diag_b.normal) - db_dist,
+                db_end.dot(diag_b.normal) - db_dist,
+            )
+        };
+        if !(d1_db > 0.0 && (d2_db > 0.0 || d2_db >= d1_db)) {
+            xy_planes[4] = diag_b;
+            xy_dists[4] = (d1_db, d2_db);
+            let v01 = Vec3::new(x0, y1, z01);
+            let tri_b_bottom_z = z00.min(z11).min(z01) - TERRAIN_THICKNESS;
+            trace_through_heightfield_triangle(
+                v00,
+                v11,
+                v01,
+                tri_b_bottom_z,
+                self.surface_flags,
+                &xy_planes,
+                &xy_dists,
+                tw,
+                trace,
+            );
+            if trace.fraction == 0.0
+                || (early_exit_frac > 0.0
+                    && (trace.all_solid
+                        || trace.start_solid
+                        || trace.fraction < early_exit_frac))
+            {
+                return -1.0;
+            }
+        }
+
+        trace.fraction
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn trace_fine_region(
         &self,
@@ -808,6 +970,17 @@ impl EgwHeightfieldCollider {
         if sub_cols == 0 || sub_rows == 0 {
             return;
         }
+        if tw.delta.x.abs() <= 1e-12 && tw.delta.y.abs() <= 1e-12 {
+            for cy in qr0..qr1 {
+                for cx in qc0..qc1 {
+                    if self.trace_quad(cx, cy, tw, trace, early_exit_frac) < 0.0 {
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+
         let origin_x = self.min_x + (qc0 as f32) * self.cell_dx;
         let origin_y = self.min_y + (qr0 as f32) * self.cell_dy;
 
@@ -825,95 +998,7 @@ impl EgwHeightfieldCollider {
             tw.half_ext.x,
             tw.half_ext.y,
             trace.fraction,
-            |lc, lr| {
-                let cx = qc0 + lc;
-                let cy = qr0 + lr;
-                if self.is_cell_cutout(cx, cy) {
-                    return trace.fraction;
-                }
-                let z00 = self.data.grid_height(cx, cy);
-                let z10 = self.data.grid_height(cx + 1, cy);
-                let z01 = self.data.grid_height(cx, cy + 1);
-                let z11 = self.data.grid_height(cx + 1, cy + 1);
-
-                let quad_max_z = z00.max(z10).max(z01).max(z11);
-                let quad_min_z = z00.min(z10).min(z01).min(z11);
-                // `SURFACE_CLIP_EPSILON` pulls hits back along the triangle top normal by up to
-                // `SURFACE_CLIP_EPSILON / n_top.z`, which can exceed `quad_max_z` on steeper quads
-                // sharing a vertex with an already-hit neighbor.
-                let clip_z_pad = SURFACE_CLIP_EPSILON
-                    * (1.0 + (quad_max_z - quad_min_z) * (self.inv_cell_dx + self.inv_cell_dy));
-                if tw.bounds_mins.z > quad_max_z + clip_z_pad
-                    || tw.bounds_maxs.z < quad_min_z - TERRAIN_THICKNESS
-                {
-                    return trace.fraction;
-                }
-
-                let x0 = self.min_x + (cx as f32) * self.cell_dx;
-                let x1 = self.min_x + ((cx + 1) as f32) * self.cell_dx;
-                let y0 = self.min_y + (cy as f32) * self.cell_dy;
-                let y1 = self.min_y + ((cy + 1) as f32) * self.cell_dy;
-
-                // For sloped rays, cull fine quads whose max Z lies strictly below the ray segment
-                // while passing over `[x0, x1] x [y0, y1]`.
-                if tw.delta.z.abs() > 1e-3 {
-                    let Some(local_min_z) = ray_min_z_in_xy_box(tw, x0, y0, x1, y1, trace.fraction)
-                    else {
-                        return trace.fraction;
-                    };
-                    if local_min_z > quad_max_z + clip_z_pad {
-                        return trace.fraction;
-                    }
-                }
-
-                let v00 = Vec3::new(x0, y0, z00);
-                let v10 = Vec3::new(x1, y0, z10);
-                let v01 = Vec3::new(x0, y1, z01);
-                let v11 = Vec3::new(x1, y1, z11);
-
-                let tri_a_bottom_z = z00.min(z10).min(z11) - TERRAIN_THICKNESS;
-                let mut xy_planes = self.quad_xy_planes_a(v00, v11);
-                trace_through_heightfield_triangle(
-                    v00,
-                    v10,
-                    v11,
-                    tri_a_bottom_z,
-                    self.surface_flags,
-                    &xy_planes,
-                    tw,
-                    trace,
-                );
-                if trace.fraction == 0.0
-                    || (early_exit_frac > 0.0
-                        && (trace.all_solid
-                            || trace.start_solid
-                            || trace.fraction < early_exit_frac))
-                {
-                    return -1.0;
-                }
-                let tri_b_bottom_z = z00.min(z11).min(z01) - TERRAIN_THICKNESS;
-                xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
-                trace_through_heightfield_triangle(
-                    v00,
-                    v11,
-                    v01,
-                    tri_b_bottom_z,
-                    self.surface_flags,
-                    &xy_planes,
-                    tw,
-                    trace,
-                );
-                if trace.fraction == 0.0
-                    || (early_exit_frac > 0.0
-                        && (trace.all_solid
-                            || trace.start_solid
-                            || trace.fraction < early_exit_frac))
-                {
-                    -1.0
-                } else {
-                    trace.fraction
-                }
-            },
+            |lc, lr| self.trace_quad(qc0 + lc, qr0 + lr, tw, trace, early_exit_frac),
         );
     }
 
@@ -928,45 +1013,67 @@ impl EgwHeightfieldCollider {
         };
 
         for cy in cy0..=cy1 {
+            let row0 = cy * self.width;
+            let row1 = row0 + self.width;
+            let y0 = self.min_y + (cy as f32) * self.cell_dy;
+            let y1 = self.min_y + ((cy + 1) as f32) * self.cell_dy;
             for cx in cx0..=cx1 {
                 if self.is_cell_cutout(cx, cy) {
                     continue;
                 }
-                let v00 = self.vertex(cx, cy);
-                let v10 = self.vertex(cx + 1, cy);
-                let v01 = self.vertex(cx, cy + 1);
-                let v11 = self.vertex(cx + 1, cy + 1);
+                let z00 = self.heights[row0 + cx];
+                let z10 = self.heights[row0 + cx + 1];
+                let z01 = self.heights[row1 + cx];
+                let z11 = self.heights[row1 + cx + 1];
 
-                let quad_max_z = v00.z.max(v10.z).max(v01.z).max(v11.z);
-                let quad_min_z = v00.z.min(v10.z).min(v01.z).min(v11.z);
+                let quad_max_z = z00.max(z10).max(z01).max(z11);
+                let quad_min_z = z00.min(z10).min(z01).min(z11);
                 if tw.bounds_mins.z > quad_max_z
                     || tw.bounds_maxs.z < quad_min_z - TERRAIN_THICKNESS
                 {
                     continue;
                 }
 
-                let tri_a_bottom_z = v00.z.min(v10.z).min(v11.z) - TERRAIN_THICKNESS;
-                let mut xy_planes = self.quad_xy_planes_a(v00, v11);
+                let x0 = self.min_x + (cx as f32) * self.cell_dx;
+                let x1 = self.min_x + ((cx + 1) as f32) * self.cell_dx;
+                let v00 = Vec3::new(x0, y0, z00);
+                let v11 = Vec3::new(x1, y1, z11);
+                let xy_planes = self.quad_xy_planes_a(v00, v11);
+                let mut axial_outside = false;
+                for edge_plane in &xy_planes[..4] {
+                    let (e_dist, e_start, _) = tw.clip_plane(edge_plane);
+                    if e_start.dot(edge_plane.normal) - e_dist > 0.0 {
+                        axial_outside = true;
+                        break;
+                    }
+                }
+                if axial_outside {
+                    continue;
+                }
+
+                let v10 = Vec3::new(x1, y0, z10);
+                let tri_a_bottom_z = z00.min(z10).min(z11) - TERRAIN_THICKNESS;
                 position_test_heightfield_triangle(
                     v00,
                     v10,
                     v11,
                     tri_a_bottom_z,
-                    &xy_planes,
+                    &xy_planes[4],
                     tw,
                     trace,
                 );
                 if trace.all_solid {
                     return;
                 }
-                let tri_b_bottom_z = v00.z.min(v11.z).min(v01.z) - TERRAIN_THICKNESS;
-                xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
+                let v01 = Vec3::new(x0, y1, z01);
+                let tri_b_bottom_z = z00.min(z11).min(z01) - TERRAIN_THICKNESS;
+                let diag_b = self.diag_b_plane(xy_planes[4].dist);
                 position_test_heightfield_triangle(
                     v00,
                     v11,
                     v01,
                     tri_b_bottom_z,
-                    &xy_planes,
+                    &diag_b,
                     tw,
                     trace,
                 );

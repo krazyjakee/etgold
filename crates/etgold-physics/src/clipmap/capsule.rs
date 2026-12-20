@@ -28,26 +28,31 @@ impl ClipMap {
         let offset = (mins + maxs) * 0.5;
         let size_mins = mins - offset;
         let size_maxs = maxs - offset;
-        let tw = TraceWork::new(start + offset, end + offset, size_mins, size_maxs, contents);
+        let tw_start = start + offset;
+        let tw_end = end + offset;
 
         let world_mins = box_origin + box_mins;
         let world_maxs = box_origin + box_maxs;
 
-        let planes = [
-            ClipPlane::new(Vec3::X, world_maxs.x),
-            ClipPlane::new(-Vec3::X, -world_mins.x),
-            ClipPlane::new(Vec3::Y, world_maxs.y),
-            ClipPlane::new(-Vec3::Y, -world_mins.y),
-            ClipPlane::new(Vec3::Z, world_maxs.z),
-            ClipPlane::new(-Vec3::Z, -world_mins.z),
-        ];
+        // Exact `CM_InitBoxHull` slab distances in order `+X, -X, +Y, -Y, +Z, -Z`:
+        // `+axis`: `dist = world_maxs[a] - size_mins[a]`, `d = tw_p[a] - dist`
+        // `-axis`: `dist = -world_mins[a] - (-size_maxs[a])`, `d = -tw_p[a] - dist`
+        let dist_px = world_maxs.x - size_mins.x;
+        let dist_nx = -world_mins.x - (-size_maxs.x);
+        let dist_py = world_maxs.y - size_mins.y;
+        let dist_ny = -world_mins.y - (-size_maxs.y);
+        let dist_pz = world_maxs.z - size_mins.z;
+        let dist_nz = -world_mins.z - (-size_maxs.z);
 
         if start == end {
-            for plane in &planes {
-                let dist = plane.dist - tw.offset_for_plane(plane).dot(plane.normal);
-                if tw.start.dot(plane.normal) - dist > 0.0 {
-                    return trace;
-                }
+            if tw_start.x - dist_px > 0.0
+                || -tw_start.x - dist_nx > 0.0
+                || tw_start.y - dist_py > 0.0
+                || -tw_start.y - dist_ny > 0.0
+                || tw_start.z - dist_pz > 0.0
+                || -tw_start.z - dist_nz > 0.0
+            {
+                return trace;
             }
             trace.start_solid = true;
             trace.all_solid = true;
@@ -57,17 +62,22 @@ impl ClipMap {
             return trace;
         }
 
+        let slabs = [
+            (tw_start.x - dist_px, tw_end.x - dist_px),
+            (-tw_start.x - dist_nx, -tw_end.x - dist_nx),
+            (tw_start.y - dist_py, tw_end.y - dist_py),
+            (-tw_start.y - dist_ny, -tw_end.y - dist_ny),
+            (tw_start.z - dist_pz, tw_end.z - dist_pz),
+            (-tw_start.z - dist_nz, -tw_end.z - dist_nz),
+        ];
+
         let mut enter_frac = -1.0_f32;
         let mut leave_frac = 1.0_f32;
-        let mut clip_plane: Option<ClipPlane> = None;
+        let mut hit_slab = u8::MAX;
         let mut getout = false;
         let mut startout = false;
 
-        for plane in &planes {
-            let dist = plane.dist - tw.offset_for_plane(plane).dot(plane.normal);
-            let d1 = tw.start.dot(plane.normal) - dist;
-            let d2 = tw.end.dot(plane.normal) - dist;
-
+        for (slab_idx, (d1, d2)) in slabs.into_iter().enumerate() {
             if d2 > 0.0 {
                 getout = true;
             }
@@ -86,7 +96,7 @@ impl ClipMap {
                 let f = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
                 if f > enter_frac {
                     enter_frac = f;
-                    clip_plane = Some(*plane);
+                    hit_slab = slab_idx as u8;
                 }
             } else {
                 let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
@@ -109,9 +119,10 @@ impl ClipMap {
 
         if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < trace.fraction {
             trace.fraction = enter_frac.max(0.0);
-            if let Some(plane) = clip_plane {
-                trace.plane_normal = plane.normal;
-                trace.plane_dist = plane.dist;
+            if hit_slab < 6 {
+                let (normal, dist) = axial_box_plane(hit_slab, world_mins, world_maxs);
+                trace.plane_normal = normal;
+                trace.plane_dist = dist;
             }
             trace.contents = contents;
             trace.end_pos = start + (end - start) * trace.fraction;
@@ -177,12 +188,78 @@ impl ClipMap {
             return trace;
         }
 
-        let tw =
-            TraceWork::with_sphere(start_l, end_l, size_mins, size_maxs, contents, Some(sphere));
-        let planes = temp_box_planes(box_mins, box_maxs);
-        if let Some(plane) = sweep_convex_planes(&tw, &planes, contents, &mut trace) {
-            trace.plane_normal = plane.normal;
-            trace.plane_dist = plane.dist + plane.normal.dot(box_origin);
+        // Evaluate the 6 upright-capsule axial slabs directly in `CM_InitBoxHull` order
+        // (`+X, -X, +Y, -Y, +Z, -Z`), preserving exact `SURFACE_CLIP_EPSILON` math and ties.
+        let r = sphere.radius;
+        let oz = sphere.offset.z;
+        let (sz_pos, ez_pos) = if oz > 0.0 {
+            (start_l.z - oz, end_l.z - oz)
+        } else {
+            (start_l.z + oz, end_l.z + oz)
+        };
+        let (sz_neg, ez_neg) = if oz < 0.0 {
+            (start_l.z - oz, end_l.z - oz)
+        } else {
+            (start_l.z + oz, end_l.z + oz)
+        };
+        let slabs = [
+            (start_l.x - (box_maxs.x + r), end_l.x - (box_maxs.x + r)),
+            (-start_l.x - (-box_mins.x + r), -end_l.x - (-box_mins.x + r)),
+            (start_l.y - (box_maxs.y + r), end_l.y - (box_maxs.y + r)),
+            (-start_l.y - (-box_mins.y + r), -end_l.y - (-box_mins.y + r)),
+            (sz_pos - (box_maxs.z + r), ez_pos - (box_maxs.z + r)),
+            (-sz_neg - (-box_mins.z + r), -ez_neg - (-box_mins.z + r)),
+        ];
+
+        let mut enter_frac = -1.0_f32;
+        let mut leave_frac = 1.0_f32;
+        let mut hit_slab = u8::MAX;
+        let mut getout = false;
+        let mut startout = false;
+
+        for (slab_idx, (d1, d2)) in slabs.into_iter().enumerate() {
+            if d2 > 0.0 {
+                getout = true;
+            }
+            if d1 > 0.0 {
+                startout = true;
+            }
+            if d1 > 0.0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1) {
+                return trace;
+            }
+            if d1 <= 0.0 && d2 <= 0.0 {
+                continue;
+            }
+            if d1 > d2 {
+                let f = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
+                if f > enter_frac {
+                    enter_frac = f;
+                    hit_slab = slab_idx as u8;
+                }
+            } else {
+                let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
+                if f < leave_frac {
+                    leave_frac = f;
+                }
+            }
+        }
+
+        if !startout {
+            trace.start_solid = true;
+            if !getout {
+                trace.all_solid = true;
+                trace.fraction = 0.0;
+                trace.contents = contents;
+            }
+        } else if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < trace.fraction {
+            trace.fraction = enter_frac.max(0.0);
+            trace.surface_flags = 0;
+            trace.contents = contents;
+            if hit_slab < 6 {
+                let (normal, local_dist) = axial_box_plane(hit_slab, box_mins, box_maxs);
+                trace.plane_normal = normal;
+                trace.plane_dist = local_dist + normal.dot(box_origin);
+            }
         }
 
         trace.end_pos = if trace.fraction == 1.0 {
@@ -282,6 +359,20 @@ impl ClipMap {
             start + (end - start) * trace.fraction
         };
         trace
+    }
+}
+
+/// Materialize the outward `(normal, dist)` for slab `slab_idx` (`0..6`) in `CM_InitBoxHull`
+/// order (`+X, -X, +Y, -Y, +Z, -Z`).
+#[inline]
+fn axial_box_plane(slab_idx: u8, mins: Vec3, maxs: Vec3) -> (Vec3, f32) {
+    match slab_idx {
+        0 => (Vec3::X, maxs.x),
+        1 => (-Vec3::X, -mins.x),
+        2 => (Vec3::Y, maxs.y),
+        3 => (-Vec3::Y, -mins.y),
+        4 => (Vec3::Z, maxs.z),
+        _ => (-Vec3::Z, -mins.z),
     }
 }
 

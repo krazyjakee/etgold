@@ -21,7 +21,7 @@ use glam::Vec3;
 
 use crate::config::{
     BakeDeadline, CellSpan, DEFAULT_NAV_TILE_SIZE, MASK_HAZARD_CONTENTS, MASK_WALKABLE_SOLID,
-    MAX_BSP_LAYERS_PER_COLUMN, NavBakeConfig, NavBakeError, TileGridSpec,
+    MAX_BSP_LAYERS_PER_COLUMN, NavBakeConfig, NavBakeError, SpanColumns, TileGridSpec,
 };
 use crate::grid::{SpanLinkMode, connect_span_neighbors};
 use crate::offmesh::collect_step_and_drop_offmesh_links;
@@ -175,10 +175,14 @@ pub fn bake_bsp_navmesh_from_world(
         config.agent_radius + grid.cell_size,
     );
 
-    let mut columns: Vec<Vec<CellSpan>> = Vec::with_capacity(total_cells);
+    let mut columns = SpanColumns::with_capacity(
+        total_cells,
+        total_cells.min(config.budget.max_total_spans),
+    );
     let mut total_spans = 0usize;
     let mut col_idx = 0usize;
     let mut probe_scratch: Vec<f32> = Vec::with_capacity(32);
+    let mut col_spans: Vec<CellSpan> = Vec::with_capacity(MAX_BSP_LAYERS_PER_COLUMN);
 
     for gy in 0..global_rows {
         let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
@@ -188,15 +192,24 @@ pub fn bake_bsp_navmesh_from_world(
             }
             col_idx += 1;
             let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
-            let mut spans = if total_spans >= config.budget.max_total_spans {
-                Vec::new()
+            if total_spans >= config.budget.max_total_spans {
+                columns.push_empty_column();
             } else {
-                sample_bsp_column(world, &spatial, &grid, wx, wy, config, &mut probe_scratch)
-            };
-            let room = config.budget.max_total_spans.saturating_sub(total_spans);
-            spans.truncate(room);
-            total_spans += spans.len();
-            columns.push(spans);
+                sample_bsp_column(
+                    world,
+                    &spatial,
+                    &grid,
+                    wx,
+                    wy,
+                    config,
+                    &mut probe_scratch,
+                    &mut col_spans,
+                );
+                let room = config.budget.max_total_spans.saturating_sub(total_spans);
+                col_spans.truncate(room);
+                total_spans += col_spans.len();
+                columns.push_column_drain(&mut col_spans);
+            }
         }
     }
 
@@ -303,7 +316,9 @@ fn sample_bsp_column(
     wy: f32,
     config: &NavBakeConfig,
     probe_zs: &mut Vec<f32>,
-) -> Vec<CellSpan> {
+    spans: &mut Vec<CellSpan>,
+) {
+    spans.clear();
     let bin = spatial.bin_index(wx, wy);
     probe_zs.clear();
 
@@ -328,7 +343,7 @@ fn sample_bsp_column(
             }
         }
         if !covered {
-            return Vec::new();
+            return;
         }
     } else {
         probe_zs.push(top_z);
@@ -357,7 +372,6 @@ fn sample_bsp_column(
     probe_zs.dedup_by(|a, b| (*a - *b).abs() < 2.0);
 
     let bin_gates = spatial.bin_gates(bin);
-    let mut spans: Vec<CellSpan> = Vec::new();
 
     // Walk descending air candidate heights to discover all stacked walkable stories/tunnels.
     let mut next_probe_idx = 0usize;
@@ -483,7 +497,6 @@ fn sample_bsp_column(
     }
 
     spans.sort_by(|a, b| a.z.total_cmp(&b.z));
-    spans
 }
 
 #[allow(clippy::too_many_arguments)]

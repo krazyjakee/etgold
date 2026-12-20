@@ -61,7 +61,7 @@ impl AreaPortalGraph {
     pub(crate) fn flood_area_connections(&mut self) {
         self.area_flood_num.fill(0);
         let mut flood_num = 0_i32;
-        let mut stack: Vec<usize> = Vec::with_capacity(self.num_areas.min(64));
+        let mut stack = [0_u16; MAX_AREA_PORTALS];
 
         for start in 0..self.num_areas {
             if self.area_flood_num[start] != 0 {
@@ -69,16 +69,19 @@ impl AreaPortalGraph {
             }
             flood_num += 1;
             self.area_flood_num[start] = flood_num;
-            stack.clear();
-            stack.push(start);
+            stack[0] = start as u16;
+            let mut stack_len = 1_usize;
 
-            while let Some(area) = stack.pop() {
+            while stack_len > 0 {
+                stack_len -= 1;
+                let area = usize::from(stack[stack_len]);
                 let row_start = area * self.num_areas;
                 let row = &self.area_portals[row_start..row_start + self.num_areas];
                 for (neighbor, &portal_count) in row.iter().enumerate() {
                     if portal_count > 0 && self.area_flood_num[neighbor] == 0 {
                         self.area_flood_num[neighbor] = flood_num;
-                        stack.push(neighbor);
+                        stack[stack_len] = neighbor as u16;
+                        stack_len += 1;
                     }
                 }
             }
@@ -86,7 +89,7 @@ impl AreaPortalGraph {
     }
 
     /// Open (`open = true`) or close (`open = false`) a reference-counted portal between `area1`
-    /// and `area2`, then recompute connected area components.
+    /// and `area2`, recomputing connected area components only when open/closed state toggles.
     pub(crate) fn adjust_area_portal_state(&mut self, area1: i32, area2: i32, open: bool) {
         let (Ok(a1), Ok(a2)) = (usize::try_from(area1), usize::try_from(area2)) else {
             return;
@@ -97,6 +100,7 @@ impl AreaPortalGraph {
 
         let idx12 = a1 * self.num_areas + a2;
         let idx21 = a2 * self.num_areas + a1;
+        let was_open = self.area_portals[idx12] > 0;
         if open {
             self.area_portals[idx12] = self.area_portals[idx12].saturating_add(1);
             self.area_portals[idx21] = self.area_portals[idx21].saturating_add(1);
@@ -104,7 +108,10 @@ impl AreaPortalGraph {
             self.area_portals[idx12] = self.area_portals[idx12].saturating_sub(1).max(0);
             self.area_portals[idx21] = self.area_portals[idx21].saturating_sub(1).max(0);
         }
-        self.flood_area_connections();
+        let is_open = self.area_portals[idx12] > 0;
+        if was_open != is_open {
+            self.flood_area_connections();
+        }
     }
 
     /// Returns `true` when `area1` and `area2` belong to the same open portal component.
@@ -265,7 +272,7 @@ pub(crate) fn trace_world_and_linked_entities<W: CollisionWorld + ?Sized>(
             tr
         } else if is_oriented_hull_entity(ent) {
             // Vehicle hulls rotate with their angles instead of using the axial temp-box collider.
-            entry.cached_obb.as_ref().map_or_else(
+            entities.obb(entry.cached_obb).map_or_else(
                 || TraceResult::clear(end),
                 |obb| obb.trace(start, end, mins, maxs, ent.contents, capsule),
             )
@@ -346,9 +353,8 @@ pub(crate) fn point_contents_world_and_linked_entities<W: CollisionWorld + ?Size
         } else if is_oriented_hull_entity(ent) {
             if ent.contents != 0
                 && point.is_finite()
-                && entry
-                    .cached_obb
-                    .as_ref()
+                && entities
+                    .obb(entry.cached_obb)
                     .is_some_and(|obb| obb.contains_point(point))
             {
                 contents |= ent.contents;

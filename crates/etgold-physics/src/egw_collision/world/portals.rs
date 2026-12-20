@@ -31,12 +31,24 @@ impl EgwCollisionWorld {
         maxs: Vec3,
         max_leaves: usize,
     ) -> Vec<usize> {
+        let mut out = Vec::with_capacity(max_leaves.min(self.portal_areas.len()));
+        self.box_leafnums_into_internal(mins, maxs, max_leaves, &mut out);
+        out
+    }
+
+    pub(super) fn box_leafnums_into_internal(
+        &self,
+        mins: Vec3,
+        maxs: Vec3,
+        max_leaves: usize,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
         if max_leaves == 0 || self.portal_areas.is_empty() {
-            return Vec::new();
+            return;
         }
         let lo = mins.min(maxs);
         let hi = mins.max(maxs);
-        let mut out = Vec::with_capacity(max_leaves.min(self.portal_areas.len()));
         for (idx, area) in self.portal_areas.iter().enumerate() {
             if area.maxs.x < lo.x
                 || area.mins.x > hi.x
@@ -52,7 +64,6 @@ impl EgwCollisionWorld {
                 break;
             }
         }
-        out
     }
 
     pub(super) fn leaf_area_internal(&self, leaf_num: usize) -> i32 {
