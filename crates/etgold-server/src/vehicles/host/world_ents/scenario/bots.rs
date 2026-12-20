@@ -5,6 +5,8 @@ use super::{Scenario, role};
 use crate::bots::BotScenarioGoal;
 use glam::{Quat, Vec3};
 
+const SQUAD_SIZE: usize = 6;
+
 impl NativeVehicleGameHost {
     // Rank within the team, including waiting reinforcements. Alternating client slots
     // and casualties must not put every defender on the same assignment.
@@ -29,9 +31,7 @@ impl NativeVehicleGameHost {
         let rank = self.scenario_rank(id, team);
         let task = match role(&s.cfg, team) {
             Axis if s.defend_office(rank) => "intercept",
-            Allies if s.station < s.cfg.capture_ms && s.deadline.is_none() && rank % 3 == 2 => {
-                "defend"
-            }
+            Allies if s.station < s.cfg.capture_ms && s.defender_slot(rank).is_some() => "defend",
             _ => return None,
         };
         s.cfg
@@ -68,16 +68,35 @@ fn route(target: Vec3) -> BotScenarioGoal {
 }
 
 impl Scenario {
+    // Keep the first pair on the relay, even during the countdown. The other
+    // four spawn at the hall while available, then cover consecutive coaches.
+    fn defender_slot(&self, rank: usize) -> Option<usize> {
+        if self.cfg.zone("sender").is_none() {
+            return Some(rank);
+        }
+        let slot = (rank % SQUAD_SIZE).checked_sub(2)?;
+        Some(rank / SQUAD_SIZE * (SQUAD_SIZE - 2) + slot)
+    }
+
     fn defend_office(&self, rank: usize) -> bool {
         self.deadline.is_some() || (self.relay_active() && rank % 3 == 1)
     }
 
     fn goal(&self, a: Actor, rank: usize) -> BotScenarioGoal {
-        // A lone Ally can complete both ends. Larger squads split between the
-        // transmitter, receiver and train. Keep the courier on task after a reshuffle.
+        // A lone Ally can complete both ends. Keep the courier on task after a reshuffle.
         let courier = matches!(self.dispatch, Dispatch::Carried(id, _) if id == a.id);
-        let relay = self.cfg.zone("sender").is_some() && a.team == Allies && rank % 3 != 2;
-        if relay && rank.is_multiple_of(3) && !courier && self.deadline.is_none() {
+        let train_slot = match a.team {
+            Allies => self.defender_slot(rank),
+            Axis if self.defend_office(rank) => None,
+            Axis if self.relay_active() => Some(rank - (rank + 1) / 3),
+            _ => Some(rank),
+        };
+        if a.team == Allies
+            && train_slot.is_none()
+            && rank.is_multiple_of(SQUAD_SIZE)
+            && !courier
+            && self.deadline.is_none()
+        {
             match self.dispatch {
                 Dispatch::Waiting => {
                     let mut goal = route(self.cfg.point("sender_goal"));
@@ -91,32 +110,25 @@ impl Scenario {
                 _ => {}
             }
         }
-        let intercept = a.team == Axis && self.defend_office(rank);
-        if relay || courier || intercept || self.deadline.is_some() {
+        let Some(index) = train_slot.filter(|_| !courier) else {
             let mut goal = route(self.cfg.point("receiver_goal"));
             goal.activate =
                 self.cfg.inside("receiver", a.pos) && (a.team == Axis) == self.connected;
             return goal;
-        }
+        };
         if self.station < self.cfg.capture_ms {
             let lane = (rank % 3) as f32 - 1.;
             return route(self.cfg.point("capture_goal") + Vec3::X * lane * 72.);
         }
-        // Remove the orders slots from the rotation so every coach gets a defender.
-        let index = if a.team == Allies {
-            rank / 3
-        } else if self.relay_active() {
-            rank - (rank + 1) / 3
-        } else {
-            rank
-        };
         self.boarding_goal(a.pos, index)
     }
 
     /// Follow the nearest authored approach. Routes are listed outside-in.
     /// Return to normal navigation as soon as a bot is clear of the last threshold.
     fn next_leg(&self, a: Actor, goal: BotScenarioGoal) -> BotScenarioGoal {
-        if goal.activate {
+        // A bridge stair approach overlaps the rail deck. Never pull a bot
+        // off a moving coach or out of a doorway to follow it in reverse.
+        if goal.direct || goal.activate {
             return goal;
         }
         let goal_id = ["capture", "sender", "receiver"]
@@ -202,6 +214,41 @@ impl Scenario {
         }
         goal
     }
+
+    // Follow the track beside the consist. A straight line to a distant door
+    // can run through the locomotive or cut across the inside of a bend.
+    fn rail_approach(&self, pos: Vec3, door: f32, outside: f32) -> Option<BotScenarioGoal> {
+        let [inner, outer, _, _, _] = self.cfg.bounds;
+        // Project onto the local tangent, then refine on bends. Fall back to
+        // normal navigation if the projection doesn't land on the rail deck.
+        let mut along = door;
+        for _ in 0..4 {
+            let (centre, yaw) = self.cfg.pose(along);
+            let local = Quat::from_rotation_z(-yaw.to_radians()) * (pos - centre);
+            if local.x.abs() > 16. {
+                along -= local.x;
+                continue;
+            }
+            if local.y.abs() > outer || (local.z - 24.).abs() > 48. {
+                break;
+            }
+            // Clear the nose before running lengthwise alongside the train.
+            let step = if local.y.abs() < inner + 8. {
+                0.
+            } else {
+                (door - along).clamp(-256., 256.)
+            };
+            let (pivot, yaw) = self.cfg.pose(along + step);
+            let side = Vec3::new(0., outside.copysign(local.y), 24.);
+            return Some(BotScenarioGoal {
+                target: pivot + Quat::from_rotation_z(yaw.to_radians()) * side,
+                direct: true,
+                activate: false,
+            });
+        }
+        None
+    }
+
     fn boarding_goal(&self, pos: Vec3, index: usize) -> BotScenarioGoal {
         let [inner, outer, _, top, deck] = self.cfg.bounds;
         let height = deck + 24.;
@@ -247,7 +294,12 @@ impl Scenario {
         let side = if local.y < 0. { -1. } else { 1. };
         let dx = local.x - door_x;
         let dy = local.y.abs();
-        let beside = dy < outside + 64. && (local.z - height).abs() < 48.;
+        if dx.abs() >= 220.
+            && let Some(approach) = self.rail_approach(pos, self.distance - offset - door_x, outside)
+        {
+            return approach;
+        }
+        let beside = dy < outer && (local.z - height).abs() < 48.;
         let crossing = beside && dx.abs() < 34. && dy < outside + 28.;
         let target_y = if crossing { 0. } else { side * outside };
         let travel = dx.hypot(local.y - target_y) / 320.;
@@ -266,7 +318,7 @@ impl Scenario {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture, track::*};
+    use super::super::{TrainControl, fixture, track::*};
     use super::*;
     const OFFICE: Vec3 = Vec3::new(0., 32., 1434.);
 
@@ -297,19 +349,24 @@ mod tests {
             pos: HALL,
             activate: false,
         };
-        let mut targets = [0.; 3];
-        for (i, rank) in [2, 5, 8].into_iter().enumerate() {
-            targets[i] = s.goal(bot, rank).target.x;
+        let targets = [2, 3, 4, 5].map(|rank| s.goal(bot, rank).target);
+        for (target, pivot) in targets.iter().zip([PIVOTS[1], PIVOTS[2], PIVOTS[3], PIVOTS[1]]) {
+            let coach = pose(-pivot).0;
+            assert_eq!((target.x - coach.x).abs(), 196.);
+            assert_eq!((target.y - coach.y).abs(), 116.);
         }
-        assert!(targets[0] < targets[1] && targets[1] < targets[2]);
         assert!(s.goal(bot, 0).target.distance(HUT) < 72.);
         assert!(s.goal(Actor { pos: HUT, ..bot }, 0).activate);
         assert!(s.goal(Actor { pos: OFFICE, ..bot }, 1).activate);
         s.dispatch = Dispatch::Carried(3, HUT);
         assert_eq!(s.goal(bot, 0).target, OFFICE);
+        assert_eq!(s.goal(bot, 4).target, OFFICE);
         s.dispatch = Dispatch::Delivered;
         s.connected = true;
         s.deadline = Some(35_000);
+        assert_eq!([2, 3, 4, 5].map(|rank| s.goal(bot, rank).target), targets);
+        assert_eq!(s.goal(bot, 0).target, OFFICE);
+        assert_eq!(s.goal(bot, 1).target, OFFICE);
         let guard = Actor { pos: OFFICE, ..bot };
         assert!(!s.goal(guard, 1).activate);
         assert!(
@@ -322,6 +379,57 @@ mod tests {
             )
             .activate
         );
+    }
+
+    #[test]
+    fn approaching_from_ahead_clears_the_engine_then_follows_the_bend() {
+        let s = Scenario {
+            station: STATION_MS,
+            distance: 7400.,
+            velocity: TRAIN_SPEED,
+            ..fixture()
+        };
+        let (ahead, yaw) = pose(s.distance + 180.);
+        let side = Quat::from_rotation_z(yaw.to_radians()) * Vec3::Y;
+        let clear = s.boarding_goal(ahead + side * 12. + Vec3::Z * 24., 2);
+        assert!(clear.direct && (clear.target - ahead).dot(side) > s.cfg.bounds[0]);
+        let alongside = s.boarding_goal(clear.target, 2);
+        let (expected, yaw) = pose(s.distance + 180. - 256.);
+        let local = Quat::from_rotation_z(-yaw.to_radians()) * (alongside.target - expected);
+        assert!(alongside.direct && local.x.abs() < 36. && local.y > s.cfg.bounds[0]);
+    }
+
+    #[test]
+    fn bridge_boarder_contests_then_reverses_without_taking_office_stairs() {
+        let mut s = Scenario {
+            station: STATION_MS,
+            distance: BRIDGE + PIVOTS[1] + 450.,
+            ..fixture()
+        };
+        let coach = pose(s.distance - PIVOTS[1]).0;
+        let mut bot = Actor {
+            id: 3,
+            team: Allies,
+            pos: coach + Vec3::new(196., -116., 24.),
+            activate: false,
+        };
+        let cross = s.next_leg(bot, s.goal(bot, 2));
+        assert!(cross.direct && cross.target.distance(coach + Vec3::new(196., 0., 40.)) < 1.);
+        bot.pos = cross.target;
+        let escort = Actor {
+            id: 4,
+            team: Axis,
+            pos: coach + Vec3::Z * 40.,
+            activate: false,
+        };
+        s.advance(0, &[bot, escort], s.distance);
+        assert_eq!(s.train_control, TrainControl::Contested);
+        let hold = s.next_leg(bot, s.goal(bot, 2));
+        assert!(hold.direct && hold.target.distance(escort.pos) < 160.);
+        bot.pos = hold.target;
+        s.advance(100, &[bot], s.distance);
+        assert_eq!(s.train_control, TrainControl::Reverse);
+        assert_eq!(s.velocity, -REVERSE_SPEED);
     }
 
     #[test]
