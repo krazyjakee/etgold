@@ -1541,6 +1541,147 @@ fn carried_moving_player_state_extrapolates_once_and_then_stays_identical() {
 }
 
 #[test]
+fn pending_carry_reserves_space_before_fresh_updates() {
+    let world = IbspCollisionWorld::empty();
+    let baselines = BTreeMap::new();
+    let observer = ObserverView {
+        client_num: 0,
+        eye_origin: Vec3::ZERO,
+        chase_camera: None,
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Allies,
+        view_distance: 2048.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+    let mut entities = [
+        make_entity(10, Vec3::X * 100.0, EntityTeam::Neutral, false, 32),
+        make_entity(20, Vec3::X * 200.0, EntityTeam::Neutral, false, 32),
+    ];
+    let acked = Snapshot {
+        entities: entities.iter().map(|e| e.state).collect(),
+        valid: true,
+        ..Default::default()
+    };
+    let mut budget = DynamicMtuBudget {
+        old_snap: Some(&acked),
+        baselines: &baselines,
+        profile: ProtocolProfile::EtGoldNative,
+        remaining_bytes: 1000,
+        max_entities: 256,
+    };
+    let mut state = ClientInterestState::new();
+    let mut grid = SpatialGrid::default();
+    entities[0].state.pos.tr_base.x += 50.0;
+    grid.rebuild(&entities);
+    let first =
+        select_entities_with_dynamic_mtu(&world, &grid, &entities, &observer, &mut state, &budget);
+    let sent = entities[0].state;
+    assert_eq!(first.entities[0], sent);
+    assert!(first.wire_bytes_used > 0);
+
+    // Keep the ACK fixed. The new state of #10 is too expensive to send, so we owe
+    // the previous delta even though #20's small update would fit on its own.
+    budget.remaining_bytes = first.wire_bytes_used;
+    entities[0].state.origin = Vec3::new(145.5, 37.25, 16.125);
+    entities[1].state.pos.tr_base.x = 150.0;
+    entities[1].full_rate = true;
+    grid.rebuild(&entities);
+    let second =
+        select_entities_with_dynamic_mtu(&world, &grid, &entities, &observer, &mut state, &budget);
+    assert_eq!(second.entities[0], sent);
+    assert!(
+        second.wire_bytes_used <= budget.remaining_bytes,
+        "{} bytes used with a {} byte budget",
+        second.wire_bytes_used,
+        budget.remaining_bytes
+    );
+    assert_eq!(second.entities[1], acked.entities[1]);
+
+    // The reserved space becomes available as soon as the delta is acknowledged.
+    let caught_up = Snapshot {
+        entities: second.entities,
+        ..acked.clone()
+    };
+    budget.old_snap = Some(&caught_up);
+    let third =
+        select_entities_with_dynamic_mtu(&world, &grid, &entities, &observer, &mut state, &budget);
+    assert_eq!(third.entities[1], entities[1].state);
+}
+
+#[test]
+fn dense_updates_with_a_three_tick_ack_delay_stay_unfragmented() {
+    let world = IbspCollisionWorld::empty();
+    let baselines = BTreeMap::new();
+    let observer = ObserverView {
+        client_num: 0,
+        eye_origin: Vec3::ZERO,
+        chase_camera: None,
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Allies,
+        view_distance: 2048.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+    let mut entities: Vec<_> = (1..=96)
+        .map(|n| {
+            let mut entity = make_entity(n, Vec3::X * 100.0, EntityTeam::Neutral, false, 32);
+            entity.full_rate = true;
+            entity
+        })
+        .collect();
+    let acked = Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        entities: entities.iter().map(|e| e.state).collect(),
+        valid: true,
+        ..Default::default()
+    };
+    let budget = DynamicMtuBudget {
+        old_snap: Some(&acked),
+        baselines: &baselines,
+        profile: ProtocolProfile::EtGoldNative,
+        remaining_bytes: 1160,
+        max_entities: 256,
+    };
+    let mut state = ClientInterestState::new();
+    let mut grid = SpatialGrid::default();
+    let mut first_group = Vec::new();
+    for tick in 1..=3 {
+        // At 20 Hz the client may still acknowledge the same base after 150 ms.
+        // Introduce another 32 changes ahead of the previous group in priority order.
+        let start = 96 - 32 * tick;
+        for entity in &mut entities[start..start + 32] {
+            entity.state.pos.tr_base = Vec3::new(175.125, 9.75, 38.25);
+            entity.state.origin = entity.state.pos.tr_base;
+            entity.state.angles.y = 95.75;
+        }
+        grid.rebuild(&entities);
+        let frame = select_entities_with_dynamic_mtu(
+            &world, &grid, &entities, &observer, &mut state, &budget,
+        );
+        assert!(frame.wire_bytes_used <= budget.remaining_bytes);
+        assert_eq!(frame.entities.len(), entities.len());
+        if tick == 1 {
+            first_group.extend_from_slice(&frame.entities[64..]);
+            assert_ne!(first_group, &acked.entities[64..]);
+        } else {
+            assert_eq!(first_group, &frame.entities[64..]);
+        }
+        let snap = Snapshot {
+            message_num: 1 + tick as i32,
+            server_time: 1000 + 50 * tick as i32,
+            delta_num: acked.message_num,
+            entities: frame.entities,
+            valid: true,
+            ..Default::default()
+        };
+        let mut writer = MsgWriter::new(FRAGMENT_SIZE);
+        write_snapshot(&mut writer, &snap, Some(&acked), &baselines, budget.profile)
+            .expect("one datagram");
+        assert!(writer.len() < FRAGMENT_SIZE);
+    }
+}
+
+#[test]
 fn throttled_entity_carries_latest_sent_state_instead_of_older_acked_base() {
     let world = IbspCollisionWorld::empty();
     let baselines = BTreeMap::new();

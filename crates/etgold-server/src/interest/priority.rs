@@ -139,6 +139,7 @@ pub(super) struct WorkerScratch {
     updated_entities: Vec<EntityState>,
     emitted_enemies: Vec<i32>,
     deferred_enemies: Vec<i32>,
+    carry_bits: Vec<usize>,
     delta_writer: MsgWriter,
     tx_msg_writer: Option<MsgWriter>,
 }
@@ -157,6 +158,7 @@ impl WorkerScratch {
             updated_entities: Vec::new(),
             emitted_enemies: Vec::new(),
             deferred_enemies: Vec::new(),
+            carry_bits: Vec::new(),
             delta_writer: MsgWriter::new(DELTA_MEASURE_BUFFER_BYTES),
             tx_msg_writer: None,
         }
@@ -685,11 +687,55 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
         updated_entities,
         emitted_enemies,
         deferred_enemies,
+        carry_bits,
+        relevant_marks,
         delta_writer,
         ..
     } = scratch;
     updated_entities.clear();
     emitted_enemies.clear();
+
+    let last_sent_sorted = interest_state
+        .last_sent_entities
+        .windows(2)
+        .all(|w| w[0].number < w[1].number);
+    // A throttled entity still costs bits until the client acknowledges its most
+    // recently sent state (#184). Reserve those bits before spending the packet on
+    // fresh updates (#272). A fresh update replaces its own carry, never both.
+    let mut reserved_bits = 0usize;
+    carry_bits.clear();
+    if let Some(old) = old_ents_opt
+        && !interest_state.last_sent_entities.is_empty()
+    {
+        carry_bits.resize(entities.len(), 0);
+        let mut old_cursor = 0;
+        for last in &interest_state.last_sent_entities {
+            let num = last.number;
+            let Some(idx) = grid
+                .entity_index(num)
+                .filter(|&i| i < entities.len() && relevant_marks.is_marked(i))
+            else {
+                continue;
+            };
+            let ack = if old_is_sorted && last_sent_sorted {
+                advance_entity_state(old, &mut old_cursor, num)
+            } else {
+                find_entity_state(old, num, old_is_sorted)
+            };
+            if ack == Some(last) {
+                continue;
+            }
+            let from = ack.unwrap_or_else(|| {
+                lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline)
+            });
+            if let Some(bits) =
+                measure_delta_entity_bits(delta_writer, from, last, ack.is_none(), budget.profile)
+            {
+                carry_bits[idx] = bits;
+                reserved_bits += bits;
+            }
+        }
+    }
 
     for &(_score, idx, is_enemy) in eligible.iter() {
         if updated_entities.len() >= budget.max_entities {
@@ -736,9 +782,11 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             continue;
         };
 
-        if delta_bits > available_bits {
+        let other_carries = reserved_bits.saturating_sub(carry_bits.get(idx).copied().unwrap_or(0));
+        if delta_bits > available_bits.saturating_sub(other_carries) {
             continue;
         }
+        reserved_bits = other_carries;
         available_bits -= delta_bits;
         used_delta_bits += delta_bits;
         updated_entities.push(entity.state);
@@ -767,9 +815,11 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     // throttled update, then jump: it is re-timed once as a bounded `TR_LINEAR_STOP`
     // extrapolation when that fits the MTU budget.
     if let (Some(old), Some(old_ents)) = (budget.old_snap, old_ents_opt) {
+        // Only optional extrapolation can spend the remainder. If mandatory carries
+        // alone exceed a shrinking budget, preserve continuity instead of rolling back.
+        available_bits = available_bits.saturating_sub(reserved_bits);
         let fresh_count = updated_entities.len();
         let last_sent = std::mem::take(&mut interest_state.last_sent_entities);
-        let last_sent_sorted = last_sent.windows(2).all(|w| w[0].number < w[1].number);
         let mut fresh_cursor = 0usize;
         let mut old_cursor = 0usize;
         let mut last_cursor = 0usize;
@@ -796,35 +846,37 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
             let Some(base) = last_state.or(old_state) else {
                 continue;
             };
-            let acked = old_state == Some(base);
-            let is_player = grid
-                .entity_index(num)
-                .and_then(|idx| entities.get(idx))
-                .is_some_and(|e| e.state.number == num && e.is_player);
-            let carry = if acked && is_player {
-                extrapolated_carry_state(base, old.server_time).unwrap_or(*base)
-            } else {
-                *base
+            let Some(idx) = grid.entity_index(num) else {
+                continue;
             };
-            let (from_state, force) = match old_state {
-                // Byte-identical carry: `merge_carry_forward_entities` keeps it at 0 bits.
-                Some(prev) if *prev == carry => continue,
-                Some(prev) => (prev, false),
-                None => (
-                    lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline),
-                    true,
-                ),
+            if old_state != Some(base) {
+                // Already measured and reserved against this exact delta base above.
+                if let Some(&bits) = carry_bits.get(idx).filter(|&&bits| bits > 0) {
+                    used_delta_bits += bits;
+                    updated_entities.push(*base);
+                }
+                continue;
+            }
+            // An acknowledged unchanged state costs nothing in the merge. Only
+            // moving players may need a new delta for bounded extrapolation.
+            if !entities
+                .get(idx)
+                .is_some_and(|e| e.state.number == num && e.is_player)
+            {
+                continue;
+            }
+            let Some(carry) = extrapolated_carry_state(base, old.server_time) else {
+                continue;
             };
             let Some(delta_bits) =
-                measure_delta_entity_bits(delta_writer, from_state, &carry, force, budget.profile)
+                measure_delta_entity_bits(delta_writer, base, &carry, false, budget.profile)
             else {
                 continue;
             };
-            if acked && delta_bits > available_bits {
-                // Optional extrapolation does not fit: plain 0-bit carry instead.
+            if delta_bits > available_bits {
                 continue;
             }
-            available_bits = available_bits.saturating_sub(delta_bits);
+            available_bits -= delta_bits;
             used_delta_bits += delta_bits;
             updated_entities.push(carry);
         }
