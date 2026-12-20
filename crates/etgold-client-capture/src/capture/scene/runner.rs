@@ -14,6 +14,7 @@ use etgold_cgame::{SceneManifest, SceneManifestEntry, ScenePlan, ScenePreset, Sc
 use tracing::{info, warn};
 
 use super::super::super::LaunchArgs;
+use super::super::event_state::LiveEventState;
 use super::super::synthetic::SyntheticSceneState;
 use super::super::watch::{
     LastRenderStatus, ReplySink, SceneFileWatcher, WatchPollResult, format_reply_batch,
@@ -205,6 +206,23 @@ impl SceneRunnerState {
         });
     }
 
+    /// Updates the camera position and Euler angles in ET Z-up coordinates
+    /// (`cam pos <x y z> <pitch yaw roll> [fov]` or `cam cutscene ...`).
+    pub(in crate::capture) fn apply_cam_pos_angles(
+        &mut self,
+        pos: glam::Vec3,
+        angles: glam::Vec3,
+        fov_deg: Option<f32>,
+    ) {
+        let fov_deg = fov_deg.or_else(|| self.current_watch_pose().and_then(|p| p.fov_deg));
+        self.manual_cam_override = Some(ActiveScenePose {
+            pos,
+            look: None,
+            angles: Some(angles),
+            fov_deg,
+        });
+    }
+
     /// Updates the camera orientation override in ET Z-up Euler degrees
     /// (`cam angles <pitch yaw roll> [fov]`), keeping the current eye position.
     pub(in crate::capture) fn apply_cam_angles(
@@ -318,6 +336,9 @@ impl SceneRunnerState {
             if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
                 synthetic.activate(&item.entities, item.weather);
             }
+            if let Some(event_state) = ctx.event_state.as_deref_mut() {
+                event_state.activate(&item.state);
+            }
             outcome
         };
 
@@ -385,10 +406,13 @@ impl SceneRunnerState {
             return;
         };
 
-        if !self.watch_mode
-            && let Some(synthetic) = ctx.synthetic.as_deref_mut()
-        {
-            synthetic.deactivate();
+        if !self.watch_mode {
+            if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
+                synthetic.deactivate();
+            }
+            if let Some(event_state) = ctx.event_state.as_deref_mut() {
+                event_state.reset();
+            }
         }
         let (width, height) = ctx
             .windows
@@ -479,7 +503,7 @@ pub(in crate::capture) struct SceneBatchCtx<'w, 's> {
     pub(in crate::capture) launch: Res<'w, LaunchArgs>,
     config: Option<Res<'w, ConfigState>>,
     pub(super) map_vfs: Option<Res<'w, MapVfsResource>>,
-    pub(super) loaded: Res<'w, LoadedMapAssets>,
+    pub(in crate::capture) loaded: Res<'w, LoadedMapAssets>,
     map_load: Res<'w, MapLoadState>,
     pipelines_idle: Res<'w, PipelinesIdle>,
     pub(in crate::capture) cvars: ResMut<'w, CvarStore>,
@@ -487,7 +511,8 @@ pub(in crate::capture) struct SceneBatchCtx<'w, 's> {
     visual_lab: Option<Res<'w, VisualLabConfig>>,
     next_screen: ResMut<'w, NextState<UiScreen>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
-    synthetic: Option<ResMut<'w, SyntheticSceneState>>,
+    pub(in crate::capture) synthetic: Option<ResMut<'w, SyntheticSceneState>>,
+    pub(in crate::capture) event_state: Option<ResMut<'w, LiveEventState>>,
     decals: Option<ResMut<'w, crate::vfx::DecalPool>>,
     load_map: MessageWriter<'w, LoadMapRequest>,
     vid_restart: MessageWriter<'w, VidRestartEvent>,
@@ -722,6 +747,9 @@ pub(in crate::capture) fn scene_batch_system(
             if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
                 synthetic.drain_warnings(&mut warnings);
             }
+            if let Some(event_state) = ctx.event_state.as_deref_mut() {
+                event_state.drain_warnings(&mut warnings);
+            }
             if ctx.pipelines_idle.0.load(Ordering::Relaxed) {
                 idle_frames += 1;
             } else {
@@ -842,6 +870,9 @@ pub(in crate::capture) fn scene_batch_system(
             frames_waited += 1;
             if let Some(synthetic) = ctx.synthetic.as_deref_mut() {
                 synthetic.drain_warnings(&mut warnings);
+            }
+            if let Some(event_state) = ctx.event_state.as_deref_mut() {
+                event_state.drain_warnings(&mut warnings);
             }
             let done = result.lock().ok().and_then(|mut g| g.take());
             match done {

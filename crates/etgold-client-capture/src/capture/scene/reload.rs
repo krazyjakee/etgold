@@ -82,6 +82,7 @@ impl SceneRunnerState {
                 effective_cvars: BTreeMap::new(),
                 weather: None,
                 entities: Vec::new(),
+                state: etgold_cgame::SceneEventState::default(),
                 file_name,
             };
             (adhoc, true)

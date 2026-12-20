@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use glam::Vec3;
 
+use super::state::{SceneEventState, validate_scene_state};
 use super::types::{
     MAX_CVAR_NAME_LEN, MAX_CVARS_PER_SCOPE, MAX_FIXED_STEP_MS, MAX_IDENT_LEN, MAX_SCENE_FILE_BYTES,
     MAX_SCENE_FOV_DEG, MAX_SCENE_HEIGHT, MAX_SCENE_RENDERS, MAX_SCENE_SHOTS, MAX_SCENE_TIME_MS,
@@ -766,6 +767,10 @@ impl ScenePlan {
             None => None,
         };
         let entities = validate_entities(raw.entity, "top-level")?;
+        let state = match raw.state {
+            Some(raw_state) => validate_scene_state(raw_state, "top-level")?,
+            None => SceneEventState::default(),
+        };
 
         if raw.shot.is_empty() {
             return Err(ScenePlanError::EmptyShots);
@@ -903,6 +908,10 @@ impl ScenePlan {
                 combined.extend(shot_entities.iter().cloned());
                 validate_entity_caps(&combined, &shot_entities_scope)?;
             }
+            let shot_state = match raw_shot.state {
+                Some(rs) => Some(validate_scene_state(rs, &shot_entities_scope)?),
+                None => None,
+            };
 
             shots.push(SceneShot {
                 name: raw_shot.name,
@@ -915,6 +924,7 @@ impl ScenePlan {
                 variants,
                 weather: shot_weather,
                 entities: shot_entities,
+                state: shot_state,
             });
         }
 
@@ -931,6 +941,10 @@ impl ScenePlan {
             let mut effective_entities = Vec::with_capacity(entities.len() + shot.entities.len());
             effective_entities.extend(entities.iter().cloned());
             effective_entities.extend(shot.entities.iter().cloned());
+            let effective_state = match &shot.state {
+                Some(overlay) => state.merged_with(overlay),
+                None => state.clone(),
+            };
             if shot.variants.is_empty() {
                 let effective_cvars = merge_case_insensitive_cvars(&cvars, &shot.cvars);
                 bucket.push(SceneRenderItem {
@@ -946,6 +960,7 @@ impl ScenePlan {
                     effective_cvars,
                     weather: effective_weather,
                     entities: effective_entities,
+                    state: effective_state,
                     file_name: format!("{}.png", shot.name),
                 });
             } else {
@@ -965,6 +980,7 @@ impl ScenePlan {
                         effective_cvars,
                         weather: effective_weather,
                         entities: effective_entities.clone(),
+                        state: effective_state.clone(),
                         file_name: format!("{}_{}.png", shot.name, vname),
                     });
                 }
@@ -989,6 +1005,7 @@ impl ScenePlan {
             time,
             weather,
             entities,
+            state,
             shots,
             render_queue,
             map_order,

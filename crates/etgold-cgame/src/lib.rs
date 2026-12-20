@@ -118,9 +118,11 @@ pub use scene_entities::{
 };
 pub use scene_plan::{
     MAX_FIXED_STEP_MS, MAX_SCENE_TIME_MS, MIN_FIXED_STEP_MS, SCENE_SHOT_LOOK_DISTANCE,
-    SceneCvarValue, SceneManifest, SceneManifestEntry, ScenePlan, ScenePlanError, ScenePreset,
-    SceneRenderItem, SceneSettle, SceneShot, SceneTime, SceneTimeMode, angles_to_look_et,
-    format_scene_shot_toml, is_valid_scene_ident, vertical_fov_rad_to_et_fov_deg,
+    SceneAvalancheState, SceneBrushOverride, SceneCvarValue, SceneEventState, SceneFogState,
+    SceneManifest, SceneManifestEntry, ScenePickupState, ScenePlan, ScenePlanError, ScenePreset,
+    SceneRenderItem, SceneScenarioTeam, SceneSettle, SceneShot, SceneSpanState, SceneTime,
+    SceneTimeMode, SceneTrainPosition, angles_to_look_et, format_scene_shot_toml,
+    is_valid_scene_ident, vertical_fov_rad_to_et_fov_deg,
 };
 pub use skill_rating::{SkillRatingState, map_bias_percent, parse_imsr_pairs};
 pub use splines::{SplinePath, SplinePaths};

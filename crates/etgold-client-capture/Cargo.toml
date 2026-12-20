@@ -13,10 +13,12 @@ workspace = true
 
 [dependencies]
 bevy.workspace = true
+etgold-bsp.workspace = true
 etgold-cgame.workspace = true
 etgold-client-lib.workspace = true
 etgold-cvar.workspace = true
 etgold-models.workspace = true
+etgold-net.workspace = true
 etgold-vfs.workspace = true
 glam.workspace = true
 tracing.workspace = true

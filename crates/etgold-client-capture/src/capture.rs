@@ -17,6 +17,7 @@ use crate::ui::{CvarStore, JoinFlowState, UiOverlays, UiScreen};
 
 use super::{LaunchArgs, ProcessLaunchTiming};
 
+mod event_state;
 mod sample_ui;
 mod scene;
 mod synthetic;
@@ -99,6 +100,7 @@ pub fn configure(app: &mut App) {
         // Normal interactive play: skip registering the 11 capture/automation systems entirely.
         app.init_resource::<ScreenshotCaptureState>();
         app.init_resource::<synthetic::SyntheticSceneState>();
+        app.init_resource::<event_state::LiveEventState>();
         app.insert_resource(PipelinesIdle::default());
         return;
     }
@@ -142,6 +144,7 @@ pub fn configure(app: &mut App) {
     }
     app.init_resource::<ScreenshotCaptureState>();
     app.init_resource::<synthetic::SyntheticSceneState>();
+    app.init_resource::<event_state::LiveEventState>();
     app.add_systems(
         Update,
         (
@@ -176,6 +179,9 @@ pub fn configure(app: &mut App) {
                 .before(crate::vfx::fragments::spawn_player_gibs_system)
                 .before(crate::bridge::world::sync_live_entities_system)
                 .before(crate::vfx::seed_deterministic_hanabi_effects_system),
+            event_state::sync_scene_event_state_system
+                .after(synthetic::inject_synthetic_scene_system)
+                .before(crate::bridge::world::sync_live_entities_system),
             apply_launch_camera_system
                 .after(crate::bridge::world::sync_live_camera_system)
                 .after(crate::bridge::offline::offline_pmove_system)
