@@ -45,9 +45,11 @@ pub(crate) use pipeline::{MapLoadProgress, MapLoadStep};
 pub use pipeline::{
     MapLoadState, StartupModelPrewarmState, evict_stale_map_textures_system,
     handle_load_map_requests_system, handle_vid_restart_system,
-    prewarm_stock_models_on_startup_system,
+    prewarm_stock_models_on_startup_system, should_run_evict_stale_map_textures,
+    should_run_map_loader, should_run_vid_restart,
 };
 pub(crate) use prepare::should_skip_shadow_caster;
+pub(in crate::render) use prepare::{load_worker_threads, parallel_map_chunks};
 use prepare::{MapLoadJob, prepare_map};
 use pvs::build_face_cluster_map;
 pub use pvs::{

@@ -48,7 +48,9 @@ pub use lod::{
 };
 pub use prefabs::{glb_scene_parts, read_glb_scene};
 pub use probes::{EgwProbeGridState, EgwProbeLit};
-pub use spawn::{EgwSpawnAssets, EgwSpawnCompanionState, spawn_egw_world_system};
+pub use spawn::{
+    EgwSpawnAssets, EgwSpawnCompanionState, should_run_spawn_egw_world, spawn_egw_world_system,
+};
 pub use streaming::{
     update_egw_sky_ceiling_system, update_egw_world_instance_lod_system,
     update_egw_world_streaming_system,
@@ -59,8 +61,12 @@ pub use terrain_mesh::{
 };
 pub use water::{EgwWaterState, EgwWaterSurface, EgwWaterVolume};
 
-use materials::{PreparedTerrainMaterial, load_egw_rgba_image, prepare_egw_materials_off_thread};
-use prefabs::parse_unique_bsp_prefabs_off_thread;
+pub(in crate::render) use materials::load_egw_rgba_image;
+use materials::{PreparedTerrainMaterial, prepare_egw_materials_off_thread};
+use prefabs::{
+    PreparedVistaGlb, parse_unique_bsp_prefabs_off_thread, prepare_bsp_prefab_textures_off_thread,
+    prepare_vista_glb_off_thread,
+};
 use streaming::EgwServerViewLimitsCache;
 use terrain_mesh::TerrainTileStyle;
 
@@ -643,9 +649,9 @@ fn distance_to_aabb(p: Vec3, a: Vec3, b: Vec3) -> f32 {
 pub struct EgwWorldAssets {
     /// Parsed `.egw` manifest.
     pub manifest: EgwManifest,
-    /// Heightfield tiles with their decoded `EHF1` samples (tiles that failed to decode are
+    /// Heightfield tiles with their shared decoded `EHF1` samples (tiles that failed to decode are
     /// skipped and logged).
-    pub tiles: Vec<(EgwHeightfieldTile, EgwHeightfieldTileData)>,
+    pub tiles: Vec<(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)>,
 }
 
 /// Load and validate the optional per-tile `ECM1` cutout mask sidecar for `tile`.
@@ -685,7 +691,8 @@ fn load_tile_cutout_mask(
 
 /// Heavy `.egw` render inputs prepared off the main thread inside [`load_egw_world`] (which runs
 /// on `AsyncComputeTaskPool` via `bsp_loader::prepare::prepare_map`) and consumed once by
-/// [`spawn_egw_world_system`] so map entry does not stall the main thread.
+/// [`stock::prepare_egw_stock_assets_system`] and [`spawn_egw_world_system`] so map entry does
+/// not stall the main thread.
 struct PreparedEgwAssets {
     tile_cutouts: HashMap<usize, Arc<EgwHeightfieldCutoutMask>>,
     tile_splats: HashMap<usize, Arc<image::RgbaImage>>,
@@ -694,12 +701,28 @@ struct PreparedEgwAssets {
     grass_mask: Option<Arc<image::RgbaImage>>,
     decoded_materials: HashMap<String, PreparedTerrainMaterial>,
     prefab_bsps: HashMap<String, Arc<BspMap>>,
+    prefab_textures: HashMap<String, Image>,
     surface_table: Option<Arc<EgwSurfaceTable>>,
     skybox_3d: Option<EgwSkybox3d>,
+    vista_glb: Option<PreparedVistaGlb>,
     probe_grid: Option<etgold_bsp::EgwProbeGrid>,
     cover_brush_chunks: Option<Vec<props::ChunkedCoverBrushMesh>>,
     cover_brush_skipped: HashSet<usize>,
     baked_impostors: HashMap<String, Option<impostor::BakedImpostorAtlas>>,
+    parsed_glb_scenes: HashMap<String, Arc<etgold_models::GlbScene>>,
+    prepared_glb_meshes: HashMap<String, Vec<Option<(Mesh, bool)>>>,
+    prefetched_q3_models: HashMap<String, Arc<etgold_models::Md3LodSet>>,
+    q3_texture_averages: stock::Q3TextureAverageCache,
+}
+
+/// Off-thread parsed stock-model & surface inputs handed to
+/// [`stock::prepare_egw_stock_assets_system`] right before [`spawn_egw_world_system`].
+pub(super) struct PreparedEgwStockPayload {
+    pub(super) surface_table: Option<Arc<EgwSurfaceTable>>,
+    pub(super) parsed_glb_scenes: HashMap<String, Arc<etgold_models::GlbScene>>,
+    pub(super) prepared_glb_meshes: HashMap<String, Vec<Option<(Mesh, bool)>>>,
+    pub(super) prefetched_q3_models: HashMap<String, Arc<etgold_models::Md3LodSet>>,
+    pub(super) q3_texture_averages: stock::Q3TextureAverageCache,
 }
 
 impl PreparedEgwAssets {
@@ -773,14 +796,59 @@ fn take_prepared_egw_assets(fingerprint: u64) -> Option<PreparedEgwAssets> {
         .and_then(|mut guard| guard.remove(&fingerprint))
 }
 
-/// Share the off-thread parsed `.egwsurf` surface table with
-/// [`stock::prepare_egw_stock_assets_system`] (which runs right before
-/// [`spawn_egw_world_system`]) without consuming the staged assets.
-pub(super) fn peek_prepared_surface_table(fingerprint: u64) -> Option<Arc<EgwSurfaceTable>> {
+/// Fingerprint identifying a loaded [`EgwWorldAssets`] in the off-thread prepared cache.
+pub(in crate::render) fn egw_world_fingerprint(assets: &EgwWorldAssets) -> u64 {
+    egw_manifest_fingerprint(&assets.manifest, assets.tiles.len())
+}
+
+/// Shares the off-thread parsed `.glb` prop scenes, `.egwsurf` surface table, and `.md3`/`.mdc`
+/// models with `bsp_loader::prepare::scenery` without consuming or cloning scene payloads.
+#[allow(clippy::type_complexity)]
+pub(in crate::render) fn peek_prepared_egw_scenery_inputs(
+    fingerprint: u64,
+) -> Option<(
+    HashMap<String, Arc<etgold_models::GlbScene>>,
+    Option<Arc<EgwSurfaceTable>>,
+    HashMap<String, Arc<etgold_models::Md3LodSet>>,
+)> {
     prepared_egw_cache().lock().ok().and_then(|guard| {
+        guard.get(&fingerprint).map(|p| {
+            (
+                p.parsed_glb_scenes.clone(),
+                p.surface_table.as_ref().map(Arc::clone),
+                p.prefetched_q3_models.clone(),
+            )
+        })
+    })
+}
+
+/// Records off-thread computed Q3 diffuse linear RGB averages onto the staged
+/// [`PreparedEgwAssets`] entry so `prepare_egw_stock_assets_system` never re-reads VFS textures.
+pub(in crate::render) fn store_prepared_q3_texture_averages(
+    fingerprint: u64,
+    averages: stock::Q3TextureAverageCache,
+) {
+    if let Ok(mut guard) = prepared_egw_cache().lock()
+        && let Some(prepared) = guard.get_mut(&fingerprint)
+    {
+        prepared.q3_texture_averages = averages;
+    }
+}
+
+/// Takes the off-thread parsed stock-model & mesh payload for
+/// [`stock::prepare_egw_stock_assets_system`] while retaining the rest of [`PreparedEgwAssets`]
+/// (including `surface_table`) for [`spawn_egw_world_system`].
+pub(super) fn take_prepared_stock_payload(fingerprint: u64) -> Option<PreparedEgwStockPayload> {
+    prepared_egw_cache().lock().ok().and_then(|mut guard| {
         guard
-            .get(&fingerprint)
-            .and_then(|p| p.surface_table.as_ref().map(Arc::clone))
+            .get_mut(&fingerprint)
+            .map(|p| PreparedEgwStockPayload {
+                surface_table: p.surface_table.as_ref().map(Arc::clone),
+                parsed_glb_scenes: std::mem::take(&mut p.parsed_glb_scenes),
+                prepared_glb_meshes: std::mem::take(&mut p.prepared_glb_meshes),
+                prefetched_q3_models: std::mem::take(&mut p.prefetched_q3_models),
+                q3_texture_averages: std::mem::take(&mut p.q3_texture_averages),
+            })
     })
 }
 
@@ -805,7 +873,14 @@ pub fn load_egw_world(
     vfs: &etgold_vfs::Vfs,
     map_name: &str,
 ) -> Option<(EgwWorldAssets, etgold_physics::EgwCollisionWorld)> {
-    load_egw_world_for_render(vfs, map_name, None, Default::default(), &Default::default())
+    load_egw_world_for_render(
+        vfs,
+        map_name,
+        None,
+        Default::default(),
+        true,
+        &Default::default(),
+    )
 }
 
 pub(super) fn load_egw_world_for_render(
@@ -813,8 +888,11 @@ pub(super) fn load_egw_world_for_render(
     map_name: &str,
     shaders: Option<&etgold_shader::ShaderLibrary>,
     quality: crate::render::image_quality::TextureQuality,
+    want_tangents: bool,
     progress: &super::bsp_loader::MapLoadProgress,
 ) -> Option<(EgwWorldAssets, etgold_physics::EgwCollisionWorld)> {
+    use crate::render::bsp_loader::{load_worker_threads, parallel_map_chunks};
+
     if !vfs.exists(&format!("maps/{map_name}.egw")) {
         return None;
     }
@@ -825,52 +903,95 @@ pub(super) fn load_egw_world_for_render(
             return None;
         }
     };
+    let workers = load_worker_threads();
     progress.set(super::bsp_loader::MapLoadStep::Terrain);
-    let mut tiles = Vec::with_capacity(manifest.tiles.len());
-    let mut colliders = Vec::with_capacity(manifest.tiles.len());
+
+    struct DecodedTile {
+        tile: EgwHeightfieldTile,
+        data: Arc<EgwHeightfieldTileData>,
+        collider: etgold_physics::EgwHeightfieldData,
+        cutout_mask: Option<Arc<EgwHeightfieldCutoutMask>>,
+        splat: Option<Arc<image::RgbaImage>>,
+    }
+
+    let manifest_ref = &manifest;
+    let decoded_tiles: Vec<DecodedTile> = parallel_map_chunks(
+        manifest.tiles.clone(),
+        workers,
+        |chunk| {
+            let mut local = Vec::with_capacity(chunk.len());
+            for tile in chunk {
+                let decoded = vfs
+                    .read_bytes(&tile.height_path)
+                    .map_err(|err| err.to_string())
+                    .and_then(|bytes| {
+                        EgwHeightfieldTileData::decode_ehf(&bytes).map_err(|e| e.to_string())
+                    });
+                match decoded {
+                    Ok(data) => {
+                        let mut entry =
+                            etgold_physics::EgwHeightfieldData::new(tile.clone(), data.clone());
+                        let cutout_mask =
+                            load_tile_cutout_mask(vfs, map_name, &tile, &data).map(|mask| {
+                                entry = entry.with_cutout_mask(mask.clone());
+                                Arc::new(mask)
+                            });
+                        let layer_flags = manifest_ref.resolve_tile_layer_surface_flags(&tile);
+                        let splat = tile
+                            .splat_path
+                            .as_deref()
+                            .and_then(|splat_path| load_egw_rgba_image(vfs, splat_path))
+                            .map(|splat| {
+                                if !layer_flags.is_empty() {
+                                    let active_layers = if tile.material_layers.is_empty() {
+                                        manifest_ref
+                                            .materials
+                                            .len()
+                                            .max(layer_flags.len())
+                                            .clamp(1, 4)
+                                    } else {
+                                        tile.material_layers.len().clamp(1, 4)
+                                    };
+                                    entry = entry.with_rgba_splat(
+                                        splat.width(),
+                                        splat.height(),
+                                        splat.as_raw(),
+                                        active_layers,
+                                    );
+                                }
+                                Arc::new(splat)
+                            });
+                        local.push(DecodedTile {
+                            tile,
+                            data: Arc::new(data),
+                            collider: entry,
+                            cutout_mask,
+                            splat,
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!(map = %map_name, tile = %tile.height_path, %err, "skipping heightfield tile");
+                    }
+                }
+            }
+            local
+        },
+    );
+
+    let mut tiles = Vec::with_capacity(decoded_tiles.len());
+    let mut colliders = Vec::with_capacity(decoded_tiles.len());
     let mut tile_cutouts: HashMap<usize, Arc<EgwHeightfieldCutoutMask>> = HashMap::new();
     let mut tile_splats: HashMap<usize, Arc<image::RgbaImage>> = HashMap::new();
-    for tile in &manifest.tiles {
-        let decoded = vfs
-            .read_bytes(&tile.height_path)
-            .map_err(|err| err.to_string())
-            .and_then(|bytes| {
-                EgwHeightfieldTileData::decode_ehf(&bytes).map_err(|e| e.to_string())
-            });
-        match decoded {
-            Ok(data) => {
-                let tile_idx = tiles.len();
-                let mut entry = etgold_physics::EgwHeightfieldData::new(tile.clone(), data.clone());
-                if let Some(cutout_mask) = load_tile_cutout_mask(vfs, map_name, tile, &data) {
-                    entry = entry.with_cutout_mask(cutout_mask.clone());
-                    tile_cutouts.insert(tile_idx, Arc::new(cutout_mask));
-                }
-                let layer_flags = manifest.resolve_tile_layer_surface_flags(tile);
-                if let Some(splat_path) = tile.splat_path.as_deref()
-                    && let Some(splat) = load_egw_rgba_image(vfs, splat_path)
-                {
-                    if !layer_flags.is_empty() {
-                        let active_layers = if tile.material_layers.is_empty() {
-                            manifest.materials.len().max(layer_flags.len()).clamp(1, 4)
-                        } else {
-                            tile.material_layers.len().clamp(1, 4)
-                        };
-                        entry = entry.with_rgba_splat(
-                            splat.width(),
-                            splat.height(),
-                            splat.as_raw(),
-                            active_layers,
-                        );
-                    }
-                    tile_splats.insert(tile_idx, Arc::new(splat));
-                }
-                colliders.push(entry);
-                tiles.push((tile.clone(), data));
-            }
-            Err(err) => {
-                tracing::warn!(map = %map_name, tile = %tile.height_path, %err, "skipping heightfield tile");
-            }
+    for decoded in decoded_tiles {
+        let tile_idx = tiles.len();
+        if let Some(mask) = decoded.cutout_mask {
+            tile_cutouts.insert(tile_idx, mask);
         }
+        if let Some(splat) = decoded.splat {
+            tile_splats.insert(tile_idx, splat);
+        }
+        colliders.push(decoded.collider);
+        tiles.push((decoded.tile, decoded.data));
     }
     let mut world = etgold_physics::EgwCollisionWorld::from_manifest(&manifest, colliders);
     let prefab_bsps = parse_unique_bsp_prefabs_off_thread(vfs, map_name, &manifest.bsp_prefabs);
@@ -882,10 +1003,19 @@ pub(super) fn load_egw_world_for_render(
             );
         }
     }
+    let prefab_textures = prepare_bsp_prefab_textures_off_thread(vfs, &prefab_bsps);
 
     progress.set(super::bsp_loader::MapLoadStep::Materials);
+    let gpu_terrain_env = std::env::var(terrain_material::EGW_TERRAIN_SHADER_ENV).ok();
+    let gpu_terrain = terrain_material::gpu_terrain_enabled(None, gpu_terrain_env.as_deref());
     let materials_started = std::time::Instant::now();
-    let decoded_materials = prepare_egw_materials_off_thread(vfs, &manifest.materials, quality);
+    let decoded_materials = prepare_egw_materials_off_thread(
+        vfs,
+        shaders,
+        &manifest.materials,
+        quality,
+        gpu_terrain,
+    );
     let materials_ms = materials_started.elapsed().as_millis();
     let surface_table = EgwSurfaceTable::load_from_vfs(vfs, map_name)
         .and_then(Result::ok)
@@ -896,72 +1026,145 @@ pub(super) fn load_egw_world_for_render(
         .and_then(|p| load_egw_rgba_image(vfs, p))
         .map(Arc::new);
     let world_tile_grid = Arc::new(terrain_normals::WorldTileGrid::build(&tiles));
-    let gpu_terrain_env = std::env::var(terrain_material::EGW_TERRAIN_SHADER_ENV).ok();
-    let tile_height_data_images =
-        if terrain_material::gpu_terrain_enabled(None, gpu_terrain_env.as_deref()) {
-            let splat_indices: Vec<usize> = (0..tiles.len())
-                .filter(|idx| tile_splats.contains_key(idx))
-                .collect();
-            if splat_indices.len() <= 1 {
-                let mut out = HashMap::with_capacity(splat_indices.len());
-                for idx in splat_indices {
-                    let (tile, data) = &tiles[idx];
-                    out.insert(
-                        idx,
-                        terrain_quadtree::build_tile_terrain_data_image_indexed(
-                            tile,
-                            data,
-                            &manifest.sun,
-                            &tiles,
-                            &world_tile_grid,
-                            Some(idx),
-                        ),
-                    );
-                }
-                out
-            } else {
-                let worker_count = std::thread::available_parallelism()
-                    .map_or(2, usize::from)
-                    .min(splat_indices.len())
-                    .max(1);
-                let chunk_size = splat_indices.len().div_ceil(worker_count);
-                let sun = &manifest.sun;
-                let tiles_ref = &tiles;
-                let grid_ref = world_tile_grid.as_ref();
-                std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(worker_count);
-                    for chunk in splat_indices.chunks(chunk_size) {
-                        handles.push(scope.spawn(move || {
-                            let mut local = Vec::with_capacity(chunk.len());
-                            for &idx in chunk {
-                                let (tile, data) = &tiles_ref[idx];
-                                let img = terrain_quadtree::build_tile_terrain_data_image_indexed(
-                                    tile,
-                                    data,
-                                    sun,
-                                    tiles_ref,
-                                    grid_ref,
-                                    Some(idx),
-                                );
-                                local.push((idx, img));
-                            }
-                            local
-                        }));
-                    }
-                    let mut out = HashMap::with_capacity(splat_indices.len());
-                    for handle in handles {
-                        if let Ok(local) = handle.join() {
-                            for (idx, img) in local {
-                                out.insert(idx, img);
-                            }
-                        }
-                    }
-                    out
-                })
+    let tile_height_data_images = if gpu_terrain {
+        let splat_indices: Vec<usize> = (0..tiles.len())
+            .filter(|idx| tile_splats.contains_key(idx))
+            .collect();
+        if splat_indices.len() <= 1 {
+            let mut out = HashMap::with_capacity(splat_indices.len());
+            for idx in splat_indices {
+                let (tile, data) = &tiles[idx];
+                out.insert(
+                    idx,
+                    terrain_quadtree::build_tile_terrain_data_image_indexed(
+                        tile,
+                        data,
+                        &manifest.sun,
+                        &tiles,
+                        &world_tile_grid,
+                        Some(idx),
+                    ),
+                );
             }
+            out
         } else {
-            HashMap::new()
-        };
+            let sun = &manifest.sun;
+            let tiles_ref = &tiles;
+            let grid_ref = world_tile_grid.as_ref();
+            parallel_map_chunks(splat_indices, workers, |chunk| {
+                let mut local = Vec::with_capacity(chunk.len());
+                for idx in chunk {
+                    let (tile, data) = &tiles_ref[idx];
+                    let img = terrain_quadtree::build_tile_terrain_data_image_indexed(
+                        tile,
+                        data,
+                        sun,
+                        tiles_ref,
+                        grid_ref,
+                        Some(idx),
+                    );
+                    local.push((idx, img));
+                }
+                local
+            })
+            .into_iter()
+            .collect()
+        }
+    } else {
+        HashMap::new()
+    };
+
+    // Parse every unique `.glb` prop (primary + LODs) and `.md3`/`.mdc` prop ONCE off-thread and
+    // prebuild `.glb` primitive meshes + MikkTSpace tangents in parallel so impostor baking,
+    // scenery texture staging, and `prepare_egw_stock_assets_system` never re-read PK3s or run
+    // MikkTSpace on the main thread.
+    let mut seen_glb: HashSet<&str> = HashSet::new();
+    let mut seen_q3_models: HashSet<&str> = HashSet::new();
+    let mut glb_paths: Vec<&str> = Vec::new();
+    let mut q3_model_paths: Vec<&str> = Vec::new();
+    for inst in &manifest.instances {
+        let paths = std::iter::once(inst.model_path.as_str())
+            .chain(inst.lod_models.iter().map(|lod| lod.model_path.as_str()));
+        for path in paths {
+            if stock::is_q3_model_path(path) {
+                if seen_q3_models.insert(path) {
+                    q3_model_paths.push(path);
+                }
+            } else if seen_glb.insert(path) {
+                glb_paths.push(path);
+            }
+        }
+    }
+
+    let parsed_glb_scenes: HashMap<String, Arc<etgold_models::GlbScene>> =
+        parallel_map_chunks(glb_paths, workers, |chunk| {
+            chunk
+                .into_iter()
+                .filter_map(|path| Some((path.to_owned(), Arc::new(read_glb_scene(vfs, path)?))))
+                .collect()
+        })
+        .into_iter()
+        .collect();
+
+    let prefetched_q3_models: HashMap<String, Arc<etgold_models::Md3LodSet>> =
+        parallel_map_chunks(q3_model_paths, workers, |chunk| {
+            chunk
+                .into_iter()
+                .filter_map(|path| {
+                    let set = etgold_models::Md3LodSet::load_from_vfs(vfs, path).ok()?;
+                    Some((path.to_owned(), Arc::new(set)))
+                })
+                .collect()
+        })
+        .into_iter()
+        .collect();
+
+    let glb_mesh_inputs: Vec<(String, Arc<etgold_models::GlbScene>)> = parsed_glb_scenes
+        .iter()
+        .map(|(path, scene)| (path.clone(), Arc::clone(scene)))
+        .collect();
+    let prepared_glb_meshes: HashMap<String, Vec<Option<(Mesh, bool)>>> =
+        parallel_map_chunks(glb_mesh_inputs, workers, |chunk| {
+            chunk
+                .into_iter()
+                .map(|(path, scene)| {
+                    let prim_meshes: Vec<Option<(Mesh, bool)>> = scene
+                        .primitives
+                        .iter()
+                        .map(|prim| {
+                            let mat = prim.material.and_then(|i| scene.materials.get(i));
+                            let q3_name = mat
+                                .and_then(|m| m.name.as_deref())
+                                .filter(|n| stock::is_q3_material_name(n));
+                            if let Some(name) = q3_name
+                                && shaders
+                                    .and_then(|lib| lib.get(name.trim()))
+                                    .is_some_and(etgold_shader::ShaderDef::is_nodraw)
+                            {
+                                return None;
+                            }
+                            let with_tangents = if q3_name.is_some() {
+                                want_tangents
+                            } else {
+                                mat.and_then(|m| m.normal_texture)
+                                    .and_then(|t| scene.images.get(t.image))
+                                    .is_some()
+                            };
+                            let mesh =
+                                crate::render::models::glb_primitive_to_bevy_mesh_with_tangents(
+                                    prim,
+                                    with_tangents,
+                                );
+                            Some((mesh, with_tangents))
+                        })
+                        .collect();
+                    (path, prim_meshes)
+                })
+                .collect()
+        })
+        .into_iter()
+        .collect();
+
     let impostors_started = std::time::Instant::now();
     let impostor_env = std::env::var(impostor::EGW_OCTAHEDRAL_IMPOSTORS_ENV).ok();
     let baked_impostors = if impostor::octahedral_impostors_enabled(None, impostor_env.as_deref()) {
@@ -980,52 +1183,35 @@ pub(super) fn load_egw_world_for_render(
         if imp_paths.is_empty() {
             HashMap::new()
         } else {
-            let worker_count = std::thread::available_parallelism()
-                .map_or(2, usize::from)
-                .min(imp_paths.len())
-                .max(1);
-            let chunk_size = imp_paths.len().div_ceil(worker_count);
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(worker_count);
-                for chunk in imp_paths.chunks(chunk_size) {
-                    handles.push(scope.spawn(move || {
-                        let mut local: Vec<(String, Option<impostor::BakedImpostorAtlas>)> =
-                            Vec::new();
-                        for &path in chunk {
-                            let Some(scene) = read_glb_scene(vfs, path) else {
-                                continue;
-                            };
-                            let has_q3_mat = scene
-                                .materials
-                                .iter()
-                                .any(|m| m.name.as_deref().is_some_and(stock::is_q3_material_name));
-                            if has_q3_mat && shaders.is_none() {
-                                // Callers without shaders defer Q3 cutouts to world spawn.
-                                continue;
-                            }
-                            let info = props::EgwPropModelInfo::from_scene(&scene);
-                            let atlas = impostor::bake_hemi_octahedral_atlas_from_vfs(
-                                &scene,
-                                info.as_ref(),
-                                impostor::IMPOSTOR_ATLAS_GRID,
-                                impostor::IMPOSTOR_CELL_PIXELS,
-                                shaders.map(|lib| (vfs, lib)),
-                            );
-                            local.push((path.to_owned(), atlas));
-                        }
-                        local
-                    }));
-                }
-                let mut out = HashMap::new();
-                for handle in handles {
-                    if let Ok(local) = handle.join() {
-                        for (path, atlas) in local {
-                            out.insert(path, atlas);
-                        }
+            let parsed_ref = &parsed_glb_scenes;
+            parallel_map_chunks(imp_paths, workers, |chunk| {
+                let mut local: Vec<(String, Option<impostor::BakedImpostorAtlas>)> = Vec::new();
+                for path in chunk {
+                    let Some(scene) = parsed_ref.get(path) else {
+                        continue;
+                    };
+                    let has_q3_mat = scene
+                        .materials
+                        .iter()
+                        .any(|m| m.name.as_deref().is_some_and(stock::is_q3_material_name));
+                    if has_q3_mat && shaders.is_none() {
+                        // Callers without shaders defer Q3 cutouts to world spawn.
+                        continue;
                     }
+                    let info = props::EgwPropModelInfo::from_scene(scene);
+                    let atlas = impostor::bake_hemi_octahedral_atlas_from_vfs(
+                        scene,
+                        info.as_ref(),
+                        impostor::IMPOSTOR_ATLAS_GRID,
+                        impostor::IMPOSTOR_CELL_PIXELS,
+                        shaders.map(|lib| (vfs, lib)),
+                    );
+                    local.push((path.to_owned(), atlas));
                 }
-                out
+                local
             })
+            .into_iter()
+            .collect()
         }
     } else {
         HashMap::new()
@@ -1043,6 +1229,11 @@ pub(super) fn load_egw_world_for_render(
         }
         None => None,
     };
+    let vista_glb = skybox_3d
+        .as_ref()
+        .map(|sky| sky.model_path.trim())
+        .filter(|path| !path.is_empty())
+        .and_then(|path| prepare_vista_glb_off_thread(vfs, path));
     let probe_grid = probes::load_egw_probe_grid(vfs, &manifest, map_name);
     let mut cover_brush_skipped: HashSet<usize> = HashSet::new();
     if let Some(table) = surface_table.as_deref() {
@@ -1070,12 +1261,18 @@ pub(super) fn load_egw_world_for_render(
             grass_mask,
             decoded_materials,
             prefab_bsps,
+            prefab_textures,
             surface_table,
             skybox_3d,
+            vista_glb,
             probe_grid,
             cover_brush_chunks,
             cover_brush_skipped,
             baked_impostors,
+            parsed_glb_scenes,
+            prepared_glb_meshes,
+            prefetched_q3_models,
+            q3_texture_averages: HashMap::new(),
         },
     );
 
