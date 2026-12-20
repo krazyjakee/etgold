@@ -246,6 +246,14 @@ fn md3_surfaces_with_deform_shaders_register_model_deforms() {
         settings: &settings,
         material_cache: None,
     };
+    // Stock construction markers have no embedded shaders. The support
+    // must still draw when its only material comes from a separate skin.
+    let mut support = Md3Model::from_bytes(&synthetic_static_md3_bytes()).unwrap();
+    support.surfaces[0].name = "tools".into();
+    support.surfaces[0].shaders[0].name.clear();
+    let skin = SkinMapping::parse("tools,models/mapobjects/cmarker/pole").unwrap();
+    let support_parts = md3_parts_q3_or_custom(&support, 0, Some(&skin), None, &mut ctx);
+    assert_eq!(support_parts.len(), 1);
     let parts = md3_parts_q3(&model, 0, None, &mut ctx);
     assert_eq!(parts.len(), 2);
     // Only the waving flag surface is driven by the CPU deform system.

@@ -2302,3 +2302,164 @@ win=true
     assert!(host.world_ents.hold_winner().is_none());
     assert_eq!(read(&bridge)[0].elapsed, 0);
 }
+
+#[test]
+fn shared_bsp_nest_swaps_the_whole_site_for_either_engineer_and_restores_it() {
+    // Railgun-style nest: one brush-only trigger, two builds, one gun and
+    // separate skinned models for the animated flag and its support.
+    let ents = r#"
+        { "classname" "trigger_objective_info" "target" "Nest" "model" "*1" "spawnflags" "3" }
+        { "classname" "func_constructible" "targetname" "nest" "scriptname" "blue"
+          "spawnflags" "8" "model" "*2" }
+        { "classname" "func_constructible" "targetname" "nest" "scriptname" "red"
+          "spawnflags" "4" "model" "*3" }
+        { "classname" "misc_constructiblemarker" "targetname" "clip" "model" "*4" }
+        { "classname" "misc_gamemodel" "targetname" "base" "model" "models/base.md3"
+          "origin" "500 0 0" "skin" "models/base.skin" }
+        { "classname" "misc_gamemodel" "targetname" "flag" "model" "models/flag.md3"
+          "origin" "500 0 44" "skin" "models/flag.skin" "modelscale" "0.4" "frames" "190" }
+        { "classname" "misc_mg42" "targetname" "gun" "origin" "600 0 0" }
+    "#;
+    let trigger = inline_box_model([450., -50., 0.], [550., 50., 80.]);
+    let hull = inline_box_model([570., -20., 0.], [600., 20., 40.]);
+    let clip = inline_box_model([480., -20., 0.], [520., 20., 40.]);
+    let mut bridge = MiniBridge::new(world_with_models(
+        vec![],
+        vec![trigger, hull.clone(), hull, clip],
+        ents,
+    ));
+    bridge.script = Some(
+        r#"
+        blue {
+            trigger setup { trigger site reset }
+            built final { trigger site open }
+        }
+        red {
+            trigger setup { trigger site reset }
+            built final { trigger site open }
+        }
+        site {
+            trigger reset {
+                setstate base default
+                setstate flag default
+                setstate clip default
+                setstate gun invisible
+            }
+            trigger open {
+                setstate base invisible
+                setstate flag invisible
+                setstate clip invisible
+                setstate gun default
+            }
+        }
+        "#,
+    );
+    let mut host = host_with_pool();
+    host.objectives_init(ents, 0, &mut bridge);
+    host.mg42_init(ents, 0, &mut bridge);
+    host.world_ents_init(ents, 0, &mut bridge);
+    // A distant joiner's first snapshot must include both pieces even if
+    // their individual origins would normally be culled or staggered.
+    let first_snapshot = |host: &NativeVehicleGameHost, bridge: &MiniBridge| {
+        use crate::interest::{
+            ClientInterestState, DEFAULT_CELL_SIZE, ObserverView, SpatialGrid,
+            select_entities_for_observer,
+        };
+        let states = host.world_ent_tracked();
+        let mut grid = SpatialGrid::new(DEFAULT_CELL_SIZE);
+        grid.rebuild(&states);
+        let observer = ObserverView {
+            client_num: 0,
+            eye_origin: Vec3::new(-1500., 0., 64.),
+            chase_camera: None,
+            velocity: Vec3::ZERO,
+            team: EntityTeam::Allies,
+            view_distance: 1024.,
+            byte_budget: 1200,
+        };
+        let (snapshot, _) = select_entities_for_observer(
+            bridge.collision_world(),
+            &grid,
+            &states,
+            &observer,
+            &mut ClientInterestState::new(),
+        );
+        snapshot
+    };
+    let check = |host: &NativeVehicleGameHost, bridge: &MiniBridge, brush: i32| {
+        let unbuilt = brush == 4;
+        let states = host.world_ent_tracked();
+        let models: Vec<_> = first_snapshot(host, bridge)
+            .into_iter()
+            .filter(|e| e.e_type == 19)
+            .collect();
+        assert_eq!(models.len(), if unbuilt { 2 } else { 0 });
+        if unbuilt {
+            for (name, frames, scale) in [("base", 0, 1.), ("flag", 190, 0.4)] {
+                let part = models.iter().find(|e| e.torso_anim == frames).unwrap();
+                assert_eq!(part.angles2, Vec3::splat(scale));
+                assert_eq!(
+                    bridge.get_configstring(64 + part.modelindex as u16),
+                    format!("models/{name}.md3")
+                );
+                assert_eq!(
+                    bridge.get_configstring(609 + part.modelindex2 as u16),
+                    format!("models/{name}.skin")
+                );
+            }
+        }
+        let brushes: Vec<_> = states
+            .iter()
+            .filter(|e| e.state.e_type == ET_MOVER)
+            .map(|e| e.state.modelindex)
+            .collect();
+        assert_eq!(brushes, [brush]);
+        assert_eq!(host.mg42_entity_states().is_empty(), unbuilt);
+        let hit = bridge.trace(
+            Vec3::new(500., 0., 80.),
+            Vec3::new(500., 0., -10.),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            ENTITYNUM_NONE,
+            MASK_SOLID,
+            false,
+        );
+        assert_eq!(hit.fraction < 1., unbuilt);
+    };
+    check(&host, &bridge, 4);
+    for (team, enemy, brush) in [
+        (EntityTeam::Allies, EntityTeam::Axis, 2),
+        (EntityTeam::Axis, EntityTeam::Allies, 3),
+    ] {
+        assert_eq!(host.objectives.bot_targets().len(), 2);
+        let mut engineer = player(Vec3::new(540., 0., 24.), team, 0.);
+        engineer.player_class = crate::vehicles::PC_ENGINEER;
+        engineer.wire_ps.weapon = crate::vehicles::WP_PLIERS;
+        engineer.pm_ps.class_weapon_time = -999_999;
+        host.players.insert(0, engineer);
+        assert_eq!(host.objective_cursor_hint(0), Some((42, 1)));
+        host.objectives_pliers(0, 7_500, 50_000, bridge.collision_world());
+        assert_eq!(host.objectives.bot_targets().len(), 1);
+        let i = host
+            .objectives
+            .nearest_in_reach(Vec3::new(540., 0., 24.), |i| {
+                host.objectives.can_build(i, team)
+            })
+            .unwrap();
+        assert!(host.objectives.objectives()[i].under_construction());
+        host.objectives_pliers(0, 7_500, 64_900, bridge.collision_world());
+        host.sync_emplacement_visibility(&mut bridge);
+        host.world_ents_frame(64_900, &mut bridge);
+        check(&host, &bridge, brush);
+        assert!(
+            host.objectives
+                .bot_targets()
+                .iter()
+                .all(|o| o.buildable_by == EntityTeam::Neutral)
+        );
+        assert!(host.objectives.destroy(i, enemy));
+        host.sync_emplacement_visibility(&mut bridge);
+        host.world_ents_frame(65_000, &mut bridge);
+        check(&host, &bridge, 4);
+    }
+}

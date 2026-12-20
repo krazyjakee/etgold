@@ -10,14 +10,46 @@ use crate::game_abi::GameEngineBridge;
 
 type Block = HashMap<String, String>;
 
+/// A shared prop (crates, flag or mounted gun) follows either team at a contested
+/// site. Team-specific models and brush hulls follow just their own variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConstructionGate {
+    id: String,
+    alternate: Option<String>,
+    built: bool,
+}
+
+impl ConstructionGate {
+    pub(crate) fn new(id: String, built: bool) -> Self {
+        Self {
+            id,
+            alternate: None,
+            built,
+        }
+    }
+
+    pub(crate) fn visible(&self, objectives: &MapObjectives) -> bool {
+        let Some(primary) = objectives.get(&self.id) else {
+            return false;
+        };
+        let other_built = self
+            .alternate
+            .as_deref()
+            .and_then(|id| objectives.get(id))
+            .is_some_and(Objective::is_built);
+        (primary.is_built() || other_built) == self.built
+    }
+}
+
 /// Associations resolved at load time. No command strings are executed by the host.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct BspBindings {
     pub spawn_flags: HashMap<String, String>,
     pub constructibles: HashMap<usize, String>,
     pub stationary_movers: HashSet<usize>,
-    /// Targetname -> (objective id, visible while built).
-    pub visibility: HashMap<String, (String, bool)>,
+    /// Mutually exclusive team variants sharing one trigger, in both directions.
+    pub alternatives: HashMap<String, String>,
+    pub visibility: HashMap<String, ConstructionGate>,
     /// Server-owned props explicitly shown at startup that never change visibility.
     pub fixed_models: HashSet<String>,
     pub removed: HashSet<String>,
@@ -226,32 +258,77 @@ fn bind_construction(
             t.source_block.eq_ignore_ascii_case(name) && t.source_event.eq_ignore_ascii_case(event)
         })
     };
-    let unbuilt = if flags(obj) & 1 != 0 {
-        "death"
-    } else {
-        "trigger setup"
-    };
-    let (Some(setup), Some(built)) = (transition(unbuilt), transition("built final")) else {
+    let Some(built) = transition("built final") else {
         return;
     };
-    let initial: HashMap<_, _> = setup
-        .entity_states
-        .iter()
-        .filter(|(key, _)| key.len() <= 64)
-        .map(|(key, state)| (key.to_ascii_lowercase(), *state))
-        .collect();
-    for (key, state) in &built.entity_states {
-        if key.len() > 64 || bindings.visibility.len() >= 512 {
+    // Some command posts only set charge rates in setup. Their death / decay
+    // handlers describe the closed model and the hidden team models instead.
+    let mut initial = HashMap::new();
+    let start_built = flags(obj) & 1 != 0;
+    if !start_built {
+        for cmd in script
+            .blocks
+            .iter()
+            .filter(|block| block.name.eq_ignore_ascii_case(name))
+            .flat_map(|block| &block.handlers)
+            .filter(|handler| handler.event.eq_ignore_ascii_case("spawn"))
+            .flat_map(|handler| &handler.commands)
+        {
+            if let MapScriptCommand::SetState { target, state } = cmd
+                && target.len() <= 64
+            {
+                initial.insert(target.to_ascii_lowercase(), *state);
+            }
+        }
+    }
+    for event in ["decayed final", "death", "trigger setup"] {
+        if start_built && event == "trigger setup" {
             continue;
         }
-        let key = key.to_ascii_lowercase();
+        if let Some(t) = transition(event) {
+            for (key, state) in &t.entity_states {
+                if key.len() <= 64 {
+                    initial.insert(key.to_ascii_lowercase(), *state);
+                }
+            }
+        }
+    }
+    // Native construction has a single completion. Include materials removed
+    // by intermediate stages (Fueldump), with final commands taking precedence.
+    let stages = script.transitions.iter().filter(|t| {
+        t.source_block.eq_ignore_ascii_case(name)
+            && t.source_event
+                .to_ascii_lowercase()
+                .starts_with("built stage")
+    });
+    let mut completed = std::collections::BTreeMap::new();
+    for t in stages.chain(std::iter::once(built)) {
+        for (key, state) in &t.entity_states {
+            if key.len() <= 64 {
+                completed.insert(key.to_ascii_lowercase(), *state);
+            }
+        }
+    }
+    for (key, state) in completed {
+        if bindings.visibility.len() >= 512 && !bindings.visibility.contains_key(&key) {
+            continue;
+        }
         use MapScriptEntityState::{Default, Invisible};
         let visible = match (initial.get(&key), state) {
             (Some(Invisible), Default) => true,
             (Some(Default), Invisible) => false,
             _ => continue,
         };
-        bindings.visibility.insert(key, (id.to_owned(), visible));
+        if let Some(gate) = bindings.visibility.get_mut(&key)
+            && gate.built == visible
+            && bindings.alternatives.get(id) == Some(&gate.id)
+        {
+            gate.alternate = Some(id.to_owned());
+        } else {
+            bindings
+                .visibility
+                .insert(key, ConstructionGate::new(id.to_owned(), visible));
+        }
     }
 }
 
@@ -292,16 +369,46 @@ fn bind_checkpoint(
     }
 }
 
-fn translate(blocks: &mut Vec<Block>, script: &MapScriptAnalysis, map: &str) -> BspBindings {
-    let mut bindings = initial_bindings(blocks, script);
+/// Keep the last target, plus its opposing variant when a single trigger
+/// controls two team-specific constructions. Never pair an explosive with a build.
+fn objective_targets(
+    blocks: &[Block],
+    removed: &HashSet<String>,
+) -> HashMap<String, [Option<usize>; 2]> {
+    let team = |e: &Block| match (class(e), flags(e) & 12) {
+        ("func_constructible", 4) => Some(EntityTeam::Axis),
+        ("func_constructible", 8) => Some(EntityTeam::Allies),
+        _ => None,
+    };
     let mut targets = HashMap::new();
     for (index, ent) in blocks.iter().enumerate() {
-        if matches!(class(ent), "func_constructible" | "func_explosive")
-            && let Some(name) = ent.get("targetname").filter(|s| !s.is_empty())
+        if !matches!(class(ent), "func_constructible" | "func_explosive")
+            || ent
+                .get("scriptname")
+                .is_some_and(|n| removed.contains(&n.to_ascii_lowercase()))
         {
-            targets.insert(name.to_ascii_lowercase(), index);
+            continue;
         }
+        let Some(name) = ent.get("targetname").filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let pair = targets
+            .entry(name.to_ascii_lowercase())
+            .or_insert([None; 2]);
+        let other = team(ent).and_then(|owner| {
+            pair.iter()
+                .flatten()
+                .copied()
+                .find(|&i| team(&blocks[i]).is_some_and(|t| t != owner))
+        });
+        *pair = [Some(index), other];
     }
+    targets
+}
+
+fn translate(blocks: &mut Vec<Block>, script: &MapScriptAnalysis, map: &str) -> BspBindings {
+    let mut bindings = initial_bindings(blocks, script);
+    let mut targets = objective_targets(blocks, &bindings.removed);
     let mut added = Vec::new();
     for ent in blocks.iter() {
         if class(ent) != "trigger_objective_info"
@@ -315,81 +422,90 @@ fn translate(blocks: &mut Vec<Block>, script: &MapScriptAnalysis, map: &str) -> 
         let Some(target) = ent.get("target") else {
             continue;
         };
-        let Some(&idx) = targets.get(&target.to_ascii_lowercase()) else {
+        let Some(pair) = targets.remove(&target.to_ascii_lowercase()) else {
             continue;
         };
-        let obj = &blocks[idx];
-        if obj
-            .get("scriptname")
-            .is_some_and(|n| bindings.removed.contains(&n.to_ascii_lowercase()))
+        if let [Some(a), Some(b)] = pair
+            && added.len() + 2 <= MAX_OBJECTIVES
         {
-            continue;
+            bindings
+                .alternatives
+                .insert(format!("bsp_{a}"), format!("bsp_{b}"));
+            bindings
+                .alternatives
+                .insert(format!("bsp_{b}"), format!("bsp_{a}"));
         }
-        let build = class(obj) == "func_constructible";
-        let owner = if build && flags(obj) & 12 != 0 {
-            (flags(obj) >> 2) & 3
-        } else {
-            flags(ent) & 3
-        };
-        let team = match owner {
-            1 => "axis",
-            2 => "allies",
-            _ => continue,
-        };
-        let Some(origin) = ent.get("origin").or_else(|| obj.get("origin")) else {
-            continue;
-        };
-        let label = ent
-            .get("shortname")
-            .or_else(|| ent.get("track"))
-            .unwrap_or(target);
-        let id = format!("bsp_{idx}");
-        let mut def = Block::from([
-            ("classname".into(), "egw_objective".into()),
-            ("objective_id".into(), id.clone()),
-            ("objective_name".into(), label.clone()),
-            (
-                "kind".into(),
-                if build {
-                    "constructible"
-                } else {
-                    "destructible"
-                }
-                .into(),
-            ),
-            ("team".into(), team.into()),
-            ("origin".into(), origin.clone()),
-            ("rebuildable".into(), (build as u8).to_string()),
-        ]);
-        let name = obj.get("scriptname").unwrap_or(target);
-        if build {
-            if flags(obj) & 1 != 0 {
-                def.insert("start_built".into(), "1".into());
+        for idx in pair.into_iter().flatten() {
+            if added.len() == MAX_OBJECTIVES {
+                break;
             }
-            bind_construction(&mut bindings, script, obj, name, &id);
-        } else if map.eq_ignore_ascii_case("battery")
-            && name.eq_ignore_ascii_case("guncontrols")
-            && script.transitions.iter().any(|t| {
-                t.source_block.eq_ignore_ascii_case(name)
-                    && t.source_event.eq_ignore_ascii_case("death")
-                    && t.completed_objectives
-                        .contains(&(crate::bots::BotTeam::Allies, 1))
-            })
-        {
-            // Battery's gun_tracking -> checkgame ends the round. Never infer a win
-            // from an arbitrary script's conditional trigger chain.
-            bindings.win_objectives.push(id);
+            let obj = &blocks[idx];
+            let build = class(obj) == "func_constructible";
+            let owner = if build && flags(obj) & 12 != 0 {
+                (flags(obj) >> 2) & 3
+            } else {
+                flags(ent) & 3
+            };
+            let team = match owner {
+                1 => "axis",
+                2 => "allies",
+                _ => continue,
+            };
+            let Some(origin) = ent.get("origin").or_else(|| obj.get("origin")) else {
+                continue;
+            };
+            let label = ent
+                .get("shortname")
+                .or_else(|| ent.get("track"))
+                .unwrap_or(target);
+            let id = format!("bsp_{idx}");
+            let mut def = Block::from([
+                ("classname".into(), "egw_objective".into()),
+                ("objective_id".into(), id.clone()),
+                ("objective_name".into(), label.clone()),
+                (
+                    "kind".into(),
+                    if build {
+                        "constructible"
+                    } else {
+                        "destructible"
+                    }
+                    .into(),
+                ),
+                ("team".into(), team.into()),
+                ("origin".into(), origin.clone()),
+                ("rebuildable".into(), (build as u8).to_string()),
+            ]);
+            let name = obj.get("scriptname").unwrap_or(target);
+            if build {
+                if flags(obj) & 1 != 0 {
+                    def.insert("start_built".into(), "1".into());
+                }
+                bind_construction(&mut bindings, script, obj, name, &id);
+            } else if map.eq_ignore_ascii_case("battery")
+                && name.eq_ignore_ascii_case("guncontrols")
+                && script.transitions.iter().any(|t| {
+                    t.source_block.eq_ignore_ascii_case(name)
+                        && t.source_event.eq_ignore_ascii_case("death")
+                        && t.completed_objectives
+                            .contains(&(crate::bots::BotTeam::Allies, 1))
+                })
+            {
+                // Battery's gun_tracking -> checkgame ends the round. Never infer a win
+                // from an arbitrary script's conditional trigger chain.
+                bindings.win_objectives.push(id);
+            }
+            announcements(
+                script,
+                name,
+                &mut def,
+                &[
+                    ("built final", "announce_built"),
+                    ("death", "announce_destroyed"),
+                ],
+            );
+            added.push(def);
         }
-        announcements(
-            script,
-            name,
-            &mut def,
-            &[
-                ("built final", "announce_built"),
-                ("death", "announce_destroyed"),
-            ],
-        );
-        added.push(def);
     }
     for flag in blocks
         .iter_mut()
@@ -516,6 +632,109 @@ mod tests {
     use super::*;
 
     #[test]
+    fn neutral_post_uses_reset_states_and_only_the_winning_teams_model() {
+        let mut blocks = parse_entity_blocks(
+            r#"
+            { "classname" "func_constructible" "targetname" "post" "scriptname" "red" "spawnflags" "4" }
+            { "classname" "func_constructible" "targetname" "post" "scriptname" "blue" "spawnflags" "8" }
+            { "classname" "trigger_objective_info" "target" "post" "origin" "20 30 40" "spawnflags" "64" }
+            "#,
+        );
+        let script = MapScriptAnalysis::parse(
+            r#"
+            red {
+                trigger setup { wait 100 }
+                built final {
+                    setstate red_open default
+                    setstate closed invisible
+                }
+                death {
+                    setstate red_open invisible
+                    setstate closed default
+                }
+            }
+            blue {
+                built final {
+                    setstate blue_open default
+                    setstate closed invisible
+                }
+                decayed final {
+                    setstate blue_open invisible
+                    setstate closed default
+                }
+            }
+            "#,
+        );
+        let bsp = translate(&mut blocks, &script, "fixture");
+        let mut map = MapObjectives::from_blocks(blocks);
+        map.bsp = bsp;
+        let check = |map: &MapObjectives, owner| {
+            for (target, team) in [
+                ("closed", EntityTeam::Neutral),
+                ("red_open", EntityTeam::Axis),
+                ("blue_open", EntityTeam::Allies),
+            ] {
+                assert_eq!(map.bsp.visibility[target].visible(map), team == owner);
+            }
+        };
+        check(&map, EntityTeam::Neutral);
+        let axis = (0..2)
+            .find(|&i| map.builder_team(i) == EntityTeam::Axis)
+            .unwrap();
+        map.contribute_build(axis, EntityTeam::Axis, 500, 500)
+            .unwrap();
+        assert!(!map.can_build(1 - axis, EntityTeam::Allies));
+        assert_eq!(map.decay_stale(40_000), [axis]);
+        assert!(map.can_build(1 - axis, EntityTeam::Allies));
+        for (team, opponent) in [
+            (EntityTeam::Axis, EntityTeam::Allies),
+            (EntityTeam::Allies, EntityTeam::Axis),
+        ] {
+            let i = (0..2).find(|&i| map.builder_team(i) == team).unwrap();
+            map.contribute_build(i, team, 30_000, 70_000).unwrap();
+            check(&map, team);
+            assert!(!map.can_build(1 - i, opponent));
+            assert_eq!(
+                map.apply_blast(Vec3::new(20., 30., 40.), opponent, false),
+                [i]
+            );
+            check(&map, EntityTeam::Neutral);
+        }
+    }
+
+    #[test]
+    fn staged_site_keeps_spawn_materials_until_completion() {
+        let mut blocks = parse_entity_blocks(
+            r#"
+            { "classname" "func_constructible" "targetname" "bridge" "spawnflags" "8" }
+            { "classname" "trigger_objective_info" "target" "bridge" "origin" "0 0 0" }
+            "#,
+        );
+        let script = MapScriptAnalysis::parse(
+            r#"
+            bridge {
+                spawn {
+                    setstate bags default
+                    setstate crates default
+                }
+                built stage1 { setstate bags invisible }
+                built final { setstate crates invisible }
+            }
+            "#,
+        );
+        let bsp = translate(&mut blocks, &script, "fixture");
+        let mut map = MapObjectives::from_blocks(blocks);
+        for target in ["bags", "crates"] {
+            assert!(bsp.visibility[target].visible(&map));
+        }
+        map.contribute_build(0, EntityTeam::Allies, 30_000, 30_000)
+            .unwrap();
+        for target in ["bags", "crates"] {
+            assert!(!bsp.visibility[target].visible(&map));
+        }
+    }
+
+    #[test]
     fn start_built_uses_death_for_the_rebuild_site() {
         let mut blocks = parse_entity_blocks(
             r#"
@@ -536,7 +755,7 @@ mod tests {
         assert!(objectives.can_destroy(0, EntityTeam::Allies, false));
         assert_eq!(
             bsp.visibility.get("site"),
-            Some(&("bsp_0".to_owned(), false))
+            Some(&ConstructionGate::new("bsp_0".to_owned(), false))
         );
         assert!(objectives.destroy(0, EntityTeam::Allies));
         assert!(objectives.can_build(0, EntityTeam::Axis));

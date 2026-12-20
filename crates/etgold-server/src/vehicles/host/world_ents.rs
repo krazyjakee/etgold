@@ -104,7 +104,7 @@ struct HurtTrigger {
 #[derive(Debug, Clone)]
 struct GameModelState {
     state: EntityState,
-    gate: Option<(String, bool)>,
+    gate: Option<crate::objectives::ConstructionGate>,
 }
 
 /// Runtime state of the authored `.egw` world entities.
@@ -838,18 +838,25 @@ impl NativeVehicleGameHost {
             );
         }
         for model in &self.world_ents.models {
-            if model.gate.as_ref().is_none_or(|(id, built)| {
-                self.objectives
-                    .get(id)
-                    .is_some_and(|o| o.is_built() == *built)
-            }) {
-                out.push(TrackedEntity::new(
+            if model
+                .gate
+                .as_ref()
+                .is_none_or(|gate| gate.visible(&self.objectives))
+            {
+                // Keep objective parts (including fixed supports) in the same
+                // interest set as their brush hulls, regardless of origin offsets.
+                let mut part = TrackedEntity::new(
                     model.state,
                     EntityTeam::Neutral,
                     false,
                     Vec3::splat(-64.),
                     Vec3::splat(64.),
-                ));
+                )
+                .with_broadcast();
+                // Distant props normally enter snapshots on staggered ticks.
+                // A flag and its support should become eligible together.
+                part.full_rate = true;
+                out.push(part);
             }
         }
         for sb in &self.world_ents.statics {

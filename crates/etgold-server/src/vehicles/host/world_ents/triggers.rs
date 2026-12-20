@@ -758,11 +758,8 @@ impl NativeVehicleGameHost {
             }
         }
         for sb in &mut self.world_ents.statics {
-            if let Some((id, built)) = &sb.def.gate {
-                let visible = self
-                    .objectives
-                    .get(id)
-                    .is_some_and(|o| o.is_built() == *built);
+            if let Some(gate) = &sb.def.gate {
+                let visible = gate.visible(&self.objectives);
                 if visible != sb.visible {
                     sb.visible = visible;
                     sb.link_dirty = true;

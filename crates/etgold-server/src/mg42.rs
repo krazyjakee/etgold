@@ -111,11 +111,10 @@ impl NativeVehicleGameHost {
         for (idx, def) in defs.iter().take(MAX_MG42S).enumerate() {
             let mut gun = Mg42::from_spawn(idx, def, level_time);
             gun.gate = self.objectives.bsp.visibility.get(&def.targetname).cloned();
-            gun.visible = gun.gate.as_ref().is_none_or(|(id, built)| {
-                self.objectives
-                    .get(id)
-                    .is_some_and(|o| o.is_built() == *built)
-            });
+            gun.visible = gun
+                .gate
+                .as_ref()
+                .is_none_or(|gate| gate.visible(&self.objectives));
             if gun.visible
                 && let Some(linked) = gun.linked_base()
             {
@@ -157,13 +156,10 @@ impl NativeVehicleGameHost {
     pub(super) fn sync_emplacement_visibility(&mut self, engine: &mut dyn GameEngineBridge) {
         for idx in 0..self.mg42.guns.len() {
             let gun = &self.mg42.guns[idx];
-            let Some((id, built)) = &gun.gate else {
+            let Some(gate) = &gun.gate else {
                 continue;
             };
-            let visible = self
-                .objectives
-                .get(id)
-                .is_some_and(|o| o.is_built() == *built);
+            let visible = gate.visible(&self.objectives);
             if visible == gun.visible {
                 continue;
             }

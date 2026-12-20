@@ -29,7 +29,7 @@
 
 mod bot_views;
 mod bsp;
-pub(crate) use bsp::{BspBindings, locate_trigger};
+pub(crate) use bsp::{BspBindings, ConstructionGate, locate_trigger};
 pub(crate) use parse::sanitize_model_path;
 mod capture_flags;
 mod carryable_ops;
@@ -427,6 +427,12 @@ impl MapObjectives {
             || o.is_built()
             || team == EntityTeam::Neutral
             || self.builder_team(index) != team
+            || self
+                .bsp
+                .alternatives
+                .get(&o.def.id)
+                .and_then(|id| self.get(id))
+                .is_some_and(|other| other.is_built() || other.progress > 0.0)
         {
             return false;
         }

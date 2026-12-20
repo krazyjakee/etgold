@@ -196,3 +196,82 @@ fn hosted_bsp_openings() {
     fs::remove_dir_all(home).unwrap();
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+#[test]
+#[ignore = "requires operator-supplied ETGOLD_PROBE_ROOT with stock maps"]
+fn hosted_stock_construction_sites_have_skinned_markers_and_engineer_targets() {
+    let (mut server, home) = open_with_bots("construction", 20, 0, None);
+    let mut failures = Vec::new();
+    for map in [
+        "railgun", "goldrush", "battery", "oasis", "radar", "fueldump",
+    ] {
+        server.load_map_by_name(map).unwrap();
+        let states = server.hosts.active().snapshot_entities();
+        let work = server.hosts.active().bot_map_objectives();
+        let blocks =
+            crate::world::parse_entity_blocks(server.state.world.collision().entity_string());
+        let mut flags = 0;
+        for ent in blocks {
+            let Some(path) = ent
+                .get("model")
+                .filter(|p| p.starts_with("models/mapobjects/cmarker/"))
+            else {
+                continue;
+            };
+            let target = &ent["targetname"];
+            // Railgun firing controls and Battery generator start built.
+            if target.starts_with("panel3_") || target.starts_with("doorcontrols_") {
+                continue;
+            }
+            let pos = etgold_bsp::parse_vec3(&ent["origin"]).unwrap();
+            let matches = states
+                .iter()
+                .filter(|es| {
+                    es.e_type == 19
+                        && es.pos.tr_base == pos
+                        && es.modelindex2 > 0
+                        && server.state.get_configstring(64 + es.modelindex as u16) == *path
+                        && server.state.get_configstring(609 + es.modelindex2 as u16) == ent["skin"]
+                })
+                .count();
+            if matches != 1 {
+                failures.push(format!("{map} {target}: {matches} copies of {path}"));
+            }
+            if path.ends_with("_flag.md3") {
+                flags += 1;
+                if !work
+                    .iter()
+                    .any(|o| o.buildable_by != EntityTeam::Neutral && o.in_reach(pos))
+                {
+                    failures.push(format!("{map} {target}: no build target"));
+                }
+            }
+        }
+        assert!(flags > 0, "{map}");
+        if map == "railgun" {
+            for pos in [Vec3::new(1146., 1695., 380.), Vec3::new(3023., 2707., 152.)] {
+                for team in [EntityTeam::Axis, EntityTeam::Allies] {
+                    if !work
+                        .iter()
+                        .any(|o| o.buildable_by == team && o.in_reach(pos))
+                    {
+                        failures.push(format!("{map} {pos:?}: missing {team:?}"));
+                    }
+                }
+            }
+            if !states.iter().any(|es| {
+                es.e_type == 19
+                    && es.modelindex2 > 0
+                    && server
+                        .state
+                        .get_configstring(64 + es.modelindex as u16)
+                        .ends_with("/compostneutralclosed.md3")
+            }) {
+                failures.push("railgun: missing closed command post".to_owned());
+            }
+        }
+    }
+    server.shutdown(Instant::now());
+    fs::remove_dir_all(home).unwrap();
+    assert!(failures.is_empty(), "{failures:#?}");
+}

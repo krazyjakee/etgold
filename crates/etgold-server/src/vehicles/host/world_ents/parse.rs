@@ -186,7 +186,7 @@ pub(super) struct ExplosiveDef {
 /// `func_static` inline brush model (`*N`) rendered and collided as a stationary `ET_MOVER`.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct StaticBrushDef {
-    pub gate: Option<(String, bool)>,
+    pub gate: Option<crate::objectives::ConstructionGate>,
     pub model: usize,
     pub origin: Vec3,
     pub targetname: String,
@@ -196,7 +196,7 @@ pub(super) struct StaticBrushDef {
 /// A server-managed game model, optionally tied to an objective stage.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct GameModel {
-    pub gate: Option<(String, bool)>,
+    pub gate: Option<crate::objectives::ConstructionGate>,
     pub path: String,
     pub skin: Option<String>,
     pub origin: Vec3,
@@ -719,7 +719,7 @@ pub(in crate::vehicles) fn parse_world_entities(
                     frames: int_key(ent, "frames", 0).clamp(0, 1023),
                 });
             }
-            "func_static" | "script_mover" | "func_constructible" => {
+            "func_static" | "script_mover" | "func_constructible" | "misc_constructiblemarker" => {
                 if out.statics.len() >= MAX_STATIC_BRUSHES {
                     continue;
                 }
@@ -733,8 +733,9 @@ pub(in crate::vehicles) fn parse_world_entities(
                         let Some(id) = bsp.constructibles.get(&model) else {
                             continue;
                         };
-                        Some((id.clone(), true))
+                        Some(crate::objectives::ConstructionGate::new(id.clone(), true))
                     }
+                    "misc_constructiblemarker" if !bsp.visibility.contains_key(&key) => continue,
                     "script_mover" if !bsp.stationary_movers.contains(&model) => continue,
                     _ => bsp.visibility.get(&key).cloned(),
                 };

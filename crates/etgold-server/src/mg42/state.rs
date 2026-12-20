@@ -197,7 +197,7 @@ fn stationary(base: Vec3) -> Trajectory {
 /// Server state of one emplacement (`misc_mg42` gun + `misc_mg42base` tripod).
 #[derive(Debug, Clone)]
 pub(super) struct Mg42 {
-    pub(super) gate: Option<(String, bool)>,
+    pub(super) gate: Option<crate::objectives::ConstructionGate>,
     pub(super) visible: bool,
     pub(super) gun_entity: i32,
     pub(super) base_entity: Option<i32>,
