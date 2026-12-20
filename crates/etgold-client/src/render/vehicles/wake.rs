@@ -230,7 +230,13 @@ pub fn probe_boat_water_surface(
         return None;
     }
     let fwd = glam::Vec3::new(fwd_et.x, fwd_et.y, 0.0).normalize_or(glam::Vec3::X);
-    let keel_z = hull_origin_et.z + if hull_mins_z.is_finite() { hull_mins_z } else { 0.0 } + 2.0;
+    let keel_z = hull_origin_et.z
+        + if hull_mins_z.is_finite() {
+            hull_mins_z
+        } else {
+            0.0
+        }
+        + 2.0;
     let hull_top_z = hull_origin_et.z
         + if hull_maxs_z.is_finite() {
             hull_maxs_z.max(24.0)
@@ -334,6 +340,7 @@ struct FrameWakeLighting {
     fog_color: Vec4,
     fog_and_time: Vec4,
     master_alpha: f32,
+    quality: VfxQuality,
 }
 
 impl FrameWakeLighting {
@@ -344,9 +351,8 @@ impl FrameWakeLighting {
         anim_time_sec: f32,
     ) -> Self {
         let water_body = map_water_body_tint(fog);
-        let (sun_dir, sun_strength) = vl_runtime.map_or(
-            (Vec3::new(0.35, 0.85, 0.35).normalize(), 0.55),
-            |rt| {
+        let (sun_dir, sun_strength) =
+            vl_runtime.map_or((Vec3::new(0.35, 0.85, 0.35).normalize(), 0.55), |rt| {
                 let dir = rt.sun_dir_bevy.normalize_or(Vec3::Y);
                 let strength = if !rt.has_sun {
                     0.25
@@ -356,8 +362,7 @@ impl FrameWakeLighting {
                     0.85
                 };
                 (dir, strength)
-            },
-        );
+            });
         let active_fog = fog.and_then(|f| f.server.or(f.global_override).or(f.map));
         let (fog_color, fog_x, fog_y) = match active_fog {
             Some(spec) => {
@@ -386,6 +391,7 @@ impl FrameWakeLighting {
             fog_color,
             fog_and_time: Vec4::new(fog_x, fog_y, anim_time_sec, 0.0),
             master_alpha,
+            quality,
         }
     }
 
@@ -395,13 +401,8 @@ impl FrameWakeLighting {
         seed: f32,
         bsp: Option<&etgold_bsp::BspMap>,
     ) -> BoatWakeUniform {
-        let light = compute_particle_light_tint(
-            anchor,
-            LitParticleKind::DustOrDebris,
-            bsp,
-            None,
-            &[],
-        );
+        let light =
+            compute_particle_light_tint(anchor, LitParticleKind::DustOrDebris, bsp, None, &[]);
         let base_foam = Vec3::new(0.90, 0.95, 1.0);
         let lit_foam = Vec3::new(
             base_foam.x * light.x.clamp(0.0, 1.0),
@@ -453,7 +454,7 @@ fn sync_wake_visual(
     lighting: &FrameWakeLighting,
     bsp: Option<&etgold_bsp::BspMap>,
 ) {
-    let has_geom = wake.track.build_mesh_buffers(buffers);
+    let has_geom = wake.track.build_mesh_buffers(buffers, lighting.quality);
     if !has_geom {
         if wake.visible
             && let Some(entity) = wake.entity
@@ -538,8 +539,7 @@ pub fn update_boat_wakes_system(
     mut splash_events: Option<ResMut<Messages<WaterSplashEvent>>>,
     mut last_clock_epoch: Local<u64>,
 ) {
-    let epoch_reset =
-        PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    let epoch_reset = PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
     let connected = ctx
         .session
         .as_deref()
@@ -547,8 +547,10 @@ pub fn update_boat_wakes_system(
     let state_changed = wake_state
         .reset_watch
         .state_changed(ctx.loaded_map.as_deref(), connected);
-    let reset_triggered =
-        state_changed && wake_state.reset_watch.poll(ctx.loaded_map.as_deref(), connected);
+    let reset_triggered = state_changed
+        && wake_state
+            .reset_watch
+            .poll(ctx.loaded_map.as_deref(), connected);
     if epoch_reset || reset_triggered {
         wake_state.clear(&mut commands);
     }
@@ -562,11 +564,11 @@ pub fn update_boat_wakes_system(
     let anim_time_sec =
         (PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time) % 3600.0) as f32;
 
-    let registry = ctx.client_defs.as_deref().map(|d| &d.registry).or_else(|| {
-        ctx.session
-            .as_deref()
-            .map(|s| &s.cgame.state.vehicle_defs)
-    });
+    let registry = ctx
+        .client_defs
+        .as_deref()
+        .map(|d| &d.registry)
+        .or_else(|| ctx.session.as_deref().map(|s| &s.cgame.state.vehicle_defs));
     let clip = ctx
         .session
         .as_deref()
@@ -655,8 +657,8 @@ pub fn update_boat_wakes_system(
                     wy,
                     tf.translation.z + fwd_xz.z * (dims.bow_x * 0.7),
                 );
-                let k = (outcome.vel_xz.length() / dims.ref_water_speed.max(120.0))
-                    .clamp(0.45, 1.35);
+                let k =
+                    (outcome.vel_xz.length() / dims.ref_water_speed.max(120.0)).clamp(0.45, 1.35);
                 if let Some(vfx) = vfx_events.as_deref_mut() {
                     vfx.write(SpawnVfxEvent::WaterSplash {
                         pos: entry_pos,
@@ -692,8 +694,8 @@ pub fn update_boat_wakes_system(
             // Periodic bow-cheek & stern prop-wash sea spray particles for nearby moving boats.
             let horiz_speed = outcome.vel_xz.length();
             let max_dist_sq = WAKE_SPRAY_MAX_DIST * WAKE_SPRAY_MAX_DIST;
-            let near_camera = cam_pos
-                .is_none_or(|cam| cam.distance_squared(tf.translation) <= max_dist_sq);
+            let near_camera =
+                cam_pos.is_none_or(|cam| cam.distance_squared(tf.translation) <= max_dist_sq);
             if let Some(wy) = water_y
                 && !root.destroyed
                 && near_camera
@@ -709,30 +711,23 @@ pub fn update_boat_wakes_system(
                     let phase = wake.track.spray_phase;
                     wake.track.spray_phase = (phase + 1) % 3;
                     let (spray_pos, outward, intensity) = match phase {
-                        // Port bow cheek spray (only when moving forward).
-                        0 if outcome.forward_speed > WAKE_SPRAY_MIN_SPEED * 0.6 => (
-                            Vec3::new(
-                                tf.translation.x + fwd_xz.x * (dims.bow_x * 0.72)
-                                    - right_xz.x * (dims.half_width * 1.02),
-                                wy,
-                                tf.translation.z + fwd_xz.z * (dims.bow_x * 0.72)
-                                    - right_xz.z * (dims.half_width * 1.02),
-                            ),
-                            (-right_xz - fwd_xz * 0.25).normalize_or(-right_xz),
-                            (0.30 + 0.65 * speed_frac) * (dims.half_width / 44.0).clamp(0.65, 1.25),
-                        ),
-                        // Starboard bow cheek spray (only when moving forward).
-                        1 if outcome.forward_speed > WAKE_SPRAY_MIN_SPEED * 0.6 => (
-                            Vec3::new(
-                                tf.translation.x + fwd_xz.x * (dims.bow_x * 0.72)
-                                    + right_xz.x * (dims.half_width * 1.02),
-                                wy,
-                                tf.translation.z + fwd_xz.z * (dims.bow_x * 0.72)
-                                    + right_xz.z * (dims.half_width * 1.02),
-                            ),
-                            (right_xz - fwd_xz * 0.25).normalize_or(right_xz),
-                            (0.30 + 0.65 * speed_frac) * (dims.half_width / 44.0).clamp(0.65, 1.25),
-                        ),
+                        // Sweep the inside spray aft and fan the outside spray out.
+                        // Keep the cadence and burst counts identical in both directions.
+                        0 | 1 if outcome.forward_speed > WAKE_SPRAY_MIN_SPEED * 0.6 => {
+                            let side = if phase == 0 { -1.0 } else { 1.0 };
+                            let lateral = right_xz * side;
+                            let sweep = dims.spray_sweep + 0.32 * side * outcome.turn;
+                            let mut pos = tf.translation
+                                + fwd_xz * (dims.bow_x * 0.72)
+                                + lateral * (dims.half_width * 1.02);
+                            pos.y = wy;
+                            (
+                                pos,
+                                (lateral - fwd_xz * sweep).normalize_or(lateral),
+                                (0.30 + 0.65 * speed_frac)
+                                    * (dims.half_width / 44.0).clamp(0.65, 1.25),
+                            )
+                        }
                         // Stern propeller rooster-tail spray.
                         _ => (
                             Vec3::new(
@@ -740,7 +735,7 @@ pub fn update_boat_wakes_system(
                                 wy,
                                 tf.translation.z + fwd_xz.z * (dims.stern_x - 8.0),
                             ),
-                            -fwd_xz,
+                            (-fwd_xz - right_xz * (0.5 * outcome.turn)).normalize_or(-fwd_xz),
                             (0.35 + 0.70 * speed_frac) * (dims.half_width / 44.0).clamp(0.7, 1.3),
                         ),
                     };

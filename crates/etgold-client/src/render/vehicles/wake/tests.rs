@@ -174,7 +174,7 @@ fn boat_wake_trail_grows_expands_kelvin_width_and_keeps_bow_wings_outside_hull()
     );
 
     let mut bufs = WakeRibbonBuffers::default();
-    assert!(track.build_mesh_buffers(&mut bufs));
+    assert!(track.build_mesh_buffers(&mut bufs, VfxQuality::Ultra));
     assert!(!bufs.positions.is_empty());
     assert_eq!(bufs.positions.len(), bufs.normals.len());
     assert_eq!(bufs.positions.len(), bufs.uvs.len());
@@ -377,8 +377,16 @@ fn update_boat_wakes_system_spawns_ribbons_for_boats_skips_tanks_and_splashes_am
             .resource_mut::<Time<()>>()
             .advance_by(Duration::from_millis(50));
         let x = step as f32 * 13.0;
-        app.world_mut().get_mut::<Transform>(tank).unwrap().translation.x = x;
-        app.world_mut().get_mut::<Transform>(boat).unwrap().translation.x = x;
+        app.world_mut()
+            .get_mut::<Transform>(tank)
+            .unwrap()
+            .translation
+            .x = x;
+        app.world_mut()
+            .get_mut::<Transform>(boat)
+            .unwrap()
+            .translation
+            .x = x;
         let amtrac_y = if step >= 4 { -22.0 } else { 16.0 };
         let mut atf = app.world_mut().get_mut::<Transform>(amtrac).unwrap();
         atf.translation.x = x;
@@ -397,8 +405,14 @@ fn update_boat_wakes_system_spawns_ribbons_for_boats_skips_tanks_and_splashes_am
             saw_wake_spray = true;
         }
     }
-    assert!(saw_entry_splash, "amphibious water entry should emit splashes");
-    assert!(saw_wake_spray, "cruising boats should emit bow/stern wake spray");
+    assert!(
+        saw_entry_splash,
+        "amphibious water entry should emit splashes"
+    );
+    assert!(
+        saw_wake_spray,
+        "cruising boats should emit bow/stern wake spray"
+    );
 
     // Tank must NOT be tracked; boat + amtrac MUST be tracked and have spawned wake ribbons.
     let wake_state = app.world().resource::<BoatWakeState>();
@@ -407,7 +421,11 @@ fn update_boat_wakes_system_spawns_ribbons_for_boats_skips_tanks_and_splashes_am
         .world_mut()
         .query_filtered::<(&Visibility, &Aabb), With<BoatWakeRibbon>>();
     let ribbons: Vec<_> = ribbon_q.iter(app.world()).collect();
-    assert_eq!(ribbons.len(), 2, "expected wake ribbons for boat and amtrac");
+    assert_eq!(
+        ribbons.len(),
+        2,
+        "expected wake ribbons for boat and amtrac"
+    );
     for (vis, aabb) in ribbons {
         assert_eq!(*vis, Visibility::Inherited);
         assert!(aabb.half_extents.x > 1.0 && aabb.half_extents.z > 1.0);
@@ -421,4 +439,143 @@ fn update_boat_wakes_system_spawns_ribbons_for_boats_skips_tanks_and_splashes_am
     app.update();
     assert_eq!(app.world().resource::<BoatWakeState>().active_count(), 1);
     assert_eq!(app.world().resource::<BoatWakeState>().detached_count(), 1);
+}
+
+fn cruising_sample(x: f32, yaw: f32, dims: BoatWakeHullDims) -> LiveBoatSample {
+    let (sin, cos) = yaw.sin_cos();
+    LiveBoatSample {
+        hull_pos: Vec3::new(x, -20.0, 0.0),
+        fwd_xz: Vec3::new(cos, 0.0, sin),
+        right_xz: Vec3::new(-sin, 0.0, cos),
+        water_y: Some(0.0),
+        dims,
+        destroyed: false,
+    }
+}
+
+#[test]
+fn profiles_distinguish_shallow_skiffs_launches_and_amphibians() {
+    let mut spec = VehicleDefinition::parse_toml(TEST_BOAT_TOML)
+        .unwrap()
+        .to_vehicle_spec();
+    let launch = BoatWakeHullDims::from_spec(&spec);
+    spec.hull_mins.y = -28.0;
+    spec.hull_maxs.y = 28.0;
+    spec.buoyancy.as_mut().unwrap().draft = 12.0;
+    let skiff = BoatWakeHullDims::from_spec(&spec);
+    let amphibian = VehicleDefinition::parse_toml(TEST_AMTRAC_TOML)
+        .unwrap()
+        .to_vehicle_spec();
+    let lvt = BoatWakeHullDims::from_spec(&amphibian);
+    for (lighter, heavier) in [(skiff, launch), (launch, lvt)] {
+        assert!(lighter.spread_ratio < heavier.spread_ratio);
+        assert!(lighter.foam_gain < heavier.foam_gain);
+        assert!(lighter.spray_sweep > heavier.spray_sweep);
+        assert!(lighter.lifetime_sec < heavier.lifetime_sec);
+    }
+}
+
+#[test]
+fn sampling_keeps_the_stern_attached_and_only_higher_tiers_raise_crests() {
+    use bevy::mesh::{Indices, VertexAttributeValues};
+
+    let spec = VehicleDefinition::parse_toml(TEST_BOAT_TOML)
+        .unwrap()
+        .to_vehicle_spec();
+    let dims = BoatWakeHullDims::from_spec(&spec);
+    let mut track = BoatWakeTrack::new(0.0);
+    for x in [0.0, 40.0, 80.0, 120.0, 160.0] {
+        track.step_live(cruising_sample(x, 0.0, dims), 0.1);
+    }
+    let mut mesh = empty_wake_mesh();
+    let mut bufs = WakeRibbonBuffers::default();
+    for extra in [0, 1] {
+        if extra == 1 {
+            // Between samples, the live head adds exactly one row.
+            track.step_live(cruising_sample(165.0, 0.0, dims), 0.02);
+        }
+        for quality in [VfxQuality::Classic, VfxQuality::Enhanced, VfxQuality::Ultra] {
+            let stride = if quality == VfxQuality::Classic { 2 } else { 7 };
+            let rows = track.nodes.len() + extra;
+            assert!(track.build_mesh_buffers(&mut bufs, quality));
+            assert_eq!(bufs.positions.len(), rows * stride + 20);
+            assert_eq!(bufs.indices.len(), (rows - 1) * (stride - 1) * 6 + 48);
+            assert!(
+                bufs.indices
+                    .iter()
+                    .all(|&i| (i as usize) < bufs.positions.len())
+            );
+            let transom = (rows - 1) * stride..rows * stride;
+            assert!(bufs.colors[transom.clone()].iter().all(|c| c[3] > 0.9));
+            assert!(bufs.positions[transom].iter().all(|p| p[1].abs() < 1e-5));
+            if quality == VfxQuality::Classic {
+                assert!(bufs.positions.iter().all(|p| p[1].abs() < 1e-5));
+            } else {
+                assert!(bufs.positions[stride + 1][1] > 0.0);
+                assert!(bufs.positions[stride + 5][1] > 0.0);
+                assert!(bufs.positions[stride + 3][1].abs() < 1e-5);
+            }
+
+            // Changing quality must reuse the same mesh and transfer the staged allocations.
+            let positions = bufs.positions.as_ptr();
+            let indices = bufs.indices.as_ptr();
+            assert!(bufs.write_to_mesh(&mut mesh).is_some());
+            assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+                Some(VertexAttributeValues::Float32x3(v)) if v.as_ptr() == positions));
+            assert!(matches!(mesh.indices(), Some(Indices::U16(v)) if v.as_ptr() == indices));
+        }
+    }
+}
+
+#[test]
+fn turning_bias_stays_with_each_shed_row() {
+    let spec = VehicleDefinition::parse_toml(TEST_BOAT_TOML)
+        .unwrap()
+        .to_vehicle_spec();
+    let dims = BoatWakeHullDims::from_spec(&spec);
+    for sign in [-1.0, 1.0] {
+        let mut track = BoatWakeTrack::new(0.0);
+        track.step_live(cruising_sample(0.0, 0.0, dims), 0.1);
+        track.step_live(cruising_sample(40.0, 0.0, dims), 0.1);
+        let turn = track.step_live(cruising_sample(80.0, sign * 0.08, dims), 0.1);
+        assert!(turn.turn * sign > 0.0);
+        track.step_live(cruising_sample(120.0, 0.0, dims), 0.1);
+        let mut bufs = WakeRibbonBuffers::default();
+        assert!(track.build_mesh_buffers(&mut bufs, VfxQuality::Enhanced));
+        let node = track.nodes[1];
+        let (outer, inner) = if sign > 0.0 { (7, 13) } else { (13, 7) };
+        let (outer_crest, inner_crest) = if sign > 0.0 { (8, 12) } else { (12, 8) };
+        assert!(bufs.positions[outer_crest][1] > bufs.positions[inner_crest][1]);
+        let centre = node.pos - track.anchor_pos;
+        let width = |i: usize| Vec3::from_array(bufs.positions[i]).distance(centre);
+        assert!(width(outer) > width(inner));
+        assert!(bufs.colors[outer][1] > bufs.colors[inner][1]);
+    }
+}
+
+#[test]
+fn reversing_breaks_the_strip_immediately_in_both_directions() {
+    let spec = VehicleDefinition::parse_toml(TEST_BOAT_TOML)
+        .unwrap()
+        .to_vehicle_spec();
+    let dims = BoatWakeHullDims::from_spec(&spec);
+    let mut track = BoatWakeTrack::new(0.0);
+    for x in [0.0, 40.0, 80.0, 120.0, 115.0, 75.0, 35.0, 40.0] {
+        track.step_live(cruising_sample(x, 0.0, dims), 0.1);
+    }
+    let mut bufs = WakeRibbonBuffers::default();
+    assert!(track.build_mesh_buffers(&mut bufs, VfxQuality::Ultra));
+    let breaks: Vec<_> = track
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, node)| node.break_before.then_some(i))
+        .collect();
+    assert_eq!(breaks, [3, 6]);
+    for split in breaks {
+        let first = (split * 7) as u16;
+        for triangle in bufs.indices.chunks_exact(3) {
+            assert!(triangle.iter().all(|&i| i < first) || triangle.iter().all(|&i| i >= first));
+        }
+    }
 }

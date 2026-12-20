@@ -75,7 +75,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     vcolor = in.color;
 }
     let age = clamp(vcolor.r, 0.0, 1.0);
-    let intensity = clamp(vcolor.g, 0.0, 1.0);
+    // Reserve headroom for the outside of turns and heavier hulls even at full speed.
+    let intensity = clamp(vcolor.g, 0.0, 1.5);
+    let foam_density = 0.55 + 0.45 * intensity;
     let bow_flag = clamp(vcolor.b, 0.0, 1.0);
     let geom_mask = clamp(vcolor.a, 0.0, 1.0);
     let master_alpha = clamp(wake.foam_color.a, 0.0, 1.0);
@@ -127,35 +129,48 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let kelvin_h = cos(wave_phase) * crest_env;
     let kelvin_slope = -sin(wave_phase) * crest_env * mix(0.62, 0.24, age);
 
-    let crest_uv = vec2<f32>(
-        signed_s * 3.2 - side_sign * age * 0.85,
-        v * 1.55 - t_sec * 0.16,
-    );
-    let crest_lace = wake_lacy_foam(crest_uv, seed);
-    let crest_dissolve_lo = mix(0.20, 0.62, age);
-    let crest_dissolve_hi = mix(0.68, 0.92, age);
-    let crest_froth_mask = smoothstep(crest_dissolve_lo, crest_dissolve_hi, crest_lace);
-    let crest_foam = crest_env * (0.24 + 0.76 * crest_froth_mask) * smoothstep(0.06, 0.50, intensity);
+    var crest_foam = 0.0;
+    if crest_env > 0.004 {
+        let crest_uv = vec2<f32>(
+            signed_s * 3.2 - side_sign * age * 0.85,
+            v * 1.55 - t_sec * 0.16,
+        );
+        let lace = wake_lacy_foam(crest_uv, seed);
+        let froth = smoothstep(mix(0.20, 0.68, age), mix(0.68, 0.86, age), lace);
+        let breaking = mix(0.24 * (1.0 - age), 1.0, froth);
+        crest_foam = crest_env * breaking * smoothstep(0.06, 0.50, intensity);
+    }
 
-    // --- 2. Bow-Wave Shoulder Curl (`bow_flag > 0.0`, strictly outside hull beam) ---
-    // Inner hull edge maps to `side ~ 0.58`; curl bright breaking whitewater off the bow cheek.
-    let bow_band = smoothstep(0.54, 0.66, side) * (1.0 - smoothstep(0.84, 0.98, side));
-    let bow_uv = vec2<f32>(signed_s * 4.4, v * 2.1 - t_sec * 0.65);
-    let bow_lace = wake_lacy_foam(bow_uv, seed + 5.3);
-    let bow_foam = bow_flag * bow_band * (0.38 + 0.62 * smoothstep(0.24, 0.74, bow_lace));
+    // --- 2. Bow-Wave Shoulder Curl (only on cheek wings) ---
+    var bow_foam = 0.0;
+    if bow_flag > 0.0 && side > 0.54 && side < 0.98 {
+        let band = smoothstep(0.54, 0.66, side) * (1.0 - smoothstep(0.84, 0.98, side));
+        let bow_uv = vec2<f32>(signed_s * 4.4, v * 2.1 - t_sec * 0.65);
+        let lace = wake_lacy_foam(bow_uv, seed + 5.3);
+        bow_foam = bow_flag * band * (0.38 + 0.62 * smoothstep(0.24, 0.74, lace));
+    }
 
-    // --- 3. Central Turbulent Propeller Wash (`1.0 - bow_flag`) ---
+    // --- 3. Central Turbulent Propeller Wash ---
+    // The ribbon already expands. Reduce the wash's share as the outer crests separate.
     let stern_weight = 1.0 - bow_flag;
-    let wash_width = mix(0.30, 0.48, age);
-    let wash_radial = 1.0 - smoothstep(wash_width * 0.22, wash_width, sw);
-    let wash_uv = vec2<f32>(signed_s * 4.0, v * 2.0 + t_sec * 0.42);
-    let wash_lace = wake_lacy_foam(wash_uv, seed + 13.7);
-    let wash_fine = wake_noise(wash_uv * 2.7 - vec2<f32>(0.0, t_sec * 0.68));
-    let wash_lo = mix(0.15, 0.58, age);
-    let wash_hi = mix(0.64, 0.90, age);
-    let wash_froth = smoothstep(wash_lo, wash_hi, wash_lace * 0.78 + wash_fine * 0.28);
-    let prop_wash = wash_radial * stern_weight * (0.18 * (1.0 - age) + 0.82 * wash_froth);
-    let aeration = wash_radial * stern_weight * (1.0 - age * 0.85) * 0.46;
+    let wash_width = mix(0.30, 0.17, age);
+    var prop_wash = 0.0;
+    var aeration = 0.0;
+    if stern_weight > 0.0 && sw < wash_width {
+        let radial = 1.0 - smoothstep(wash_width * 0.22, wash_width, sw);
+        let wash_uv = vec2<f32>(signed_s * 4.0, v * 2.0 + t_sec * 0.42);
+        let lace = wake_lacy_foam(wash_uv, seed + 13.7);
+        // Reuse the fourth wash noise sample for world-sized gaps between foam islands.
+        // Leave the underlying aeration visible after the white foam has broken up.
+        let patch_uv = in.world_position.xz * 0.035 + vec2<f32>(seed, -seed);
+        let patches = wake_noise(patch_uv);
+        let breakup = smoothstep(0.05, 0.75, age);
+        let bubbles = mix(lace, patches, 0.15 + 0.40 * breakup);
+        let froth = smoothstep(0.16 + 0.46 * breakup, 0.64 + 0.14 * breakup, bubbles);
+        let wash = radial * stern_weight;
+        prop_wash = wash * mix(0.18 * (1.0 - breakup), 1.0, froth);
+        aeration = wash * (1.0 - age * 0.85) * 0.46;
+    }
 
     // --- 4. Feathered Diagonal Ripples Between Prop Wash & V-Arms ---
     let feather_band = smoothstep(0.20, 0.40, side) * (1.0 - smoothstep(0.70, 0.86, side)) * stern_weight;
@@ -177,7 +192,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let wave_trough = smoothstep(0.08, 0.85, -kelvin_h);
 
     let total_foam = clamp(
-        max(crest_foam * 0.95, bow_foam * 0.95) + prop_wash * 0.88 + wave_crest * 0.18,
+        (max(crest_foam, bow_foam) * 0.95 + prop_wash * 0.88) * foam_density + wave_crest * 0.18,
         0.0,
         1.0,
     );
