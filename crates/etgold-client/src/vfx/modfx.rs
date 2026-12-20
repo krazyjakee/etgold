@@ -395,7 +395,8 @@ pub fn stock_of(event: &SpawnVfxEvent) -> Option<(StockEffect, Vec3)> {
         }
         SpawnVfxEvent::WaterSplash { pos, .. }
         | SpawnVfxEvent::WaterBulletSplash { pos, .. }
-        | SpawnVfxEvent::WaterBlastPlume { pos, .. } => (StockEffect::Splash, *pos),
+        | SpawnVfxEvent::WaterBlastPlume { pos, .. }
+        | SpawnVfxEvent::BoatWakeSpray { pos, .. } => (StockEffect::Splash, *pos),
         _ => return None,
     })
 }

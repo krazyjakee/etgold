@@ -57,7 +57,7 @@ pub use terrain_mesh::{
     build_impostor_quad_mesh, build_terrain_tile_mesh, build_terrain_tile_mesh_in_world,
     build_terrain_tile_mesh_with_cutout,
 };
-pub use water::{EgwWaterState, EgwWaterSurface};
+pub use water::{EgwWaterState, EgwWaterSurface, EgwWaterVolume};
 
 use materials::{PreparedTerrainMaterial, load_egw_rgba_image, prepare_egw_materials_off_thread};
 use prefabs::parse_unique_bsp_prefabs_off_thread;

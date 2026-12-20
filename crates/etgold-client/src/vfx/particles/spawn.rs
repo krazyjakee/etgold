@@ -13,8 +13,8 @@ use bevy_hanabi::{
 
 use super::pools::*;
 use super::water::{
-    UnderwaterBlast, emit_bullet_water_splash, emit_underwater_explosion, emit_water_blast_plume,
-    emit_water_splash,
+    UnderwaterBlast, emit_boat_wake_spray, emit_bullet_water_splash, emit_underwater_explosion,
+    emit_water_blast_plume, emit_water_splash,
 };
 use super::*;
 use crate::bridge::ClientGameSession;
@@ -489,6 +489,20 @@ pub fn handle_spawn_vfx_events(
                 *offset,
                 *duration_sec,
                 *rate,
+            ),
+            SpawnVfxEvent::BoatWakeSpray {
+                pos,
+                vel,
+                outward,
+                intensity,
+            } => emit_boat_wake_spray(
+                &mut commands,
+                &mut bursts,
+                presets,
+                *pos,
+                *vel,
+                *outward,
+                *intensity,
             ),
             // Presentation-only hook for `.etgfx` bindings (`vfx::modfx`); stock ET draws nothing.
             SpawnVfxEvent::ItemPickup { .. } => {}

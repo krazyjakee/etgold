@@ -528,6 +528,13 @@ pub enum SpawnVfxEvent {
         duration_sec: f32,
         rate: f32,
     },
+    /// Fine sea spray and mist kicked outward from a moving boat's bow cheeks or stern prop wash.
+    BoatWakeSpray {
+        pos: Vec3,
+        vel: Vec3,
+        outward: Vec3,
+        intensity: f32,
+    },
     /// A player picked up health (`health`) or ammo at `pos` (the player's origin). Stock ET
     /// draws nothing; server `.etgfx` bindings ([`crate::vfx::modfx`]) can hook it.
     ItemPickup {

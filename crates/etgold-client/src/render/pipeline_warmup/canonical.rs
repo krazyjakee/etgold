@@ -35,6 +35,7 @@ use crate::render::occlusion::WorldViewOcclusion;
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
 use crate::render::splash::WaterSplashMaterial;
+use crate::render::vehicles::BoatWakeMaterial;
 use crate::render::visual_lab::VisualLabConfig;
 use crate::render::visual_lab::underwater::UnderwaterLensRipple;
 use crate::roq::CinematicPlayerState;
@@ -50,6 +51,7 @@ pub struct CanonicalWarmupAssets<'w> {
     sky_materials: ResMut<'w, Assets<SkyMaterial>>,
     beam_materials: Option<ResMut<'w, Assets<LightBeamMaterial>>>,
     water_splash_materials: Option<ResMut<'w, Assets<WaterSplashMaterial>>>,
+    boat_wake_materials: Option<ResMut<'w, Assets<BoatWakeMaterial>>>,
 }
 
 /// Front-end / map-load context read by [`prepare_canonical_pipeline_warmup_system`].
@@ -410,6 +412,9 @@ fn populate_canonical_warmup_queue(
             .startup_queue
             .push_back(StartupWarmupItem::WaterSplash);
     }
+    if assets.boat_wake_materials.is_some() {
+        state.startup_queue.push_back(StartupWarmupItem::BoatWake);
+    }
     if profile.directional_shadows {
         state
             .startup_queue
@@ -530,6 +535,25 @@ fn spawn_warmup_item(
                     PipelineWarmupProxy,
                     Mesh3d(splash_mesh),
                     MeshMaterial3d(splash_mat),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    NoFrustumCulling,
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    RenderLayers::layer(0),
+                ));
+            }
+        }
+        StartupWarmupItem::BoatWake => {
+            if let Some(wake_materials) = assets.boat_wake_materials.as_deref_mut() {
+                let wake_mesh =
+                    state.degenerate_mesh(&mut assets.meshes, false, true, true, false);
+                let wake_mat = wake_materials.add(BoatWakeMaterial::default());
+                commands.spawn((
+                    Name::new("PipelineWarmupBoatWake"),
+                    PipelineWarmupProxy,
+                    Mesh3d(wake_mesh),
+                    MeshMaterial3d(wake_mat),
                     Transform::IDENTITY,
                     Visibility::Inherited,
                     NoFrustumCulling,

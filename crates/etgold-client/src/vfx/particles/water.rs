@@ -292,6 +292,62 @@ pub(super) fn emit_water_blast_plume(
     );
 }
 
+/// [`SpawnVfxEvent::BoatWakeSpray`]: crisp directional sea spray and fine mist kicked outward
+/// off a moving boat's bow cheeks or stern propeller wash.
+pub(super) fn emit_boat_wake_spray(
+    commands: &mut Commands,
+    bursts: &mut BurstEmitter<'_, '_, '_>,
+    presets: &VfxEffectPresets,
+    pos: Vec3,
+    vel: Vec3,
+    outward: Vec3,
+    intensity: f32,
+) {
+    if !pos.is_finite() {
+        return;
+    }
+    let k = if intensity.is_finite() {
+        intensity.clamp(0.1, 1.5)
+    } else {
+        0.4
+    };
+    let out_dir = if outward.is_finite() {
+        Vec3::new(outward.x, 0.0, outward.z).normalize_or_zero()
+    } else {
+        Vec3::ZERO
+    };
+    let travel = if vel.is_finite() {
+        Vec3::new(vel.x, 0.0, vel.z)
+    } else {
+        Vec3::ZERO
+    };
+    // Lean droplets outward away from the hull cheek and slightly aft with boat motion so spray
+    // arcs cleanly into the air without blowing back across the cockpit.
+    let lean = (out_dir * (0.55 + 0.25 * k) + (travel / 900.0).clamp_length_max(0.28))
+        .clamp_length_max(0.85);
+    let spray_rot = Quat::from_rotation_arc(Vec3::Y, (Vec3::Y + lean).normalize_or(Vec3::Y));
+    let surface = Transform::from_translation(pos + Vec3::Y * 1.5);
+
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterSpray,
+        presets.fx.water_spray.clone(),
+        3.5 + 7.5 * k,
+        256,
+        surface
+            .with_rotation(spray_rot)
+            .with_scale(Vec3::splat(0.28 + 0.26 * k)),
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterMist,
+        presets.fx.water_mist.clone(),
+        1.0 + 2.0 * k,
+        64,
+        surface.with_scale(Vec3::splat(0.40 + 0.34 * k)),
+    );
+}
+
 /// Parameters for [`emit_underwater_explosion`].
 pub(super) struct UnderwaterBlast {
     pub(super) pos: Vec3,

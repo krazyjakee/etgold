@@ -37,6 +37,7 @@ mod impact;
 mod spawn;
 #[cfg(test)]
 mod tests;
+mod wake;
 mod wreck;
 
 use bevy::prelude::*;
@@ -52,6 +53,10 @@ pub use fx::{
     VehicleFxScratch, VehicleFxState, etgfx_effect_name_candidates, vehicle_weapon_fx_system,
 };
 pub use spawn::{VehicleSyncScratch, VehicleVisualRoot, sync_vehicle_entities_system};
+pub use wake::{
+    BOAT_WAKE_SHADER_HANDLE, BOAT_WAKE_SHADER_SOURCE, BoatWakeMaterial, BoatWakeRibbon,
+    BoatWakeState, BoatWakeUniform, register_boat_wake_shader, update_boat_wakes_system,
+};
 pub use wreck::{WreckFireLight, tick_wreck_fire_lights_system};
 
 /// Bevy plugin wiring Native drivable vehicle rendering into `EtRenderPlugin`.
@@ -60,8 +65,15 @@ pub struct VehicleRenderPlugin;
 
 impl Plugin for VehicleRenderPlugin {
     fn build(&self, app: &mut App) {
+        wake::register_boat_wake_shader(app);
+        if app.world().contains_resource::<AssetServer>()
+            && !app.is_plugin_added::<MaterialPlugin<wake::BoatWakeMaterial>>()
+        {
+            app.add_plugins(MaterialPlugin::<wake::BoatWakeMaterial>::default());
+        }
         app.init_resource::<ClientVehicleDefs>()
             .init_resource::<VehicleVisualAssets>()
+            .init_resource::<wake::BoatWakeState>()
             .add_systems(
                 Update,
                 (
@@ -71,13 +83,19 @@ impl Plugin for VehicleRenderPlugin {
             )
             // Pose hulls from this frame's prediction (the cgame frame and the camera run in
             // `PostUpdate`), after live entities so seated crew can be re-anchored, and before
-            // transforms propagate, so hull and camera never sit a frame apart.
+            // transforms propagate, so hull and camera never sit a frame apart. Boat wakes run
+            // right after hulls are posed so bow waves and trails stay pixel-locked to the hull.
             .add_systems(
                 PostUpdate,
-                sync_vehicle_entities_system
-                    .after(crate::bridge::net_loop::LiveFrameSet::Produce)
-                    .after(crate::bridge::world::sync_live_entities_system)
-                    .before(TransformSystems::Propagate),
+                (
+                    sync_vehicle_entities_system
+                        .after(crate::bridge::net_loop::LiveFrameSet::Produce)
+                        .after(crate::bridge::world::sync_live_entities_system)
+                        .before(TransformSystems::Propagate),
+                    wake::update_boat_wakes_system
+                        .after(sync_vehicle_entities_system)
+                        .before(TransformSystems::Propagate),
+                ),
             );
     }
 }
