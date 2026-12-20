@@ -300,8 +300,16 @@ pub struct ModelMaterialCache {
     lightgrid_next_slot: u16,
     /// CPU shadow bytes (`64 × 64 × 8` bytes) backing [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`].
     lightgrid_table_bytes: Vec<u8>,
-    /// Set when [`Self::lightgrid_table_bytes`] has unuploaded edits for `Assets<Image>`.
+    /// Set when [`Self::lightgrid_table_bytes`] has unuploaded edits.
     lightgrid_table_dirty: bool,
+    /// Per-row dirty bitmask (`64` rows, 16 slots/row) for partial `render_queue.write_texture`.
+    lightgrid_dirty_rows: u64,
+    /// When `RenderApp` is active, upload dirty rows via `render_queue.write_texture` instead of
+    /// mutating `Assets<Image>`.
+    lightgrid_use_gpu_queue: bool,
+    lightgrid_staged_generation: u64,
+    lightgrid_staged_runs: Vec<(u32, u32, usize)>,
+    lightgrid_staged_bytes: Vec<u8>,
 }
 
 impl ModelMaterialCache {
@@ -316,12 +324,48 @@ impl ModelMaterialCache {
     pub const LIGHTGRID_TABLE_WIDTH: u32 = 64;
     /// Height (in rows) of [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`].
     pub const LIGHTGRID_TABLE_HEIGHT: u32 = 64;
+    /// Byte stride of one row in [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (`64 × 8 = 512` B).
+    pub(crate) const LIGHTGRID_TABLE_ROW_BYTES: usize = (Self::LIGHTGRID_TABLE_WIDTH as usize) * 8;
     /// Total slots in [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (slot `0` = untagged fallback;
     /// slots `1..1024` = active dynamic `LightgridLit` roots).
     pub const LIGHTGRID_TABLE_MAX_SLOTS: usize = 1024;
     /// Total byte length of [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (`64 × 64 × 8`).
-    const LIGHTGRID_TABLE_BYTES_LEN: usize =
-        (Self::LIGHTGRID_TABLE_WIDTH as usize) * (Self::LIGHTGRID_TABLE_HEIGHT as usize) * 8;
+    pub(crate) const LIGHTGRID_TABLE_BYTES_LEN: usize =
+        Self::LIGHTGRID_TABLE_ROW_BYTES * (Self::LIGHTGRID_TABLE_HEIGHT as usize);
+
+    /// Builds the `64×64` `Rgba16Float` GPU [`Image`] backing [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`].
+    #[must_use]
+    pub fn build_lightgrid_table_image(bytes: Vec<u8>) -> Image {
+        let mut image = Image::new(
+            Extent3d {
+                width: Self::LIGHTGRID_TABLE_WIDTH,
+                height: Self::LIGHTGRID_TABLE_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            bytes,
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::all(),
+        );
+        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+        image
+    }
+
+    /// Enables or disables the `RenderApp` `render_queue.write_texture` upload path.
+    pub(crate) fn set_lightgrid_use_gpu_queue(&mut self, enabled: bool) {
+        self.lightgrid_use_gpu_queue = enabled;
+    }
+
+    /// Snapshot of staged dirty row uploads for `ExtractSchedule`.
+    #[must_use]
+    pub(crate) fn lightgrid_staged_upload(&self) -> (u64, &[(u32, u32, usize)], &[u8], &[u8]) {
+        (
+            self.lightgrid_staged_generation,
+            &self.lightgrid_staged_runs,
+            &self.lightgrid_staged_bytes,
+            &self.lightgrid_table_bytes,
+        )
+    }
 
     fn effective_prune_threshold(&self) -> usize {
         self.prune_threshold.max(Self::VARIANT_SOFT_LIMIT)
@@ -551,6 +595,10 @@ impl ModelMaterialCache {
             base_texel + 3,
             [grad_bevy.x, grad_bevy.y, grad_bevy.z, hull_radius],
         );
+        let row = usize::from(slot) / 16;
+        if row < Self::LIGHTGRID_TABLE_HEIGHT as usize {
+            self.lightgrid_dirty_rows |= 1u64 << row;
+        }
         self.lightgrid_table_dirty = true;
         Some(slot)
     }
@@ -575,9 +623,46 @@ impl ModelMaterialCache {
         self.lightgrid_table_dirty
     }
 
-    /// Uploads dirty per-instance lightgrid table edits into `Assets<Image>` at
-    /// [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (in-place copy without reallocating the image
-    /// buffer once created, #97).
+    fn stage_lightgrid_dirty_rows(&mut self) {
+        self.lightgrid_staged_runs.clear();
+        self.lightgrid_staged_bytes.clear();
+        let mut run_start: Option<u32> = None;
+        for row in 0..Self::LIGHTGRID_TABLE_HEIGHT {
+            let is_dirty = (self.lightgrid_dirty_rows & (1u64 << row)) != 0;
+            match (run_start, is_dirty) {
+                (None, true) => run_start = Some(row),
+                (Some(start), false) => {
+                    let count = row - start;
+                    let byte_off = self.lightgrid_staged_bytes.len();
+                    let src_start = (start as usize) * Self::LIGHTGRID_TABLE_ROW_BYTES;
+                    let src_end = (row as usize) * Self::LIGHTGRID_TABLE_ROW_BYTES;
+                    self.lightgrid_staged_bytes
+                        .extend_from_slice(&self.lightgrid_table_bytes[src_start..src_end]);
+                    self.lightgrid_staged_runs.push((start, count, byte_off));
+                    run_start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(start) = run_start {
+            let count = Self::LIGHTGRID_TABLE_HEIGHT - start;
+            let byte_off = self.lightgrid_staged_bytes.len();
+            let src_start = (start as usize) * Self::LIGHTGRID_TABLE_ROW_BYTES;
+            let src_end = (Self::LIGHTGRID_TABLE_HEIGHT as usize) * Self::LIGHTGRID_TABLE_ROW_BYTES;
+            self.lightgrid_staged_bytes
+                .extend_from_slice(&self.lightgrid_table_bytes[src_start..src_end]);
+            self.lightgrid_staged_runs.push((start, count, byte_off));
+        }
+        self.lightgrid_dirty_rows = 0;
+        self.lightgrid_table_dirty = false;
+        if !self.lightgrid_staged_runs.is_empty() {
+            self.lightgrid_staged_generation = self.lightgrid_staged_generation.wrapping_add(1);
+        }
+    }
+
+    /// Uploads dirty per-instance lightgrid table edits into [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`]
+    /// (staging only dirty rows for `render_queue.write_texture` once registered, or copying into
+    /// `Assets<Image>` in headless tests).
     pub fn flush_lightgrid_table_image(&mut self, images: Option<&mut Assets<Image>>) {
         if !self.lightgrid_table_dirty
             || self.lightgrid_table_bytes.len() != Self::LIGHTGRID_TABLE_BYTES_LEN
@@ -587,26 +672,26 @@ impl ModelMaterialCache {
         let Some(images) = images else {
             return;
         };
+        if !images.contains(&Self::LIGHTGRID_TABLE_TEXTURE_HANDLE) {
+            self.lightgrid_table_dirty = false;
+            self.lightgrid_dirty_rows = 0;
+            let image = Self::build_lightgrid_table_image(self.lightgrid_table_bytes.clone());
+            let _ = images.insert(&Self::LIGHTGRID_TABLE_TEXTURE_HANDLE, image);
+            return;
+        }
+        if self.lightgrid_use_gpu_queue {
+            self.stage_lightgrid_dirty_rows();
+            return;
+        }
         self.lightgrid_table_dirty = false;
+        self.lightgrid_dirty_rows = 0;
         if let Some(mut image) = images.get_mut(&Self::LIGHTGRID_TABLE_TEXTURE_HANDLE)
             && let Some(data) = image.data.as_mut()
             && data.len() == Self::LIGHTGRID_TABLE_BYTES_LEN
         {
             data.copy_from_slice(&self.lightgrid_table_bytes);
         } else {
-            let mut image = Image::new(
-                Extent3d {
-                    width: Self::LIGHTGRID_TABLE_WIDTH,
-                    height: Self::LIGHTGRID_TABLE_HEIGHT,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                self.lightgrid_table_bytes.clone(),
-                TextureFormat::Rgba16Float,
-                RenderAssetUsages::all(),
-            );
-            image.texture_descriptor.usage =
-                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+            let image = Self::build_lightgrid_table_image(self.lightgrid_table_bytes.clone());
             let _ = images.insert(&Self::LIGHTGRID_TABLE_TEXTURE_HANDLE, image);
         }
     }
@@ -693,7 +778,25 @@ impl ModelMaterialCache {
 
     /// Drops every cached handle (map change / disconnect).
     pub fn clear(&mut self) {
+        let use_gpu_queue = self.lightgrid_use_gpu_queue;
+        let staged_generation = self.lightgrid_staged_generation;
         *self = Self::default();
+        self.lightgrid_use_gpu_queue = use_gpu_queue;
+        self.lightgrid_staged_generation = staged_generation;
+    }
+}
+
+/// Registers the initial `64×64` `Rgba16Float` per-instance lightgrid table texture under
+/// [`ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE`] so `GpuImage` is created once at startup.
+pub fn register_lightgrid_table_texture(app: &mut App) {
+    if let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() {
+        let _ = images.insert(
+            &ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE,
+            ModelMaterialCache::build_lightgrid_table_image(vec![
+                0u8;
+                ModelMaterialCache::LIGHTGRID_TABLE_BYTES_LEN
+            ]),
+        );
     }
 }
 

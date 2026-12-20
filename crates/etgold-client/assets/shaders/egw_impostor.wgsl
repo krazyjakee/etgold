@@ -69,14 +69,9 @@ fn hemi_oct_encode(dir_in: vec3<f32>) -> vec2<f32> {
 // 4x4 Bayer screen-door threshold in `[0, 1)` for fog-free LOD / cull cross-fades.
 fn bayer4x4(frag_xy: vec2<f32>) -> f32 {
     let p = vec2<u32>(floor(frag_xy)) & vec2<u32>(3u, 3u);
-    let idx = p.y * 4u + p.x;
-    var table = array<f32, 16>(
-        0.0,  8.0,  2.0, 10.0,
-        12.0, 4.0, 14.0,  6.0,
-        3.0, 11.0,  1.0,  9.0,
-        15.0, 7.0, 13.0,  5.0,
-    );
-    return (table[idx] + 0.5) / 16.0;
+    let m = p.x ^ p.y;
+    let b = ((m & 1u) << 3u) | ((p.y & 1u) << 2u) | (m & 2u) | ((p.y & 2u) >> 1u);
+    return (f32(b) + 0.5) * (1.0 / 16.0);
 }
 
 @vertex

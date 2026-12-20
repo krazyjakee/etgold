@@ -13,7 +13,7 @@
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{globals, view},
 };
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
 
@@ -26,7 +26,7 @@ struct BoatWakeUniform {
     sun_dir: vec4<f32>,
     // rgb = linear global fog colour, a = fog mode (0 = none, 1 = linear, 2 = exp)
     fog_color: vec4<f32>,
-    // x = fog start (linear) or density (exp), y = fog end (linear), z = anim time (s), w = unused
+    // x = fog start (linear) or density (exp), y = fog end (linear), z/w = unused (time via globals.time)
     fog_and_time: vec4<f32>,
 };
 
@@ -98,7 +98,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let seed = wake.sun_dir.w;
-    let t_sec = wake.fog_and_time.z;
+    let t_sec = globals.time;
     let lit_foam = wake.foam_color.rgb;
     let water_body = wake.water_tint.rgb;
     let sun_strength = clamp(wake.water_tint.a, 0.0, 1.0);

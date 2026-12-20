@@ -48,9 +48,17 @@ pub mod viewmodel;
 pub mod visual_lab;
 pub mod weapons;
 
+use bevy::asset::AssetId;
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
+use bevy::render::render_asset::{RenderAssets, prepare_assets};
+use bevy::render::render_resource::{
+    Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureUsages,
+};
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::GpuImage;
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 
 use bsp_loader::{
     evict_stale_map_textures_system, handle_vid_restart_system, update_crosshair_shader_system,
@@ -215,6 +223,7 @@ impl Plugin for EtRenderPlugin {
         // Register the embedded WESL/WGSL shaders into Assets<Shader>.
         register_core_render_shaders(app);
         material::register_q3_global_scene_texture(app);
+        material::register_lightgrid_table_texture(app);
         material::register_q3_detail_atlas_texture(app);
 
         #[cfg(feature = "dev-hot-reload")]
@@ -274,6 +283,8 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<MapLoadState>()
             .init_resource::<bsp_loader::StartupModelPrewarmState>()
             .init_resource::<ModelMaterialCache>()
+            .init_resource::<material::Q3GlobalSceneTextureStaging>()
+            .init_resource::<visual_lab::SkyCeilingTextureStaging>()
             .init_resource::<ModelLodSettings>()
             .init_resource::<VisualLabConfig>()
             .init_resource::<CachedEffectiveVisualLab>()
@@ -284,6 +295,7 @@ impl Plugin for EtRenderPlugin {
             .add_systems(
                 Update,
                 egw_world::stock::prepare_egw_stock_assets_system
+                    .run_if(egw_world::stock::should_run_prepare_egw_stock_assets)
                     .after(handle_load_map_requests_system)
                     .after(lighting::clear_model_material_cache_on_map_change_system)
                     .before(egw_world::spawn_egw_world_system),
@@ -322,9 +334,12 @@ impl Plugin for EtRenderPlugin {
                 Update,
                 (
                     handle_vid_restart_system
+                        .run_if(bsp_loader::should_run_vid_restart)
                         .after(image_quality::apply_brightness_system)
                         .before(handle_load_map_requests_system),
-                    handle_load_map_requests_system.after(image_quality::sync_render_cvars_system),
+                    handle_load_map_requests_system
+                        .run_if(bsp_loader::should_run_map_loader)
+                        .after(image_quality::sync_render_cvars_system),
                     preset_hotkey_system,
                     sync_graphics_cvars_system.after(preset_hotkey_system),
                     sync_render_scale_system,
@@ -346,6 +361,7 @@ impl Plugin for EtRenderPlugin {
                         .after(handle_load_map_requests_system),
                     update_q3_deforms_system.after(handle_load_map_requests_system),
                     egw_world::spawn_egw_world_system
+                        .run_if(egw_world::should_run_spawn_egw_world)
                         .after(handle_load_map_requests_system)
                         .after(sky::spawn_map_sky_system),
                     egw_world::water::upgrade_egw_water_brush_entities_system
@@ -355,7 +371,9 @@ impl Plugin for EtRenderPlugin {
                         .after(freecam_movement_system)
                         .after(handle_load_map_requests_system),
                     shader_remap::apply_shader_remaps_system.after(handle_load_map_requests_system),
-                    evict_stale_map_textures_system.after(handle_load_map_requests_system),
+                    evict_stale_map_textures_system
+                        .run_if(bsp_loader::should_run_evict_stale_map_textures)
+                        .after(handle_load_map_requests_system),
                     characters::sync_character_cache_vfs_system
                         .before(handle_load_map_requests_system),
                     bsp_loader::prewarm_stock_models_on_startup_system
@@ -553,6 +571,32 @@ impl Plugin for EtRenderPlugin {
                 ),
             );
         app.add_plugins(LiveWeaponsPlugin);
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_resource::<PendingSharedDataTextureUploads>()
+                .add_systems(ExtractSchedule, extract_shared_data_texture_uploads)
+                .add_systems(
+                    Render,
+                    upload_shared_data_textures
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(prepare_assets::<GpuImage>),
+                );
+            if let Some(mut cache) = app.world_mut().get_resource_mut::<ModelMaterialCache>() {
+                cache.set_lightgrid_use_gpu_queue(true);
+            }
+            if let Some(mut scene_staging) = app
+                .world_mut()
+                .get_resource_mut::<material::Q3GlobalSceneTextureStaging>()
+            {
+                scene_staging.set_use_gpu_queue(true);
+            }
+            if let Some(mut ceiling_staging) = app
+                .world_mut()
+                .get_resource_mut::<visual_lab::SkyCeilingTextureStaging>()
+            {
+                ceiling_staging.set_use_gpu_queue(true);
+            }
+        }
     }
 
     fn finish(&self, app: &mut App) {
@@ -566,6 +610,202 @@ impl Plugin for EtRenderPlugin {
                 .get_resource_mut::<bevy::light::cluster::GlobalClusterSettings>()
         {
             cluster_settings.gpu_clustering = None;
+        }
+    }
+}
+
+/// Render-world queue for in-place `render_queue.write_texture` uploads into fixed-size shared GPU
+/// data textures (`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`, `LIGHTGRID_TABLE_TEXTURE_HANDLE`, and
+/// `SkyCeilingMap`), eliminating `Assets<Image>::get_mut` re-extraction and bind-group churn.
+#[derive(Resource, Default)]
+struct PendingSharedDataTextureUploads {
+    scene_last_gen: u64,
+    scene_pending: Option<Vec<u8>>,
+    lightgrid_last_gen: u64,
+    lightgrid_runs: Vec<(u32, u32, usize)>,
+    lightgrid_bytes: Vec<u8>,
+    ceiling_last_gen: u64,
+    ceiling_pending: Option<(AssetId<Image>, u32, u32, Vec<u8>)>,
+}
+
+fn extract_shared_data_texture_uploads(
+    scene_staging: Extract<Option<Res<material::Q3GlobalSceneTextureStaging>>>,
+    model_cache: Extract<Option<Res<ModelMaterialCache>>>,
+    ceiling_staging: Extract<Option<Res<visual_lab::SkyCeilingTextureStaging>>>,
+    mut pending: ResMut<PendingSharedDataTextureUploads>,
+) {
+    if let Some(st) = scene_staging.as_deref() {
+        let (generation, bytes) = st.staged();
+        if generation != pending.scene_last_gen {
+            pending.scene_last_gen = generation;
+            if let Some(buf) = pending.scene_pending.as_mut() {
+                buf.clear();
+                buf.extend_from_slice(bytes);
+            } else {
+                pending.scene_pending = Some(bytes.to_vec());
+            }
+        }
+    }
+    if let Some(cache) = model_cache.as_deref() {
+        let (generation, runs, staged_bytes, full_bytes) = cache.lightgrid_staged_upload();
+        if generation != pending.lightgrid_last_gen {
+            pending.lightgrid_last_gen = generation;
+            if pending.lightgrid_runs.is_empty() {
+                pending.lightgrid_bytes.clear();
+                pending.lightgrid_bytes.extend_from_slice(staged_bytes);
+                pending.lightgrid_runs.extend_from_slice(runs);
+            } else if pending.lightgrid_bytes.len() + staged_bytes.len()
+                >= ModelMaterialCache::LIGHTGRID_TABLE_BYTES_LEN
+                && full_bytes.len() == ModelMaterialCache::LIGHTGRID_TABLE_BYTES_LEN
+            {
+                pending.lightgrid_runs.clear();
+                pending.lightgrid_bytes.clear();
+                pending.lightgrid_bytes.extend_from_slice(full_bytes);
+                pending
+                    .lightgrid_runs
+                    .push((0, ModelMaterialCache::LIGHTGRID_TABLE_HEIGHT, 0));
+            } else {
+                let base = pending.lightgrid_bytes.len();
+                pending.lightgrid_bytes.extend_from_slice(staged_bytes);
+                for &(start_row, row_count, off) in runs {
+                    pending.lightgrid_runs.push((start_row, row_count, base + off));
+                }
+            }
+        }
+    }
+    if let Some(st) = ceiling_staging.as_deref() {
+        let (generation, handle_id, width, height, bytes) = st.staged();
+        if generation != pending.ceiling_last_gen {
+            pending.ceiling_last_gen = generation;
+            if let Some(id) = handle_id {
+                pending.ceiling_pending = Some((id, width, height, bytes.to_vec()));
+            }
+        }
+    }
+}
+
+fn upload_shared_data_textures(
+    mut pending: ResMut<PendingSharedDataTextureUploads>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+    render_queue: Res<RenderQueue>,
+) {
+    // 1. `Q3_GLOBAL_SCENE_TEXTURE_HANDLE` (`64×1` `Rgba16Float`, 512 B).
+    if pending.scene_pending.is_some()
+        && let Some(gpu_image) = gpu_images.get(material::Q3_GLOBAL_SCENE_TEXTURE_HANDLE.id())
+        && let Some(bytes) = pending.scene_pending.take()
+    {
+        let width = material::Q3_GLOBAL_SCENE_TEX_WIDTH;
+        let row_bytes = width * 8;
+        if gpu_image.texture_descriptor.size.width == width
+            && gpu_image.texture_descriptor.size.height == 1
+            && gpu_image
+                .texture_descriptor
+                .usage
+                .contains(TextureUsages::COPY_DST)
+            && bytes.len() == row_bytes as usize
+        {
+            render_queue.write_texture(
+                gpu_image.texture.as_image_copy(),
+                &bytes,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: Some(1),
+                },
+                Extent3d {
+                    width,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    // 2. `ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE` (`64×64` `Rgba16Float`, dirty rows).
+    if !pending.lightgrid_runs.is_empty()
+        && let Some(gpu_image) =
+            gpu_images.get(ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE.id())
+    {
+        if gpu_image.texture_descriptor.size.width == ModelMaterialCache::LIGHTGRID_TABLE_WIDTH
+            && gpu_image
+                .texture_descriptor
+                .usage
+                .contains(TextureUsages::COPY_DST)
+        {
+            let tex_h = gpu_image.texture_descriptor.size.height;
+            for &(start_row, row_count, byte_off) in &pending.lightgrid_runs {
+                if row_count == 0 || start_row.saturating_add(row_count) > tex_h {
+                    continue;
+                }
+                let byte_len = (row_count as usize) * ModelMaterialCache::LIGHTGRID_TABLE_ROW_BYTES;
+                let Some(slice) = pending.lightgrid_bytes.get(byte_off..byte_off + byte_len)
+                else {
+                    continue;
+                };
+                render_queue.write_texture(
+                    TexelCopyTextureInfo {
+                        texture: &gpu_image.texture,
+                        mip_level: 0,
+                        origin: Origin3d {
+                            x: 0,
+                            y: start_row,
+                            z: 0,
+                        },
+                        aspect: TextureAspect::All,
+                    },
+                    slice,
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(ModelMaterialCache::LIGHTGRID_TABLE_ROW_BYTES as u32),
+                        rows_per_image: Some(row_count),
+                    },
+                    Extent3d {
+                        width: ModelMaterialCache::LIGHTGRID_TABLE_WIDTH,
+                        height: row_count,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        pending.lightgrid_runs.clear();
+        pending.lightgrid_bytes.clear();
+    }
+
+    // 3. Persistent `SkyCeilingMap` `Rg16Float` heightfield texture (`512×512`, 4 B/texel).
+    let ceiling_ready = pending
+        .ceiling_pending
+        .as_ref()
+        .is_some_and(|(id, _, _, _)| gpu_images.get(*id).is_some());
+    if ceiling_ready
+        && let Some((handle_id, width, height, bytes)) = pending.ceiling_pending.take()
+        && let Some(gpu_image) = gpu_images.get(handle_id)
+    {
+        let row_bytes = width.saturating_mul(4);
+        let expected_len = (row_bytes as usize).saturating_mul(height as usize);
+        if width > 0
+            && height > 0
+            && gpu_image.texture_descriptor.size.width == width
+            && gpu_image.texture_descriptor.size.height == height
+            && gpu_image
+                .texture_descriptor
+                .usage
+                .contains(TextureUsages::COPY_DST)
+            && bytes.len() == expected_len
+        {
+            render_queue.write_texture(
+                gpu_image.texture.as_image_copy(),
+                &bytes,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: Some(height),
+                },
+                Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
     }
 }

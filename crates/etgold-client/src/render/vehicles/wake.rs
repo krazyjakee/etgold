@@ -92,7 +92,8 @@ pub struct BoatWakeUniform {
     pub sun_dir: Vec4,
     /// `rgb` = linear global fog colour, `a` = fog mode (`0` = none, `1` = linear, `2` = exp).
     pub fog_color: Vec4,
-    /// `x` = fog start (linear) or density (exp), `y` = fog end (linear), `z` = anim time (s).
+    /// `x` = fog start (linear) or density (exp), `y` = fog end (linear), `z/w` = unused
+    /// (animation time is read from `globals.time` in `boat_wake.wgsl`).
     pub fog_and_time: Vec4,
 }
 
@@ -348,7 +349,6 @@ impl FrameWakeLighting {
         fog: Option<&GlobalFogState>,
         vl_runtime: Option<&VisualLabRuntimeAssets>,
         quality: VfxQuality,
-        anim_time_sec: f32,
     ) -> Self {
         let water_body = map_water_body_tint(fog);
         let (sun_dir, sun_strength) =
@@ -389,7 +389,7 @@ impl FrameWakeLighting {
             sun_dir,
             sun_strength,
             fog_color,
-            fog_and_time: Vec4::new(fog_x, fog_y, anim_time_sec, 0.0),
+            fog_and_time: Vec4::new(fog_x, fog_y, 0.0, 0.0),
             master_alpha,
             quality,
         }
@@ -515,8 +515,10 @@ fn sync_wake_visual(
         vis.set_if_neq(Visibility::Inherited);
         wake.visible = true;
     }
-    if let Some(mat) = wake_mats.get_mut(&mat_handle)
-        && mat.params != uniform
+    if wake_mats
+        .get(&mat_handle)
+        .is_some_and(|mat| mat.params != uniform)
+        && let Some(mat) = wake_mats.get_mut(&mat_handle)
     {
         mat.params = uniform;
     }
@@ -561,8 +563,6 @@ pub fn update_boat_wakes_system(
     }
 
     let dt = clamp_visual_dt(time.delta_secs());
-    let anim_time_sec =
-        (PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time) % 3600.0) as f32;
 
     let registry = ctx
         .client_defs
@@ -581,12 +581,8 @@ pub fn update_boat_wakes_system(
     let bsp = ctx.loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
     let quality = ctx.vfx_quality.as_deref().copied().unwrap_or_default();
     let cam_pos = ctx.cameras.iter().next().map(GlobalTransform::translation);
-    let lighting = FrameWakeLighting::from_scene(
-        ctx.fog.as_deref(),
-        ctx.vl_runtime.as_deref(),
-        quality,
-        anim_time_sec,
-    );
+    let lighting =
+        FrameWakeLighting::from_scene(ctx.fog.as_deref(), ctx.vl_runtime.as_deref(), quality);
 
     let wake_state = &mut *wake_state;
     wake_state.seen.clear();

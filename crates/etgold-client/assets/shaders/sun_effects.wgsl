@@ -21,6 +21,8 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 const RAY_STEPS: u32 = 16u;
+// Exact reciprocal of `sum_{i=0}^{RAY_STEPS-1} 0.955^i = (1 - 0.955^16) / (1 - 0.955)`.
+const SHAFT_NORM_INV: f32 = 0.086320924;
 const VIS_TAPS: u32 = 12u;
 const GOLDEN_ANGLE: f32 = 2.3999632;
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -192,7 +194,6 @@ fn shafts_fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var coord = in.uv + delta * ign(in.position.xy);
     var decay = 1.0;
     var acc = 0.0;
-    var norm = 0.0;
     for (var i = 0u; i < RAY_STEPS; i += 1u) {
         coord += delta;
         // In-scattering is proportional to the *unshadowed* part of the path toward the sun
@@ -203,11 +204,11 @@ fn shafts_fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let l = dot(textureSampleLevel(screen_texture, screen_sampler, c, 0.0).rgb, LUMA);
             acc += (0.7 + 0.3 * min(l / max(sky_ref, 1e-3), 2.0)) * decay;
         }
-        norm += decay;
         decay *= 0.955;
     }
-    let phase = pow(clamp((cos_t - 0.3) / 0.7, 0.0, 1.0), 3.0);
-    let shaft = (acc / max(norm, 1e-3)) * (phase * shaft_w);
+    let phase_t = clamp((cos_t - 0.3) / 0.7, 0.0, 1.0);
+    let phase = phase_t * phase_t * phase_t;
+    let shaft = (acc * SHAFT_NORM_INV) * (phase * shaft_w);
     return vec4<f32>(shaft, depth_key, 0.0, 1.0);
 }
 
@@ -230,6 +231,9 @@ fn sample_shaft_bilateral(uv: vec2<f32>, center_key: f32) -> f32 {
     let s10 = textureLoad(shafts_texture, p10, 0).rg;
     let s01 = textureLoad(shafts_texture, p01, 0).rg;
     let s11 = textureLoad(shafts_texture, p11, 0).rg;
+    if max(max(s00.x, s10.x), max(s01.x, s11.x)) <= 1e-5 {
+        return 0.0;
+    }
 
     let sw00 = (1.0 - f.x) * (1.0 - f.y);
     let sw10 = f.x * (1.0 - f.y);
@@ -279,13 +283,16 @@ fn composite_fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if strength <= 0.0 || s.z > -0.05 {
         return src;
     }
-    var color = max(src.rgb, vec3<f32>(0.0));
-    let aspect = sun.proj.x / max(sun.proj.y, 1e-4);
-    let sun_uv = project_sun_uv(s);
-
     let vis_data = textureLoad(visibility_texture, vec2<i32>(0, 0), 0);
     let source = vis_data.x;
     let shaft_w = vis_data.z;
+    if shaft_w <= 1e-4 && source <= 1e-4 {
+        return src;
+    }
+
+    var color = max(src.rgb, vec3<f32>(0.0));
+    let aspect = sun.proj.x / max(sun.proj.y, 1e-4);
+    let sun_uv = project_sun_uv(s);
 
     let dir = normalize(view_ray(in.uv));
     let cos_t = dot(dir, s);

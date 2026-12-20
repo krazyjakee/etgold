@@ -27,6 +27,20 @@ use crate::render::sky::SkyPortalCamera;
 /// world batches cast directional sun shadows under `r_expAlphaShadows`.
 const ALPHA_SHADOW_MAX_DISTANCE: f32 = 1800.0;
 
+/// Squared camera travel threshold (`32^2` Quake units) below which steady-state frames skip
+/// rescanning all [`AlphaCutoutShadowBatch`] entities when visibility and batch counts are unchanged.
+const ALPHA_SHADOW_EYE_CACHE_DIST_SQ: f32 = 32.0 * 32.0;
+
+/// Cached state for [`update_alpha_shadows_system`] to skip redundant O(N_batches) distance scans
+/// while the camera stays within [`ALPHA_SHADOW_EYE_CACHE_DIST_SQ`] of its last evaluated position.
+#[derive(Default)]
+pub struct AlphaShadowSyncCache {
+    was_active: bool,
+    last_enabled: Option<bool>,
+    last_eyes: Vec<Vec3>,
+    last_batch_count: usize,
+}
+
 /// Tag component attached to eligible `AlphaMode::Mask` world batches (foliage, canopies, fences,
 /// grates, barbed wire — excluding decals/`polygonOffset`, sky, water, glass, and translucent
 /// `Blend`/`Add`/`Multiply` batches) so [`update_alpha_shadows_system`] can toggle sun shadow
@@ -98,8 +112,15 @@ pub fn update_alpha_shadows_system(
         Option<&Visibility>,
         Has<NotShadowCaster>,
     )>,
+    changed_batches: Query<
+        (),
+        (
+            With<AlphaCutoutShadowBatch>,
+            Or<(Added<AlphaCutoutShadowBatch>, Changed<Visibility>)>,
+        ),
+    >,
     mut eyes: Local<Vec<Vec3>>,
-    mut was_active: Local<bool>,
+    mut cache: Local<AlphaShadowSyncCache>,
 ) {
     let eff =
         CachedEffectiveVisualLab::resolve(cached_eff.as_deref(), &config, &settings, &loaded_map);
@@ -110,7 +131,7 @@ pub fn update_alpha_shadows_system(
         && has_sun
         && profile.directional_shadows
         && settings.overrides.shadow_quality != Some(0);
-    if !active && !*was_active {
+    if !active && !cache.was_active {
         let total_batches = batches.iter().len();
         if let Some(mut rt) = runtime
             && (rt.alpha_shadow_batches != total_batches || rt.alpha_shadow_active != 0)
@@ -118,9 +139,11 @@ pub fn update_alpha_shadows_system(
             rt.alpha_shadow_batches = total_batches;
             rt.alpha_shadow_active = 0;
         }
+        cache.last_enabled = Some(false);
+        cache.last_eyes.clear();
+        cache.last_batch_count = total_batches;
         return;
     }
-    *was_active = active;
 
     eyes.clear();
     if active {
@@ -131,6 +154,24 @@ pub fn update_alpha_shadows_system(
                 .map(|(_, tf)| tf.translation()),
         );
     }
+
+    let batch_count = batches.iter().len();
+    if active
+        && cache.last_enabled == Some(true)
+        && batch_count == cache.last_batch_count
+        && changed_batches.is_empty()
+        && eyes.len() == cache.last_eyes.len()
+        && eyes
+            .iter()
+            .zip(&cache.last_eyes)
+            .all(|(a, b)| a.distance_squared(*b) <= ALPHA_SHADOW_EYE_CACHE_DIST_SQ)
+    {
+        return;
+    }
+    cache.was_active = active;
+    cache.last_enabled = Some(active);
+    cache.last_eyes.clone_from(&eyes);
+    cache.last_batch_count = batch_count;
 
     let mut total_batches = 0usize;
     let mut active_casters = 0usize;
@@ -147,10 +188,12 @@ pub fn update_alpha_shadows_system(
             } else {
                 ALPHA_SHADOW_MAX_DISTANCE + ALPHA_SHADOW_HYSTERESIS
             };
+            let max_d = dist_limit + batch.radius.max(0.0);
+            let max_d_sq = max_d * max_d;
             let in_range = eyes.is_empty()
                 || eyes
                     .iter()
-                    .any(|&eye| (eye.distance(batch.center) - batch.radius).max(0.0) <= dist_limit);
+                    .any(|&eye| eye.distance_squared(batch.center) <= max_d_sq);
             let cast = pvs_visible && in_range;
             if cast {
                 active_casters += 1;

@@ -74,7 +74,6 @@ struct VisualLabMaterialSyncKey {
     /// Foliage sway vector ([`foliage_sway_vector`], already rounded to coarse steps), zero
     /// while `r_expFoliage` is off.
     foliage_sway_bits: [u32; 2],
-    underwater: bool,
     water_fog_bits: [u32; 4],
     ceiling_valid: bool,
     ceiling_image: Option<AssetId<Image>>,
@@ -381,7 +380,6 @@ pub fn sync_visual_lab_materials_system(
         weather_kind: w_kind,
         weather_intensity_tenths,
         foliage_sway_bits: [foliage_sway.x.to_bits(), foliage_sway.y.to_bits()],
-        underwater: fog_state.underwater,
         water_fog_bits: vec4_bits(water_fog_vec),
         ceiling_valid: runtime.ceiling_valid,
         ceiling_image: runtime.ceiling_texture.as_ref().map(Handle::id),
@@ -424,12 +422,10 @@ pub fn sync_visual_lab_materials_system(
         .unwrap_or_else(|| neutral.clone());
 
     let reflect = water_sky_reflect_albedo(runtime.sky_reflect_tint);
-    let sky_tint = Vec4::new(
-        reflect.x,
-        reflect.y,
-        reflect.z,
-        if fog_state.underwater { 1.0 } else { 0.0 },
-    );
+    // Keep `.w = 0.0`: `q3_enhanced.wgsl` reads camera submersion (`uw_medium > 0u`) from the
+    // shared `Q3_GLOBAL_SCENE_TEXTURE_HANDLE` so diving/surfacing never mutates per-material
+    // uniforms across the entire map.
+    let sky_tint = Vec4::new(reflect.x, reflect.y, reflect.z, 0.0);
     let sun_dir = Vec4::new(
         runtime.sun_dir_bevy.x,
         runtime.sun_dir_bevy.y,

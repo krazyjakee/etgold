@@ -5,7 +5,7 @@
 //! playable `[[world.water]]` surfaces (`q3_enhanced.wgsl`), then dissolves smoothly into
 //! `[world.skybox_3d.fog]` at the horizon.
 
-use bevy::asset::uuid_handle;
+use bevy::asset::{AssetId, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -130,6 +130,7 @@ pub fn sync_sky_ocean_materials_system(
     render_settings: Option<Res<RenderSettings>>,
     global_ambient: Option<Res<GlobalAmbientLight>>,
     mut sky_oceans: ResMut<Assets<SkyOceanMaterial>>,
+    mut dirty_ids: Local<Vec<AssetId<SkyOceanMaterial>>>,
 ) {
     if sky_oceans.is_empty() {
         return;
@@ -142,8 +143,8 @@ pub fn sync_sky_ocean_materials_system(
     };
 
     let p = &q3.extension.params;
-    let water_tex = q3.base.base_color_texture.clone();
-    let has_water_tex = water_tex.is_some();
+    let water_tex_id = q3.base.base_color_texture.as_ref().map(Handle::id);
+    let has_water_tex = water_tex_id.is_some();
     let base_lin = q3.base.base_color.to_linear();
     let water_tint_rgb = Vec3::new(p.water_tint.x, p.water_tint.y, p.water_tint.z);
     let tint_mix = Vec3::ONE.lerp(water_tint_rgb, 0.35);
@@ -200,21 +201,28 @@ pub fn sync_sky_ocean_materials_system(
         Vec4::ZERO
     };
 
-    let ids: Vec<AssetId<SkyOceanMaterial>> = sky_oceans.ids().collect();
-    for id in ids {
-        let needs_update = sky_oceans.get(id).is_some_and(|m| {
-            let cur = &m.extension.params;
-            (cur.scale_and_origin.y - water_quality).abs() > 1e-4
-                || (cur.world_origin_and_fresnel.z - fresnel_strength).abs() > 1e-4
-                || (cur.world_origin_and_fresnel.w - ibl_intensity).abs() > 1e-4
-                || cur.water_fog != water_fog
-                || cur.sky_tint != sky_tint
-                || cur.authored_albedo != authored_albedo
-                || cur.flow_and_flags != flow_and_flags
-                || cur.main_ambient != main_ambient
-                || m.extension.water_texture != water_tex
-        });
-        if needs_update && let Some(mut mat) = sky_oceans.get_mut(id) {
+    dirty_ids.clear();
+    for (id, m) in sky_oceans.iter() {
+        let cur = &m.extension.params;
+        let needs_update = (cur.scale_and_origin.y - water_quality).abs() > 1e-4
+            || (cur.world_origin_and_fresnel.z - fresnel_strength).abs() > 1e-4
+            || (cur.world_origin_and_fresnel.w - ibl_intensity).abs() > 1e-4
+            || cur.water_fog != water_fog
+            || cur.sky_tint != sky_tint
+            || cur.authored_albedo != authored_albedo
+            || cur.flow_and_flags != flow_and_flags
+            || cur.main_ambient != main_ambient
+            || m.extension.water_texture.as_ref().map(Handle::id) != water_tex_id;
+        if needs_update {
+            dirty_ids.push(id);
+        }
+    }
+    if dirty_ids.is_empty() {
+        return;
+    }
+    let water_tex = q3.base.base_color_texture.clone();
+    for id in dirty_ids.drain(..) {
+        if let Some(mut mat) = sky_oceans.get_mut(id) {
             let dst = &mut mat.extension.params;
             dst.scale_and_origin.y = water_quality;
             dst.world_origin_and_fresnel.z = fresnel_strength;

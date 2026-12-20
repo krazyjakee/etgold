@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{AssetId, RenderAssetUsages};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use etgold_bsp::{BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 
 use super::{CachedEffectiveVisualLab, IblProbeMode, VisualLabConfig, VisualLabDiagnostics};
@@ -338,6 +338,47 @@ pub fn derive_interior_probe_radiance(bsp: &BspMap, ceiling: Option<&SkyCeilingM
     (raw * 0.42).clamp(Vec3::splat(0.025), Vec3::splat(0.28))
 }
 
+/// Staging buffer for in-place `render_queue.write_texture` uploads into the persistent
+/// `SkyCeilingMap` `Rg16Float` texture (`VisualLabRuntimeAssets::ceiling_texture`), avoiding
+/// `Assets<Image>::get_mut` re-extraction and bind-group churn across map loads and `.egw`
+/// sky-ceiling recenters.
+#[derive(Resource, Debug, Default)]
+pub struct SkyCeilingTextureStaging {
+    handle_id: Option<AssetId<Image>>,
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+    generation: u64,
+    use_gpu_queue: bool,
+}
+
+impl SkyCeilingTextureStaging {
+    /// Enables or disables the `RenderApp` `render_queue.write_texture` upload path.
+    pub(crate) fn set_use_gpu_queue(&mut self, enabled: bool) {
+        self.use_gpu_queue = enabled;
+    }
+
+    fn stage(&mut self, handle_id: AssetId<Image>, width: u32, height: u32, bytes: Vec<u8>) {
+        self.handle_id = Some(handle_id);
+        self.width = width;
+        self.height = height;
+        self.bytes = bytes;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Snapshot of staged ceiling texture upload for `ExtractSchedule`.
+    #[must_use]
+    pub(crate) fn staged(&self) -> (u64, Option<AssetId<Image>>, u32, u32, &[u8]) {
+        (
+            self.generation,
+            self.handle_id,
+            self.width,
+            self.height,
+            &self.bytes,
+        )
+    }
+}
+
 /// Local state tracked across frames by [`refresh_visual_lab_map_assets_system`].
 #[derive(Default)]
 pub struct MapAssetsRefreshState {
@@ -428,7 +469,11 @@ pub fn refresh_visual_lab_map_assets_system(
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     cached_eff: Option<Res<CachedEffectiveVisualLab>>,
-    mut images: ResMut<Assets<Image>>,
+    (mut images, mut scene_staging, mut ceiling_staging): (
+        ResMut<Assets<Image>>,
+        Option<ResMut<crate::render::material::Q3GlobalSceneTextureStaging>>,
+        Option<ResMut<SkyCeilingTextureStaging>>,
+    ),
     mut runtime: ResMut<VisualLabRuntimeAssets>,
     mut diag: ResMut<VisualLabDiagnostics>,
     mut state: Local<MapAssetsRefreshState>,
@@ -464,31 +509,62 @@ pub fn refresh_visual_lab_map_assets_system(
                 .as_ref()
                 .is_some_and(|h| images.contains(h));
         if !already_uploaded {
-            let (img, bounds) = match ceiling.as_deref() {
+            let (mut img, bounds) = match ceiling.as_deref() {
                 Some(c) => build_weather_ceiling_texture(c),
                 None => build_weather_ceiling_texture(&SkyCeilingMap::empty()),
             };
+            img.texture_descriptor.usage =
+                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+            img.asset_usage = RenderAssetUsages::all();
             let valid = bounds.z > 0.0 && bounds.w > 0.0;
             if valid {
                 if let Some(handle) = runtime.ceiling_texture.as_ref()
-                    && let Some(mut slot) = images.get_mut(handle)
+                    && images.contains(handle)
                 {
-                    *slot = img;
+                    if let Some(staging) = ceiling_staging.as_deref_mut()
+                        && staging.use_gpu_queue
+                        && let Some(bytes) = img.data.take()
+                    {
+                        staging.stage(
+                            handle.id(),
+                            img.texture_descriptor.size.width,
+                            img.texture_descriptor.size.height,
+                            bytes,
+                        );
+                    } else if let Some(mut slot) = images.get_mut(handle) {
+                        *slot = img;
+                    }
                 } else {
                     runtime.ceiling_texture = Some(images.add(img));
                 }
                 runtime.ceiling_bounds = bounds;
                 runtime.ceiling_valid = true;
                 runtime.ceiling_revision = ceiling_rev.unwrap_or(0);
-                crate::render::material::write_q3_global_scene_ceiling_bounds(&mut images, bounds);
+                crate::render::material::write_q3_global_scene_ceiling_bounds_staged(
+                    &mut images,
+                    scene_staging.as_deref_mut(),
+                    bounds,
+                );
                 if let Some(bind_gen) = bind_gen.as_deref_mut() {
                     bind_gen.bump();
                 }
             } else {
                 if let Some(handle) = runtime.ceiling_texture.as_ref()
-                    && let Some(mut slot) = images.get_mut(handle)
+                    && images.contains(handle)
                 {
-                    *slot = img;
+                    if let Some(staging) = ceiling_staging.as_deref_mut()
+                        && staging.use_gpu_queue
+                        && let Some(bytes) = img.data.take()
+                    {
+                        staging.stage(
+                            handle.id(),
+                            img.texture_descriptor.size.width,
+                            img.texture_descriptor.size.height,
+                            bytes,
+                        );
+                    } else if let Some(mut slot) = images.get_mut(handle) {
+                        *slot = img;
+                    }
                     if let Some(bind_gen) = bind_gen.as_deref_mut() {
                         bind_gen.bump();
                     }
@@ -496,8 +572,9 @@ pub fn refresh_visual_lab_map_assets_system(
                 runtime.ceiling_bounds = Vec4::ZERO;
                 runtime.ceiling_valid = false;
                 runtime.ceiling_revision = ceiling_rev.unwrap_or(0);
-                crate::render::material::write_q3_global_scene_ceiling_bounds(
+                crate::render::material::write_q3_global_scene_ceiling_bounds_staged(
                     &mut images,
+                    scene_staging.as_deref_mut(),
                     Vec4::ZERO,
                 );
             }
