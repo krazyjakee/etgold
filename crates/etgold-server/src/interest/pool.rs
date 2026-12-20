@@ -478,13 +478,8 @@ struct ParFusedEvalJob<'a, F> {
 
 unsafe fn run_par_fused_eval_job<F>(ctx_ptr: *const (), scratch: &mut WorkerScratch)
 where
-    F: Fn(
-            usize,
-            &SpatialGrid,
-            &TickContext<'_>,
-            &[[u32; ENTITY_RAW_FIELDS]],
-            &mut WorkerScratch,
-        ) + Sync,
+    F: Fn(usize, &SpatialGrid, &TickContext<'_>, &[[u32; ENTITY_RAW_FIELDS]], &mut WorkerScratch)
+        + Sync,
 {
     // SAFETY: `ctx_ptr` points to a live `ParFusedEvalJob<F>` on the dispatching thread's stack
     // for the entire duration of `InterestWorkerPool::dispatch`.
@@ -954,10 +949,8 @@ impl InterestEngine {
         // SAFETY: `job` lives on our stack until `dispatch` completes and joins all workers at
         // the epoch barrier; `F: Sync` permits concurrent execution across workers.
         unsafe {
-            self.pool.dispatch(
-                (&raw const job).cast::<()>(),
-                run_par_fused_eval_job::<F>,
-            );
+            self.pool
+                .dispatch((&raw const job).cast::<()>(), run_par_fused_eval_job::<F>);
         }
     }
 

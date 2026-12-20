@@ -380,13 +380,7 @@ impl CollisionWorld for IbspCollisionWorld {
         out
     }
 
-    fn box_leafnums_into(
-        &self,
-        mins: Vec3,
-        maxs: Vec3,
-        max_leaves: usize,
-        out: &mut Vec<usize>,
-    ) {
+    fn box_leafnums_into(&self, mins: Vec3, maxs: Vec3, max_leaves: usize, out: &mut Vec<usize>) {
         out.clear();
         if max_leaves == 0 || self.nodes.is_empty() || self.leaves.is_empty() {
             return;

@@ -178,8 +178,8 @@ pub(super) fn prepare_scenery_textures(
             {
                 q3_shader_names.insert(name.to_owned());
                 if mat.base_color_texture.is_none() {
-                    let tex_path = stock::shader_image_path(shaders, name)
-                        .unwrap_or_else(|| name.to_owned());
+                    let tex_path =
+                        stock::shader_image_path(shaders, name).unwrap_or_else(|| name.to_owned());
                     q3_avg_tex_paths.insert(tex_path);
                 }
             }

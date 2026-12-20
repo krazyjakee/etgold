@@ -197,7 +197,11 @@ impl TextureCache {
             }
             return Some(handle);
         }
-        if let Some(parent_cached) = self.parent.as_deref().and_then(|p| p.normals.get(&base_key)) {
+        if let Some(parent_cached) = self
+            .parent
+            .as_deref()
+            .and_then(|p| p.normals.get(&base_key))
+        {
             let handle = parent_cached.handle.clone();
             let reg = self
                 .streaming_enabled
@@ -453,7 +457,11 @@ impl TextureCache {
             }
             return Some(handle);
         }
-        if let Some(parent_cached) = self.parent.as_deref().and_then(|p| p.heights.get(&base_key)) {
+        if let Some(parent_cached) = self
+            .parent
+            .as_deref()
+            .and_then(|p| p.heights.get(&base_key))
+        {
             let handle = parent_cached.handle.clone();
             let reg = self
                 .streaming_enabled

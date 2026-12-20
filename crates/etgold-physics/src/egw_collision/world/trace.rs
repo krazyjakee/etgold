@@ -350,9 +350,7 @@ impl EgwCollisionWorld {
                             }
                         }
 
-                        if !abort
-                            && let Some(pq) = &mut prefab_query
-                        {
+                        if !abort && let Some(pq) = &mut prefab_query {
                             for &raw_p in self.grid.prefab_slice(cell_idx) {
                                 let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) else {
                                     continue;
@@ -683,9 +681,7 @@ impl EgwCollisionWorld {
                         }
                     }
 
-                    if !opaque_blocked
-                        && let Some(pq) = &mut prefab_query
-                    {
+                    if !opaque_blocked && let Some(pq) = &mut prefab_query {
                         for &raw_p in self.grid.prefab_slice(cell_idx) {
                             let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) else {
                                 continue;
@@ -696,7 +692,8 @@ impl EgwCollisionWorld {
                                     break;
                                 }
                                 if cand.fraction < clear_fraction {
-                                    let is_translucent = (cand.contents & translucent_contents) != 0
+                                    let is_translucent = (cand.contents & translucent_contents)
+                                        != 0
                                         || (cand.surface_flags & translucent_surface_flags) != 0;
                                     if !is_translucent {
                                         opaque_blocked = true;

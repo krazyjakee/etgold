@@ -164,10 +164,7 @@ impl BotRuntime {
                     // approach is clear. Include linked doors and moving brushes.
                     // Rate-limit the approach LOS & walk probes to 200 ms per patient.
                     let cache_fresh = brain.medic_approach_patient == patient.entity_id
-                        && ctx
-                            .level_time_ms
-                            .saturating_sub(brain.medic_approach_ms)
-                            < 200;
+                        && ctx.level_time_ms.saturating_sub(brain.medic_approach_ms) < 200;
                     if !cache_fresh {
                         let eye = obs.origin + Vec3::Z * obs.posture.eye_height();
                         let tr = ctx.world.trace_world_and_entities(
@@ -195,12 +192,11 @@ impl BotRuntime {
                             *target_pos = patient.pos;
                         } else {
                             if !brain.medic_approach_walk_checked {
-                                brain.medic_approach_walk_clear =
-                                    super::detour::direct_walk_clear(
-                                        ctx.world,
-                                        obs.origin,
-                                        *target_pos,
-                                    );
+                                brain.medic_approach_walk_clear = super::detour::direct_walk_clear(
+                                    ctx.world,
+                                    obs.origin,
+                                    *target_pos,
+                                );
                                 brain.medic_approach_walk_checked = true;
                             }
                             if !brain.medic_approach_walk_clear {

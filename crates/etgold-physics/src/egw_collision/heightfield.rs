@@ -906,9 +906,7 @@ impl EgwHeightfieldCollider {
             );
             if trace.fraction == 0.0
                 || (early_exit_frac > 0.0
-                    && (trace.all_solid
-                        || trace.start_solid
-                        || trace.fraction < early_exit_frac))
+                    && (trace.all_solid || trace.start_solid || trace.fraction < early_exit_frac))
             {
                 return -1.0;
             }
@@ -943,9 +941,7 @@ impl EgwHeightfieldCollider {
             );
             if trace.fraction == 0.0
                 || (early_exit_frac > 0.0
-                    && (trace.all_solid
-                        || trace.start_solid
-                        || trace.fraction < early_exit_frac))
+                    && (trace.all_solid || trace.start_solid || trace.fraction < early_exit_frac))
             {
                 return -1.0;
             }

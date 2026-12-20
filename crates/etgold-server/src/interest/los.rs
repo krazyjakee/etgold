@@ -572,8 +572,9 @@ pub(super) fn is_enemy_visible_lazy(
 
     let eye = observer_peeks.eye;
     let head_distinct_from_center = target_geom.head.distance_squared(target_geom.center) > 1e-2;
-    let eye_in_pvs = pvs_point_visible_with_row(world, pvs_mode, eye_pvs, eye_pvs_row, target_pvs.0)
-        || pvs_point_visible_with_row(world, pvs_mode, eye_pvs, eye_pvs_row, target_pvs.1);
+    let eye_in_pvs =
+        pvs_point_visible_with_row(world, pvs_mode, eye_pvs, eye_pvs_row, target_pvs.0)
+            || pvs_point_visible_with_row(world, pvs_mode, eye_pvs, eye_pvs_row, target_pvs.1);
 
     if eye_in_pvs {
         let (sym_eye_clear, other_eye) =

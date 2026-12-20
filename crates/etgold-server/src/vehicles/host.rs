@@ -349,7 +349,10 @@ impl DensePlayerMap {
     }
 
     #[cfg(test)]
-    pub(in crate::vehicles) fn retain(&mut self, mut f: impl FnMut(&i32, &mut NativePlayer) -> bool) {
+    pub(in crate::vehicles) fn retain(
+        &mut self,
+        mut f: impl FnMut(&i32, &mut NativePlayer) -> bool,
+    ) {
         for slot in &mut self.slots {
             if let Some((cid, p)) = slot.as_mut()
                 && !f(cid, p)
@@ -471,7 +474,8 @@ impl Index<&i32> for DensePlayerMap {
 
     #[inline]
     fn index(&self, index: &i32) -> &Self::Output {
-        self.get(index).expect("no player entry found for client_num")
+        self.get(index)
+            .expect("no player entry found for client_num")
     }
 }
 

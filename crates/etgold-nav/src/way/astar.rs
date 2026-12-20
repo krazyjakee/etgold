@@ -193,8 +193,8 @@ fn way_graph_sig(way: &WayGraph) -> WayGraphSig {
     if n > 0 {
         for idx in [0, n / 4, n / 2, (n * 3) / 4, n - 1] {
             let wp = &way.waypoints[idx];
-            let p_bits = (u64::from(wp.position.x.to_bits()) << 32)
-                | u64::from(wp.position.y.to_bits());
+            let p_bits =
+                (u64::from(wp.position.x.to_bits()) << 32) | u64::from(wp.position.y.to_bits());
             let c_bits = ((u64::from(wp.uid) << 32) | u64::from(wp.position.z.to_bits()))
                 ^ (wp.connections.as_ptr() as u64)
                 ^ (wp.connections.len() as u64).rotate_left(19);

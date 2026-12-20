@@ -1121,11 +1121,7 @@ pub fn should_run_load_ui_vfs_assets(
     if ui_images.source != Some(sig) {
         return true;
     }
-    if !need_hud_stage_assets(
-        screen.as_deref(),
-        overlays.as_deref(),
-        map_load.as_deref(),
-    ) {
+    if !need_hud_stage_assets(screen.as_deref(), overlays.as_deref(), map_load.as_deref()) {
         return false;
     }
     if !ui_images.hud_loaded {
@@ -1164,11 +1160,8 @@ pub fn load_ui_vfs_assets_system(
     user_textures: Option<Res<EguiUserTextures>>,
 ) {
     let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
-    let need_hud_stage = need_hud_stage_assets(
-        screen.as_deref(),
-        overlays.as_deref(),
-        map_load.as_deref(),
-    );
+    let need_hud_stage =
+        need_hud_stage_assets(screen.as_deref(), overlays.as_deref(), map_load.as_deref());
 
     // Poll any in-flight Stage-2 or lazy-crosshair background tasks first.
     if let Some(state) = async_state.as_deref_mut() {

@@ -514,19 +514,19 @@ pub(super) fn build_chunk_layer_mesh(
                 // the subcell's tile first, then fall back to O(1) tile grid lookup.
                 let sample_tile =
                     |(tile, data): &(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)| {
-                    let size = tile.tile_size;
-                    if !size.is_finite() || size <= 0.0 {
-                        return None;
-                    }
-                    sample_heightfield_surface(
-                        data.width,
-                        data.height,
-                        size,
-                        (px - tile.origin_xy[0]) / size,
-                        (py - tile.origin_xy[1]) / size,
-                        |x, y| data.grid_height(x, y),
-                    )
-                };
+                        let size = tile.tile_size;
+                        if !size.is_finite() || size <= 0.0 {
+                            return None;
+                        }
+                        sample_heightfield_surface(
+                            data.width,
+                            data.height,
+                            size,
+                            (px - tile.origin_xy[0]) / size,
+                            (py - tile.origin_xy[1]) / size,
+                            |x, y| data.grid_height(x, y),
+                        )
+                    };
                 let Some((pz, normal)) =
                     egw.tiles
                         .get(sub.tile_idx)

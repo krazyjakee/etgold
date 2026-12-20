@@ -513,8 +513,7 @@ pub fn refresh_visual_lab_map_assets_system(
                 Some(c) => build_weather_ceiling_texture(c),
                 None => build_weather_ceiling_texture(&SkyCeilingMap::empty()),
             };
-            img.texture_descriptor.usage =
-                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+            img.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
             img.asset_usage = RenderAssetUsages::all();
             let valid = bounds.z > 0.0 && bounds.w > 0.0;
             if valid {

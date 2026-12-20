@@ -564,9 +564,10 @@ pub(super) fn load_damage_overlay_images_system(
     let vfs_arc = vfs.as_ref().map(|v| Arc::clone(&v.vfs));
     if let Some(pool) = AsyncComputeTaskPool::try_get() {
         loader.in_flight_source = Some(source);
-        loader.task = Some(pool.spawn(async move {
-            decode_damage_overlay_off_thread(vfs_arc, source, build_static)
-        }));
+        loader.task =
+            Some(pool.spawn(async move {
+                decode_damage_overlay_off_thread(vfs_arc, source, build_static)
+            }));
     } else {
         let out = decode_damage_overlay_off_thread(vfs_arc, source, build_static);
         commit_damage_overlay_output(out, &mut overlay, &mut images);

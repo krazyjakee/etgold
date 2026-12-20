@@ -750,9 +750,8 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
     }
 
     // Territory squad-rally status row.
-    let rally_row = rally_key.and_then(|(status, team_has_rally)| {
-        format_rally_status_bevy(status, team_has_rally)
-    });
+    let rally_row = rally_key
+        .and_then(|(status, team_has_rally)| format_rally_status_bevy(status, team_has_rally));
     if let Some((rally_text, rally_color)) = rally_row {
         if let Ok(mut node) = ui.nodes.get_mut(entities.rally) {
             set_display(&mut node, true);

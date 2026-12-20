@@ -131,8 +131,7 @@ impl Plugin for EtBridgePlugin {
             .add_systems(
                 Update,
                 (
-                    handle_vfs_path_confirmed_system
-                        .run_if(on_message::<EtDataPathConfirmedEvent>),
+                    handle_vfs_path_confirmed_system.run_if(on_message::<EtDataPathConfirmedEvent>),
                     sync_graphics_preset_system
                         .before(crate::render::sync_graphics_cvars_system)
                         .run_if(on_message::<GraphicsPresetChangedEvent>),
@@ -171,8 +170,7 @@ impl Plugin for EtBridgePlugin {
                     cgame_cmds::handle_cgame_commands_system
                         .run_if(on_message::<LocalCommandEvent>),
                     crate::ui::scoreboard::request_scores_system,
-                    forward_commands_to_server_system
-                        .run_if(on_message::<ForwardToServerCommand>),
+                    forward_commands_to_server_system.run_if(on_message::<ForwardToServerCommand>),
                 )
                     .chain()
                     .after(CmdSystems::Execute),

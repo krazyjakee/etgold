@@ -374,13 +374,7 @@ impl Netchan {
 }
 
 /// Shared in-place W:ET / ET:Legacy XOR scrambler starting at an even byte offset `start`.
-fn xor_scramble(
-    payload: &mut [u8],
-    start: usize,
-    mut key: u8,
-    cmd: &[u8],
-    strip_high_ascii: bool,
-) {
+fn xor_scramble(payload: &mut [u8], start: usize, mut key: u8, cmd: &[u8], strip_high_ascii: bool) {
     debug_assert_eq!(start & 1, 0);
     if payload.len() <= start {
         return;

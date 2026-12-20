@@ -1009,13 +1009,8 @@ pub(super) fn load_egw_world_for_render(
     let gpu_terrain_env = std::env::var(terrain_material::EGW_TERRAIN_SHADER_ENV).ok();
     let gpu_terrain = terrain_material::gpu_terrain_enabled(None, gpu_terrain_env.as_deref());
     let materials_started = std::time::Instant::now();
-    let decoded_materials = prepare_egw_materials_off_thread(
-        vfs,
-        shaders,
-        &manifest.materials,
-        quality,
-        gpu_terrain,
-    );
+    let decoded_materials =
+        prepare_egw_materials_off_thread(vfs, shaders, &manifest.materials, quality, gpu_terrain);
     let materials_ms = materials_started.elapsed().as_millis();
     let surface_table = EgwSurfaceTable::load_from_vfs(vfs, map_name)
         .and_then(Result::ok)

@@ -483,8 +483,7 @@ impl super::DedicatedServer {
                                 } else {
                                     usize::MAX
                                 };
-                                let recycled_entities =
-                                    std::mem::take(&mut job.assembled.entities);
+                                let recycled_entities = std::mem::take(&mut job.assembled.entities);
                                 let recycled_entities_raw =
                                     std::mem::take(&mut job.assembled.entities_raw);
                                 let recycled_enemies =
@@ -1097,8 +1096,10 @@ impl super::DedicatedServer {
                 let jobs_ptr = SyncMutPtr(tx_jobs.as_mut_ptr());
                 let flat_baselines = self.state.flat_baselines.as_slice();
 
-                self.interest_engine
-                    .par_for_each_with_writer(tx_jobs.len(), 8, |job_idx, writer| {
+                self.interest_engine.par_for_each_with_writer(
+                    tx_jobs.len(),
+                    8,
+                    |job_idx, writer| {
                         // SAFETY: `par_for_each_with_writer` partitions `0..tx_jobs.len()` into
                         // strictly disjoint indices, and every `tx_jobs[i].slot_idx` is strictly
                         // ascending and in-bounds of `self.state.clients`, so each worker gets
@@ -1142,7 +1143,8 @@ impl super::DedicatedServer {
                         );
                         job.has_more_fragments = client.has_unsent_fragments();
                         job.encoded = true;
-                    });
+                    },
+                );
 
                 for job in tx_jobs.drain(..) {
                     if !job.encoded {

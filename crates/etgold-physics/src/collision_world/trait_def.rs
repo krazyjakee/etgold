@@ -249,13 +249,7 @@ pub trait CollisionWorld: Send + Sync {
     ///
     /// Clears `out` before writing so callers can reuse a scratch buffer across queries without
     /// per-call heap allocations.
-    fn box_leafnums_into(
-        &self,
-        mins: Vec3,
-        maxs: Vec3,
-        max_leaves: usize,
-        out: &mut Vec<usize>,
-    ) {
+    fn box_leafnums_into(&self, mins: Vec3, maxs: Vec3, max_leaves: usize, out: &mut Vec<usize>) {
         out.clear();
         if max_leaves == 0 {
             return;

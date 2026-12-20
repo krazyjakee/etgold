@@ -79,8 +79,7 @@ const RGBA32F_BYTES: usize = 16;
 /// Byte size of one row in [`MDM_BONE_PALETTE_TEXTURE_HANDLE`] (`400 × 16 B = 6400 B`).
 const MDM_PALETTE_ROW_BYTES: usize = (MDM_PALETTE_TEX_WIDTH as usize) * RGBA32F_BYTES;
 /// Total byte length of [`MDM_BONE_PALETTE_TEXTURE_HANDLE`].
-pub const MDM_PALETTE_BYTES_LEN: usize =
-    MDM_PALETTE_ROW_BYTES * (MDM_PALETTE_TEX_HEIGHT as usize);
+pub const MDM_PALETTE_BYTES_LEN: usize = MDM_PALETTE_ROW_BYTES * (MDM_PALETTE_TEX_HEIGHT as usize);
 
 /// Packed 4-bone indices (`b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)`) at `@location(8)`.
 pub const ATTRIBUTE_MDM_BONE_INDICES: MeshVertexAttribute = MeshVertexAttribute::new(

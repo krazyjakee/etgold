@@ -361,24 +361,22 @@ pub fn prepare_egw_stock_assets_system(
 
     ctx.textures.staged_embedded.clear();
     let models_ms = started.elapsed().as_millis();
-    let surface_table = prepared_stock
-        .and_then(|p| p.surface_table)
-        .or_else(|| {
-            vfs_ref.and_then(
-                |vfs| match EgwSurfaceTable::load_from_vfs(&vfs.vfs, &map_name) {
-                    None => None,
-                    Some(Err(err)) => {
-                        tracing::warn!(
-                            map = %map_name,
-                            %err,
-                            "invalid .egwsurf brush surfaces; using defaults"
-                        );
-                        None
-                    }
-                    Some(Ok(table)) => Some(Arc::new(table)),
-                },
-            )
-        });
+    let surface_table = prepared_stock.and_then(|p| p.surface_table).or_else(|| {
+        vfs_ref.and_then(
+            |vfs| match EgwSurfaceTable::load_from_vfs(&vfs.vfs, &map_name) {
+                None => None,
+                Some(Err(err)) => {
+                    tracing::warn!(
+                        map = %map_name,
+                        %err,
+                        "invalid .egwsurf brush surfaces; using defaults"
+                    );
+                    None
+                }
+                Some(Ok(table)) => Some(Arc::new(table)),
+            },
+        )
+    });
 
     let mut textured = HashSet::new();
     let mut brush_stream_bounds: Vec<(ModelMaterial, Vec3, Vec3)> = Vec::new();

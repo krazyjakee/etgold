@@ -161,8 +161,7 @@ impl Plugin for EtAudioPlugin {
                     .run_if(
                         resource_exists::<AudioBusEnergyTracker>.and(on_message::<PlaySoundEvent>),
                     ),
-                playback::handle_clear_looping_sounds
-                    .run_if(on_message::<ClearLoopingSoundsEvent>),
+                playback::handle_clear_looping_sounds.run_if(on_message::<ClearLoopingSoundsEvent>),
                 playback::follow_entity_sounds.after(playback::handle_clear_looping_sounds),
                 playback::handle_play_sound_events
                     .after(runtime::clear_sound_cache_on_vfs_change)
@@ -196,8 +195,7 @@ impl Plugin for EtAudioPlugin {
                     .after(settings::update_focus_mute)
                     .after(runtime::drive_music)
                     .run_if(
-                        resource_changed::<AudioBusVolumes>
-                            .or(resource_changed::<AudioMixGains>),
+                        resource_changed::<AudioBusVolumes>.or(resource_changed::<AudioMixGains>),
                     ),
             ),
         )

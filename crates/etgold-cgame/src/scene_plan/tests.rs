@@ -877,7 +877,10 @@ angles = [13, 90, 0]
         item.state.train,
         Some(super::SceneTrainPosition::Runout { elapsed_secs: 3.5 })
     );
-    assert_eq!(item.state.winner, Some(Some(super::SceneScenarioTeam::Axis)));
+    assert_eq!(
+        item.state.winner,
+        Some(Some(super::SceneScenarioTeam::Axis))
+    );
     assert_eq!(item.state.fog, Some(super::SceneFogState::Off));
     assert_eq!(item.state.storm, Some(0.0));
     assert_eq!(item.state.fire, Some(true));
@@ -885,7 +888,10 @@ angles = [13, 90, 0]
     assert_eq!(item.state.brushes[0].target, "nd_drift");
     assert_eq!(item.state.brushes[0].visible, Some(false));
     assert_eq!(item.state.brushes[1].target, "*4");
-    assert_eq!(item.state.brushes[1].offset, Some(Vec3::new(0.0, 0.0, -128.0)));
+    assert_eq!(
+        item.state.brushes[1].offset,
+        Some(Vec3::new(0.0, 0.0, -128.0))
+    );
 
     // Reject conflicting pos + offset on brush override.
     let err = ScenePlan::parse_str(

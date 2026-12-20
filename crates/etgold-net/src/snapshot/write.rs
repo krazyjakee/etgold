@@ -242,9 +242,8 @@ pub fn write_snapshot_with_raw(
         profile,
     )?;
 
-    let (old_ents, old_raw) = old_snap.map_or((&[][..], &[][..]), |(o, r)| {
-        (o.entities.as_slice(), r)
-    });
+    let (old_ents, old_raw) =
+        old_snap.map_or((&[][..], &[][..]), |(o, r)| (o.entities.as_slice(), r));
     let new_ents = snap.entities.as_slice();
     let entity_num_bits = profile.entity_num_bits();
     let entitynum_none = profile.entitynum_none();

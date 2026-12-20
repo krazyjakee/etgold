@@ -271,9 +271,7 @@ fn evaluate_relevancy_and_priority(
                 None
             };
             let chase_eye_row = if ctx.world_pvs_mode.has_vis {
-                obs_pvs
-                    .chase_eye
-                    .and_then(|p| world.cluster_pvs(p.cluster))
+                obs_pvs.chase_eye.and_then(|p| world.cluster_pvs(p.cluster))
             } else {
                 None
             };
@@ -826,13 +824,19 @@ pub(crate) fn evaluate_observer_with_dynamic_mtu_raw_into(
     updated_order.clear();
     emitted_enemies.clear();
 
-    let (last_sent_slice, last_sent_raw_valid): (&[EntityState], Option<&[[u32; ENTITY_RAW_FIELDS]]>) =
-        match last_sent_override {
-            Some(Some((ents, raws))) => (ents, (raws.len() == ents.len()).then_some(raws)),
-            Some(None) => (&[], None),
-            None => (interest_state.last_sent_entities.as_slice(), None),
-        };
-    debug_assert!(last_sent_slice.windows(2).all(|w| w[0].number < w[1].number));
+    let (last_sent_slice, last_sent_raw_valid): (
+        &[EntityState],
+        Option<&[[u32; ENTITY_RAW_FIELDS]]>,
+    ) = match last_sent_override {
+        Some(Some((ents, raws))) => (ents, (raws.len() == ents.len()).then_some(raws)),
+        Some(None) => (&[], None),
+        None => (interest_state.last_sent_entities.as_slice(), None),
+    };
+    debug_assert!(
+        last_sent_slice
+            .windows(2)
+            .all(|w| w[0].number < w[1].number)
+    );
 
     // A throttled entity still costs bits until the client acknowledges its most
     // recently sent state (#184). Reserve those bits before spending the packet on
@@ -953,7 +957,13 @@ pub(crate) fn evaluate_observer_with_dynamic_mtu_raw_into(
                     lookup_baseline(num, flat_baselines, budget.baselines, &default_baseline);
                 (base, true)
             };
-            measure_delta_entity_bits(delta_writer, from_state, &entity.state, force, budget.profile)
+            measure_delta_entity_bits(
+                delta_writer,
+                from_state,
+                &entity.state,
+                force,
+                budget.profile,
+            )
         };
 
         let Some(delta_bits) = delta_bits else {

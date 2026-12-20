@@ -174,15 +174,15 @@ pub(super) fn brass_shot_for_hand(
         .and_then(|a| a.third_person_brass.get(&entity_num))
     {
         let (origin, angles, velocity, ent_e_flags) = match find_entity(ctx.entities, entity_num) {
-                Some(e) => (e.origin, e.angles, e.velocity, e.e_flags),
-                None if entity_num == ctx.local.client_num => (
-                    ctx.local.origin,
-                    glam::Vec3::new(0.0, ctx.local.yaw, 0.0),
-                    ctx.local.velocity,
-                    0,
-                ),
-                None => return None,
-            };
+            Some(e) => (e.origin, e.angles, e.velocity, e.e_flags),
+            None if entity_num == ctx.local.client_num => (
+                ctx.local.origin,
+                glam::Vec3::new(0.0, ctx.local.yaw, 0.0),
+                ctx.local.velocity,
+                0,
+            ),
+            None => return None,
+        };
         let e_flags = explicit_e_flags.unwrap_or(ent_e_flags);
         if e_flags & EF_ZOOMING != 0 {
             return None;

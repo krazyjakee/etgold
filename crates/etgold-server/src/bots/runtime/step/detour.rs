@@ -358,62 +358,66 @@ pub(super) fn find_wall_detour_budgeted(
         .as_deref()
         .map_or(256, |b| ((*b / 2).min(256)) as i32);
     let mut steps_left = initial_steps;
-    let mut probe_tangents =
-        |from: Vec3, max_follow: f32, clearance: f32| -> Option<(f32, [Vec3; 2])> {
-            let mut best: Option<(f32, [Vec3; 2])> = None;
-            for side in [tangent, -tangent] {
-                let mut p = from;
-                let mut walked = 0.0;
-                while walked < max_follow {
-                    let Some(next) = walk_far(world, p, side, TURN_SPACING) else {
-                        break;
-                    };
-                    p = next;
-                    walked += TURN_SPACING;
-                    let to_t = Vec2::new(target.x - p.x, target.y - p.y);
-                    let d_t = to_t.length();
-                    if d_t < 1.0 {
-                        best = Some((walked, [p, p]));
-                        break;
+    let probe_tangents = |from: Vec3,
+                          max_follow: f32,
+                          clearance: f32,
+                          steps_left: &mut i32|
+     -> Option<(f32, [Vec3; 2])> {
+        let mut best: Option<(f32, [Vec3; 2])> = None;
+        for side in [tangent, -tangent] {
+            let mut p = from;
+            let mut walked = 0.0;
+            while walked < max_follow {
+                let Some(next) = walk_far(world, p, side, TURN_SPACING) else {
+                    break;
+                };
+                p = next;
+                walked += TURN_SPACING;
+                let to_t = Vec2::new(target.x - p.x, target.y - p.y);
+                let d_t = to_t.length();
+                if d_t < 1.0 {
+                    best = Some((walked, [p, p]));
+                    break;
+                }
+                let probe_dist = d_t.min(clearance);
+                let steps = (probe_dist / STEP).ceil() as i32;
+                if steps > *steps_left {
+                    return best;
+                }
+                *steps_left -= steps;
+                let fwd_dir = to_t / d_t;
+                // A patient just behind a thin wall leaves no room for a diagonal
+                // turn. Cross the end of the wall squarely, then turn back.
+                let around_corner = || {
+                    let depth = (target - p).truncate().dot(-n);
+                    if !(32.0..=192.0).contains(&depth) {
+                        return None;
                     }
-                    let probe_dist = d_t.min(clearance);
-                    let steps = (probe_dist / STEP).ceil() as i32;
-                    if steps > steps_left {
-                        return best;
+                    let cost = ((depth + d_t) / STEP).ceil() as i32 + 2;
+                    if cost > *steps_left {
+                        return None;
                     }
-                    steps_left -= steps;
-                    let fwd_dir = to_t / d_t;
-                    // A patient just behind a thin wall leaves no room for a diagonal
-                    // turn. Cross the end of the wall squarely, then turn back.
-                    let around_corner = || {
-                        let depth = (target - p).truncate().dot(-n);
-                        if !(32.0..=192.0).contains(&depth) {
-                            return None;
-                        }
-                        let cost = ((depth + d_t) / STEP).ceil() as i32 + 2;
-                        if cost > steps_left {
-                            return None;
-                        }
-                        steps_left -= cost;
-                        let beyond = walk_far(world, p, -n, depth)?;
-                        direct_walk_clear(world, beyond, target).then_some(beyond)
-                    };
-                    if let Some(beyond) =
-                        walk_far(world, p, fwd_dir, probe_dist).or_else(around_corner)
-                    {
-                        // Prefer the shorter way round; tie-break on remaining distance to the target.
-                        let cost = walked + d_t * 0.25;
-                        if best.is_none_or(|(c, _)| cost < c) {
-                            best = Some((cost, [p, beyond]));
-                        }
-                        break;
+                    *steps_left -= cost;
+                    let beyond = walk_far(world, p, -n, depth)?;
+                    direct_walk_clear(world, beyond, target).then_some(beyond)
+                };
+                if let Some(beyond) = walk_far(world, p, fwd_dir, probe_dist).or_else(around_corner)
+                {
+                    // Prefer the shorter way round; tie-break on remaining distance to the target.
+                    let cost = walked + d_t * 0.25;
+                    if best.is_none_or(|(c, _)| cost < c) {
+                        best = Some((cost, [p, beyond]));
                     }
+                    break;
                 }
             }
-            best
-        };
+        }
+        best
+    };
 
-    let res = if let Some((_, [p, beyond])) = probe_tangents(start, MAX_FOLLOW, clear_dist) {
+    let res = if let Some((_, [p, beyond])) =
+        probe_tangents(start, MAX_FOLLOW, clear_dist, &mut steps_left)
+    {
         Some(vec![p, beyond])
     } else {
         // Both tangents hit side walls (e.g. inside an HQ garage bay or sandbagged corner): back
@@ -442,7 +446,7 @@ pub(super) fn find_wall_detour_budgeted(
                 }
             }
             if let Some((_, [p, beyond])) =
-                probe_tangents(b, MAX_BACKOFF_FOLLOW, clear_dist + backed)
+                probe_tangents(b, MAX_BACKOFF_FOLLOW, clear_dist + backed, &mut steps_left)
             {
                 escaped = Some(vec![b, p, beyond]);
                 break;
@@ -650,7 +654,6 @@ impl HullFootprint {
 /// Maximum distance to the centre of a hull considered for local recovery.
 const SEARCH_RADIUS: f32 = 640.0;
 
-#[cfg(test)]
 pub(super) fn nearby_hulls(
     ctx: &BotWorldContext<'_>,
     origin: Vec3,

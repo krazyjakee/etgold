@@ -801,8 +801,16 @@ fn test_prepared_collider(
             } else {
                 ClipMap::trace_temp_box
             };
-            let mut tr =
-                sweep_box(start, end, mins, maxs, origin, box_mins, box_maxs, item.contents);
+            let mut tr = sweep_box(
+                start,
+                end,
+                mins,
+                maxs,
+                origin,
+                box_mins,
+                box_maxs,
+                item.contents,
+            );
             if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
                 tr.entity_num = item.entity_num;
             }

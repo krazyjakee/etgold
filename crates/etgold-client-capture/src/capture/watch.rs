@@ -99,16 +99,15 @@ pub(super) fn watch_control_and_poll_system(
                     fov_deg,
                 }) => {
                     runner.set_processed_control_this_frame(true);
-                    let resolved = loaded_scenario_definition(&batch_ctx.loaded)
-                        .and_then(|def| {
-                            let cfg = def.escort.as_ref()?;
-                            let cur_dist = batch_ctx
-                                .event_state
-                                .as_deref()
-                                .and_then(|s| s.current().train)
-                                .map(|pos| resolve_train_distance(cfg, pos));
-                            resolve_cutscene_camera(cfg, team, elapsed_secs, cur_dist)
-                        });
+                    let resolved = loaded_scenario_definition(&batch_ctx.loaded).and_then(|def| {
+                        let cfg = def.escort.as_ref()?;
+                        let cur_dist = batch_ctx
+                            .event_state
+                            .as_deref()
+                            .and_then(|s| s.current().train)
+                            .map(|pos| resolve_train_distance(cfg, pos));
+                        resolve_cutscene_camera(cfg, team, elapsed_secs, cur_dist)
+                    });
                     if let Some((pos, angles)) = resolved {
                         runner.apply_cam_pos_angles(pos, angles, fov_deg);
                         req.reply.send_json_line(&format_reply_ok());

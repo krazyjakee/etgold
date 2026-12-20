@@ -1023,10 +1023,8 @@ pub(super) fn update_territory_hud_system(
             );
 
             // Center mode label + sector pips.
-            let center_w = (inner.width()
-                - 2.0 * (flag_w_px + counter_w_px)
-                - 5.0 * gap_px)
-                .max(0.0);
+            let center_w =
+                (inner.width() - 2.0 * (flag_w_px + counter_w_px) - 5.0 * gap_px).max(0.0);
             let show_center = center_w > 8.0;
             if let Ok(mut node) = ui.nodes.get_mut(entities.center_col) {
                 set_display(&mut node, show_center);

@@ -299,8 +299,7 @@ impl BotPlayerObservation {
         let mut owned_weapons_len = 0u8;
         let mut ammo_fraction: Option<f32> = None;
         let mut best_ammo_rank = u8::MAX;
-        let weapons_u64 =
-            u64::from(ps.weapons[0] as u32) | (u64::from(ps.weapons[1] as u32) << 32);
+        let weapons_u64 = u64::from(ps.weapons[0] as u32) | (u64::from(ps.weapons[1] as u32) << 32);
         let mut combat_mask = weapons_u64 & COMBAT_WEAPON_MASK;
         while combat_mask != 0 {
             let wid = combat_mask.trailing_zeros() as i32;

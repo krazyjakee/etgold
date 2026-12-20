@@ -421,7 +421,9 @@ fn parse_bool_toggle(raw: &str, label: &str) -> Result<bool, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "on" | "true" | "yes" => Ok(true),
         "0" | "off" | "false" | "no" => Ok(false),
-        _ => Err(format!("invalid {label} value '{raw}' (expected on/off or 1/0)")),
+        _ => Err(format!(
+            "invalid {label} value '{raw}' (expected on/off or 1/0)"
+        )),
     }
 }
 
@@ -460,11 +462,9 @@ fn parse_state_command(args: &CmdArgs) -> Result<StateControlCmd, String> {
         }
         "brush" => {
             if args.argc() < 4 {
-                return Err(
-                    "usage: state brush <target|*N> show|hide|toggle|reset | \
+                return Err("usage: state brush <target|*N> show|hide|toggle|reset | \
                      pos <x> <y> <z> [pitch yaw roll] | offset <dx> <dy> <dz> [pitch yaw roll]"
-                        .to_owned(),
-                );
+                    .to_owned());
             }
             let target = validate_brush_target(args.argv(2))?;
             let action = match args.argv(3).to_ascii_lowercase().as_str() {
@@ -609,8 +609,10 @@ fn parse_state_command(args: &CmdArgs) -> Result<StateControlCmd, String> {
                 ];
                 return Ok(StateControlCmd::Fog(SceneFogState::Custom(arr)));
             }
-            Err("usage: state fog <on|off|default> | state fog <near> <far> <density> <r> <g> <b>"
-                .to_owned())
+            Err(
+                "usage: state fog <on|off|default> | state fog <near> <far> <density> <r> <g> <b>"
+                    .to_owned(),
+            )
         }
         "fire" | "bonfire" => {
             if args.argc() != 3 {
@@ -841,9 +843,7 @@ pub(super) fn parse_control_command(line: &str) -> Result<ControlCommand, String
                 })
             } else if args.argv(1).eq_ignore_ascii_case("pos") {
                 if args.argc() != 8 && args.argc() != 9 {
-                    return Err(
-                        "usage: cam pos <x> <y> <z> <pitch> <yaw> <roll> [fov]".to_owned()
-                    );
+                    return Err("usage: cam pos <x> <y> <z> <pitch> <yaw> <roll> [fov]".to_owned());
                 }
                 let pos = glam::Vec3::new(
                     parse_finite_f32(args.argv(2), "x")?,

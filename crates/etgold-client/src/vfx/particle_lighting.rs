@@ -313,10 +313,7 @@ pub struct ParticleLightingState {
 /// Minimum squared movement before re-sampling the BSP lightgrid for an emitter.
 const LIGHTGRID_POS_EPSILON_SQ: f32 = 1e-4;
 
-fn prepare_combat_lights(
-    active_lights: &[ActiveCombatLight],
-    out: &mut Vec<PreparedCombatLight>,
-) {
+fn prepare_combat_lights(active_lights: &[ActiveCombatLight], out: &mut Vec<PreparedCombatLight>) {
     out.clear();
     for light in active_lights {
         if !light.current_intensity.is_finite()

@@ -199,10 +199,7 @@ pub(super) fn resolve_brush_model_indices(bsp: &BspMap, selector: &str) -> Vec<u
 /// Formats a human-readable inventory of all inline brush event objects and scenario features on
 /// the currently loaded map (for the `--watch` `state list` control command).
 #[must_use]
-pub(super) fn format_map_state_inventory(
-    map: &LoadedMapAssets,
-    state: &SceneEventState,
-) -> String {
+pub(super) fn format_map_state_inventory(map: &LoadedMapAssets, state: &SceneEventState) -> String {
     let mut out = String::new();
     let map_name = map.map_name.as_deref().unwrap_or("<none>");
     let _ = writeln!(out, "map: {map_name}");
@@ -272,7 +269,11 @@ pub(super) fn format_map_state_inventory(
             let _ = writeln!(
                 out,
                 "  shot[{i}]: team={:?} until_ms={} origin={:?} angles={:?} follow={}",
-                shot.team, shot.until_ms, shot.origin.to_array(), shot.angles.to_array(), shot.follow
+                shot.team,
+                shot.until_ms,
+                shot.origin.to_array(),
+                shot.angles.to_array(),
+                shot.follow
             );
         }
     }
@@ -326,8 +327,8 @@ fn encode_scenario_configstring(
         SceneAvalancheState::Idle => 0,
         SceneAvalancheState::Buried => -1,
         SceneAvalancheState::Sliding { progress } => {
-            let rem = ((1.0 - progress.clamp(0.0, 1.0)) * cfg.warning_ms.max(1) as f32).round()
-                as i32;
+            let rem =
+                ((1.0 - progress.clamp(0.0, 1.0)) * cfg.warning_ms.max(1) as f32).round() as i32;
             now.saturating_add(rem.max(1))
         }
     };
@@ -342,9 +343,7 @@ fn encode_scenario_configstring(
             let p = cfg.point("sender") - glam::Vec3::Z * 36.0;
             (format!(" {:.0} {:.0} {:.0}", p.x, p.y, p.z), "ready")
         }
-        ScenePickupState::Dropped(p) => {
-            (format!(" {:.0} {:.0} {:.0}", p.x, p.y, p.z), "dropped")
-        }
+        ScenePickupState::Dropped(p) => (format!(" {:.0} {:.0} {:.0}", p.x, p.y, p.z), "dropped"),
     };
 
     let train_dist = state
@@ -383,7 +382,16 @@ pub(super) struct EventStateSyncParams<'w, 's> {
     frame: Option<ResMut<'w, LiveFrame>>,
     map: Option<Res<'w, LoadedMapAssets>>,
     fog: Option<ResMut<'w, GlobalFogState>>,
-    brushes: Query<'w, 's, (Entity, &'static InlineBrushModel, &'static mut Transform, &'static mut Visibility)>,
+    brushes: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static InlineBrushModel,
+            &'static mut Transform,
+            &'static mut Visibility,
+        ),
+    >,
 }
 
 /// `PostUpdate` (after `inject_synthetic_scene_system`, before `sync_live_entities_system` and
@@ -394,11 +402,7 @@ pub(super) fn sync_scene_event_state_system(mut p: EventStateSyncParams<'_, '_>)
         return;
     };
     // Never interfere with a live network server or demo playback.
-    if session.is_connected()
-        || p.frame
-            .as_deref()
-            .is_some_and(|f| f.active && !f.synthetic)
-    {
+    if session.is_connected() || p.frame.as_deref().is_some_and(|f| f.active && !f.synthetic) {
         return;
     }
 
@@ -472,15 +476,17 @@ pub(super) fn sync_scene_event_state_system(mut p: EventStateSyncParams<'_, '_>)
         return;
     }
 
-    let mut target_overrides: HashMap<usize, (Option<bool>, Option<Transform>, Option<(Vec3, Quat)>)> =
-        HashMap::new();
+    let mut target_overrides: HashMap<
+        usize,
+        (Option<bool>, Option<Transform>, Option<(Vec3, Quat)>),
+    > = HashMap::new();
 
     // 2. Apply scenario-level escort states (train, avalanche drift, bridge span, configstring).
     let mut desired_fog = match p.state.desired.fog {
         Some(SceneFogState::Off) => Some(AppliedFog::Cleared),
-        Some(SceneFogState::Custom([near, far, density, r, g, b])) => {
-            Some(AppliedFog::CsFogVars(format!("{near} {far} {density} {r} {g} {b} 0")))
-        }
+        Some(SceneFogState::Custom([near, far, density, r, g, b])) => Some(AppliedFog::CsFogVars(
+            format!("{near} {far} {density} {r} {g} {b} 0"),
+        )),
         _ => None,
     };
 
@@ -521,7 +527,11 @@ pub(super) fn sync_scene_event_state_system(mut p: EventStateSyncParams<'_, '_>)
                 for model_idx in resolve_brush_model_indices(bsp, span_target) {
                     target_overrides.insert(
                         model_idx,
-                        (Some(vis), None, Some((Vec3::new(0.0, offset_y, 0.0), Quat::IDENTITY))),
+                        (
+                            Some(vis),
+                            None,
+                            Some((Vec3::new(0.0, offset_y, 0.0), Quat::IDENTITY)),
+                        ),
                     );
                 }
             }
@@ -654,14 +664,14 @@ pub(super) fn sync_scene_event_state_system(mut p: EventStateSyncParams<'_, '_>)
                 }
                 tf
             });
-            let rel_delta = if abs_tf.is_none() && (brush.offset.is_some() || brush.angles.is_some())
-            {
-                let dpos = brush.offset.map_or(Vec3::ZERO, et_to_bevy_pos);
-                let rot = brush.angles.map_or(Quat::IDENTITY, model_rotation);
-                Some((dpos, rot))
-            } else {
-                None
-            };
+            let rel_delta =
+                if abs_tf.is_none() && (brush.offset.is_some() || brush.angles.is_some()) {
+                    let dpos = brush.offset.map_or(Vec3::ZERO, et_to_bevy_pos);
+                    let rot = brush.angles.map_or(Quat::IDENTITY, model_rotation);
+                    Some((dpos, rot))
+                } else {
+                    None
+                };
             target_overrides.insert(model_idx, (brush.visible, abs_tf, rel_delta));
         }
     }
@@ -676,7 +686,8 @@ pub(super) fn sync_scene_event_state_system(mut p: EventStateSyncParams<'_, '_>)
     // 5. Commit inline brush transforms & visibilities.
     if !target_overrides.is_empty() {
         for (entity, brush, mut tf, mut vis) in &mut p.brushes {
-            let Some(&(opt_vis, opt_abs, opt_rel)) = target_overrides.get(&brush.model_index) else {
+            let Some(&(opt_vis, opt_abs, opt_rel)) = target_overrides.get(&brush.model_index)
+            else {
                 continue;
             };
             let (base_tf, _) = p

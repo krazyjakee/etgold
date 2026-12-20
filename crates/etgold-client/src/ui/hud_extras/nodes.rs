@@ -9,9 +9,7 @@ use crate::ui::hud::{HudAnchor, HudVitalsGroup, layout, rgba, spawn_quake_text, 
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::theme;
-use crate::ui::vfs_assets::{
-    AsyncUiImageBatchLoader, UiVfsImages, VfsImageSlot, vfs_image_bundle,
-};
+use crate::ui::vfs_assets::{AsyncUiImageBatchLoader, UiVfsImages, VfsImageSlot, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
 use super::live::{HudExtrasState, artillery_hint_text};

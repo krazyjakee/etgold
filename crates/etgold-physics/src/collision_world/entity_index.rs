@@ -481,12 +481,9 @@ impl LinkedEntityIndex {
                         self.free_obb(Some(handle));
                         (None, None)
                     }
-                } else if let Some(obb) = OrientedBox::new(
-                    entity.origin,
-                    entity.angles_deg,
-                    entity.mins,
-                    entity.maxs,
-                ) {
+                } else if let Some(obb) =
+                    OrientedBox::new(entity.origin, entity.angles_deg, entity.mins, entity.maxs)
+                {
                     if let Some(handle) = existing.cached_obb {
                         self.obbs[(handle.get() - 1) as usize] = obb;
                         (Some(handle), None)
@@ -525,13 +522,9 @@ impl LinkedEntityIndex {
             }
         } else {
             let (cached_obb, cached_basis) = if is_oriented_hull_entity(&entity) {
-                let handle = OrientedBox::new(
-                    entity.origin,
-                    entity.angles_deg,
-                    entity.mins,
-                    entity.maxs,
-                )
-                .and_then(|obb| self.alloc_obb(obb));
+                let handle =
+                    OrientedBox::new(entity.origin, entity.angles_deg, entity.mins, entity.maxs)
+                        .and_then(|obb| self.alloc_obb(obb));
                 (handle, None)
             } else if entity.inline_model.is_some() {
                 (None, rotation_basis_for_angles(entity.angles_deg))
@@ -757,10 +750,8 @@ impl LinkedEntityIndex {
             if cx0 == cx1 && cy0 == cy1 {
                 let bucket = entity_grid_bucket(cx0, cy0);
                 for &raw_id in &self.cells[bucket] {
-                    if let Some(entry) = self
-                        .slots
-                        .get(usize::from(raw_id))
-                        .and_then(Option::as_ref)
+                    if let Some(entry) =
+                        self.slots.get(usize::from(raw_id)).and_then(Option::as_ref)
                         && entry.entity.linked
                     {
                         best_frac = visit(entry);

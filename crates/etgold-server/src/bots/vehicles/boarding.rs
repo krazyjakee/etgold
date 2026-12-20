@@ -58,7 +58,13 @@ pub fn select_vehicle_to_board(
     vehicles: &[BotVehicleSnapshot],
     max_search_dist: f32,
 ) -> Option<VehicleBoardDecision> {
-    select_vehicle_to_board_iter(bot_origin, bot_team, bot_class, vehicles.iter(), max_search_dist)
+    select_vehicle_to_board_iter(
+        bot_origin,
+        bot_team,
+        bot_class,
+        vehicles.iter(),
+        max_search_dist,
+    )
 }
 
 /// Same as [`select_vehicle_to_board`], evaluating only `vehicles[idx]` for `idx` in `indices`
@@ -306,7 +312,13 @@ pub fn select_waiting_ride(
     vehicles: &[BotVehicleSnapshot],
     skip_vehicle: Option<i32>,
 ) -> Option<VehicleBoardDecision> {
-    select_waiting_ride_iter(bot_origin, bot_team, travel_goal, vehicles.iter(), skip_vehicle)
+    select_waiting_ride_iter(
+        bot_origin,
+        bot_team,
+        travel_goal,
+        vehicles.iter(),
+        skip_vehicle,
+    )
 }
 
 /// Same as [`select_waiting_ride`], evaluating only `vehicles[idx]` for `idx` in `indices`

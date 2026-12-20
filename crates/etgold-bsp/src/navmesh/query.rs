@@ -110,8 +110,8 @@ impl TileSubGrid {
         }
         let span_x = (max_x - min_x).max(1.0);
         let span_y = (max_y - min_y).max(1.0);
-        let dim = ((tile.polys.len() as f32 * 0.5).sqrt().ceil() as usize)
-            .clamp(4, TILE_SUBGRID_MAX_DIM);
+        let dim =
+            ((tile.polys.len() as f32 * 0.5).sqrt().ceil() as usize).clamp(4, TILE_SUBGRID_MAX_DIM);
         let cell_dx = span_x / dim as f32;
         let cell_dy = span_y / dim as f32;
         if !cell_dx.is_finite() || cell_dx <= 0.0 || !cell_dy.is_finite() || cell_dy <= 0.0 {
@@ -142,14 +142,14 @@ impl TileSubGrid {
                 unbounded.push(poly_u16);
                 continue;
             }
-            let c0 = (((poly.mins.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c)
-                as usize;
-            let c1 = (((poly.maxs.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c)
-                as usize;
-            let r0 = (((poly.mins.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r)
-                as usize;
-            let r1 = (((poly.maxs.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r)
-                as usize;
+            let c0 =
+                (((poly.mins.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c) as usize;
+            let c1 =
+                (((poly.maxs.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c) as usize;
+            let r0 =
+                (((poly.mins.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r) as usize;
+            let r1 =
+                (((poly.maxs.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r) as usize;
             if (c1 - c0 + 1) * (r1 - r0 + 1) > TILE_SUBGRID_MAX_CELLS_PER_POLY {
                 unbounded.push(poly_u16);
                 continue;
@@ -183,14 +183,14 @@ impl TileSubGrid {
             {
                 continue;
             }
-            let c0 = (((poly.mins.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c)
-                as usize;
-            let c1 = (((poly.maxs.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c)
-                as usize;
-            let r0 = (((poly.mins.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r)
-                as usize;
-            let r1 = (((poly.maxs.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r)
-                as usize;
+            let c0 =
+                (((poly.mins.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c) as usize;
+            let c1 =
+                (((poly.maxs.x - min_x) * inv_cell_dx).floor() as isize).clamp(0, max_c) as usize;
+            let r0 =
+                (((poly.mins.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r) as usize;
+            let r1 =
+                (((poly.maxs.y - min_y) * inv_cell_dy).floor() as isize).clamp(0, max_r) as usize;
             if (c1 - c0 + 1) * (r1 - r0 + 1) > TILE_SUBGRID_MAX_CELLS_PER_POLY {
                 continue;
             }
@@ -259,8 +259,7 @@ impl TileSubGridCache {
 
     fn get_or_build(&mut self, tile: &NavTile) -> Option<(&TileSubGrid, &mut Vec<u32>, u32)> {
         if self.slots.is_empty() {
-            self.slots
-                .resize_with(TILE_SUBGRID_CACHE_SLOTS, || None);
+            self.slots.resize_with(TILE_SUBGRID_CACHE_SLOTS, || None);
         }
         let (key, slot_idx) = tile_subgrid_key(tile);
         let hit = self.slots[slot_idx]
@@ -873,9 +872,7 @@ fn scan_nearest_in_tile(
                     };
                     let left = if cc >= ring {
                         (pos.x
-                            - (subgrid.origin_x
-                                + (cc - ring + 1) as f32 * subgrid.cell_dx
-                                + 1e-3))
+                            - (subgrid.origin_x + (cc - ring + 1) as f32 * subgrid.cell_dx + 1e-3))
                             .max(0.0)
                     } else {
                         f32::INFINITY
@@ -891,9 +888,7 @@ fn scan_nearest_in_tile(
                     };
                     let bot = if cr >= ring {
                         (pos.y
-                            - (subgrid.origin_y
-                                + (cr - ring + 1) as f32 * subgrid.cell_dy
-                                + 1e-3))
+                            - (subgrid.origin_y + (cr - ring + 1) as f32 * subgrid.cell_dy + 1e-3))
                             .max(0.0)
                     } else {
                         f32::INFINITY

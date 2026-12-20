@@ -330,9 +330,8 @@ pub fn load_weapon_scripts(
                     *prefetch_task = None;
                 } else if let Some(pool) = AsyncComputeTaskPool::try_get() {
                     let vfs_arc = Arc::clone(&vfs.0);
-                    *prefetch_task = Some(
-                        pool.spawn(async move { prefetch_sounds_from_vfs(&vfs_arc, &paths) }),
-                    );
+                    *prefetch_task =
+                        Some(pool.spawn(async move { prefetch_sounds_from_vfs(&vfs_arc, &paths) }));
                 } else {
                     let prefetched = prefetch_sounds_from_vfs(&vfs.0, &paths);
                     if let Some(cache) = install.cache.as_deref_mut() {

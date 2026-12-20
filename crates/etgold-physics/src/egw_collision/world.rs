@@ -534,13 +534,7 @@ impl CollisionWorld for EgwCollisionWorld {
         self.box_leafnums_internal(mins, maxs, max_leaves)
     }
 
-    fn box_leafnums_into(
-        &self,
-        mins: Vec3,
-        maxs: Vec3,
-        max_leaves: usize,
-        out: &mut Vec<usize>,
-    ) {
+    fn box_leafnums_into(&self, mins: Vec3, maxs: Vec3, max_leaves: usize, out: &mut Vec<usize>) {
         self.box_leafnums_into_internal(mins, maxs, max_leaves, out);
     }
 

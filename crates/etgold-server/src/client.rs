@@ -526,7 +526,12 @@ impl ServerClient {
             self.snapshot_ring[idx]
                 .as_ref()
                 .filter(|s| s.message_num == seq)
-                .map(|s| (s.entities.as_slice(), self.snapshot_raw_ring[idx].as_slice()))
+                .map(|s| {
+                    (
+                        s.entities.as_slice(),
+                        self.snapshot_raw_ring[idx].as_slice(),
+                    )
+                })
         });
         (&mut self.interest_state, old_ref, last_sent_ref)
     }
@@ -648,23 +653,21 @@ impl ServerClient {
             snap.message_num = outgoing_seq;
         }
         {
-            let delta_ref_pair = if snapshot.is_some()
-                && !self.force_no_delta
-                && self.delta_message > 0
-            {
-                let age = outgoing_seq.wrapping_sub(self.delta_message);
-                if age > 0 && (age as usize) < PACKET_BACKUP {
-                    let idx = (self.delta_message as usize) & PACKET_MASK;
-                    self.snapshot_ring[idx]
-                        .as_ref()
-                        .filter(|s| s.message_num == self.delta_message)
-                        .map(|s| (s, self.snapshot_raw_ring[idx].as_slice()))
+            let delta_ref_pair =
+                if snapshot.is_some() && !self.force_no_delta && self.delta_message > 0 {
+                    let age = outgoing_seq.wrapping_sub(self.delta_message);
+                    if age > 0 && (age as usize) < PACKET_BACKUP {
+                        let idx = (self.delta_message as usize) & PACKET_MASK;
+                        self.snapshot_ring[idx]
+                            .as_ref()
+                            .filter(|s| s.message_num == self.delta_message)
+                            .map(|s| (s, self.snapshot_raw_ring[idx].as_slice()))
+                    } else {
+                        None
+                    }
                 } else {
                     None
-                }
-            } else {
-                None
-            };
+                };
             let can_use_raw = snapshot.as_ref().is_none_or(|(s, sr)| {
                 sr.len() == s.entities.len()
                     && delta_ref_pair.is_none_or(|(old, or)| or.len() == old.entities.len())

@@ -85,12 +85,12 @@ pub use stages::{
     map_alpha_mode, plan_stage_layers, primary_diffuse_stage, shader_uses_lightmap,
     stage_color_mod, stage_gpu_waves, stage_texture_frames,
 };
-pub(crate) use sync::{
-    write_q3_global_scene_ceiling_bounds, write_q3_global_scene_ceiling_bounds_staged,
-};
 pub use sync::{
     Q3GlobalSceneTextureStaging, Q3SharedUniforms, build_q3_global_scene_image,
     register_q3_global_scene_texture, update_q3_materials_system,
+};
+pub(crate) use sync::{
+    write_q3_global_scene_ceiling_bounds, write_q3_global_scene_ceiling_bounds_staged,
 };
 pub(crate) use textures::MultiscaleLuma;
 pub use textures::{

@@ -1000,7 +1000,9 @@ impl NativeVehicleGameHost {
                 sweep.cursor[slot] = total_viewers;
                 continue;
             }
-            let end = start.saturating_add(max_viewers_per_team).min(total_viewers);
+            let end = start
+                .saturating_add(max_viewers_per_team)
+                .min(total_viewers);
             let sole = sweep.sole_human[slot];
             let enemy_slot = 1 - slot;
 
@@ -1307,7 +1309,12 @@ impl NativeVehicleGameHost {
         // Bots never receive `entnfo`; skip team slots with zero non-spectator human recipients.
         let (active_slots, sole_human) = self.entnfo_human_slots();
         if active_slots[0] || active_slots[1] {
-            self.populate_team_map_entities(now, engine.collision_world(), active_slots, sole_human);
+            self.populate_team_map_entities(
+                now,
+                engine.collision_world(),
+                active_slots,
+                sole_human,
+            );
         } else {
             self.team_feeds.los_sweep.active = false;
             self.team_feeds.lists_scratch[0].clear();

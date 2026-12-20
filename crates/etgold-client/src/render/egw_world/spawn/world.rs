@@ -456,11 +456,7 @@ pub(super) fn spawn_terrain_tiles(
 
     // Share `Arc<EgwHeightfieldTileData>` across the renderer & async CDLOD rebuild queue so
     // streaming never clones heightfield samples.
-    state.tile_data_arcs = egw
-        .tiles
-        .iter()
-        .map(|(_, data)| Arc::clone(data))
-        .collect();
+    state.tile_data_arcs = egw.tiles.iter().map(|(_, data)| Arc::clone(data)).collect();
 
     let spawn_anchor_et = egw_initial_spawn_anchor(&egw.manifest);
     let initial_resident: HashSet<usize> = lod::select_initial_resident_tiles(

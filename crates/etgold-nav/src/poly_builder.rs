@@ -480,11 +480,7 @@ fn extrapolate_corner_z(span: &CellSpan, dx: f32, dy: f32, max_delta: f32) -> f3
     (span.z + clamped).clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND)
 }
 
-fn intern_vertex(
-    verts: &mut Vec<Vec3>,
-    map: &mut HashMap<(i32, i32, i32), u16>,
-    pos: Vec3,
-) -> u16 {
+fn intern_vertex(verts: &mut Vec<Vec3>, map: &mut HashMap<(i32, i32, i32), u16>, pos: Vec3) -> u16 {
     let clamped = pos.clamp(
         Vec3::splat(-EGW_HARD_COORD_BOUND),
         Vec3::splat(EGW_HARD_COORD_BOUND),

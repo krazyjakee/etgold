@@ -264,9 +264,9 @@ pub fn parse_train_position_str(raw: &str) -> Result<SceneTrainPosition, String>
         return Ok(SceneTrainPosition::Finish);
     }
     if let Some(rest) = lower.strip_prefix("cp") {
-        let idx = rest
-            .parse::<usize>()
-            .map_err(|_| format!("invalid train checkpoint '{raw}' (expected cp0, cp1, cp2, ...)"))?;
+        let idx = rest.parse::<usize>().map_err(|_| {
+            format!("invalid train checkpoint '{raw}' (expected cp0, cp1, cp2, ...)")
+        })?;
         if idx > 16 {
             return Err(format!("train checkpoint index too large: {idx}"));
         }
@@ -277,7 +277,9 @@ pub fn parse_train_position_str(raw: &str) -> Result<SceneTrainPosition, String>
             .parse::<f32>()
             .map_err(|_| format!("invalid train runout seconds in '{raw}'"))?;
         if !secs.is_finite() || !(0.0..=600.0).contains(&secs) {
-            return Err(format!("train runout seconds must be in 0..=600 (got {secs})"));
+            return Err(format!(
+                "train runout seconds must be in 0..=600 (got {secs})"
+            ));
         }
         return Ok(SceneTrainPosition::Runout { elapsed_secs: secs });
     }
@@ -291,14 +293,12 @@ pub fn parse_train_position_str(raw: &str) -> Result<SceneTrainPosition, String>
         }
         return Ok(SceneTrainPosition::Fraction(pct * 0.01));
     }
-    let dist = trimmed
-        .parse::<f32>()
-        .map_err(|_| {
-            format!(
-                "invalid train position '{raw}' \
+    let dist = trimmed.parse::<f32>().map_err(|_| {
+        format!(
+            "invalid train position '{raw}' \
                  (expected distance, 'start', 'cp1', 'cp2', 'finish', '50%', or 'runout:<secs>')"
-            )
-        })?;
+        )
+    })?;
     if !dist.is_finite() || !(-65_536.0..=262_144.0).contains(&dist) {
         return Err(format!("train distance out of range: {dist}"));
     }
@@ -346,7 +346,9 @@ pub fn parse_span_state_str(raw: &str) -> Result<SceneSpanState, String> {
                     .parse::<f32>()
                     .map_err(|_| format!("invalid span falling seconds in '{raw}'"))?;
                 if !secs.is_finite() || !(0.0..=60.0).contains(&secs) {
-                    return Err(format!("span falling seconds must be in 0..=60 (got {secs})"));
+                    return Err(format!(
+                        "span falling seconds must be in 0..=60 (got {secs})"
+                    ));
                 }
                 Ok(SceneSpanState::Falling { elapsed_secs: secs })
             } else {
@@ -365,8 +367,9 @@ pub fn parse_cutscene_str(raw: &str) -> Result<(SceneScenarioTeam, f32), String>
     let (team_str, secs_str) = trimmed.split_once(':').ok_or_else(|| {
         format!("invalid cutscene '{raw}' (expected 'axis:<secs>' or 'allies:<secs>')")
     })?;
-    let team = SceneScenarioTeam::parse(team_str)
-        .ok_or_else(|| format!("invalid cutscene team '{team_str}' (expected 'axis' or 'allies')"))?;
+    let team = SceneScenarioTeam::parse(team_str).ok_or_else(|| {
+        format!("invalid cutscene team '{team_str}' (expected 'axis' or 'allies')")
+    })?;
     let secs = secs_str
         .trim()
         .parse::<f32>()
@@ -386,8 +389,14 @@ pub fn validate_brush_target(raw: &str) -> Result<String, String> {
             raw
         ));
     }
-    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b';' | b'\\')) {
-        return Err(format!("brush target '{}' contains invalid characters", raw));
+    if trimmed
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b';' | b'\\'))
+    {
+        return Err(format!(
+            "brush target '{}' contains invalid characters",
+            raw
+        ));
     }
     Ok(trimmed.to_owned())
 }

@@ -135,10 +135,8 @@ pub fn bake_egw_navmesh_with_cutouts_and_road_surface(
         index_brushes_by_tile(bake_manifest, &grid, config.agent_radius + grid.cell_size);
     let door_volumes = collect_doorway_volumes(bake_manifest);
 
-    let mut columns = SpanColumns::with_capacity(
-        total_cells,
-        total_cells.min(config.budget.max_total_spans),
-    );
+    let mut columns =
+        SpanColumns::with_capacity(total_cells, total_cells.min(config.budget.max_total_spans));
     let mut total_spans = 0usize;
     let mut col_idx = 0usize;
     let mut resume_zs: Vec<f32> = Vec::with_capacity(16);

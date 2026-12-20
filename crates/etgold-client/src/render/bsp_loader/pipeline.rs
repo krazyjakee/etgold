@@ -17,11 +17,11 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_seedling::context::SampleRate;
 use bevy_seedling::prelude::AudioSample;
 
-pub use commit::{evict_stale_map_textures_system, should_run_evict_stale_map_textures};
 pub(super) use commit::{
     MAP_COMMIT_IMAGE_BYTES_PER_FRAME, commit_staged_images_budget, staged_images_total_bytes,
 };
 use commit::{PendingMapCommit, commit_prepared_map};
+pub use commit::{evict_stale_map_textures_system, should_run_evict_stale_map_textures};
 pub use prewarm::{StartupModelPrewarmState, prewarm_stock_models_on_startup_system};
 pub use vid_restart::{handle_vid_restart_system, should_run_vid_restart};
 

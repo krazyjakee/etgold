@@ -546,8 +546,7 @@ fn spawn_warmup_item(
         }
         StartupWarmupItem::BoatWake => {
             if let Some(wake_materials) = assets.boat_wake_materials.as_deref_mut() {
-                let wake_mesh =
-                    state.degenerate_mesh(&mut assets.meshes, false, true, true, false);
+                let wake_mesh = state.degenerate_mesh(&mut assets.meshes, false, true, true, false);
                 let wake_mat = wake_materials.add(BoatWakeMaterial::default());
                 commands.spawn((
                     Name::new("PipelineWarmupBoatWake"),

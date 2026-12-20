@@ -9,8 +9,8 @@ use etgold_physics::bg_classes::{self, PC_MEDIC, TEAM_ALLIES, TEAM_AXIS};
 use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_SYRINGUE};
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD, EntityFlags, MASK_SOLID, MAX_WEAPONS, PmFlags,
-    PmType, PmovePlayerState, STAND_MAXS, STAND_MINS, STAT_HEALTH, WP_NUM_WEAPONS, WeaponState,
-    angle_vectors, bg_add_predictable_event, owns_weapon, snap_vector, weapon_entry,
+    PmType, PmovePlayerState, STAT_HEALTH, WP_NUM_WEAPONS, WeaponState, angle_vectors,
+    bg_add_predictable_event, owns_weapon, snap_vector, weapon_entry,
 };
 use glam::Vec3;
 

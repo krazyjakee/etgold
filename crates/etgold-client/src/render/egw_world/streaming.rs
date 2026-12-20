@@ -352,11 +352,7 @@ pub fn update_egw_world_streaming_system(
     // Ensure shared `Arc<EgwHeightfieldTileData>` handles exist even when tests construct
     // `EgwWorldRenderState` without running `spawn_egw_world_system`.
     if state.tile_data_arcs.len() != egw.tiles.len() {
-        state.tile_data_arcs = egw
-            .tiles
-            .iter()
-            .map(|(_, data)| Arc::clone(data))
-            .collect();
+        state.tile_data_arcs = egw.tiles.iter().map(|(_, data)| Arc::clone(data)).collect();
     }
 
     // Gate terrain streaming scans with `CameraStreamingGate` so stationary cameras skip tile

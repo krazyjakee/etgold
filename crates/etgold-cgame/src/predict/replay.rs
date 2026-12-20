@@ -832,8 +832,7 @@ impl PredictionState {
                         use_own_collider_index = true;
                     }
                 }
-                static EMPTY_COLLIDER_INDEX: CompositeColliderIndex =
-                    CompositeColliderIndex::new();
+                static EMPTY_COLLIDER_INDEX: CompositeColliderIndex = CompositeColliderIndex::new();
                 let active_collider_index: &CompositeColliderIndex = if spectator {
                     &EMPTY_COLLIDER_INDEX
                 } else if use_own_collider_index {

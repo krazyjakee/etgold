@@ -668,7 +668,9 @@ fn extract_shared_data_texture_uploads(
                 let base = pending.lightgrid_bytes.len();
                 pending.lightgrid_bytes.extend_from_slice(staged_bytes);
                 for &(start_row, row_count, off) in runs {
-                    pending.lightgrid_runs.push((start_row, row_count, base + off));
+                    pending
+                        .lightgrid_runs
+                        .push((start_row, row_count, base + off));
                 }
             }
         }
@@ -738,8 +740,7 @@ fn upload_shared_data_textures(
                     continue;
                 }
                 let byte_len = (row_count as usize) * ModelMaterialCache::LIGHTGRID_TABLE_ROW_BYTES;
-                let Some(slice) = pending.lightgrid_bytes.get(byte_off..byte_off + byte_len)
-                else {
+                let Some(slice) = pending.lightgrid_bytes.get(byte_off..byte_off + byte_len) else {
                     continue;
                 };
                 render_queue.write_texture(

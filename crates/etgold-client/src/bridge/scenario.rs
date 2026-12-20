@@ -83,12 +83,8 @@ pub(super) fn should_sync_scene(
     active.0 || map.as_ref().is_some_and(DetectChanges::is_changed)
 }
 
-type SceneTransformQuery<'w, 's> = Query<
-    'w,
-    's,
-    &'static mut Transform,
-    (Without<InlineBrushModel>, Without<EgwInstanceEntity>),
->;
+type SceneTransformQuery<'w, 's> =
+    Query<'w, 's, &'static mut Transform, (Without<InlineBrushModel>, Without<EgwInstanceEntity>)>;
 
 fn set_scene_transform(
     commands: &mut Commands,

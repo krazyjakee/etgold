@@ -16,8 +16,8 @@ use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::fog::MapCollision;
 use crate::vfx::VfxResetWatch;
 use crate::vfx::smoke::{
-    COVERT_SMOKE_DEFAULT_RADIUS, SMOKEBOMB_MAX_TRAVEL_RADIUS,
-    SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO, SMOKEBOMB_SMOKE_VELOCITY,
+    COVERT_SMOKE_DEFAULT_RADIUS, SMOKEBOMB_MAX_TRAVEL_RADIUS, SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO,
+    SMOKEBOMB_SMOKE_VELOCITY,
 };
 
 /// Hard global cap on concurrent depth-sorted smoke/blast particles so untrusted server entity

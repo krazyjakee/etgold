@@ -49,8 +49,8 @@ pub use pipeline::{
     should_run_map_loader, should_run_vid_restart,
 };
 pub(crate) use prepare::should_skip_shadow_caster;
-pub(in crate::render) use prepare::{load_worker_threads, parallel_map_chunks};
 use prepare::{MapLoadJob, prepare_map};
+pub(in crate::render) use prepare::{load_worker_threads, parallel_map_chunks};
 use pvs::build_face_cluster_map;
 pub use pvs::{
     AreaMask, ClusterAreas, PvsCluster, PvsCullByLayers, all_scene_layers, pvs_visibility_system,

@@ -70,8 +70,7 @@ pub(super) fn resolve_default_weapon(
             weapon_id: 0,
             clip: 0,
             reserve: 0,
-        };
-            crate::bots::runtime::observation::MAX_TRACKED_COMBAT_WEAPONS];
+        }; crate::bots::runtime::observation::MAX_TRACKED_COMBAT_WEAPONS];
         let inv_len = obs.fill_owned_weapons_ammo(&mut inv_buf);
         let idle_ctx = WeaponSelectContext {
             target_distance: 512.0,
@@ -330,7 +329,8 @@ impl BotRuntime {
             {
                 let mut ids_buf =
                     [0i32; crate::bots::runtime::observation::MAX_TRACKED_COMBAT_WEAPONS + 4];
-                let ids_len = obs.fill_usable_anti_armor_weapon_ids(ctx.level_time_ms, &mut ids_buf);
+                let ids_len =
+                    obs.fill_usable_anti_armor_weapon_ids(ctx.level_time_ms, &mut ids_buf);
                 match evaluate_infantry_vs_vehicle(
                     obs.origin,
                     agent_class,

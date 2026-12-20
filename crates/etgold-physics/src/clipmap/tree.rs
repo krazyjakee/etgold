@@ -148,10 +148,7 @@ fn eval_side_sweep_box(
         }
         _ => {
             let dist = plane.dist - offsets[(plane.signbits & 7) as usize].dot(plane.normal);
-            (
-                start.dot(plane.normal) - dist,
-                end.dot(plane.normal) - dist,
-            )
+            (start.dot(plane.normal) - dist, end.dot(plane.normal) - dist)
         }
     }
 }

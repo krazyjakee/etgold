@@ -20,12 +20,12 @@ use etgold_vfs::Vfs;
 
 pub use batch::find_map_spawn_transform;
 pub(crate) use batch::should_skip_shadow_caster;
-pub(in crate::render) use batch::{load_worker_threads, parallel_map_chunks};
 pub(super) use batch::{
     BatchContext, MapLoadJob, PreparedBatch, PreparedMap, PreparedPart, PreparedPlacement,
     PreparedShadowCaster, take_deform,
 };
 use batch::{join_scoped, run_bsp_passes};
+pub(in crate::render) use batch::{load_worker_threads, parallel_map_chunks};
 use prefetch::{ModelPrefetchInput, PrefetchedModels, prefetch_models};
 pub(super) use textures::tinted_glass_projections;
 use textures::{MapTextureSources, decode_map_textures, texture_stream_bounds};

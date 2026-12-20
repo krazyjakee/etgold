@@ -95,14 +95,13 @@ impl BotRuntime {
                     {
                         self.tick_classic_pure_breakables_scratch
                             .push((tracked.absmin, tracked.absmax));
-                        self.tick_classic_breakables_scratch.push(
-                            BreakableObstacle::from_aabb(
+                        self.tick_classic_breakables_scratch
+                            .push(BreakableObstacle::from_aabb(
                                 model_idx,
                                 tracked.absmin,
                                 tracked.absmax,
                                 tracked.solid,
-                            ),
-                        );
+                            ));
                     }
                 }
                 BspInlineEntityKind::Explosive
@@ -113,14 +112,13 @@ impl BotRuntime {
                         && tracked.absmin.z < tracked.absmax.z
                         && is_breakable_explosive_name(&entry.name)
                     {
-                        self.tick_classic_breakables_scratch.push(
-                            BreakableObstacle::from_aabb(
+                        self.tick_classic_breakables_scratch
+                            .push(BreakableObstacle::from_aabb(
                                 model_idx,
                                 tracked.absmin,
                                 tracked.absmax,
                                 tracked.solid,
-                            ),
-                        );
+                            ));
                     }
                 }
                 BspInlineEntityKind::Door => {

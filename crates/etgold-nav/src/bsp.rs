@@ -175,10 +175,8 @@ pub fn bake_bsp_navmesh_from_world(
         config.agent_radius + grid.cell_size,
     );
 
-    let mut columns = SpanColumns::with_capacity(
-        total_cells,
-        total_cells.min(config.budget.max_total_spans),
-    );
+    let mut columns =
+        SpanColumns::with_capacity(total_cells, total_cells.min(config.budget.max_total_spans));
     let mut total_spans = 0usize;
     let mut col_idx = 0usize;
     let mut probe_scratch: Vec<f32> = Vec::with_capacity(32);

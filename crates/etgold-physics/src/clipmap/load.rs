@@ -35,10 +35,7 @@ impl ClipMap {
             .iter()
             .map(|n| {
                 let plane_num = usize::try_from(n.plane).unwrap_or(0);
-                let plane = planes
-                    .get(plane_num)
-                    .copied()
-                    .unwrap_or(INVALID_CLIP_PLANE);
+                let plane = planes.get(plane_num).copied().unwrap_or(INVALID_CLIP_PLANE);
                 ClipNode {
                     plane,
                     children: n.children,

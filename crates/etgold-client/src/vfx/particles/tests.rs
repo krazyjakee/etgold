@@ -174,7 +174,10 @@ fn combat_bursts_apply_vfx_quality_density_and_soft_particles() {
     };
     let classic_staged = staged_count(&mut classic_app);
     let ultra_staged = staged_count(&mut ultra_app);
-    assert!(classic_staged > 0, "explosion spawns staged volumetric burst");
+    assert!(
+        classic_staged > 0,
+        "explosion spawns staged volumetric burst"
+    );
     assert!(
         ultra_staged > classic_staged,
         "ultra staged blast ({ultra_staged}) must scale above classic ({classic_staged})"
