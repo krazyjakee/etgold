@@ -135,9 +135,8 @@ pub struct ViewModelRig {
     pub(super) root: Option<Entity>,
     pub(super) key: Option<ViewModelKey>,
     pub(super) content: Option<ViewModelContent>,
-    /// Previously built viewmodels by `(weapon, team, shader_variant)`, hidden under the root:
-    /// switching back re-shows it instead of rebuilding its meshes and materials.
-    pub(super) cached: std::collections::HashMap<ViewModelKey, ViewModelContent>,
+    /// Hidden, detached rigs in least-recently-used order. Only scanned on switches.
+    pub(super) cached: std::collections::VecDeque<(ViewModelKey, ViewModelContent)>,
     pub(super) life: Option<(i32, i16)>,
     pub(super) lerp: WeapLerpFrame,
     pub(super) fired_ms: Option<i32>,

@@ -300,6 +300,7 @@ pub fn prepare_egw_stock_assets_system(
     // textures across a 49k world.
     ctx.textures.set_static_model_streaming(true);
 
+    let started = std::time::Instant::now();
     let mut stock_models = 0usize;
     if vfs_ref.is_some() {
         let mut seen: HashSet<&str> = HashSet::new();
@@ -319,6 +320,7 @@ pub fn prepare_egw_stock_assets_system(
         }
     }
 
+    let models_ms = started.elapsed().as_millis();
     let fingerprint = super::egw_manifest_fingerprint(manifest, egw.tiles.len());
     let surface_table = super::peek_prepared_surface_table(fingerprint).or_else(|| {
         vfs_ref.and_then(
@@ -383,6 +385,8 @@ pub fn prepare_egw_stock_assets_system(
     tracing::info!(
         map = %map_name,
         stock_models,
+        models_ms,
+        total_ms = started.elapsed().as_millis(),
         textured_brushes = stock.textured_brushes.len(),
         brush_batches,
         inline_models = inline_model_count,

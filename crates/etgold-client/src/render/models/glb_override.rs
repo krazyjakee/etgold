@@ -35,6 +35,7 @@ use etgold_models::{
     SkinMapping, glb_override_path, mesh_path_candidates, radius_from_bounds,
 };
 use etgold_vfs::Vfs;
+use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
 use super::{
@@ -212,6 +213,14 @@ pub(crate) fn decode_glb_texture(
         return cached.clone();
     }
     let image = scene.images.get(tex.image)?;
+    // Scene-local indices differ between models. Only share byte-identical images with
+    // the same interpretation (sRGB, normal and packed linear channels are distinct).
+    let key = (Sha256::digest(&image.bytes).into(), role);
+    if let Some(strong) = ctx.textures.embedded.get(&key).and_then(|h| h.upgrade()) {
+        let handle = Handle::Strong(strong);
+        decoded.insert((tex.image, role), Some(handle.clone()));
+        return Some(handle);
+    }
     let hint = glb_embedded_mime_hint(&image.mime_type);
     let handle = match decode_rgba(&image.bytes, hint) {
         Some(rgba) => {
@@ -235,6 +244,11 @@ pub(crate) fn decode_glb_texture(
             None
         }
     };
+    if let Some(Handle::Strong(strong)) = &handle
+        && ctx.textures.embedded.len() < 4096
+    {
+        ctx.textures.embedded.insert(key, Arc::downgrade(strong));
+    }
     decoded.insert((tex.image, role), handle.clone());
     handle
 }

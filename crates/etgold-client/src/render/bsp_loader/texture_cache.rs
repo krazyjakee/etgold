@@ -109,6 +109,12 @@ pub(in crate::render::bsp_loader::texture_cache) struct CachedOptionalImage {
 /// cache references any more are dropped, releasing their VRAM.
 #[derive(Resource, Default, Clone)]
 pub struct TextureCache {
+    /// Identical embedded images recur across prop and vehicle LODs. Weak handles let unused
+    /// textures drop even when a model is unloaded before the end of the map.
+    pub(crate) embedded: HashMap<
+        ([u8; 32], crate::render::models::GlbTextureRole),
+        std::sync::Weak<bevy::asset::StrongHandle>,
+    >,
     pub(in crate::render::bsp_loader::texture_cache) diffuse:
         HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
     pub(super) normals: HashMap<String, CachedImage>,
@@ -199,6 +205,7 @@ pub struct TextureCache {
 impl TextureCache {
     /// Clear cached handles (picmip change, `vid_restart`, mod directory switch).
     pub fn clear(&mut self) {
+        self.embedded.clear();
         self.diffuse.clear();
         self.normals.clear();
         self.roughness.clear();
@@ -285,6 +292,7 @@ impl TextureCache {
     /// become candidates for [`Self::evict_unreferenced`]. Negative lookups are forgotten since
     /// the VFS may have gained paks (downloads) in between.
     pub fn begin_map_generation(&mut self) {
+        self.embedded.clear();
         self.generation = self.generation.wrapping_add(1);
         self.missing_paths.clear();
         self.pom_height_sources.clear();
@@ -523,6 +531,11 @@ impl TextureCache {
             .chain(self.normals.values().map(|c| c.handle.clone()))
             .chain(self.roughness.values().map(|c| c.handle.clone()))
             .chain(self.heights.values().map(|c| c.handle.clone()))
+            .chain(
+                self.embedded
+                    .values()
+                    .filter_map(|h| h.upgrade().map(Handle::Strong)),
+            )
             .collect();
         let mut all_retuned = true;
         for handle in handles {

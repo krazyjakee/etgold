@@ -24,11 +24,13 @@ use crate::render::image_quality::{
 /// texels per Quake unit on terrain tiles).
 const MAX_EGW_TERRAIN_PBR_DIM: u32 = 1024;
 
-/// Off-thread decoded material textures for one [`EgwMaterialRef`].
-pub(super) struct DecodedEgwMaterialRgba {
+/// Mipped and compressed on the map worker. CPU splat compositing still needs diffuse RGBA.
+pub(super) struct PreparedTerrainMaterial {
     pub(super) diffuse_rgba: Option<image::RgbaImage>,
-    pub(super) normal_rgba: Option<image::RgbaImage>,
-    pub(super) orm_rgba: Option<image::RgbaImage>,
+    quality: TextureQuality,
+    diffuse: Option<Image>,
+    normal: Option<Image>,
+    orm: Option<Image>,
 }
 
 /// Decoded and uploaded textures for one terrain material reference.
@@ -270,10 +272,11 @@ fn is_standalone_roughness_path(path: &str) -> bool {
     bytes.len() >= 2 && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"_r")
 }
 
-fn decode_egw_material_rgba_off_thread(
+fn prepare_terrain_material(
     vfs: &etgold_vfs::Vfs,
     mat_ref: &EgwMaterialRef,
-) -> Option<(String, DecodedEgwMaterialRgba)> {
+    quality: TextureQuality,
+) -> Option<(String, PreparedTerrainMaterial)> {
     let diffuse_rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path);
     let sidecar_bases = [mat_ref.fallback_path.as_str()];
     let normal_rgba = mat_ref
@@ -301,10 +304,16 @@ fn decode_egw_material_rgba_off_thread(
     }
     Some((
         mat_ref.name.clone(),
-        DecodedEgwMaterialRgba {
+        PreparedTerrainMaterial {
+            quality,
+            diffuse: diffuse_rgba
+                .clone()
+                .map(|rgba| build_egw_diffuse_image(rgba, true, quality)),
             diffuse_rgba,
-            normal_rgba,
-            orm_rgba,
+            normal: normal_rgba
+                .map(|rgba| build_egw_normal_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM)),
+            orm: orm_rgba
+                .map(|rgba| build_egw_orm_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM)),
         },
     ))
 }
@@ -312,22 +321,23 @@ fn decode_egw_material_rgba_off_thread(
 pub(super) fn prepare_egw_materials_off_thread(
     vfs: &etgold_vfs::Vfs,
     refs: &[EgwMaterialRef],
-) -> HashMap<String, DecodedEgwMaterialRgba> {
+    quality: TextureQuality,
+) -> HashMap<String, PreparedTerrainMaterial> {
     if refs.is_empty() {
         return HashMap::new();
     }
     if refs.len() > 1
         && let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1)
     {
-        let decoded: Vec<Option<(String, DecodedEgwMaterialRgba)>> = pool.scope(|scope| {
+        let decoded: Vec<Option<(String, PreparedTerrainMaterial)>> = pool.scope(|scope| {
             for mat_ref in refs {
-                scope.spawn(async move { decode_egw_material_rgba_off_thread(vfs, mat_ref) });
+                scope.spawn(async move { prepare_terrain_material(vfs, mat_ref, quality) });
             }
         });
         return decoded.into_iter().flatten().collect();
     }
     refs.iter()
-        .filter_map(|mat_ref| decode_egw_material_rgba_off_thread(vfs, mat_ref))
+        .filter_map(|mat_ref| prepare_terrain_material(vfs, mat_ref, quality))
         .collect()
 }
 
@@ -383,7 +393,7 @@ pub(super) fn build_egw_detail_texture(size: u32, concrete: bool) -> Image {
 pub(super) fn load_egw_materials(
     vfs_res: &crate::render::MapVfsResource,
     refs: &[EgwMaterialRef],
-    mut prepared_materials: Option<&mut HashMap<String, DecodedEgwMaterialRgba>>,
+    mut prepared_materials: Option<&mut HashMap<String, PreparedTerrainMaterial>>,
     images: &mut Assets<Image>,
     quality: TextureQuality,
     gpu_terrain: bool,
@@ -393,7 +403,8 @@ pub(super) fn load_egw_materials(
     for mat_ref in refs {
         let mut pre = prepared_materials
             .as_deref_mut()
-            .and_then(|map| map.remove(&mat_ref.name));
+            .and_then(|map| map.remove(&mat_ref.name))
+            .filter(|p| p.quality == quality);
         let shader_img = stock::shader_image_path(&vfs_res.shaders, &mat_ref.fallback_path);
         let dds_diffuse = gpu_terrain
             .then(|| {
@@ -434,11 +445,14 @@ pub(super) fn load_egw_materials(
                 "KTX2 decoder unavailable and fallback image missing; using procedural detail"
             );
         }
-        let diffuse_tex = dds_diffuse.map(|img| images.add(img)).or_else(|| {
-            diffuse_rgba
-                .clone()
-                .map(|rgba| images.add(build_egw_diffuse_image(rgba, true, quality)))
-        });
+        let diffuse_tex = dds_diffuse
+            .or_else(|| pre.as_mut().and_then(|p| p.diffuse.take()))
+            .map(|img| images.add(img))
+            .or_else(|| {
+                diffuse_rgba
+                    .clone()
+                    .map(|rgba| images.add(build_egw_diffuse_image(rgba, true, quality)))
+            });
 
         let mut sidecar_bases = Vec::with_capacity(2);
         sidecar_bases.push(mat_ref.fallback_path.as_str());
@@ -453,17 +467,14 @@ pub(super) fn load_egw_materials(
             .or_else(|| {
                 load_egw_sidecar_dds(vfs, &sidecar_bases, "_n", quality, MAX_EGW_TERRAIN_PBR_DIM)
             })
+            .or_else(|| pre.as_mut().and_then(|p| p.normal.take()))
             .map(|img| images.add(img))
             .or_else(|| {
-                pre.as_mut()
-                    .and_then(|p| p.normal_rgba.take())
-                    .or_else(|| {
-                        mat_ref
-                            .normal_fallback_path
-                            .as_deref()
-                            .and_then(|p| load_egw_rgba_image(vfs, p))
-                            .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
-                    })
+                mat_ref
+                    .normal_fallback_path
+                    .as_deref()
+                    .and_then(|p| load_egw_rgba_image(vfs, p))
+                    .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
                     .map(|rgba| {
                         images.add(build_egw_normal_image(
                             rgba,
@@ -476,15 +487,8 @@ pub(super) fn load_egw_materials(
 
         let orm_tex = pre
             .as_mut()
-            .and_then(|p| p.orm_rgba.take())
-            .map(|rgba| {
-                images.add(build_egw_orm_image(
-                    rgba,
-                    true,
-                    quality,
-                    MAX_EGW_TERRAIN_PBR_DIM,
-                ))
-            })
+            .and_then(|p| p.orm.take())
+            .map(|img| images.add(img))
             .or_else(|| {
                 let explicit_orm_dds = mat_ref
                     .orm_fallback_path

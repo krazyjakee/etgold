@@ -139,6 +139,7 @@ pub fn spawn_egw_world_system(
         return;
     }
     *last = Some(key);
+    let started = std::time::Instant::now();
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
     let limits = state.server_view_limits;
     state.sync_budget_for_settings_tier_and_limits(render_settings.as_deref(), tier, limits);
@@ -233,6 +234,7 @@ pub fn spawn_egw_world_system(
         .as_deref()
         .map_or_else(Default::default, |c| c.texture);
     let state = &mut *state;
+    let terrain_started = std::time::Instant::now();
     let splat_tiles = world::spawn_terrain_tiles(
         &mut commands,
         egw,
@@ -248,6 +250,7 @@ pub fn spawn_egw_world_system(
         &mut images,
         terrain_materials.as_deref_mut(),
     );
+    let terrain_ms = terrain_started.elapsed().as_millis();
 
     let surface_table = prepared
         .as_mut()
@@ -298,6 +301,8 @@ pub fn spawn_egw_world_system(
         q3_materials.as_deref(),
     );
     tracing::info!(
+        total_ms = started.elapsed().as_millis(),
+        terrain_ms,
         tiles = egw.tiles.len(),
         initial_resident = state.resident_tiles.len(),
         splat_tiles,

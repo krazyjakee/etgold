@@ -143,6 +143,7 @@ fn custom_glb_prop_renders_embedded_pbr_textures_and_averages_base_color() {
         material_cache: None,
     };
 
+    let second_lod = scene.clone();
     let model = build_stock_glb_model(&mut ctx, scene, &mut Q3TextureAverageCache::default());
     assert_eq!(model.parts.len(), 1);
     let ModelMaterial::Enhanced(mat_h) = &model.parts[0].1 else {
@@ -166,6 +167,18 @@ fn custom_glb_prop_renders_embedded_pbr_textures_and_averages_base_color() {
     assert!(baked_scene.images.is_empty());
     let [br, bg, bb, _] = baked_scene.materials[0].base_color_factor;
     assert!((Vec3::new(br, bg, bb) - expected).length() < 0.01);
+
+    // Another LOD can reuse live handles, but the same bytes in a different role must
+    // be processed separately. A new map generation starts with an empty index.
+    use crate::render::models::{GlbTextureRole, decode_glb_texture};
+    let color = mat.base.base_color_texture.clone().unwrap();
+    let load = |ctx: &mut Q3ModelAssetCtx<'_>, role| {
+        decode_glb_texture(&second_lod, tex_ref(0), role, &mut Default::default(), ctx).unwrap()
+    };
+    assert_eq!(color, load(&mut ctx, GlbTextureRole::BaseColor));
+    assert_ne!(color, load(&mut ctx, GlbTextureRole::Normal));
+    ctx.textures.begin_map_generation();
+    assert_ne!(color, load(&mut ctx, GlbTextureRole::BaseColor));
 }
 
 #[test]

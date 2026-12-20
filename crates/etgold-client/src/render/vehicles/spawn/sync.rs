@@ -411,37 +411,6 @@ pub fn sync_vehicle_entities_system(
         } else {
             None
         };
-        if stock_model.is_none() {
-            let glb_candidates = [
-                (VehicleGlbLod::Lod0, render_paths.glb_lod0),
-                (VehicleGlbLod::Lod1, render_paths.glb_lod1),
-            ];
-            for (lod, path_opt) in glb_candidates {
-                let Some(path) = path_opt else {
-                    continue;
-                };
-                let key = GlbModelKey {
-                    def_id,
-                    lod,
-                    destroyed: net.destroyed,
-                };
-                assets.glb.entry(key).or_insert_with(|| {
-                    let v = vfs_res.as_deref()?;
-                    let mut ctx = model_assets.ctx(Some(v), None);
-                    VehicleGlbModel::load_for_def(
-                        &v.vfs,
-                        path,
-                        def,
-                        spec,
-                        lod,
-                        net.destroyed,
-                        &mut ctx,
-                    )
-                    .map(Arc::new)
-                });
-            }
-        }
-
         let mut xforms = vehicle_part_transforms_for_spec(&net, spec);
         if net.destroyed {
             xforms.hull = apply_wreck_hull_slump(xforms.hull, net.entity_num, spec);
@@ -474,23 +443,56 @@ pub fn sync_vehicle_entities_system(
         );
         // Wheels hang from the unsprung chassis: their pose in the (sprung) hull's space.
         let (wheel_rot, wheel_shift) = chassis_in_body_space(&xforms.hull, &chassis_hull);
-        let has_lod1 = render_paths.glb_lod1.is_some()
-            && assets
-                .glb
-                .get(&GlbModelKey {
-                    def_id,
-                    lod: VehicleGlbLod::Lod1,
-                    destroyed: net.destroyed,
-                })
-                .is_some_and(Option::is_some);
         let current_lod = assets
             .spawned
             .get(&net.entity_num)
             .and_then(|rig| rig.glb_lods.as_ref().map(|lods| lods.active))
             .unwrap_or(VehicleGlbLod::Lod0);
         let distance_qu = cam_pos.map_or(0.0, |cam| cam.distance(xforms.hull.translation));
-        let desired_lod =
-            select_vehicle_glb_lod(distance_qu, lod1_switch_dist, current_lod, has_lod1);
+        let mut desired_lod = select_vehicle_glb_lod(
+            distance_qu,
+            lod1_switch_dist,
+            current_lod,
+            render_paths.glb_lod1.is_some(),
+        );
+        if stock_model.is_none() {
+            // Load only the requested level. A missing or malformed distant model must
+            // still fall back to the full-detail asset on this very frame.
+            let mut load = |lod, path: Option<&str>| {
+                let Some(path) = path else {
+                    return false;
+                };
+                let key = GlbModelKey {
+                    def_id,
+                    lod,
+                    destroyed: net.destroyed,
+                };
+                assets
+                    .glb
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let v = vfs_res.as_deref()?;
+                        let mut ctx = model_assets.ctx(Some(v), None);
+                        VehicleGlbModel::load_for_def(
+                            &v.vfs,
+                            path,
+                            def,
+                            spec,
+                            lod,
+                            net.destroyed,
+                            &mut ctx,
+                        )
+                        .map(Arc::new)
+                    })
+                    .is_some()
+            };
+            if desired_lod == VehicleGlbLod::Lod1 && !load(desired_lod, render_paths.glb_lod1) {
+                desired_lod = VehicleGlbLod::Lod0;
+            }
+            if desired_lod == VehicleGlbLod::Lod0 {
+                load(desired_lod, render_paths.glb_lod0);
+            }
+        }
 
         // Respawn when the definition changes, when intact <-> destroyed transitions (so every
         // vehicle rebuilds with scorched wreck geometry, blown-off turret, collapsed wheels, fire,

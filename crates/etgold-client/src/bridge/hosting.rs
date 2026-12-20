@@ -192,6 +192,7 @@ fn run_match(
     if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         return Ok(());
     }
+    let map_started = Instant::now();
     server
         .load_map_by_name(map)
         .map_err(|err| format!("Cannot load {map}. {err}"))?;
@@ -202,7 +203,7 @@ fn run_match(
     }
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, server.local_addr().port()));
     let _ = ready.set(addr);
-    tracing::info!(%map, %addr, "hosted server ready");
+    tracing::info!(%map, %addr, map_ms = map_started.elapsed().as_millis(), "hosted server ready");
     let step = Duration::from_millis(1000 / u64::from(NATIVE_SV_FPS));
     let mut deadline = Instant::now();
     // Keep the same fixed step and bounded catch-up as etgold-ded. A cancelled startup

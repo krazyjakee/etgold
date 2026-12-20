@@ -146,7 +146,7 @@ fn spawn_unique_map_warmup_proxy(
     let proxy_mesh = state.degenerate_mesh(meshes, has_uv1, has_color, has_tangent, has_sway);
     // Capture the layout now, before GPU-only meshes release their CPU data. On
     // Metal, let the visible scene get into the serial compiler queue first.
-    let defer = cfg!(all(target_os = "macos", debug_assertions));
+    let defer = cfg!(target_os = "macos");
     let mut ec = commands.spawn((
         Name::new("PipelineWarmupMap"),
         PipelineWarmupProxy,

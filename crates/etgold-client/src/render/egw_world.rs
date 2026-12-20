@@ -59,7 +59,7 @@ pub use terrain_mesh::{
 };
 pub use water::{EgwWaterState, EgwWaterSurface};
 
-use materials::{DecodedEgwMaterialRgba, load_egw_rgba_image, prepare_egw_materials_off_thread};
+use materials::{PreparedTerrainMaterial, load_egw_rgba_image, prepare_egw_materials_off_thread};
 use prefabs::parse_unique_bsp_prefabs_off_thread;
 use streaming::EgwServerViewLimitsCache;
 use terrain_mesh::TerrainTileStyle;
@@ -692,7 +692,7 @@ struct PreparedEgwAssets {
     tile_height_data_images: HashMap<usize, Image>,
     world_tile_grid: Arc<terrain_normals::WorldTileGrid>,
     grass_mask: Option<Arc<image::RgbaImage>>,
-    decoded_materials: HashMap<String, DecodedEgwMaterialRgba>,
+    decoded_materials: HashMap<String, PreparedTerrainMaterial>,
     prefab_bsps: HashMap<String, Arc<BspMap>>,
     surface_table: Option<Arc<EgwSurfaceTable>>,
     skybox_3d: Option<EgwSkybox3d>,
@@ -805,6 +805,15 @@ pub fn load_egw_world(
     vfs: &etgold_vfs::Vfs,
     map_name: &str,
 ) -> Option<(EgwWorldAssets, etgold_physics::EgwCollisionWorld)> {
+    load_egw_world_for_render(vfs, map_name, None, Default::default())
+}
+
+pub(super) fn load_egw_world_for_render(
+    vfs: &etgold_vfs::Vfs,
+    map_name: &str,
+    shaders: Option<&etgold_shader::ShaderLibrary>,
+    quality: crate::render::image_quality::TextureQuality,
+) -> Option<(EgwWorldAssets, etgold_physics::EgwCollisionWorld)> {
     if !vfs.exists(&format!("maps/{map_name}.egw")) {
         return None;
     }
@@ -872,7 +881,9 @@ pub fn load_egw_world(
         }
     }
 
-    let decoded_materials = prepare_egw_materials_off_thread(vfs, &manifest.materials);
+    let materials_started = std::time::Instant::now();
+    let decoded_materials = prepare_egw_materials_off_thread(vfs, &manifest.materials, quality);
+    let materials_ms = materials_started.elapsed().as_millis();
     let surface_table = EgwSurfaceTable::load_from_vfs(vfs, map_name)
         .and_then(Result::ok)
         .map(Arc::new);
@@ -948,6 +959,7 @@ pub fn load_egw_world(
         } else {
             HashMap::new()
         };
+    let impostors_started = std::time::Instant::now();
     let impostor_env = std::env::var(impostor::EGW_OCTAHEDRAL_IMPOSTORS_ENV).ok();
     let baked_impostors = if impostor::octahedral_impostors_enabled(None, impostor_env.as_deref()) {
         let mut seen_imp: HashSet<&str> = HashSet::new();
@@ -984,8 +996,8 @@ pub fn load_egw_world(
                                 .materials
                                 .iter()
                                 .any(|m| m.name.as_deref().is_some_and(stock::is_q3_material_name));
-                            if has_q3_mat {
-                                // Q3-shader materials need `ShaderLibrary`, baked during spawn.
+                            if has_q3_mat && shaders.is_none() {
+                                // Callers without shaders defer Q3 cutouts to world spawn.
                                 continue;
                             }
                             let info = props::EgwPropModelInfo::from_scene(&scene);
@@ -994,7 +1006,7 @@ pub fn load_egw_world(
                                 info.as_ref(),
                                 impostor::IMPOSTOR_ATLAS_GRID,
                                 impostor::IMPOSTOR_CELL_PIXELS,
-                                None,
+                                shaders.map(|lib| (vfs, lib)),
                             );
                             local.push((path.to_owned(), atlas));
                         }
@@ -1015,6 +1027,7 @@ pub fn load_egw_world(
     } else {
         HashMap::new()
     };
+    let impostors_ms = impostors_started.elapsed().as_millis();
     let skybox_3d = match EgwSkybox3d::load_from_vfs(vfs, map_name) {
         Some(Ok(sky)) => Some(sky),
         Some(Err(err)) => {
@@ -1065,6 +1078,8 @@ pub fn load_egw_world(
 
     tracing::info!(
         map = %map_name,
+        materials_ms,
+        impostors_ms,
         tiles = tiles.len(),
         brushes = manifest.collision_brushes.len(),
         prefabs = world.bsp_prefab_count(),

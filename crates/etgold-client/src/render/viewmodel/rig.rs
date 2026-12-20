@@ -11,7 +11,7 @@ use etgold_physics::weapon_entry;
 
 use crate::bridge::world::FirstPersonViewModel;
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts_q3,
+    ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh_with_options, md3_parts_q3,
     md3_parts_q3_or_custom, model_material_q3, tag_model_deform_entity, tag_pose_to_bevy,
     update_bevy_mesh_positions_normals_in_place,
 };
@@ -37,7 +37,7 @@ const MOUNTED_TANK_FALLBACK_FLASH: glam::Vec3 = glam::Vec3::new(70.3, 1.1, -9.6)
 /// `VectorMA(flash.origin, 22, flash.axis[0], flash.origin)`: the first-person mounted tank MG
 /// flash sits 22 units past the gun's `tag_flash` (`cg_weapons.c:2925`).
 const MOUNTED_TANK_FLASH_FORWARD: f32 = 22.0;
-/// Built viewmodels kept (hidden) for quick weapon switches before the cache is flushed.
+/// Built viewmodels kept (hidden) for quick weapon switches before the oldest is evicted.
 const MAX_CACHED_VIEWMODELS: usize = 24;
 
 impl AnimatedModel {
@@ -180,7 +180,13 @@ pub(super) fn spawn_animated(
             continue;
         };
         collect_lit_material(&material, ctx, lit_materials);
-        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
+        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh_with_options(
+            &eval,
+            bevy::asset::RenderAssetUsages::MAIN_WORLD
+                | bevy::asset::RenderAssetUsages::RENDER_WORLD,
+            false,
+            material.needs_tangents(ctx.materials, ctx.q3_materials),
+        ));
         let child = material.spawn_child(
             commands,
             mesh.clone(),
@@ -287,13 +293,13 @@ impl ViewModelRig {
         if let Some(content) = self.content.take() {
             commands.entity(content.entity).try_despawn();
         }
-        for (_, content) in self.cached.drain() {
+        for (_, content) in self.cached.drain(..) {
             commands.entity(content.entity).try_despawn();
         }
         self.key = None;
     }
 
-    /// Hides the active content and moves it into the cache (flushing a full cache).
+    /// Hides the active content and moves it into the cache.
     fn stash_active(
         &mut self,
         commands: &mut Commands,
@@ -310,12 +316,12 @@ impl ViewModelRig {
         // Detach cached hidden weapon trees from the moving camera root so
         // `TransformSystems::Propagate` skips all ~12-20 hidden entities per cached weapon.
         commands.entity(old.entity).remove::<ChildOf>();
-        if self.cached.len() >= MAX_CACHED_VIEWMODELS {
-            for (_, content) in self.cached.drain() {
-                commands.entity(content.entity).try_despawn();
-            }
+        if self.cached.len() >= MAX_CACHED_VIEWMODELS
+            && let Some((_, evicted)) = self.cached.pop_front()
+        {
+            commands.entity(evicted.entity).try_despawn();
         }
-        self.cached.insert(old_key, old);
+        self.cached.push_back((old_key, old));
     }
 
     /// Clears the active viewmodel rig when becoming unarmed: stashes the active content and
@@ -365,13 +371,19 @@ impl ViewModelRig {
         let weapon_or_team_changed = self
             .key
             .is_none_or(|prev| prev.0 != key.0 || prev.1 != key.1);
+        // Take the requested rig first so a hit at capacity never evicts another rig.
+        let cached = self
+            .cached
+            .iter()
+            .position(|(k, _)| *k == key)
+            .and_then(|index| self.cached.remove(index));
         self.stash_active(commands, nodes);
         self.key = Some(key);
         if weapon_or_team_changed {
             self.lerp = WeapLerpFrame::default();
             self.fired_ms = None;
         }
-        if let Some(content) = self.cached.remove(&key) {
+        if let Some((_, content)) = cached {
             if let Some(root) = self.root {
                 commands.entity(content.entity).insert(ChildOf(root));
             }

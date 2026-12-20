@@ -601,9 +601,9 @@ fn drain_warmup_queue(
         let Some(item) = state.startup_queue.pop_front() else {
             break;
         };
-        // During a Metal map load, avoid submitting speculative material variants
-        // ahead of the first view. Phase 2 covers the actual layouts and effects.
-        if cfg!(all(target_os = "macos", debug_assertions))
+        // Metal compiles synchronously even in release builds. Avoid submitting speculative
+        // material variants ahead of the first view. Phase 2 covers actual layouts and effects.
+        if cfg!(target_os = "macos")
             && state.canonical_active
             && matches!(
                 &item,
@@ -744,7 +744,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
                 HardwareTier::Low | HardwareTier::Software
             ) || hp.snapshot.host.cpu_threads <= 4
         });
-        let warm_hanabi_on_map_load = !cfg!(all(target_os = "macos", debug_assertions))
+        let warm_hanabi_on_map_load = !cfg!(target_os = "macos")
             && !low_tier_or_few_cores
             && ctx.settings.preset == VisualPreset::EtGold;
         state.canonical_active = true;

@@ -780,14 +780,18 @@ fn mounted_tank_mg_populates_brass_and_flamethrower_exempts_flash_model() {
     assert!(weapon_draws_muzzle_flash_model(3));
 }
 
-#[test]
-fn unarmed_clears_rig_and_anchors_while_preserving_mounted_tank_transitions() {
-    // armed -> unarmed -> different weapon and entering/leaving a mounted tank.
+fn viewmodel_test_app(
+    name: &str,
+) -> (
+    App,
+    impl FnMut(&mut App, etgold_cgame::WeaponId, i32),
+    std::path::PathBuf,
+) {
     use etgold_cgame::WeaponId;
     use etgold_shader::ShaderLibrary;
 
     let root_dir =
-        std::env::temp_dir().join(format!("etgold_viewmodel_unarmed_{}", std::process::id()));
+        std::env::temp_dir().join(format!("etgold_viewmodel_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root_dir);
     std::fs::create_dir_all(root_dir.join("etmain")).expect("mkdir");
     let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root_dir, "", "etmain"))
@@ -816,7 +820,7 @@ fn unarmed_clears_rig_and_anchors_while_preserving_mounted_tank_transitions() {
     .add_systems(Update, sync_viewmodel_system);
 
     let mut seq = 0;
-    let mut set_frame = |app: &mut App, weapon: WeaponId, e_flags: i32| {
+    let set_frame = move |app: &mut App, weapon: WeaponId, e_flags: i32| {
         seq += 1;
         let time = 1000 + seq * 50;
         let mut ps = etgold_net::PlayerState {
@@ -857,6 +861,45 @@ fn unarmed_clears_rig_and_anchors_while_preserving_mounted_tank_transitions() {
         frame.cg_time_ms = time;
         frame.output = out;
     };
+    (app, set_frame, root_dir)
+}
+
+#[test]
+fn switching_at_capacity_reuses_the_requested_rig_and_evicts_only_one_on_miss() {
+    use etgold_cgame::WeaponId;
+    let (mut app, mut set_frame, root_dir) = viewmodel_test_app("capacity");
+    // 24 hidden rigs and one active. Skip non-player effects and binoculars.
+    for id in (1..=29).filter(|n| !matches!(n, 16..=18 | 20)) {
+        set_frame(&mut app, WeaponId::from_i32(id).unwrap(), 0);
+        app.update();
+    }
+    let rig = app.world().resource::<ViewModelRig>();
+    assert_eq!(rig.cached.len(), 24);
+    let knife = rig.cached[0].1.entity;
+    let luger = rig.cached[1].1.entity;
+    let mp40 = rig.cached[2].1.entity;
+
+    set_frame(&mut app, WeaponId::Knife, 0);
+    app.update();
+    let rig = app.world().resource::<ViewModelRig>();
+    assert_eq!(rig.content.as_ref().unwrap().entity, knife);
+    assert_eq!(rig.cached.len(), 24);
+    assert_eq!(rig.cached[0].1.entity, luger);
+
+    set_frame(&mut app, WeaponId::None, 0);
+    app.update();
+    let rig = app.world().resource::<ViewModelRig>();
+    assert_eq!(rig.cached.len(), 24);
+    assert_eq!(rig.cached[0].1.entity, mp40);
+    assert_eq!(rig.cached.back().unwrap().1.entity, knife);
+    assert!(app.world().get_entity(luger).is_err());
+    let _ = std::fs::remove_dir_all(&root_dir);
+}
+
+#[test]
+fn unarmed_clears_rig_and_anchors_while_preserving_mounted_tank_transitions() {
+    use etgold_cgame::WeaponId;
+    let (mut app, mut set_frame, root_dir) = viewmodel_test_app("unarmed");
 
     // 1. Armed with MP40 -> active rig key matches MP40.
     set_frame(&mut app, WeaponId::Mp40, 0);

@@ -91,7 +91,12 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     // An ETGold World (`maps/<name>.egw`) takes precedence like on the Native server: it loads
     // as a geometry-free BSP stand-in (entities + model bounds) whose collision and scene come
     // from the EGW world.
-    let egw = crate::render::egw_world::load_egw_world(&vfs, &map_name);
+    let egw = crate::render::egw_world::load_egw_world_for_render(
+        &vfs,
+        &map_name,
+        Some(&shaders),
+        cvars.texture,
+    );
     let mut bsp = if let Some((assets, _)) = &egw {
         Arc::new(BspMap::from_egw_manifest(&assets.manifest))
     } else {
