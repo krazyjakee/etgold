@@ -2,17 +2,20 @@
 //! and GPU splat material resolution for ETGold World (`.egw`) maps.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::tasks::ComputeTaskPool;
 use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwMaterialRef};
 
 use super::terrain_mesh::{TerrainTileStyle, default_tile_uv_repeat};
 use super::{stock, terrain_material, terrain_quadtree};
-use crate::render::bsp_loader::{decode_rgba, decode_rgba_from_vfs, read_vfs_texture_bytes};
+use crate::render::bsp_loader::{
+    decode_rgba, decode_rgba_from_vfs, load_worker_threads, read_vfs_texture_bytes,
+};
 use crate::render::image_quality::{
     MAX_TEXTURE_DIM, TextureQuality, apply_picmip, build_normal_texture_image_from_raw,
     build_orm_texture_image_from_raw, build_texture_image_from_raw, compress_normal_mip_image_bc5,
@@ -28,6 +31,8 @@ const MAX_EGW_TERRAIN_PBR_DIM: u32 = 1024;
 pub(super) struct PreparedTerrainMaterial {
     pub(super) diffuse_rgba: Option<image::RgbaImage>,
     quality: TextureQuality,
+    gpu_terrain: bool,
+    resolved_with_shaders: bool,
     diffuse: Option<Image>,
     normal: Option<Image>,
     orm: Option<Image>,
@@ -274,71 +279,167 @@ fn is_standalone_roughness_path(path: &str) -> bool {
 
 fn prepare_terrain_material(
     vfs: &etgold_vfs::Vfs,
+    shaders: Option<&etgold_shader::ShaderLibrary>,
     mat_ref: &EgwMaterialRef,
     quality: TextureQuality,
-) -> Option<(String, PreparedTerrainMaterial)> {
-    let diffuse_rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path);
-    let sidecar_bases = [mat_ref.fallback_path.as_str()];
-    let normal_rgba = mat_ref
+    gpu_terrain: bool,
+) -> (String, PreparedTerrainMaterial) {
+    let shader_img = shaders.and_then(|lib| stock::shader_image_path(lib, &mat_ref.fallback_path));
+    let dds_diffuse = gpu_terrain
+        .then(|| {
+            load_egw_dds_image(
+                vfs,
+                &mat_ref.fallback_path,
+                true,
+                true,
+                quality,
+                MAX_TEXTURE_DIM,
+            )
+            .or_else(|| {
+                let path = shader_img.as_deref()?;
+                load_egw_dds_image(vfs, path, true, true, quality, MAX_TEXTURE_DIM)
+            })
+        })
+        .flatten();
+    let (diffuse_rgba, diffuse) = if let Some(dds) = dds_diffuse {
+        (None, Some(dds))
+    } else {
+        let rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path).or_else(|| {
+            let path = shader_img.as_deref()?;
+            load_egw_rgba_image(vfs, path)
+        });
+        let built = rgba
+            .as_ref()
+            .map(|img| build_egw_diffuse_image(img.clone(), true, quality));
+        (rgba, built)
+    };
+
+    let mut sidecar_bases = Vec::with_capacity(2);
+    sidecar_bases.push(mat_ref.fallback_path.as_str());
+    if let Some(shader_path) = shader_img.as_deref() {
+        sidecar_bases.push(shader_path);
+    }
+
+    let normal = mat_ref
         .normal_fallback_path
         .as_deref()
-        .and_then(|p| load_egw_rgba_image(vfs, p))
-        .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"));
-    let (explicit_orm, explicit_rough) = match mat_ref.orm_fallback_path.as_deref() {
-        Some(path) => match load_egw_rgba_image(vfs, path) {
-            Some(img) if is_standalone_roughness_path(path) => (None, Some(img)),
-            Some(img) => (Some(img), None),
-            None => (None, None),
-        },
-        None => (None, None),
-    };
-    let orm_src = explicit_orm.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_orm"));
-    let rough_src = explicit_rough.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_r"));
-    let orm_rgba = terrain_material::compose_terrain_orm_rgba(
-        orm_src.as_ref(),
-        rough_src.as_ref(),
-        terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
-    );
-    if diffuse_rgba.is_none() && normal_rgba.is_none() && orm_rgba.is_none() {
-        return None;
-    }
-    Some((
+        .and_then(|p| load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
+        .or_else(|| {
+            load_egw_sidecar_dds(vfs, &sidecar_bases, "_n", quality, MAX_EGW_TERRAIN_PBR_DIM)
+        })
+        .or_else(|| {
+            mat_ref
+                .normal_fallback_path
+                .as_deref()
+                .and_then(|p| load_egw_rgba_image(vfs, p))
+                .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
+                .map(|rgba| build_egw_normal_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
+        });
+
+    let orm = mat_ref
+        .orm_fallback_path
+        .as_deref()
+        .filter(|p| !is_standalone_roughness_path(p))
+        .and_then(|p| load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
+        .or_else(|| {
+            load_egw_sidecar_dds(
+                vfs,
+                &sidecar_bases,
+                "_orm",
+                quality,
+                MAX_EGW_TERRAIN_PBR_DIM,
+            )
+        })
+        .or_else(|| {
+            let (explicit_orm, explicit_rough) = match mat_ref.orm_fallback_path.as_deref() {
+                Some(path) => match load_egw_rgba_image(vfs, path) {
+                    Some(img) if is_standalone_roughness_path(path) => (None, Some(img)),
+                    Some(img) => (Some(img), None),
+                    None => (None, None),
+                },
+                None => (None, None),
+            };
+            let orm_src =
+                explicit_orm.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_orm"));
+            let rough_src =
+                explicit_rough.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_r"));
+            terrain_material::compose_terrain_orm_rgba(
+                orm_src.as_ref(),
+                rough_src.as_ref(),
+                terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+            )
+            .map(|rgba| build_egw_orm_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
+        });
+
+    (
         mat_ref.name.clone(),
         PreparedTerrainMaterial {
-            quality,
-            diffuse: diffuse_rgba
-                .clone()
-                .map(|rgba| build_egw_diffuse_image(rgba, true, quality)),
             diffuse_rgba,
-            normal: normal_rgba
-                .map(|rgba| build_egw_normal_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM)),
-            orm: orm_rgba
-                .map(|rgba| build_egw_orm_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM)),
+            quality,
+            gpu_terrain,
+            resolved_with_shaders: shaders.is_some(),
+            diffuse,
+            normal,
+            orm,
         },
-    ))
+    )
 }
 
 pub(super) fn prepare_egw_materials_off_thread(
     vfs: &etgold_vfs::Vfs,
+    shaders: Option<&etgold_shader::ShaderLibrary>,
     refs: &[EgwMaterialRef],
     quality: TextureQuality,
+    gpu_terrain: bool,
 ) -> HashMap<String, PreparedTerrainMaterial> {
     if refs.is_empty() {
         return HashMap::new();
     }
-    if refs.len() > 1
-        && let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1)
-    {
-        let decoded: Vec<Option<(String, PreparedTerrainMaterial)>> = pool.scope(|scope| {
-            for mat_ref in refs {
-                scope.spawn(async move { prepare_terrain_material(vfs, mat_ref, quality) });
-            }
-        });
-        return decoded.into_iter().flatten().collect();
+    let workers = load_worker_threads().min(refs.len());
+    if workers <= 1 {
+        return refs
+            .iter()
+            .map(|mat_ref| prepare_terrain_material(vfs, shaders, mat_ref, quality, gpu_terrain))
+            .collect();
     }
-    refs.iter()
-        .filter_map(|mat_ref| prepare_terrain_material(vfs, mat_ref, quality))
-        .collect()
+    let next_idx = AtomicUsize::new(0);
+    let count = refs.len();
+    let run_worker = || {
+        let mut local = Vec::new();
+        loop {
+            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            if idx >= count {
+                break;
+            }
+            local.push(prepare_terrain_material(
+                vfs,
+                shaders,
+                &refs[idx],
+                quality,
+                gpu_terrain,
+            ));
+        }
+        local
+    };
+    let run_worker_ref = &run_worker;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers.saturating_sub(1));
+        for _ in 1..workers {
+            handles.push(scope.spawn(run_worker_ref));
+        }
+        let mut out = HashMap::with_capacity(count);
+        for (name, mat) in run_worker_ref() {
+            out.insert(name, mat);
+        }
+        for handle in handles {
+            if let Ok(local) = handle.join() {
+                for (name, mat) in local {
+                    out.insert(name, mat);
+                }
+            }
+        }
+        out
+    })
 }
 
 /// Build a repeatable procedural surface-grain [`Image`] so large `.egw` terrain tiles and
@@ -405,23 +506,67 @@ pub(super) fn load_egw_materials(
             .as_deref_mut()
             .and_then(|map| map.remove(&mat_ref.name))
             .filter(|p| p.quality == quality);
+        if pre.as_ref().is_some_and(|ready| {
+            ready.resolved_with_shaders
+                && (ready.gpu_terrain == gpu_terrain
+                    || (!gpu_terrain && ready.diffuse_rgba.is_some()))
+        }) {
+            let ready = pre.take().expect("checked Some");
+            if ready.diffuse.is_none()
+                && ready.diffuse_rgba.is_none()
+                && let Some(ktx2_path) = mat_ref.ktx2_path.as_deref()
+                && vfs.exists(ktx2_path)
+            {
+                tracing::debug!(
+                    material = %mat_ref.name,
+                    ktx2 = %ktx2_path,
+                    fallback = %mat_ref.fallback_path,
+                    "KTX2 decoder unavailable and fallback image missing; using procedural detail"
+                );
+            }
+            let diffuse_tex = ready.diffuse.map(|img| images.add(img));
+            let normal_tex = ready.normal.map(|img| images.add(img));
+            let orm_tex = ready.orm.map(|img| images.add(img));
+            if diffuse_tex.is_none() && normal_tex.is_none() && orm_tex.is_none() {
+                continue;
+            }
+            out.insert(
+                mat_ref.name.clone(),
+                LoadedEgwMaterial {
+                    diffuse_rgba: ready.diffuse_rgba,
+                    diffuse_tex,
+                    normal_tex,
+                    orm_tex,
+                    uv_world_size: material_uv_world_size(mat_ref),
+                },
+            );
+            continue;
+        }
         let shader_img = stock::shader_image_path(&vfs_res.shaders, &mat_ref.fallback_path);
-        let dds_diffuse = gpu_terrain
-            .then(|| {
-                load_egw_dds_image(
-                    vfs,
-                    &mat_ref.fallback_path,
-                    true,
-                    true,
-                    quality,
-                    MAX_TEXTURE_DIM,
-                )
-                .or_else(|| {
-                    let path = shader_img.as_deref()?;
-                    load_egw_dds_image(vfs, path, true, true, quality, MAX_TEXTURE_DIM)
+        let pre_diffuse = pre
+            .as_mut()
+            .filter(|p| p.gpu_terrain == gpu_terrain)
+            .and_then(|p| p.diffuse.take());
+        let dds_diffuse = if pre_diffuse.is_some() {
+            None
+        } else {
+            gpu_terrain
+                .then(|| {
+                    load_egw_dds_image(
+                        vfs,
+                        &mat_ref.fallback_path,
+                        true,
+                        true,
+                        quality,
+                        MAX_TEXTURE_DIM,
+                    )
+                    .or_else(|| {
+                        let path = shader_img.as_deref()?;
+                        load_egw_dds_image(vfs, path, true, true, quality, MAX_TEXTURE_DIM)
+                    })
                 })
-            })
-            .flatten();
+                .flatten()
+        };
         let diffuse_rgba = if dds_diffuse.is_some() {
             None
         } else {
@@ -433,7 +578,8 @@ pub(super) fn load_egw_materials(
                     load_egw_rgba_image(vfs, path)
                 })
         };
-        if dds_diffuse.is_none()
+        if pre_diffuse.is_none()
+            && dds_diffuse.is_none()
             && diffuse_rgba.is_none()
             && let Some(ktx2_path) = mat_ref.ktx2_path.as_deref()
             && vfs.exists(ktx2_path)
@@ -445,7 +591,8 @@ pub(super) fn load_egw_materials(
                 "KTX2 decoder unavailable and fallback image missing; using procedural detail"
             );
         }
-        let diffuse_tex = dds_diffuse
+        let diffuse_tex = pre_diffuse
+            .or(dds_diffuse)
             .or_else(|| pre.as_mut().and_then(|p| p.diffuse.take()))
             .map(|img| images.add(img))
             .or_else(|| {
@@ -460,14 +607,26 @@ pub(super) fn load_egw_materials(
             sidecar_bases.push(shader_path);
         }
 
-        let normal_tex = mat_ref
-            .normal_fallback_path
-            .as_deref()
-            .and_then(|p| load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
+        let normal_tex = pre
+            .as_mut()
+            .and_then(|p| p.normal.take())
             .or_else(|| {
-                load_egw_sidecar_dds(vfs, &sidecar_bases, "_n", quality, MAX_EGW_TERRAIN_PBR_DIM)
+                mat_ref
+                    .normal_fallback_path
+                    .as_deref()
+                    .and_then(|p| {
+                        load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM)
+                    })
+                    .or_else(|| {
+                        load_egw_sidecar_dds(
+                            vfs,
+                            &sidecar_bases,
+                            "_n",
+                            quality,
+                            MAX_EGW_TERRAIN_PBR_DIM,
+                        )
+                    })
             })
-            .or_else(|| pre.as_mut().and_then(|p| p.normal.take()))
             .map(|img| images.add(img))
             .or_else(|| {
                 mat_ref
@@ -707,7 +866,7 @@ fn composite_splat_detail(splat: &image::RgbaImage) -> image::RgbaImage {
 pub(super) fn resolve_tile_material(
     tile: &EgwHeightfieldTile,
     tile_data: &EgwHeightfieldTileData,
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
     manifest: &EgwManifest,
     vfs: Option<&etgold_vfs::Vfs>,
     preloaded_splat: Option<&image::RgbaImage>,

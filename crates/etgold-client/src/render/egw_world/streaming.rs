@@ -355,7 +355,7 @@ pub fn update_egw_world_streaming_system(
         state.tile_data_arcs = egw
             .tiles
             .iter()
-            .map(|(_, data)| Arc::new(data.clone()))
+            .map(|(_, data)| Arc::clone(data))
             .collect();
     }
 

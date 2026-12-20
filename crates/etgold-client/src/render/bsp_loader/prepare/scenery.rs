@@ -1,18 +1,23 @@
 //! Prepare the embedded images shared by EGW scenery and its detail levels before
 //! the main thread builds materials. Unstaged images still use the normal loader.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 use bevy::prelude::{Handle, Image, Vec3};
-use etgold_bsp::EgwManifest;
 use etgold_models::GlbScene;
+use etgold_shader::{ShaderLibrary, normalize_shader_name};
 use etgold_vfs::Vfs;
 
+use super::textures::decode_model_shader_batch_parallel;
 use super::{MapLoadProgress, MapLoadStep, load_worker_threads, parallel_map_chunks};
 use crate::render::bsp_loader::{StagedImages, TextureCache, decode_rgba};
-use crate::render::egw_world::{read_glb_scene, stock};
+use crate::render::egw_world::{
+    EgwWorldAssets, egw_world_fingerprint, load_egw_rgba_image, peek_prepared_egw_scenery_inputs,
+    read_glb_scene, stock, store_prepared_q3_texture_averages,
+};
 use crate::render::models::{EmbeddedKey, GlbTextureRole, glb_embedded_mime_hint};
+use crate::render::presets::RenderSettings;
 
 /// Limit the extra memory held while the previous world can still be resident.
 const MAX_STAGED_BYTES: usize = 128 * 1024 * 1024;
@@ -97,12 +102,22 @@ impl SceneryBatch {
 }
 
 pub(super) fn prepare_scenery_textures(
-    manifest: &EgwManifest,
+    world: &EgwWorldAssets,
     vfs: &Vfs,
+    shaders: &ShaderLibrary,
+    settings: &RenderSettings,
     textures: &mut TextureCache,
     images: &mut StagedImages,
     progress: &MapLoadProgress,
 ) {
+    let manifest = &world.manifest;
+    let fingerprint = egw_world_fingerprint(world);
+    let preloaded = peek_prepared_egw_scenery_inputs(fingerprint);
+    let (parsed_glb_scenes, surface_table, prefetched_q3_models) = match preloaded {
+        Some((glbs, surf, q3s)) => (glbs, surf, q3s),
+        None => (HashMap::new(), None, HashMap::new()),
+    };
+
     let mut seen = HashSet::new();
     let paths: Vec<_> = manifest
         .instances
@@ -114,32 +129,145 @@ pub(super) fn prepare_scenery_textures(
         .filter(|&p| !stock::is_q3_model_path(p) && seen.insert(p))
         .collect();
     let total = paths.len();
-    if total == 0 {
-        return;
-    }
-    progress.set(MapLoadStep::Scenery { done: 0, total });
+    let workers = load_worker_threads();
     let started = std::time::Instant::now();
     let batch = SceneryBatch::default();
-    let shards = parallel_map_chunks(paths, load_worker_threads().min(4), |paths| {
-        let mut staged = images.fork();
-        let mut entries = Vec::new();
-        for path in paths {
-            if let Some(scene) = read_glb_scene(vfs, path) {
-                batch.stage_scene(&scene, textures, &mut staged, |key, handle, avg| {
-                    entries.push((key, (handle, avg)));
-                });
+
+    if total > 0 {
+        progress.set(MapLoadStep::Scenery { done: 0, total });
+        let parsed_ref = &parsed_glb_scenes;
+        let shards = parallel_map_chunks(paths, workers, |paths| {
+            let mut staged = images.fork();
+            let mut entries = Vec::new();
+            for path in paths {
+                let owned_scene;
+                let scene: Option<&GlbScene> = match parsed_ref.get(path) {
+                    Some(arc) => Some(arc.as_ref()),
+                    None => {
+                        owned_scene = read_glb_scene(vfs, path);
+                        owned_scene.as_ref()
+                    }
+                };
+                if let Some(scene) = scene {
+                    batch.stage_scene(scene, textures, &mut staged, |key, handle, avg| {
+                        entries.push((key, (handle, avg)));
+                    });
+                }
+                progress.model_finished();
             }
-            progress.model_finished();
+            vec![(staged, entries)]
+        });
+        for (staged, entries) in shards {
+            images.extend(staged);
+            textures.staged_embedded.extend(entries);
         }
-        vec![(staged, entries)]
-    });
-    for (staged, entries) in shards {
-        images.extend(staged);
-        textures.staged_embedded.extend(entries);
     }
+
+    // Collect every Q3 shader referenced by `.glb` Q3-named materials, `.md3`/`.mdc` props, and
+    // `.egwsurf` world + inline brush faces so all of them decode in parallel off-thread with
+    // `static_model_streaming` enabled (matching `prepare_egw_stock_assets_system`).
+    let mut q3_shader_names: BTreeSet<String> = BTreeSet::new();
+    let mut q3_avg_tex_paths: BTreeSet<String> = BTreeSet::new();
+    for scene in parsed_glb_scenes.values() {
+        for mat in &scene.materials {
+            if let Some(name) = mat
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| stock::is_q3_material_name(n))
+            {
+                q3_shader_names.insert(name.to_owned());
+                if mat.base_color_texture.is_none() {
+                    let tex_path = stock::shader_image_path(shaders, name)
+                        .unwrap_or_else(|| name.to_owned());
+                    q3_avg_tex_paths.insert(tex_path);
+                }
+            }
+        }
+    }
+    for set in prefetched_q3_models.values() {
+        for lod in &set.lods {
+            for idx in 0..lod.surfaces.len() {
+                if let Some(shader) = lod.resolve_shader(idx, None) {
+                    let trimmed = shader.trim();
+                    if !trimmed.is_empty() {
+                        q3_shader_names.insert(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(table) = surface_table.as_deref() {
+        for face in table.faces_for(manifest) {
+            let trimmed = face.shader.trim();
+            if !trimmed.is_empty() {
+                q3_shader_names.insert(trimmed.to_owned());
+            }
+        }
+        for face in table.inline_faces_for(manifest) {
+            let trimmed = face.shader.trim();
+            if !trimmed.is_empty() {
+                q3_shader_names.insert(trimmed.to_owned());
+            }
+        }
+    }
+
+    let q3_shader_count = q3_shader_names.len();
+    if !q3_shader_names.is_empty() {
+        // Keep `pending_stream_entries` clean of EGW static-model entries during commit (so
+        // `commit_prepared_map` does not register them with empty BSP bounds); each cached entry
+        // retains its `stream_reg` and re-emits it during `prepare_egw_stock_assets_system` when
+        // spatial `.egw` bounds are registered.
+        let pending_before = textures.pending_stream_entries_len();
+        textures.set_static_model_streaming(true);
+        textures.set_record_diffuse_averages(true);
+        decode_model_shader_batch_parallel(
+            vfs,
+            shaders,
+            settings,
+            &q3_shader_names,
+            textures,
+            images,
+        );
+        textures.set_record_diffuse_averages(false);
+        textures.set_static_model_streaming(false);
+        textures.truncate_pending_stream_entries(pending_before);
+    }
+
+    if !q3_avg_tex_paths.is_empty() {
+        let mut averages: stock::Q3TextureAverageCache =
+            HashMap::with_capacity(q3_avg_tex_paths.len());
+        let mut missing_paths: Vec<String> = Vec::new();
+        for tex_path in q3_avg_tex_paths {
+            let norm = normalize_shader_name(&tex_path);
+            if let Some(&avg) = textures.diffuse_averages.get(&norm) {
+                averages.insert(tex_path, Some(avg));
+            } else {
+                missing_paths.push(tex_path);
+            }
+        }
+        if !missing_paths.is_empty() {
+            // Disk-cache / `.dds` hits skipped RGBA decode; compute their averages in parallel
+            // off-thread so `bake_q3_texture_base_color_averages` never touches VFS on main thread.
+            let computed = parallel_map_chunks(missing_paths, workers, |chunk| {
+                chunk
+                    .into_iter()
+                    .map(|path| {
+                        let avg = load_egw_rgba_image(vfs, &path)
+                            .and_then(|rgba| stock::average_rgba_linear_rgb(&rgba));
+                        (path, avg)
+                    })
+                    .collect()
+            });
+            averages.extend(computed);
+        }
+        store_prepared_q3_texture_averages(fingerprint, averages);
+    }
+
     tracing::info!(
         models = total,
         textures = textures.staged_embedded.len(),
+        q3_shaders = q3_shader_count,
         bytes = batch
             .bytes
             .into_inner()

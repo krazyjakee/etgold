@@ -445,13 +445,13 @@ fn runtime_tile_streaming_rebuilds_cdlod_and_evicts_beyond_budget() {
             material_layers: Vec::new(),
             layer_surface_flags: Vec::new(),
         };
-        let data = EgwHeightfieldTileData {
+        let data = Arc::new(EgwHeightfieldTileData {
             width: 9,
             height: 9,
             min_z: 0.0,
             max_z: 256.0,
             samples: vec![u16::MAX / 2; 81],
-        };
+        });
         (tile, data)
     };
 
@@ -1114,13 +1114,13 @@ fn spawn_egw_world_loads_terrain_splat_and_materials_with_fallback() {
         material_layers: vec!["terrain/missing".to_owned()],
         layer_surface_flags: Vec::new(),
     };
-    let data = EgwHeightfieldTileData {
+    let data = Arc::new(EgwHeightfieldTileData {
         width: 5,
         height: 5,
         min_z: 0.0,
         max_z: 128.0,
         samples: vec![0; 25],
-    };
+    });
     let mut manifest = test_manifest(vec![tile0.clone(), tile1.clone()], Vec::new());
     manifest.materials = vec![EgwMaterialRef {
         name: "terrain/dirt".to_owned(),
@@ -1135,7 +1135,7 @@ fn spawn_egw_world_loads_terrain_splat_and_materials_with_fallback() {
     }];
     let egw_assets = std::sync::Arc::new(EgwWorldAssets {
         manifest,
-        tiles: vec![(tile0, data.clone()), (tile1, data)],
+        tiles: vec![(tile0, Arc::clone(&data)), (tile1, data)],
     });
 
     let mut app = App::new();
@@ -1821,13 +1821,13 @@ fn spawn_egw_world_caps_initial_tiles_chunks_cover_brushes_and_uses_render_world
             material_layers: Vec::new(),
             layer_surface_flags: Vec::new(),
         };
-        let data = EgwHeightfieldTileData {
+        let data = Arc::new(EgwHeightfieldTileData {
             width: 5,
             height: 5,
             min_z: 0.0,
             max_z: 128.0,
             samples: vec![0; 25],
-        };
+        });
         (tile, data)
     };
 
@@ -1945,13 +1945,13 @@ fn streaming_system_uses_async_queue_hysteresis_and_stationary_gate() {
             material_layers: Vec::new(),
             layer_surface_flags: Vec::new(),
         };
-        let data = EgwHeightfieldTileData {
+        let data = Arc::new(EgwHeightfieldTileData {
             width: 9,
             height: 9,
             min_z: 0.0,
             max_z: 128.0,
             samples: vec![u16::MAX / 2; 81],
-        };
+        });
         (tile, data)
     };
 

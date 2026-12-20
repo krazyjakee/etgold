@@ -17,13 +17,13 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_seedling::context::SampleRate;
 use bevy_seedling::prelude::AudioSample;
 
-pub use commit::evict_stale_map_textures_system;
+pub use commit::{evict_stale_map_textures_system, should_run_evict_stale_map_textures};
 pub(super) use commit::{
     MAP_COMMIT_IMAGE_BYTES_PER_FRAME, commit_staged_images_budget, staged_images_total_bytes,
 };
 use commit::{PendingMapCommit, commit_prepared_map};
 pub use prewarm::{StartupModelPrewarmState, prewarm_stock_models_on_startup_system};
-pub use vid_restart::handle_vid_restart_system;
+pub use vid_restart::{handle_vid_restart_system, should_run_vid_restart};
 
 use super::prepare::PreparedMap;
 use super::{
@@ -185,6 +185,16 @@ impl MapLoadState {
         self.progress = MapLoadProgress::default();
         self.map_name = None;
     }
+}
+
+/// Read-only `.run_if(...)` predicate for [`handle_load_map_requests_system`]: skips taking
+/// exclusive `ResMut<Assets<*>>` / `ResMut<TextureCache>` / `ResMut<ClientGameSession>` locks on
+/// steady-state frames when no map load request or in-flight load/commit is pending.
+pub fn should_run_map_loader(
+    mut requests: MessageReader<LoadMapRequest>,
+    map_load: Res<MapLoadState>,
+) -> bool {
+    requests.read().count() > 0 || map_load.is_loading()
 }
 
 /// System listening for [`LoadMapRequest`] messages to load or switch IBSP v47 maps live.

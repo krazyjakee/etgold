@@ -63,7 +63,48 @@ impl TextureCache {
         flags: TextureLoadFlags,
     ) -> Option<(u32, u32)> {
         let key = (normalize_shader_name(texture_path), clamped, flags);
-        self.diffuse.get(&key).and_then(|c| c.dims)
+        self.diffuse
+            .get(&key)
+            .or_else(|| self.parent.as_deref().and_then(|p| p.diffuse.get(&key)))
+            .and_then(|c| c.dims)
+    }
+
+    /// Returns cached `(width, height)` dimensions of `texture_path` across any cached sampler /
+    /// load-flag variant (used by `.egwsurf` brush projection so pre-decoded textures never
+    /// re-read their header from VFS).
+    #[must_use]
+    pub fn cached_diffuse_dims_any(&self, texture_path: &str) -> Option<(u32, u32)> {
+        let stem = normalize_shader_name(texture_path);
+        let default_key = (stem.clone(), false, TextureLoadFlags::default());
+        if let Some(dims) = self
+            .diffuse
+            .get(&default_key)
+            .or_else(|| {
+                self.parent
+                    .as_deref()
+                    .and_then(|p| p.diffuse.get(&default_key))
+            })
+            .and_then(|c| c.dims)
+        {
+            return Some(dims);
+        }
+        for ((key_stem, _, _), entry) in &self.diffuse {
+            if key_stem == &stem
+                && let Some(dims) = entry.dims
+            {
+                return Some(dims);
+            }
+        }
+        if let Some(parent) = self.parent.as_deref() {
+            for ((key_stem, _, _), entry) in &parent.diffuse {
+                if key_stem == &stem
+                    && let Some(dims) = entry.dims
+                {
+                    return Some(dims);
+                }
+            }
+        }
+        None
     }
 
     /// Returns whether a cached diffuse texture carries any transparent pixels (`alpha < 255`),
@@ -78,6 +119,7 @@ impl TextureCache {
         let key = (normalize_shader_name(texture_path), clamped, flags);
         self.diffuse
             .get(&key)
+            .or_else(|| self.parent.as_deref().and_then(|p| p.diffuse.get(&key)))
             .filter(|c| c.found)
             .map(|c| c.has_alpha)
     }
@@ -89,6 +131,13 @@ impl TextureCache {
         for ((key_stem, _, _), entry) in &self.diffuse {
             if key_stem == &stem && entry.found {
                 return Some(entry.is_jpeg);
+            }
+        }
+        if let Some(parent) = self.parent.as_deref() {
+            for ((key_stem, _, _), entry) in &parent.diffuse {
+                if key_stem == &stem && entry.found {
+                    return Some(entry.is_jpeg);
+                }
             }
         }
         None
@@ -292,6 +341,15 @@ impl TextureCache {
         lower
     }
 
+    #[inline]
+    pub(super) fn is_missing_path(&self, key: &str) -> bool {
+        self.missing_paths.contains(key)
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|p| p.missing_paths.contains(key))
+    }
+
     /// Resolves and reads raw bytes for `path` from `vfs` at most once, checking and updating
     /// [`Self::missing_paths`] before touching the VFS so absent textures are never re-probed
     /// across layers and extensions.
@@ -301,7 +359,7 @@ impl TextureCache {
         path: &str,
     ) -> Option<(String, Vec<u8>)> {
         let key = Self::missing_path_key(path);
-        if self.missing_paths.contains(&key) {
+        if self.is_missing_path(&key) {
             return None;
         }
         #[cfg(test)]
@@ -342,7 +400,7 @@ impl TextureCache {
     /// Decodes `path` from the VFS, remembering absent paths.
     pub(super) fn decode_vfs(&mut self, vfs: &Vfs, path: &str) -> Option<RgbaImage> {
         let key = Self::missing_path_key(path);
-        if self.missing_paths.contains(&key) {
+        if self.is_missing_path(&key) {
             return None;
         }
         #[cfg(test)]
@@ -403,7 +461,11 @@ impl TextureCache {
             flags,
             allow_streaming,
         );
-        let has_alpha = self.diffuse.get(&key).is_some_and(|c| c.has_alpha);
+        let has_alpha = self
+            .diffuse
+            .get(&key)
+            .or_else(|| self.parent.as_deref().and_then(|p| p.diffuse.get(&key)))
+            .is_some_and(|c| c.has_alpha);
         (handle, has_alpha)
     }
 
@@ -430,6 +492,25 @@ impl TextureCache {
                 .flatten();
             if let Some(reg) = reg {
                 self.pending_stream_entries.push(reg);
+            }
+            return (handle, None);
+        }
+        if let Some(parent_cached) = self.parent.as_deref().and_then(|p| p.diffuse.get(&key)) {
+            let handle = parent_cached.handle.clone();
+            let reg = (self.streaming_enabled && allow_streaming)
+                .then(|| parent_cached.stream_reg.clone())
+                .flatten();
+            let needs_touch = parent_cached.generation != generation;
+            let touched = needs_touch.then(|| {
+                let mut entry = parent_cached.clone();
+                entry.generation = generation;
+                entry
+            });
+            if let Some(reg) = reg {
+                self.pending_stream_entries.push(reg);
+            }
+            if let Some(entry) = touched {
+                self.diffuse.insert(key, entry);
             }
             return (handle, None);
         }
@@ -601,6 +682,17 @@ impl TextureCache {
         });
         let (entry, transient_rgba) = match decoded_rgba {
             Some(rgba) => {
+                if self.record_diffuse_averages
+                    && !self.diffuse_averages.contains_key(&normalized_key)
+                    && !self
+                        .parent
+                        .as_deref()
+                        .is_some_and(|p| p.diffuse_averages.contains_key(&normalized_key))
+                    && let Some(avg) =
+                        crate::render::egw_world::stock::average_rgba_linear_rgb(&rgba)
+                {
+                    self.diffuse_averages.insert(normalized_key.clone(), avg);
+                }
                 let dims = Some(rgba.dimensions());
                 let has_alpha = rgba_has_alpha(&rgba);
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
@@ -723,6 +815,15 @@ impl TextureCache {
         if let Some(cached) = self.diffuse.get_mut(&key) {
             cached.generation = generation;
             return cached.found.then(|| cached.handle.clone());
+        }
+        if let Some(parent_cached) = self.parent.as_deref().and_then(|p| p.diffuse.get(&key)) {
+            let found_handle = parent_cached.found.then(|| parent_cached.handle.clone());
+            if parent_cached.generation != generation {
+                let mut entry = parent_cached.clone();
+                entry.generation = generation;
+                self.diffuse.insert(key, entry);
+            }
+            return found_handle;
         }
 
         let entry = match self.decode_vfs(vfs, texture_path) {

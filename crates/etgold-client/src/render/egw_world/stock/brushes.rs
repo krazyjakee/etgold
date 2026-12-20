@@ -59,10 +59,22 @@ struct BrushBatch {
     indices: Vec<u32>,
 }
 
-/// Original-size dimensions of the image behind shader / texture `name` (picmip-independent,
-/// header only).
-fn texture_dims(vfs: &etgold_vfs::Vfs, shaders: &ShaderLibrary, name: &str) -> Vec2 {
+/// Original-size dimensions of the image behind shader / texture `name` (picmip-independent;
+/// reuses [`TextureCache::cached_diffuse_dims_any`] when already pre-decoded, falling back to
+/// a header-only VFS probe).
+fn texture_dims(
+    vfs: &etgold_vfs::Vfs,
+    shaders: &ShaderLibrary,
+    textures: &crate::render::bsp_loader::TextureCache,
+    name: &str,
+) -> Vec2 {
     let image = shader_image_path(shaders, name).unwrap_or_else(|| name.to_owned());
+    if let Some((w, h)) = textures
+        .cached_diffuse_dims_any(&image)
+        .filter(|&(w, h)| w > 0 && h > 0)
+    {
+        return Vec2::new(w as f32, h as f32);
+    }
     read_vfs_texture_bytes(vfs, &image)
         .and_then(|(resolved, bytes)| {
             let cursor = std::io::Cursor::new(bytes);
@@ -209,7 +221,7 @@ pub(super) fn spawn_textured_brushes(
             let shader = face.shader.trim().to_owned();
             let size = *dims
                 .entry(shader.clone())
-                .or_insert_with(|| texture_dims(vfs, shaders, &shader));
+                .or_insert_with(|| texture_dims(vfs, shaders, ctx.textures, &shader));
             let n = planes[face.plane as usize].0;
             // A water surface covering the whole heightfield is the open sea: its outer edge
             // would otherwise end in a hard line against the 3D skybox ocean behind it.
@@ -534,7 +546,9 @@ pub(crate) fn build_egw_inline_models(
                         *dims
                             .entry(shader.clone())
                             .or_insert_with(|| match (ctx.vfs, shaders) {
-                                (Some(vfs), Some(sh)) => texture_dims(vfs, sh, &shader),
+                                (Some(vfs), Some(sh)) => {
+                                    texture_dims(vfs, sh, ctx.textures, &shader)
+                                }
                                 _ => Vec2::splat(DEFAULT_TEXTURE_DIM),
                             });
                     let n = planes[face.plane as usize].0;

@@ -33,7 +33,9 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_bsp::EgwSurfaceTable;
-use etgold_models::{GlbImage, GlbScene, SkinMapping};
+use etgold_models::{
+    GlbAlphaMode, GlbImage, GlbMaterial, GlbPrimitive, GlbScene, Md3LodSet, SkinMapping,
+};
 use etgold_shader::ShaderLibrary;
 
 pub use brushes::BRUSH_BATCH_CELL;
@@ -46,10 +48,15 @@ use crate::render::coords::et_to_bevy_pos;
 use crate::render::image_quality::{
     PendingStreamRegistration, StreamSurfaceBound, TextureStreamingState,
 };
-use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
+use crate::render::material::{
+    ModelMaterialCache, Q3_FLAG_VERTEX_LIGHT, Q3_FLAG_VERTEX_TINT, Q3_META_ALLOW_FOLIAGE_BACKLIGHT,
+    Q3_META_ALLOW_FOLIAGE_SWAY, Q3_SURF_FOLIAGE, Q3EnhancedMaterial, plain_q3_material,
+};
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, glb_embedded_mime_hint, glb_parts_q3,
-    load_static_model_parts,
+    GlbTextureRole, ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams,
+    build_glb_standard_material, decode_glb_texture, ensure_valid_mesh_tangents,
+    glb_embedded_mime_hint, glb_parts_q3, glb_primitive_to_bevy_mesh_with_tangents,
+    load_static_model_parts, model_material_q3,
 };
 
 /// Averaged colour (sRGB) given to stock models for impostors and HLOD proxy boxes.
@@ -257,6 +264,13 @@ pub fn spawn_part_with_options(
     }
 }
 
+/// Read-only `.run_if(...)` predicate for [`prepare_egw_stock_assets_system`]: avoids taking
+/// exclusive `ResMut<Assets<*>>` / `ResMut<TextureCache>` / `ResMut<LoadedMapAssets>` locks on
+/// steady-state gameplay frames when [`crate::render::LoadedMapAssets`] did not change.
+pub fn should_run_prepare_egw_stock_assets(loaded: Res<crate::render::LoadedMapAssets>) -> bool {
+    loaded.is_changed()
+}
+
 /// Prepare stock models, textured brushes, and inline brush submodels (`*1..N`) for a newly
 /// loaded ETGold World (runs before [`super::spawn_egw_world_system`], after the model material
 /// cache is cleared for the map).
@@ -301,10 +315,28 @@ pub fn prepare_egw_stock_assets_system(
     ctx.textures.set_static_model_streaming(true);
 
     let started = std::time::Instant::now();
+    let fingerprint = super::egw_manifest_fingerprint(manifest, egw.tiles.len());
+    let mut prepared_stock = super::take_prepared_stock_payload(fingerprint);
+    let mut parsed_glb_scenes = prepared_stock
+        .as_mut()
+        .map(|p| std::mem::take(&mut p.parsed_glb_scenes))
+        .unwrap_or_default();
+    let mut prepared_glb_meshes = prepared_stock
+        .as_mut()
+        .map(|p| std::mem::take(&mut p.prepared_glb_meshes))
+        .unwrap_or_default();
+    let mut prefetched_q3_models = prepared_stock
+        .as_mut()
+        .map(|p| std::mem::take(&mut p.prefetched_q3_models))
+        .unwrap_or_default();
+    let mut texture_averages = prepared_stock
+        .as_mut()
+        .map(|p| std::mem::take(&mut p.q3_texture_averages))
+        .unwrap_or_default();
+
     let mut stock_models = 0usize;
     if vfs_ref.is_some() {
         let mut seen: HashSet<&str> = HashSet::new();
-        let mut texture_averages = Q3TextureAverageCache::default();
         for inst in &manifest.instances {
             let paths = std::iter::once(inst.model_path.as_str())
                 .chain(inst.lod_models.iter().map(|l| l.model_path.as_str()));
@@ -312,7 +344,14 @@ pub fn prepare_egw_stock_assets_system(
                 if !seen.insert(path) {
                     continue;
                 }
-                if let Some(model) = load_stock_model(&mut ctx, path, &mut texture_averages) {
+                if let Some(model) = load_stock_model(
+                    &mut ctx,
+                    path,
+                    &mut parsed_glb_scenes,
+                    &mut prepared_glb_meshes,
+                    &mut prefetched_q3_models,
+                    &mut texture_averages,
+                ) {
                     stock_models += 1;
                     stock.models.insert(path.to_owned(), model);
                 }
@@ -322,23 +361,24 @@ pub fn prepare_egw_stock_assets_system(
 
     ctx.textures.staged_embedded.clear();
     let models_ms = started.elapsed().as_millis();
-    let fingerprint = super::egw_manifest_fingerprint(manifest, egw.tiles.len());
-    let surface_table = super::peek_prepared_surface_table(fingerprint).or_else(|| {
-        vfs_ref.and_then(
-            |vfs| match EgwSurfaceTable::load_from_vfs(&vfs.vfs, &map_name) {
-                None => None,
-                Some(Err(err)) => {
-                    tracing::warn!(
-                        map = %map_name,
-                        %err,
-                        "invalid .egwsurf brush surfaces; using defaults"
-                    );
-                    None
-                }
-                Some(Ok(table)) => Some(Arc::new(table)),
-            },
-        )
-    });
+    let surface_table = prepared_stock
+        .and_then(|p| p.surface_table)
+        .or_else(|| {
+            vfs_ref.and_then(
+                |vfs| match EgwSurfaceTable::load_from_vfs(&vfs.vfs, &map_name) {
+                    None => None,
+                    Some(Err(err)) => {
+                        tracing::warn!(
+                            map = %map_name,
+                            %err,
+                            "invalid .egwsurf brush surfaces; using defaults"
+                        );
+                        None
+                    }
+                    Some(Ok(table)) => Some(Arc::new(table)),
+                },
+            )
+        });
 
     let mut textured = HashSet::new();
     let mut brush_stream_bounds: Vec<(ModelMaterial, Vec3, Vec3)> = Vec::new();
@@ -546,10 +586,14 @@ fn register_egw_stock_streaming_bounds(
 fn load_stock_model(
     ctx: &mut Q3ModelAssetCtx<'_>,
     path: &str,
+    parsed_glb_scenes: &mut HashMap<String, Arc<GlbScene>>,
+    prepared_glb_meshes: &mut HashMap<String, Vec<Option<(Mesh, bool)>>>,
+    prefetched_q3_models: &mut HashMap<String, Arc<Md3LodSet>>,
     texture_averages: &mut Q3TextureAverageCache,
 ) -> Option<EgwPropModel> {
     if is_q3_model_path(path) {
-        let resolved = load_static_model_parts(path, None, None, None, false, ctx)?;
+        let prefetched = prefetched_q3_models.remove(path);
+        let resolved = load_static_model_parts(path, prefetched, None, None, false, ctx)?;
         let info = resolved
             .md3_set
             .as_ref()
@@ -568,9 +612,17 @@ fn load_stock_model(
             scene: None,
         });
     }
-    let vfs = ctx.vfs?;
-    let scene = super::read_glb_scene(vfs, path)?;
-    Some(build_stock_glb_model(ctx, scene, texture_averages))
+    let scene = match parsed_glb_scenes.remove(path) {
+        Some(arc) => Arc::try_unwrap(arc).unwrap_or_else(|shared| (*shared).clone()),
+        None => super::read_glb_scene(ctx.vfs?, path)?,
+    };
+    let prebuilt_meshes = prepared_glb_meshes.remove(path);
+    Some(build_stock_glb_model(
+        ctx,
+        scene,
+        prebuilt_meshes,
+        texture_averages,
+    ))
 }
 
 /// Build a [`SkinMapping`] routing any Q3-named glTF material (`textures/...`, `models/...`)
@@ -731,16 +783,161 @@ pub fn bake_q3_texture_base_color_averages(
     }
 }
 
+fn prim_has_baked_shade(prim: &GlbPrimitive) -> bool {
+    prim.node_name
+        .as_deref()
+        .is_some_and(|n| n.starts_with("etg_baked_"))
+        && prim
+            .colors
+            .as_deref()
+            .is_some_and(|c| c.len() == prim.positions.len())
+}
+
+fn prim_has_sway_weights(prim: &GlbPrimitive) -> bool {
+    if prim_has_baked_shade(prim) {
+        return false;
+    }
+    prim.colors.as_deref().is_some_and(|cols| {
+        cols.len() == prim.positions.len()
+            && cols
+                .iter()
+                .any(|c| c[0].is_finite() && c[0].clamp(0.0, 1.0) > 1e-4)
+    })
+}
+
+fn glb_material_is_foliage_name(mat: &GlbMaterial) -> bool {
+    if mat.alpha_mode != GlbAlphaMode::Mask || !mat.double_sided {
+        return false;
+    }
+    let Some(name) = mat.name.as_deref() else {
+        return false;
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    lower.contains("foliage")
+        || lower.contains("leaf")
+        || lower.contains("leaves")
+        || lower.contains("bough")
+        || lower.contains("needle")
+        || lower.contains("spruce")
+        || lower.contains("pine")
+        || lower.contains("oak")
+        || lower.contains("birch")
+        || lower.contains("bush")
+        || lower.contains("hedge")
+        || lower.contains("fern")
+        || lower.contains("reed")
+        || lower.contains("grass")
+}
+
+/// Equivalent to [`glb_parts_q3`] (with `custom_shader = None`) reusing off-thread prebuilt
+/// [`Mesh`]es + MikkTSpace tangents so main-thread model commit avoids vertex conversion and
+/// MikkTSpace work.
+fn glb_parts_q3_with_prebuilt_meshes(
+    scene: &GlbScene,
+    skin: Option<&SkinMapping>,
+    mut prebuilt_meshes: Vec<Option<(Mesh, bool)>>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Vec<(Handle<Mesh>, ModelMaterial)> {
+    let default_mat = GlbMaterial::default();
+    let mut decoded_images: HashMap<(usize, GlbTextureRole), Option<Handle<Image>>> =
+        HashMap::new();
+    let mut built_materials: HashMap<(Option<usize>, bool), ModelMaterial> = HashMap::new();
+    let mut tinted = HashMap::new();
+    let mut parts = Vec::with_capacity(scene.primitives.len());
+
+    for (prim_idx, prim) in scene.primitives.iter().enumerate() {
+        let glb_mat = prim.material.and_then(|idx| scene.materials.get(idx));
+        let skin_override = skin.and_then(|s| {
+            [
+                glb_mat.and_then(|m| m.name.as_deref()),
+                prim.mesh_name.as_deref(),
+                prim.node_name.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|name| s.get(name))
+        });
+        let has_sway = prim_has_sway_weights(prim);
+
+        let mut material = if let Some(override_shader) = skin_override {
+            let Some(skin_mat) = model_material_q3(ctx, override_shader) else {
+                continue;
+            };
+            skin_mat
+        } else if let Some(existing) = built_materials.get(&(prim.material, has_sway)) {
+            existing.clone()
+        } else {
+            let mat = glb_mat.unwrap_or(&default_mat);
+            let (std_mat, _) = build_glb_standard_material(mat, |tex_ref, role| {
+                decode_glb_texture(scene, tex_ref, role, &mut decoded_images, ctx)
+            });
+            let mut q3_mat = plain_q3_material(std_mat, ctx.settings);
+            if glb_material_is_foliage_name(mat) {
+                q3_mat.extension.params.exp_info.y = Q3_SURF_FOLIAGE;
+                q3_mat.extension.params.exp_info.z |= Q3_META_ALLOW_FOLIAGE_BACKLIGHT;
+            }
+            let handle = ctx.q3_materials.add(q3_mat);
+            if let Some(name) = mat.name.as_deref().map(str::trim).filter(|n| !n.is_empty())
+                && let Some(cache) = ctx.material_cache.as_deref_mut()
+            {
+                cache.register_q3_remap_source(name, handle.clone());
+            }
+            let built = ModelMaterial::Enhanced(handle);
+            built_materials.insert((prim.material, has_sway), built.clone());
+            built
+        };
+
+        if prim_has_baked_shade(prim)
+            && let ModelMaterial::Enhanced(handle) = &mut material
+            && let Some(source) = ctx.q3_materials.get(&*handle)
+            && source.extension.params.flags & (Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_VERTEX_TINT) == 0
+        {
+            let mut copy = source.clone();
+            copy.extension.params.flags |= Q3_FLAG_VERTEX_TINT;
+            *handle = tinted
+                .entry(handle.id())
+                .or_insert_with(|| ctx.q3_materials.add(copy))
+                .clone();
+        }
+        if has_sway
+            && let ModelMaterial::Enhanced(ref handle) = material
+            && let Some(mut q3_mat) = ctx.q3_materials.get_mut(handle)
+        {
+            q3_mat.extension.params.exp_info.z |= Q3_META_ALLOW_FOLIAGE_SWAY;
+        }
+
+        let needs_tangents = material.needs_tangents(ctx.materials, ctx.q3_materials);
+        let bevy_mesh = match prebuilt_meshes.get_mut(prim_idx).and_then(Option::take) {
+            Some((mut mesh, has_tangents)) => {
+                if has_tangents && !needs_tangents {
+                    mesh.remove_attribute(Mesh::ATTRIBUTE_TANGENT);
+                } else if !has_tangents && needs_tangents {
+                    ensure_valid_mesh_tangents(&mut mesh);
+                }
+                mesh
+            }
+            None => glb_primitive_to_bevy_mesh_with_tangents(prim, needs_tangents),
+        };
+        let mesh = ctx.meshes.add(bevy_mesh);
+        parts.push((mesh, material));
+    }
+    parts
+}
+
 /// Build drawable parts and far-representation metadata for a parsed id Tech 3 Z-up `.glb`
 /// scene: materials matching Q3 shader names resolve through the Q3 shader pipeline, while
 /// ordinary glTF PBR materials render with their embedded textures.
 fn build_stock_glb_model(
     ctx: &mut Q3ModelAssetCtx<'_>,
     mut scene: GlbScene,
+    prebuilt_meshes: Option<Vec<Option<(Mesh, bool)>>>,
     texture_averages: &mut Q3TextureAverageCache,
 ) -> EgwPropModel {
     let skin = q3_material_skin(&scene);
-    let parts = glb_parts_q3(&scene, skin.as_ref(), None, ctx);
+    let parts = match prebuilt_meshes {
+        Some(meshes) => glb_parts_q3_with_prebuilt_meshes(&scene, skin.as_ref(), meshes, ctx),
+        None => glb_parts_q3(&scene, skin.as_ref(), None, ctx),
+    };
     bake_averages(&mut scene, |image| {
         let key = crate::render::models::GlbTextureRole::BaseColor.key(&image.bytes);
         ctx.textures.staged_embedded.get(&key).map_or_else(

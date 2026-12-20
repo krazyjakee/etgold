@@ -69,6 +69,13 @@ pub(super) fn sanitize_linear_rgb(raw: [f32; 3], fallback: [f32; 3]) -> [f32; 3]
     }
 }
 
+/// Read-only `.run_if(...)` predicate for [`spawn_egw_world_system`]: avoids taking exclusive
+/// `ResMut<Assets<*>>` / `ResMut<EgwWorldRenderState>` locks on steady-state gameplay frames when
+/// [`crate::render::LoadedMapAssets`] did not change.
+pub fn should_run_spawn_egw_world(loaded: Res<crate::render::LoadedMapAssets>) -> bool {
+    loaded.is_changed()
+}
+
 /// Spawn the ETGold World scene (terrain tiles, chunked cover brushes, translucent water volumes,
 /// scaled 3D skybox vista, HLOD cluster proxies, GPU-culled static scatter chunks, flat static
 /// glTF props + LOD chains + baked hemi-octahedral impostor chunks, directional sun, `EPV1`

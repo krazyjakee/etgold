@@ -23,8 +23,9 @@ use super::LayerTier;
 /// and the actual decompressed stream are bounded to defuse forged sizes and ZIP bombs.
 pub const MAX_PK3_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Initial buffer reservation cap for a `.pk3` entry read; larger entries grow on demand.
-const PK3_ENTRY_INITIAL_CAPACITY: u64 = 1024 * 1024;
+/// Initial buffer reservation cap for a `.pk3` entry read (32 MiB); covers typical BSP / `.egw`
+/// / `.glb` payloads in one allocation while bounding upfront reservations against forged headers.
+const PK3_ENTRY_INITIAL_CAPACITY: u64 = 32 * 1024 * 1024;
 
 /// Maximum number of open `.pk3` archive handles retained simultaneously in [`ArchivePool`].
 ///
@@ -32,9 +33,10 @@ const PK3_ENTRY_INITIAL_CAPACITY: u64 = 1024 * 1024;
 /// archives (or large manual pak collections) never exhaust process file descriptors.
 pub(super) const MAX_OPEN_PK3_HANDLES: usize = 64;
 
-/// Read-ahead buffer size for [`PositionalFileReader`] (8 KiB per active reader clone; idle
-/// pooled templates hold zero buffer bytes).
-const POSITIONAL_READ_BUF_SIZE: usize = 8 * 1024;
+/// Inline read-ahead buffer size for [`PositionalFileReader`] (2 KiB inline array per reader:
+/// eliminates per-entry heap allocations during ZIP local-header parsing while keeping total
+/// memory across 64 pooled archive handles at 128 KiB).
+const POSITIONAL_READ_BUF_SIZE: usize = 2048;
 
 static NEXT_PK3_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -58,17 +60,26 @@ fn file_read_at(file: &File, offset: u64, dst: &mut [u8]) -> std::io::Result<usi
 /// Cloneable, independent-cursor reader over a shared OS [`File`] (`Arc<File>`) using positional
 /// reads (`pread` via `FileExt::read_at` on Unix, `FileExt::seek_read` on Windows).
 ///
-/// Cloning shares the single underlying OS file descriptor (zero extra FDs) and resets the
-/// read-ahead buffer to empty so pooled templates retain zero idle buffer memory while every
-/// concurrent `.pk3` entry read gets its own cursor and 8 KiB buffer without locking.
-#[derive(Debug)]
+/// Cloning shares the single underlying OS file descriptor (zero extra FDs) and uses a compact
+/// inline 2 KiB read-ahead buffer so concurrent `.pk3` entry reads parse ZIP local headers with
+/// zero heap allocation and zero locking.
 pub(super) struct PositionalFileReader {
     file: Arc<File>,
     len: u64,
     pos: u64,
     buf_start: u64,
     buf_valid: usize,
-    buf: Vec<u8>,
+    buf: [u8; POSITIONAL_READ_BUF_SIZE],
+}
+
+impl std::fmt::Debug for PositionalFileReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PositionalFileReader")
+            .field("len", &self.len)
+            .field("pos", &self.pos)
+            .field("buf_valid", &self.buf_valid)
+            .finish()
+    }
 }
 
 impl PositionalFileReader {
@@ -81,7 +92,7 @@ impl PositionalFileReader {
             pos: 0,
             buf_start: 0,
             buf_valid: 0,
-            buf: Vec::new(),
+            buf: [0u8; POSITIONAL_READ_BUF_SIZE],
         })
     }
 }
@@ -94,7 +105,7 @@ impl Clone for PositionalFileReader {
             pos: 0,
             buf_start: 0,
             buf_valid: 0,
-            buf: Vec::new(),
+            buf: [0u8; POSITIONAL_READ_BUF_SIZE],
         }
     }
 }
@@ -119,9 +130,6 @@ impl Read for PositionalFileReader {
             let n = file_read_at(&self.file, self.pos, out)?;
             self.pos = self.pos.saturating_add(n as u64);
             return Ok(n);
-        }
-        if self.buf.len() != POSITIONAL_READ_BUF_SIZE {
-            self.buf.resize(POSITIONAL_READ_BUF_SIZE, 0);
         }
         let n = file_read_at(&self.file, self.pos, &mut self.buf)?;
         self.buf_start = self.pos;
@@ -633,23 +641,22 @@ fn read_bounded<R: Read>(
     if declared > limit {
         return Err(too_large(declared));
     }
-    let capacity = usize::try_from(declared.min(PK3_ENTRY_INITIAL_CAPACITY)).unwrap_or(0);
-    let mut buf = Vec::with_capacity(capacity);
+    // Pre-reserve `+1` byte (capped by `limit + 1` and `PK3_ENTRY_INITIAL_CAPACITY + 1`) so
+    // `read_to_end`'s trailing EOF probe never doubles a multi-MiB buffer at the last byte.
+    let capacity = usize::try_from(
+        declared
+            .min(limit)
+            .min(PK3_ENTRY_INITIAL_CAPACITY)
+            .saturating_add(1),
+    )
+    .unwrap_or(0);
+    let mut buf = Vec::new();
+    let _ = buf.try_reserve_exact(capacity);
     let mut limited = reader.take(limit.saturating_add(1));
-    let mut chunk = [0u8; 32 * 1024];
-    loop {
-        match limited.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                let next_len = (buf.len() as u64).saturating_add(n as u64);
-                if next_len > limit {
-                    return Err(too_large(next_len));
-                }
-                buf.extend_from_slice(&chunk[..n]);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err.into()),
-        }
+    limited.read_to_end(&mut buf)?;
+    let read_len = buf.len() as u64;
+    if read_len > limit {
+        return Err(too_large(read_len));
     }
     Ok(buf)
 }

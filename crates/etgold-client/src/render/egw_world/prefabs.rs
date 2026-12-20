@@ -8,12 +8,13 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use bevy::tasks::ComputeTaskPool;
 use etgold_bsp::{BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType, tessellate_patch};
 
 use super::materials::{build_egw_image, build_egw_normal_image, build_egw_orm_image};
 use super::{props, stock};
-use crate::render::bsp_loader::{decode_rgba, decode_rgba_from_vfs};
+use crate::render::bsp_loader::{
+    decode_rgba, decode_rgba_from_vfs, load_worker_threads, parallel_map_chunks,
+};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::image_quality::{MAX_TEXTURE_DIM, TextureQuality};
 use crate::render::models::{
@@ -65,20 +66,57 @@ pub(super) fn parse_unique_bsp_prefabs_off_thread(
     if unique_paths.is_empty() {
         return HashMap::new();
     }
-    if unique_paths.len() > 1
-        && let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1)
-    {
-        let parsed: Vec<Option<(String, Arc<BspMap>)>> = pool.scope(|scope| {
-            for path in unique_paths {
-                scope.spawn(async move { parse_single_bsp_prefab(vfs, map_name, path) });
-            }
-        });
-        return parsed.into_iter().flatten().collect();
+    parallel_map_chunks(unique_paths, load_worker_threads(), |chunk| {
+        chunk
+            .into_iter()
+            .filter_map(|path| parse_single_bsp_prefab(vfs, map_name, path))
+            .collect()
+    })
+    .into_iter()
+    .collect()
+}
+
+/// Pre-decodes and BCn-compresses every drawing texture referenced by parsed `.egw` IBSP
+/// interior prefabs off the main thread so `spawn_bsp_prefabs` never stalls on image decoding.
+pub(super) fn prepare_bsp_prefab_textures_off_thread(
+    vfs: &etgold_vfs::Vfs,
+    prefab_bsps: &HashMap<String, Arc<BspMap>>,
+) -> HashMap<String, Image> {
+    if prefab_bsps.is_empty() {
+        return HashMap::new();
     }
-    unique_paths
-        .into_iter()
-        .filter_map(|path| parse_single_bsp_prefab(vfs, map_name, path))
-        .collect()
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut shader_names: Vec<String> = Vec::new();
+    for bsp in prefab_bsps.values() {
+        let faces = bsp.model_faces(0).unwrap_or(&bsp.faces);
+        for face in faces {
+            if let Ok(sh_idx) = usize::try_from(face.shader_num)
+                && let Some(sh) = bsp.shaders.get(sh_idx)
+                && !sh.name.trim().is_empty()
+                && !is_non_drawing_bsp_shader(&sh.name, sh.surface_flags)
+                && seen.insert(sh.name.clone())
+            {
+                shader_names.push(sh.name.clone());
+            }
+        }
+    }
+    if shader_names.is_empty() {
+        return HashMap::new();
+    }
+    parallel_map_chunks(shader_names, load_worker_threads(), |chunk| {
+        chunk
+            .into_iter()
+            .filter_map(|name| {
+                let rgba = decode_rgba_from_vfs(vfs, &name)?;
+                Some((
+                    name,
+                    build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true),
+                ))
+            })
+            .collect()
+    })
+    .into_iter()
+    .collect()
 }
 
 #[derive(Default)]
@@ -109,10 +147,12 @@ fn is_non_drawing_bsp_shader(name: &str, surface_flags: i32) -> bool {
         || lower.contains("skip")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn load_bsp_prefab_parts(
     vfs: &etgold_vfs::Vfs,
     path: &str,
     preparsed_bsp: Option<&BspMap>,
+    mut prepared_textures: Option<&mut HashMap<String, Image>>,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -272,7 +312,18 @@ pub(super) fn load_bsp_prefab_parts(
             if let Some(cached) = mat_cache.get(&sh.name) {
                 cached.clone()
             } else {
-                let handle = if let Some(rgba) = decode_rgba_from_vfs(vfs, &sh.name) {
+                let handle = if let Some(img) = prepared_textures
+                    .as_deref_mut()
+                    .and_then(|map| map.remove(&sh.name))
+                {
+                    let tex = images.add(img);
+                    materials.add(StandardMaterial {
+                        base_color: Color::WHITE,
+                        base_color_texture: Some(tex),
+                        perceptual_roughness: 0.85,
+                        ..default()
+                    })
+                } else if let Some(rgba) = decode_rgba_from_vfs(vfs, &sh.name) {
                     let tex =
                         images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true));
                     materials.add(StandardMaterial {
@@ -293,6 +344,197 @@ pub(super) fn load_bsp_prefab_parts(
         parts.push((meshes.add(mesh), mat));
     }
     parts
+}
+
+/// Off-thread pre-decoded scaled 3D skybox vista `.glb`: decoded/compressed embedded images
+/// and prebuilt Bevy meshes (including tangents and linear vertex colours) ready for O(1)
+/// main-thread upload in `spawn_skybox_vista`.
+pub(super) struct PreparedVistaGlb {
+    pub(super) model_path: String,
+    scene: etgold_models::GlbScene,
+    decoded_images: HashMap<(usize, u8), Image>,
+    meshes: Vec<Mesh>,
+}
+
+fn vista_role_key(role: GlbTextureRole) -> u8 {
+    match role {
+        GlbTextureRole::BaseColor | GlbTextureRole::Emissive => 0u8,
+        GlbTextureRole::Normal => 1u8,
+        GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => 2u8,
+    }
+}
+
+fn build_vista_primitive_mesh(prim: &etgold_models::GlbPrimitive, has_normal: bool) -> Mesh {
+    let mut mesh =
+        crate::render::models::glb_primitive_to_bevy_mesh_with_tangents(prim, has_normal);
+    // `StandardMaterial` vista meshes (`.egwsky` horizon oceans, distant islands, ships)
+    // use glTF `COLOR_0` as linear vertex colours rather than foliage wind-sway weights.
+    if let Some(cols) = prim.colors.as_ref()
+        && cols.len() == prim.positions.len()
+    {
+        let sanitized: Vec<[f32; 4]> = cols
+            .iter()
+            .map(|c| {
+                [
+                    if c[0].is_finite() {
+                        c[0].clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    },
+                    if c[1].is_finite() {
+                        c[1].clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    },
+                    if c[2].is_finite() {
+                        c[2].clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    },
+                    if c[3].is_finite() {
+                        c[3].clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    },
+                ]
+            })
+            .collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, sanitized);
+    }
+    mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    mesh
+}
+
+/// Parses a scaled 3D skybox vista `.glb`, decodes & BC-compresses all embedded textures, and
+/// builds primitive meshes (with tangents) off the main thread.
+pub(super) fn prepare_vista_glb_off_thread(
+    vfs: &etgold_vfs::Vfs,
+    model_path: &str,
+) -> Option<PreparedVistaGlb> {
+    let mut scene = read_glb_scene(vfs, model_path)?;
+    if scene.primitives.is_empty() {
+        return None;
+    }
+    let mut seen_slots: HashSet<(usize, u8)> = HashSet::new();
+    let mut slots: Vec<(usize, u8)> = Vec::new();
+    for m in &scene.materials {
+        for (tex, role) in [
+            (m.base_color_texture, GlbTextureRole::BaseColor),
+            (
+                m.metallic_roughness_texture,
+                GlbTextureRole::MetallicRoughness,
+            ),
+            (m.normal_texture, GlbTextureRole::Normal),
+            (m.occlusion_texture, GlbTextureRole::Occlusion),
+            (m.emissive_texture, GlbTextureRole::Emissive),
+        ] {
+            if let Some(t) = tex {
+                let key = (t.image, vista_role_key(role));
+                if seen_slots.insert(key) {
+                    slots.push(key);
+                }
+            }
+        }
+    }
+    let scene_images = &scene.images;
+    let decoded_images: HashMap<(usize, u8), Image> =
+        parallel_map_chunks(slots, load_worker_threads(), |chunk| {
+            chunk
+                .into_iter()
+                .filter_map(|(idx, role_key)| {
+                    let img = scene_images.get(idx)?;
+                    let rgba = decode_rgba(&img.bytes, glb_embedded_mime_hint(&img.mime_type))?;
+                    let built = match role_key {
+                        0 => build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true),
+                        1 => build_egw_normal_image(
+                            rgba,
+                            true,
+                            TextureQuality::default(),
+                            MAX_TEXTURE_DIM,
+                        ),
+                        _ => build_egw_orm_image(
+                            rgba,
+                            true,
+                            TextureQuality::default(),
+                            MAX_TEXTURE_DIM,
+                        ),
+                    };
+                    Some(((idx, role_key), built))
+                })
+                .collect()
+        })
+        .into_iter()
+        .collect();
+
+    let mat_has_normal: Vec<bool> = scene
+        .materials
+        .iter()
+        .map(|m| {
+            m.normal_texture
+                .is_some_and(|t| decoded_images.contains_key(&(t.image, 1u8)))
+        })
+        .collect();
+    let meshes: Vec<Mesh> = scene
+        .primitives
+        .iter()
+        .map(|prim| {
+            let has_normal = prim
+                .material
+                .and_then(|i| mat_has_normal.get(i).copied())
+                .unwrap_or(false);
+            build_vista_primitive_mesh(prim, has_normal)
+        })
+        .collect();
+    scene.images.clear();
+    Some(PreparedVistaGlb {
+        model_path: model_path.to_owned(),
+        scene,
+        decoded_images,
+        meshes,
+    })
+}
+
+/// Uploads an off-thread [`PreparedVistaGlb`] into Bevy asset stores on the main thread.
+pub(super) fn upload_prepared_vista_glb_parts(
+    prepared: PreparedVistaGlb,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>, String)> {
+    let PreparedVistaGlb {
+        scene,
+        decoded_images,
+        meshes: prebuilt_meshes,
+        ..
+    } = prepared;
+    let uploaded: HashMap<(usize, u8), Handle<Image>> = decoded_images
+        .into_iter()
+        .map(|(key, img)| (key, images.add(img)))
+        .collect();
+    let mats: Vec<(Handle<StandardMaterial>, String)> = scene
+        .materials
+        .iter()
+        .map(|m| {
+            let (std_mat, _) = build_glb_standard_material(m, |tex, role| {
+                let idx = tex?.image;
+                uploaded.get(&(idx, vista_role_key(role))).cloned()
+            });
+            (materials.add(std_mat), m.name.clone().unwrap_or_default())
+        })
+        .collect();
+    let default_mat = materials.add(StandardMaterial::default());
+    scene
+        .primitives
+        .iter()
+        .zip(prebuilt_meshes)
+        .map(|(prim, mesh)| {
+            let (mat, mat_name) = prim.material.and_then(|i| mats.get(i)).map_or_else(
+                || (default_mat.clone(), String::new()),
+                |(h, name)| (h.clone(), name.clone()),
+            );
+            (meshes.add(mesh), mat, mat_name)
+        })
+        .collect()
 }
 
 /// Load a `.glb` from `vfs` with embedded PBR textures (`baseColor`, `normal`,
@@ -317,11 +559,7 @@ pub(super) fn load_glb_textured_parts(
                           role: GlbTextureRole|
      -> Option<Handle<Image>> {
         let idx = tex?.image;
-        let role_key = match role {
-            GlbTextureRole::BaseColor | GlbTextureRole::Emissive => 0u8,
-            GlbTextureRole::Normal => 1u8,
-            GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => 2u8,
-        };
+        let role_key = vista_role_key(role);
         decoded
             .entry((idx, role_key))
             .or_insert_with(|| {
@@ -365,43 +603,7 @@ pub(super) fn load_glb_textured_parts(
                 || (default_mat.clone(), false, String::new()),
                 |(h, n, name)| (h.clone(), *n, name.clone()),
             );
-            let mut mesh =
-                crate::render::models::glb_primitive_to_bevy_mesh_with_tangents(prim, has_normal);
-            // `StandardMaterial` vista meshes (`.egwsky` horizon oceans, distant islands, ships)
-            // use glTF `COLOR_0` as linear vertex colours rather than foliage wind-sway weights.
-            if let Some(cols) = prim.colors.as_ref()
-                && cols.len() == prim.positions.len()
-            {
-                let sanitized: Vec<[f32; 4]> = cols
-                    .iter()
-                    .map(|c| {
-                        [
-                            if c[0].is_finite() {
-                                c[0].clamp(0.0, 1.0)
-                            } else {
-                                1.0
-                            },
-                            if c[1].is_finite() {
-                                c[1].clamp(0.0, 1.0)
-                            } else {
-                                1.0
-                            },
-                            if c[2].is_finite() {
-                                c[2].clamp(0.0, 1.0)
-                            } else {
-                                1.0
-                            },
-                            if c[3].is_finite() {
-                                c[3].clamp(0.0, 1.0)
-                            } else {
-                                1.0
-                            },
-                        ]
-                    })
-                    .collect();
-                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, sanitized);
-            }
-            mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            let mesh = build_vista_primitive_mesh(prim, has_normal);
             (meshes.add(mesh), mat, mat_name)
         })
         .collect()

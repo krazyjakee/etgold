@@ -351,7 +351,12 @@ impl TextureCache {
         mr_handle: &Handle<Image>,
         generation: u32,
     ) {
-        if self.occlusions.contains_key(base_key) {
+        if self.occlusions.contains_key(base_key)
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|p| p.occlusions.contains_key(base_key))
+        {
             return;
         }
         let occ_cache_key = self
@@ -418,6 +423,29 @@ impl TextureCache {
                 .flatten();
             if let Some(reg) = reg {
                 self.pending_stream_entries.push(reg);
+            }
+            return handle;
+        }
+        if let Some(parent_cached) = self
+            .parent
+            .as_deref()
+            .and_then(|p| p.occlusions.get(&base_key))
+        {
+            let handle = parent_cached.handle.clone();
+            let reg = self
+                .streaming_enabled
+                .then(|| parent_cached.stream_reg.clone())
+                .flatten();
+            let touched = (parent_cached.generation != generation).then(|| {
+                let mut entry = parent_cached.clone();
+                entry.generation = generation;
+                entry
+            });
+            if let Some(reg) = reg {
+                self.pending_stream_entries.push(reg);
+            }
+            if let Some(entry) = touched {
+                self.occlusions.insert(base_key, entry);
             }
             return handle;
         }

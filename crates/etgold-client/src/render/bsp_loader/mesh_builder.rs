@@ -2,11 +2,12 @@
 //! tessellation), triangle soup and foliage faces, lightmap atlas UVs, shader-driven vertex
 //! colours, and merged depth-only sun shadow casters.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_physics::{SURF_NODRAW, SURF_SKY};

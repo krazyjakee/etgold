@@ -53,6 +53,13 @@ fn apply_latched_render_cvars(
     texture_cache.clear();
 }
 
+/// Read-only `.run_if(...)` predicate for [`handle_vid_restart_system`]: skips taking exclusive
+/// `ResMut<Assets<Image>>` / `ResMut<TextureCache>` / `ResMut<RenderSettings>` locks when no
+/// `vid_restart` event was queued.
+pub fn should_run_vid_restart(mut events: MessageReader<VidRestartEvent>) -> bool {
+    events.read().count() > 0
+}
+
 /// System reacting to [`VidRestartEvent`] by reloading latched texture/lightmap cvars and
 /// requesting a map reload / material rebuild when a map is currently loaded.
 #[allow(clippy::too_many_arguments)]

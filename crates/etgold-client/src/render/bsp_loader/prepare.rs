@@ -20,11 +20,12 @@ use etgold_vfs::Vfs;
 
 pub use batch::find_map_spawn_transform;
 pub(crate) use batch::should_skip_shadow_caster;
+pub(in crate::render) use batch::{load_worker_threads, parallel_map_chunks};
 pub(super) use batch::{
     BatchContext, MapLoadJob, PreparedBatch, PreparedMap, PreparedPart, PreparedPlacement,
-    PreparedShadowCaster, parallel_map_chunks, take_deform,
+    PreparedShadowCaster, take_deform,
 };
-use batch::{join_scoped, load_worker_threads, run_bsp_passes};
+use batch::{join_scoped, run_bsp_passes};
 use prefetch::{ModelPrefetchInput, PrefetchedModels, prefetch_models};
 pub(super) use textures::tinted_glass_projections;
 use textures::{MapTextureSources, decode_map_textures, texture_stream_bounds};
@@ -98,6 +99,7 @@ pub(super) fn prepare_map(job: MapLoadJob, progress: &MapLoadProgress) -> Option
         &map_name,
         Some(&shaders),
         cvars.texture,
+        settings.profile().procedural_normals,
         progress,
     );
     progress.set(MapLoadStep::Geometry);
@@ -303,8 +305,10 @@ pub(super) fn prepare_map(job: MapLoadJob, progress: &MapLoadProgress) -> Option
 
     if let Some(world) = &egw {
         scenery::prepare_scenery_textures(
-            &world.manifest,
+            world,
             &vfs,
+            &shaders,
+            &settings,
             &mut textures,
             &mut images,
             progress,

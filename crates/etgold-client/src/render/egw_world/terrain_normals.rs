@@ -8,6 +8,8 @@
 //! difference only at the world's outer edge or next to a missing tile), so both tiles compute the
 //! same normal for the same world point. All maths stays in id Tech 3 Z-up.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData};
 
@@ -56,7 +58,7 @@ impl WorldTileGrid {
     /// Builds a 2D spatial index over `world_tiles` (falling back gracefully to linear scan for
     /// empty or degenerate non-finite tile layouts).
     #[must_use]
-    pub fn build(world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)]) -> Self {
+    pub fn build(world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)]) -> Self {
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
@@ -162,7 +164,7 @@ impl WorldTileGrid {
     #[must_use]
     pub fn sample_height(
         &self,
-        world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+        world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
         x: f32,
         y: f32,
         hint_tile: Option<usize>,
@@ -196,7 +198,7 @@ impl WorldTileGrid {
     #[must_use]
     pub fn sample_height_with_tile(
         &self,
-        world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+        world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
         x: f32,
         y: f32,
         hint_tile: Option<usize>,
@@ -235,7 +237,7 @@ impl WorldTileGrid {
     #[must_use]
     pub fn find_tile_at(
         &self,
-        world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+        world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
         x: f32,
         y: f32,
         hint_tile: Option<usize>,
@@ -243,7 +245,7 @@ impl WorldTileGrid {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
-        let contains = |(tile, _): &(EgwHeightfieldTile, EgwHeightfieldTileData)| {
+        let contains = |(tile, _): &(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)| {
             let size = tile.tile_size;
             if !size.is_finite() || size <= 0.0 {
                 return false;
@@ -276,7 +278,7 @@ impl WorldTileGrid {
 /// contains the point (within [`TILE_EDGE_SLACK`]); `None` outside every tile.
 #[must_use]
 pub fn sample_world_height(
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
     x: f32,
     y: f32,
 ) -> Option<f32> {
@@ -298,7 +300,7 @@ pub fn world_terrain_normal(
     data: &EgwHeightfieldTileData,
     u: f32,
     v: f32,
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
 ) -> Vec3 {
     let size = tile.tile_size;
     if data.width < 2 || data.height < 2 || !size.is_finite() || size <= 0.0 {
@@ -379,7 +381,7 @@ pub fn world_terrain_normal_at_grid(
     ix: usize,
     iy: usize,
     grid: &WorldTileGrid,
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
 ) -> Vec3 {
     let w = data.width as usize;
     let h = data.height as usize;
@@ -467,7 +469,7 @@ mod tests {
         size: f32,
         res: u32,
         f: impl Fn(f32, f32) -> f32,
-    ) -> (EgwHeightfieldTile, EgwHeightfieldTileData) {
+    ) -> (EgwHeightfieldTile, Arc<EgwHeightfieldTileData>) {
         let (min_z, max_z) = (-512.0, 4096.0);
         let samples = (0..res * res)
             .map(|i| {
@@ -490,13 +492,13 @@ mod tests {
                 material_layers: Vec::new(),
                 layer_surface_flags: Vec::new(),
             },
-            EgwHeightfieldTileData {
+            Arc::new(EgwHeightfieldTileData {
                 width: res,
                 height: res,
                 min_z,
                 max_z,
                 samples,
-            },
+            }),
         )
     }
 

@@ -103,7 +103,7 @@ fn spawn_hlod_clusters(
 fn spawn_bsp_prefabs(
     commands: &mut Commands,
     manifest: &EgwManifest,
-    prepared: Option<&PreparedEgwAssets>,
+    mut prepared: Option<&mut PreparedEgwAssets>,
     vfs_res: Option<&crate::render::MapVfsResource>,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -116,6 +116,9 @@ fn spawn_bsp_prefabs(
     let mut prefab_cache: HashMap<String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>> =
         HashMap::new();
     let mut prefab_mat_cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
+    let mut prepared_textures = prepared
+        .as_deref_mut()
+        .map(|p| std::mem::take(&mut p.prefab_textures));
     for (idx, prefab) in manifest.bsp_prefabs.iter().enumerate() {
         let origin = Vec3::from_array(prefab.origin);
         let angles = Vec3::from_array(prefab.angles_deg);
@@ -126,12 +129,14 @@ fn spawn_bsp_prefabs(
             .entry(prefab.bsp_path.clone())
             .or_insert_with(|| {
                 let preparsed = prepared
+                    .as_deref()
                     .and_then(|p| p.prefab_bsps.get(&prefab.bsp_path))
                     .map(Arc::as_ref);
                 load_bsp_prefab_parts(
                     &vfs.vfs,
                     &prefab.bsp_path,
                     preparsed,
+                    prepared_textures.as_mut(),
                     meshes,
                     materials,
                     images,
@@ -969,7 +974,7 @@ pub(super) fn spawn_instances_and_layers(
     let prefabs = spawn_bsp_prefabs(
         commands,
         manifest,
-        prepared.as_deref(),
+        prepared.as_deref_mut(),
         vfs_res,
         meshes,
         materials,

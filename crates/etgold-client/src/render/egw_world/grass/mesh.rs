@@ -112,7 +112,7 @@ pub(super) fn splat_edge_signal(splat: [f32; 4], weights: [f32; 4]) -> f32 {
 /// Returns `true` if world `(x, y)` (or any point within `margin` Quake units) overlaps a
 /// punched `ECM1` heightfield cutout cell so grass never floats in mid-air inside tunnels.
 fn is_cutout_near_xy(
-    tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
     tile_cutouts: &[(usize, Arc<EgwHeightfieldCutoutMask>)],
     x: f32,
     y: f32,
@@ -158,7 +158,7 @@ fn is_cutout_near_xy(
 
 /// Loaded-tile index and normalized splat weights at world `(x, y)`; `None` off the terrain.
 fn sample_splat_at_xy(
-    tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
     tile_grid: &WorldTileGrid,
     hint_tile: Option<usize>,
     tile_splats: &[Option<Arc<image::RgbaImage>>],
@@ -180,7 +180,7 @@ fn sample_splat_at_xy(
 }
 
 fn sample_normal_fast(
-    tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
     tile_grid: &WorldTileGrid,
     hint_tile: Option<usize>,
     x: f32,
@@ -512,7 +512,8 @@ pub(super) fn build_chunk_layer_mesh(
 
                 // Jitter can carry a tuft into a different triangle or tile from its subcell; test
                 // the subcell's tile first, then fall back to O(1) tile grid lookup.
-                let sample_tile = |(tile, data): &(EgwHeightfieldTile, EgwHeightfieldTileData)| {
+                let sample_tile =
+                    |(tile, data): &(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)| {
                     let size = tile.tile_size;
                     if !size.is_finite() || size <= 0.0 {
                         return None;
