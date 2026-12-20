@@ -3,6 +3,7 @@
 
 use bevy_hanabi::EffectSpawner;
 
+use super::pools::{BubblePoolQuery, emit_pooled_bubble};
 use super::*;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
@@ -101,7 +102,10 @@ pub fn sync_local_muzzle_vfx_system(
 pub fn tick_ephemeral_vfx(
     mut commands: Commands,
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
-    mut query: Query<(Entity, &mut EphemeralVfx), Without<PooledShellCasing>>,
+    mut query: Query<
+        (Entity, &mut EphemeralVfx),
+        (Without<PooledShellCasing>, Without<PooledCombatDebris>),
+    >,
     mut muzzle_followers: Query<(&mut Transform, &mut LocalMuzzleFollow), Without<EphemeralVfx>>,
     mut pooled_bursts: Query<(&PooledBurstEffect, &mut Visibility), Without<EphemeralVfx>>,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
@@ -195,7 +199,10 @@ pub fn tick_shell_casings(
         Option<&mut ExpCombatDebris>,
         Option<&mut WorldBounce>,
         Option<&mut GibChunk>,
-        Option<(&mut PooledShellCasing, &mut EphemeralVfx, &mut Visibility)>,
+        Option<&mut PooledShellCasing>,
+        Option<&mut PooledCombatDebris>,
+        Option<&mut EphemeralVfx>,
+        Option<&mut Visibility>,
     )>,
     children: Query<&Children>,
     mut spawners: Query<&mut EffectSpawner, With<GibBloodTrail>>,
@@ -224,18 +231,50 @@ pub fn tick_shell_casings(
     let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
     let dt = crate::vfx::clamp_visual_dt(raw_dt);
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
-    for (entity, mut transform, mut phys, debris, world_bounce, gib, pooled_shell) in &mut query {
-        if let Some((mut pooled, mut vfx, mut vis)) = pooled_shell {
+    for (
+        entity,
+        mut transform,
+        mut phys,
+        debris,
+        world_bounce,
+        gib,
+        pooled_shell,
+        pooled_debris,
+        vfx,
+        vis,
+    ) in &mut query
+    {
+        if let Some(mut pooled) = pooled_shell {
             if !pooled.active {
                 continue;
             }
-            vfx.remaining_sec -= lifetime_dt;
-            if vfx.remaining_sec <= 0.0 {
-                pooled.active = false;
-                vis.set_if_neq(Visibility::Hidden);
-                phys.velocity = Vec3::ZERO;
-                phys.angular_velocity = Vec3::ZERO;
+            if let Some(mut vfx) = vfx {
+                vfx.remaining_sec -= lifetime_dt;
+                if vfx.remaining_sec <= 0.0 {
+                    pooled.active = false;
+                    if let Some(mut vis) = vis {
+                        vis.set_if_neq(Visibility::Hidden);
+                    }
+                    phys.velocity = Vec3::ZERO;
+                    phys.angular_velocity = Vec3::ZERO;
+                    continue;
+                }
+            }
+        } else if let Some(mut pooled) = pooled_debris {
+            if !pooled.active {
                 continue;
+            }
+            if let Some(mut vfx) = vfx {
+                vfx.remaining_sec -= lifetime_dt;
+                if vfx.remaining_sec <= 0.0 {
+                    pooled.active = false;
+                    if let Some(mut vis) = vis {
+                        vis.set_if_neq(Visibility::Hidden);
+                    }
+                    phys.velocity = Vec3::ZERO;
+                    phys.angular_velocity = Vec3::ZERO;
+                    continue;
+                }
             }
         }
         if dt <= 0.0 {
@@ -433,12 +472,15 @@ fn bounce_off(
 pub fn tick_underwater_bubbles_system(
     mut commands: Commands,
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
-    fog_state: Option<Res<GlobalFogState>>,
-    collision: Option<Res<MapCollision>>,
-    visual_lab: Option<Res<VisualLabConfig>>,
-    render_settings: Option<Res<RenderSettings>>,
-    loaded_map: Option<Res<LoadedMapAssets>>,
-    presets: Option<Res<VfxEffectPresets>>,
+    (fog_state, collision, visual_lab, render_settings, loaded_map, presets): (
+        Option<Res<GlobalFogState>>,
+        Option<Res<MapCollision>>,
+        Option<Res<VisualLabConfig>>,
+        Option<Res<RenderSettings>>,
+        Option<Res<LoadedMapAssets>>,
+        Option<Res<VfxEffectPresets>>,
+    ),
+    mut bubble_pool_res: Option<ResMut<UnderwaterBubblePool>>,
     cameras: Query<
         &GlobalTransform,
         (
@@ -447,12 +489,21 @@ pub fn tick_underwater_bubbles_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut bubbles: Query<(Entity, &mut Transform, &UnderwaterBubble)>,
-    (mut spawn_accum, mut rng_seq, mut was_underwater, mut last_clock_epoch): (
+    mut bubbles: BubblePoolQuery<'_, '_>,
+    (
+        mut spawn_accum,
+        mut rng_seq,
+        mut was_underwater,
+        mut last_clock_epoch,
+        mut local_pool,
+        mut spawned_this_run,
+    ): (
         Local<f32>,
         Local<u32>,
         Local<bool>,
         Local<u64>,
+        Local<UnderwaterBubblePool>,
+        Local<Vec<Entity>>,
     ),
 ) {
     const BUBBLE_SPAWN_INTERVAL_SEC: f32 = 0.095;
@@ -461,8 +512,11 @@ pub fn tick_underwater_bubbles_system(
     let epoch_reset =
         crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
     if epoch_reset {
-        for (entity, _, _) in &bubbles {
-            commands.entity(entity).try_despawn();
+        for (_, mut vis, _, mut pooled) in &mut bubbles {
+            if pooled.active {
+                pooled.active = false;
+                vis.set_if_neq(Visibility::Hidden);
+            }
         }
         *spawn_accum = 0.0;
         *was_underwater = false;
@@ -478,10 +532,9 @@ pub fn tick_underwater_bubbles_system(
         *rng_seq = seed;
     }
 
-    let dt = crate::vfx::clamp_visual_dt(crate::render::PresentationClock::resolve_delta_secs(
-        clock.as_deref(),
-        &time,
-    ));
+    let raw_dt = crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time);
+    let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
+    let dt = crate::vfx::clamp_visual_dt(raw_dt);
     let clip = collision.as_deref().and_then(|c| c.clip.as_ref());
     let t_f64 = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let phase_x = if t_f64.is_finite() {
@@ -494,17 +547,27 @@ pub fn tick_underwater_bubbles_system(
     } else {
         0.0
     };
-    if dt > 0.0 && !epoch_reset {
-        for (entity, mut tf, b) in &mut bubbles {
-            tf.translation.y += b.rise_speed * dt;
-            tf.translation.x += (phase_x + b.wobble_phase).sin() * b.wobble_amp * dt;
-            tf.translation.z += (phase_z + b.wobble_phase).cos() * b.wobble_amp * dt;
-            if let Some(clip) = clip
-                && !is_submerged(clip.point_contents(bevy_to_et_pos(tf.translation), 0))
-            {
-                // `try_despawn`: `tick_ephemeral_vfx` runs in parallel in `Update` and may
-                // despawn the same bubble on the same frame when its lifetime expires.
-                commands.entity(entity).try_despawn();
+    if (dt > 0.0 || lifetime_dt > 0.0) && !epoch_reset {
+        for (mut tf, mut vis, b, mut pooled) in &mut bubbles {
+            if !pooled.active {
+                continue;
+            }
+            pooled.remaining_sec -= lifetime_dt;
+            if pooled.remaining_sec <= 0.0 {
+                pooled.active = false;
+                vis.set_if_neq(Visibility::Hidden);
+                continue;
+            }
+            if dt > 0.0 {
+                tf.translation.y += b.rise_speed * dt;
+                tf.translation.x += (phase_x + b.wobble_phase).sin() * b.wobble_amp * dt;
+                tf.translation.z += (phase_z + b.wobble_phase).cos() * b.wobble_amp * dt;
+                if let Some(clip) = clip
+                    && !is_submerged(clip.point_contents(bevy_to_et_pos(tf.translation), 0))
+                {
+                    pooled.active = false;
+                    vis.set_if_neq(Visibility::Hidden);
+                }
             }
         }
     }
@@ -545,12 +608,15 @@ pub fn tick_underwater_bubbles_system(
     let active_bubbles = if epoch_reset {
         0
     } else {
-        bubbles.iter().count()
+        bubbles.iter().filter(|(_, _, _, p)| p.active).count()
     };
     let remaining_slots = max_bubbles.saturating_sub(active_bubbles);
     if remaining_slots == 0 {
         return;
     }
+
+    let bubble_pool = bubble_pool_res.as_deref_mut().unwrap_or(&mut *local_pool);
+    spawned_this_run.clear();
 
     let mut next_rand = || {
         *rng_seq = rng_seq.wrapping_add(1);
@@ -581,8 +647,11 @@ pub fn tick_underwater_bubbles_system(
             {
                 continue;
             }
-            spawn_bubble(
+            emit_pooled_bubble(
                 &mut commands,
+                bubble_pool,
+                &mut spawned_this_run,
+                &mut bubbles,
                 presets,
                 pos,
                 0.35 + h3 * 0.75,
@@ -625,8 +694,11 @@ pub fn tick_underwater_bubbles_system(
         {
             continue;
         }
-        spawn_bubble(
+        emit_pooled_bubble(
             &mut commands,
+            bubble_pool,
+            &mut spawned_this_run,
+            &mut bubbles,
             presets,
             pos,
             0.38 + h1 * 0.68,

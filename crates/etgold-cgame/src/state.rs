@@ -520,6 +520,18 @@ impl CGameRuntime {
         Some(out)
     }
 
+    /// Read-only view of the current frame's dynamic entity colliders (`build_dynamic_colliders_into`).
+    #[must_use]
+    pub fn dynamic_colliders(&self) -> &[DynamicEntityCollider] {
+        &self.dynamic_colliders_scratch
+    }
+
+    /// Read-only view of the current frame's pre-synced [`CompositeColliderIndex`].
+    #[must_use]
+    pub const fn dynamic_collider_index(&self) -> &CompositeColliderIndex {
+        &self.dynamic_collider_index
+    }
+
     /// Forget the scripted light styles and screen fade (map change / disconnect).
     fn reset_scripted_visuals(&mut self) {
         self.light_styles.reset();

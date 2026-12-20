@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 
-use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy_hanabi::EffectAsset;
 use serde::{Deserialize, Serialize};
@@ -22,8 +21,8 @@ mod tick;
 mod water;
 
 pub use pools::{
-    MAX_GIB_BLOOD_TRAILS, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS, TransientVfxRings,
-    VfxEntityRing, VfxSpawnState,
+    MAX_GIB_BLOOD_TRAILS, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS, MAX_UNDERWATER_BUBBLES,
+    TransientVfxRings, UnderwaterBubblePool, VfxEntityRing, VfxSpawnState,
 };
 pub use presets::init_vfx_presets;
 pub use spawn::handle_spawn_vfx_events;
@@ -754,6 +753,19 @@ pub struct PooledShellCasing {
     pub active: bool,
 }
 
+/// Active state for pooled 3D combat debris chunks ([`ExpCombatDebris`]) reused in place.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PooledCombatDebris {
+    pub active: bool,
+}
+
+/// Active state and remaining lifetime for pooled 3D [`UnderwaterBubble`] entities reused in place.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PooledUnderwaterBubble {
+    pub active: bool,
+    pub remaining_sec: f32,
+}
+
 /// Pooled one-shot `bevy_hanabi` burst emitter, restarted in place via
 /// `EffectSpawner::reset` to avoid GPU slab reallocation churn. [`tick_ephemeral_vfx`] hides it
 /// once `expires_at_secs` passes; reuse shows it again.
@@ -935,26 +947,4 @@ fn live_first_person_muzzle(
 fn muzzle_transform(pos: Vec3, dir: Vec3) -> Transform {
     Transform::from_translation(pos)
         .with_rotation(Quat::from_rotation_arc(Vec3::Z, dir.normalize_or(Vec3::Z)))
-}
-
-/// Spawns one rising underwater bubble (`CG_BubbleTrail` / submersion bubbles).
-fn spawn_bubble(
-    commands: &mut Commands,
-    presets: &VfxEffectPresets,
-    pos: Vec3,
-    scale: f32,
-    bubble: UnderwaterBubble,
-    lifetime_sec: f32,
-) {
-    commands.spawn((
-        Mesh3d(presets.bubble_mesh.clone()),
-        MeshMaterial3d(presets.bubble_material.clone()),
-        Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
-        NotShadowCaster,
-        NotShadowReceiver,
-        bubble,
-        EphemeralVfx {
-            remaining_sec: lifetime_sec,
-        },
-    ));
 }

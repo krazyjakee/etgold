@@ -369,15 +369,15 @@ fn sync_hud(
     if let Some(snap) = cgame.interpolator.snap() {
         let tank_density = (snap.player_state.e_flags & EF_MOUNTEDTANK != 0)
             .then(|| {
+                let ents = cgame.interpolated_entities();
                 cgame
                     .state
                     .tag_parents
                     .get(&snap.player_state.client_num)
                     .and_then(|&parent| {
-                        cgame
-                            .interpolated_entities()
-                            .iter()
-                            .find(|e| e.number == parent)
+                        ents.binary_search_by_key(&parent, |e| e.number)
+                            .ok()
+                            .map(|idx| &ents[idx])
                     })
                     .map(|e| e.state.density)
             })

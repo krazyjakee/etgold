@@ -173,6 +173,27 @@ pub struct RoutedVfx {
     pub splashes: Vec<WaterSplashEvent>,
 }
 
+impl RoutedVfx {
+    /// Clears all routed message buffers while retaining their allocated capacity.
+    pub fn clear(&mut self) {
+        self.vfx.clear();
+        self.decals.clear();
+        self.splashes.clear();
+    }
+}
+
+/// Binary-searches `entities` (sorted by `InterpolatedEntity::number`) for `number`.
+#[inline]
+pub(super) fn find_entity(
+    entities: &[InterpolatedEntity],
+    number: i32,
+) -> Option<&InterpolatedEntity> {
+    entities
+        .binary_search_by_key(&number, |e| e.number)
+        .ok()
+        .map(|idx| &entities[idx])
+}
+
 /// A re-traced impact on world geometry (Z-up).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceHit {
@@ -316,10 +337,7 @@ fn shooter_e_flags(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> i32 {
     {
         return fp.e_flags;
     }
-    ctx.entities
-        .iter()
-        .find(|e| e.number == entity_num)
-        .map_or(0, |e| e.e_flags)
+    find_entity(ctx.entities, entity_num).map_or(0, |e| e.e_flags)
 }
 
 /// Weapon (`weapon_t`) held by `entity_num`.
@@ -327,10 +345,7 @@ fn shooter_weapon(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> u16 {
     let weapon = if entity_num == ctx.local.client_num {
         ctx.local.weapon
     } else {
-        ctx.entities
-            .iter()
-            .find(|e| e.number == entity_num)
-            .map_or(0, |e| e.weapon)
+        find_entity(ctx.entities, entity_num).map_or(0, |e| e.weapon)
     };
     u16::try_from(weapon).unwrap_or(0)
 }
@@ -424,6 +439,18 @@ fn event_duration_secs(duration_ms: i32, default_sec: f32) -> f32 {
 #[must_use]
 pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) -> RoutedVfx {
     let mut routed = RoutedVfx::default();
+    route_cgame_vfx_into(out, ctx, rng, &mut routed);
+    routed
+}
+
+/// Routes one frame of cgame VFX / decal output into a reusable [`RoutedVfx`] buffer.
+pub fn route_cgame_vfx_into(
+    out: &CGameOutput,
+    ctx: &VfxRouteCtx<'_>,
+    rng: &mut u32,
+    routed: &mut RoutedVfx,
+) {
+    routed.clear();
     let gore = &ctx.gore;
     let clip = ctx.clip;
 
@@ -492,7 +519,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             explicit_flame_origins.push(shot.origin);
         } else {
             if weapon_id == WP_PLIERS {
-                push_pliers_sparks(&mut routed, ctx, Some(shooter), shot.origin);
+                push_pliers_sparks(routed, ctx, Some(shooter), shot.origin);
                 continue;
             }
             if is_non_firearm_weapon(weapon_id) {
@@ -578,7 +605,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 let weapon_id = shooter.map_or(0, |n| shooter_weapon(ctx, n));
                 if ev.kind == VfxKind::MuzzleFlash {
                     if weapon_id == WP_PLIERS {
-                        push_pliers_sparks(&mut routed, ctx, shooter, ev.origin);
+                        push_pliers_sparks(routed, ctx, shooter, ev.origin);
                         continue;
                     }
                     if is_non_firearm_weapon(weapon_id) {
@@ -719,7 +746,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     let max_search = (radius * 4.0).clamp(256.0, 768.0);
                     let surface_above = water_surface_above(clip, water_origin, max_search);
                     if let Some((surface, depth)) = surface_above {
-                        route_blast_water_splash(&mut routed, surface, radius, kind, depth, true);
+                        route_blast_water_splash(routed, surface, radius, kind, depth, true);
                     }
                     SpawnVfxEvent::UnderwaterExplosion {
                         pos,
@@ -731,7 +758,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     if let Some((surface, height)) =
                         clip.and_then(|c| water_surface_below(c, ev.origin, radius * 0.45))
                     {
-                        route_blast_water_splash(&mut routed, surface, radius, kind, height, false);
+                        route_blast_water_splash(routed, surface, radius, kind, height, false);
                     }
                     let hit =
                         clip.and_then(|c| resolve_surface_hit(c, ev.origin, ev.direction_or_end));
@@ -841,7 +868,7 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                 continue;
             }
             VfxKind::WaterEnter | VfxKind::WaterExit => {
-                route_water_transition(&mut routed, ctx, ev, ev.kind == VfxKind::WaterExit);
+                route_water_transition(routed, ctx, ev, ev.kind == VfxKind::WaterExit);
                 continue;
             }
             VfxKind::HealthPickup | VfxKind::AmmoPickup => SpawnVfxEvent::ItemPickup {
@@ -907,5 +934,4 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             rotation,
         });
     }
-    routed
 }

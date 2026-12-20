@@ -1,23 +1,21 @@
 //! Combat VFX event handlers: explosions, muzzle flashes, flamethrower jets, shell casings,
 //! smoke plumes/puffs, tracers, and debris.
 
-use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy_hanabi::{EffectMaterial, EffectProperties};
 
 use super::super::pools::{
-    BurstArchetype, BurstEmitter, ShellCasingPool, ShellPoolQuery, ShellShot, TracerPool,
-    TracerPoolQuery, TracerShot, TransientVfxRings, emit_pooled_shell_casing, emit_pooled_tracer,
-    track_capped,
+    BurstArchetype, BurstEmitter, DebrisEmitter, DebrisShot, ShellCasingPool, ShellPoolQuery,
+    ShellShot, TracerPool, TracerPoolQuery, TracerShot, TransientVfxRings,
+    emit_pooled_shell_casing, emit_pooled_tracer, track_capped,
 };
 use super::super::{
-    BrassModel, EphemeralVfx, ExpCombatDebris, ExplosionKind, ImpactSurface, LocalMuzzleFollow,
-    MAX_EXP_COMBAT_DEBRIS, ShellCasingPhysics, SmokeKind, TracerMaterialCache, VfxEffectPresets,
-    VfxQuality, barrel_smoke_puff_spec, muzzle_flash_dlight_color, muzzle_transform,
-    resolve_muzzle_dlight_origin_et, scaled_burst_count, should_draw_muzzle_flash,
-    weapon_has_flash_model,
+    BrassModel, ExplosionKind, ImpactSurface, LocalMuzzleFollow, SmokeKind, TracerMaterialCache,
+    VfxEffectPresets, VfxQuality, barrel_smoke_puff_spec, muzzle_flash_dlight_color,
+    muzzle_transform, resolve_muzzle_dlight_origin_et, scaled_burst_count,
+    should_draw_muzzle_flash, weapon_has_flash_model,
 };
-use super::{spawn_sorted_smoke_burst, spawn_tinted_burst};
+use super::{SmokeBurstCtx, spawn_sorted_smoke_burst, spawn_tinted_burst};
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use crate::render::coords::{bevy_to_et_normal, bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::fog::MapCollision;
@@ -41,13 +39,14 @@ use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 pub(super) fn spawn_explosion(
     commands: &mut Commands,
     bursts: &mut BurstEmitter<'_, '_, '_>,
+    smoke_ctx: &mut SmokeBurstCtx<'_>,
     rings: &mut TransientVfxRings,
     presets: &VfxEffectPresets,
     quality: VfxQuality,
     depth_material: Option<&EffectMaterial>,
     light_writer: &mut MessageWriter<SpawnCombatLightEvent>,
     decor_seq: &mut u32,
-    debris_count: &mut usize,
+    debris: &mut DebrisEmitter<'_, '_, '_>,
     pos: Vec3,
     normal: Vec3,
     radius: f32,
@@ -117,6 +116,7 @@ pub(super) fn spawn_explosion(
     if !staged.is_empty() {
         spawn_sorted_smoke_burst(
             commands,
+            smoke_ctx,
             &mut rings.tinted,
             SortedSmokeEmitter::staged_burst(staged),
             Transform::from_translation(pos),
@@ -166,32 +166,24 @@ pub(super) fn spawn_explosion(
         let chunk_n = usize::from(profile.mesh_chunks);
         let speed_base = (190.0 + 90.0 * kind.scale_factor()) * radius_scale.sqrt();
         for i in 0..chunk_n {
-            if *debris_count >= MAX_EXP_COMBAT_DEBRIS {
-                break;
-            }
             let a = (i as f32) * 2.399_963_2 + (seq as f32) * 0.73;
             let spread = (tangent * a.cos() + bitangent * a.sin()) * (0.28 + 0.14 * (i % 3) as f32);
             let launch =
                 (up + spread).normalize_or(up) * (speed_base * (0.75 + 0.12 * (i % 4) as f32));
             let chunk_scale = (0.9 + 0.45 * kind.scale_factor()) * (0.75 + 0.2 * (i % 3) as f32);
-            commands.spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(mat.clone()),
-                Transform::from_translation(pos + up * 6.0).with_scale(Vec3::splat(chunk_scale)),
-                NotShadowCaster,
-                NotShadowReceiver,
-                ShellCasingPhysics {
+            debris.emit(
+                commands,
+                DebrisShot {
+                    mesh: mesh.clone(),
+                    material: mat.clone(),
+                    transform: Transform::from_translation(pos + up * 6.0)
+                        .with_scale(Vec3::splat(chunk_scale)),
                     velocity: launch,
                     angular_velocity: Vec3::new(9.0 + i as f32 * 2.1, 7.0, 12.0 - i as f32 * 1.4),
-                },
-                ExpCombatDebris {
                     bounces_remaining: 2,
+                    lifetime_sec: 1.4 + 0.25 * (i % 3) as f32,
                 },
-                EphemeralVfx {
-                    remaining_sec: 1.4 + 0.25 * (i % 3) as f32,
-                },
-            ));
-            *debris_count += 1;
+            );
         }
     }
 
@@ -209,6 +201,7 @@ pub(super) fn spawn_explosion(
 pub(super) fn spawn_muzzle_flash(
     commands: &mut Commands,
     now_secs: f64,
+    smoke_ctx: &mut SmokeBurstCtx<'_>,
     rings: &mut TransientVfxRings,
     depth_material: Option<&EffectMaterial>,
     light_writer: &mut MessageWriter<SpawnCombatLightEvent>,
@@ -253,6 +246,7 @@ pub(super) fn spawn_muzzle_flash(
     {
         spawn_sorted_smoke_burst(
             commands,
+            smoke_ctx,
             &mut rings.tinted,
             SortedSmokeEmitter::smoke_puff_burst(
                 2,
@@ -539,6 +533,7 @@ pub(super) fn spawn_tracer(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_smoke_puff(
     commands: &mut Commands,
+    smoke_ctx: &mut SmokeBurstCtx<'_>,
     rings: &mut TransientVfxRings,
     quality: VfxQuality,
     soft_depth: bool,
@@ -552,6 +547,7 @@ pub(super) fn spawn_smoke_puff(
     let count = scaled_burst_count(6.0, quality, 48).round() as u32;
     spawn_sorted_smoke_burst(
         commands,
+        smoke_ctx,
         &mut rings.tinted,
         SortedSmokeEmitter::smoke_puff_burst(
             count,
@@ -570,6 +566,7 @@ pub(super) fn spawn_smoke_puff(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_debris(
     commands: &mut Commands,
+    smoke_ctx: &mut SmokeBurstCtx<'_>,
     rings: &mut TransientVfxRings,
     presets: &VfxEffectPresets,
     quality: VfxQuality,
@@ -602,6 +599,7 @@ pub(super) fn spawn_debris(
     let count = scaled_burst_count(5.0, quality, 48).round() as u32;
     spawn_sorted_smoke_burst(
         commands,
+        smoke_ctx,
         &mut rings.tinted,
         SortedSmokeEmitter::smoke_puff_burst(
             count,

@@ -16,7 +16,7 @@ use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::fog::MapCollision;
 use crate::vfx::VfxResetWatch;
 use crate::vfx::smoke::{
-    COVERT_SMOKE_DEFAULT_RADIUS, SMOKEBOMB_MAX_TRAVEL_RADIUS, SMOKEBOMB_MIN_HIT_DIST,
+    COVERT_SMOKE_DEFAULT_RADIUS, SMOKEBOMB_MAX_TRAVEL_RADIUS,
     SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO, SMOKEBOMB_SMOKE_VELOCITY,
 };
 
@@ -26,6 +26,12 @@ pub const MAX_SORTED_SMOKE_PARTICLES: usize = 6144;
 
 /// Maximum particles a single continuous emitter can emit in one frame (guards dt spikes).
 const MAX_EMIT_PER_FRAME: u32 = 32;
+
+/// Fixed cadence (seconds, ~30 Hz) for `PyroSmoke` wall-collision probes on high-FPS frames.
+const PYRO_TRACE_INTERVAL_SEC: f32 = 1.0 / 30.0;
+
+/// Squared travel distance (Quake units²) that triggers an immediate `PyroSmoke` collision probe.
+const PYRO_TRACE_DIST_SQ: f32 = 6.0 * 6.0;
 
 /// Trace both the initial jitter/streak and subsequent wind drift. Keep the tangential
 /// velocity so smoke can continue rising along a wall and spread above its top.
@@ -89,8 +95,8 @@ struct ParticleFifo {
 }
 
 /// Cached per-puff `marker_clip_planes` result for [`SortedSmokeEmitterKind::PyroSmoke`]
-/// billboards, kept in 1-to-1 lockstep with `SortedSmokePool::particles` so stationary or
-/// minimally moved puffs skip 4 `ClipMap::box_trace` calls per frame.
+/// billboards, kept in 1-to-1 lockstep with `SortedSmokePool::particles` so stationary,
+/// open-air, or minimally moved puffs skip `ClipMap::box_trace` calls per frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct PyroClipCache {
     pub(super) valid: bool,
@@ -98,6 +104,39 @@ pub(super) struct PyroClipCache {
     pub(super) right: Vec3,
     pub(super) up: Vec3,
     pub(super) clip_planes: [u32; 4],
+    /// Padded wall-clearance radius around `pos` when broad-phase is clear (`0.0` near walls).
+    pub(super) clear_radius: f32,
+    /// Elapsed timestamp (seconds) of the last clip-plane trace evaluation.
+    pub(super) last_eval_secs: f64,
+}
+
+/// Per-particle simulation collision cache kept in 1-to-1 lockstep with
+/// `SortedSmokePool::particles` (`CovertSmoke` precomputed straight-line wall hit and
+/// `PyroSmoke` throttled probe accumulator).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SmokeSimCache {
+    /// Precomputed `CovertSmoke` wall-hit age (`f32::INFINITY` when path is unobstructed).
+    pub(super) wall_hit_age: f32,
+    /// Precomputed `CovertSmoke` stop position at `wall_hit_age`.
+    pub(super) wall_stop_pos: Vec3,
+    /// Last `PyroSmoke` position traced against `ClipMap::box_trace`.
+    pub(super) pyro_last_traced_pos: Vec3,
+    /// Accumulated dt since the last `PyroSmoke` collision probe.
+    pub(super) pyro_trace_accum_sec: f32,
+    /// Whether `pyro_last_traced_pos` has been initialized.
+    pub(super) pyro_trace_initialized: bool,
+}
+
+impl Default for SmokeSimCache {
+    fn default() -> Self {
+        Self {
+            wall_hit_age: f32::INFINITY,
+            wall_stop_pos: Vec3::ZERO,
+            pyro_last_traced_pos: Vec3::ZERO,
+            pyro_trace_accum_sec: 0.0,
+            pyro_trace_initialized: false,
+        }
+    }
 }
 
 impl ParticleFifo {
@@ -121,6 +160,8 @@ pub struct SortedSmokePool {
     links: Vec<ParticleLink>,
     /// Per-puff cached billboard wall-clip planes parallel to `particles` (`PyroSmoke`).
     pub(super) clip_caches: Vec<PyroClipCache>,
+    /// Per-puff collision simulation cache parallel to `particles` (`CovertSmoke` / `PyroSmoke`).
+    pub(super) sim_caches: Vec<SmokeSimCache>,
     /// Oldest-to-newest O(1) FIFO of decorative (`!is_tactical()`) particle indices.
     deco_fifo: ParticleFifo,
     /// Oldest-to-newest O(1) FIFO of tactical (`CovertSmoke`) particle indices.
@@ -128,6 +169,8 @@ pub struct SortedSmokePool {
     pub(super) rng: SmokeRng,
     pub(super) next_spawn_id: u64,
     reset: VfxResetWatch,
+    last_clock_epoch: u64,
+    seeded_for_clock: Option<u64>,
     /// Scratch sort indices per atlas bucket (reused every frame to avoid allocations).
     pub(super) sort_scratch: [Vec<(f32, u64, usize)>; 4],
     /// Scratch GPU particle buffer (`1` header `vec4<f32>` + `4` `vec4<f32>` per active puff).
@@ -165,11 +208,54 @@ impl SortedSmokePool {
         self.particles.clear();
         self.links.clear();
         self.clip_caches.clear();
+        self.sim_caches.clear();
         self.deco_fifo = ParticleFifo::EMPTY;
         self.tactical_fifo = ParticleFifo::EMPTY;
         self.emitter_light_cache.clear();
         self.changed_emitter_lights.clear();
         self.covert_travel_radii.clear();
+    }
+
+    /// Immutable check for whether [`Self::sync_reset_and_seed`] needs to mutate the pool.
+    #[must_use]
+    pub(crate) fn needs_reset_or_seed(
+        &self,
+        loaded_map: Option<&LoadedMapAssets>,
+        connected: bool,
+        clock: Option<&PresentationClock>,
+    ) -> bool {
+        let epoch_changed = clock.is_some_and(|c| c.epoch() != self.last_clock_epoch);
+        let seed_changed = clock
+            .and_then(PresentationClock::effective_seed)
+            .is_some_and(|s| self.seeded_for_clock != Some(s));
+        self.reset.state_changed(loaded_map, connected) || epoch_changed || seed_changed
+    }
+
+    /// Idempotently synchronizes map/disconnect/epoch resets and deterministic PRNG seeding
+    /// across both burst emitters (`handle_spawn_vfx_events`) and `simulate_sorted_smoke_system`.
+    pub(crate) fn sync_reset_and_seed(
+        &mut self,
+        loaded_map: Option<&LoadedMapAssets>,
+        connected: bool,
+        clock: Option<&PresentationClock>,
+    ) {
+        let epoch_reset = PresentationClock::take_epoch_reset(clock, &mut self.last_clock_epoch);
+        if self.reset.state_changed(loaded_map, connected) || epoch_reset {
+            let should_clear = self.reset.poll(loaded_map, connected) || epoch_reset;
+            if should_clear {
+                self.clear();
+                if epoch_reset {
+                    self.seeded_for_clock = None;
+                }
+            }
+        }
+        if let Some(seed) = clock.and_then(PresentationClock::effective_seed)
+            && self.seeded_for_clock != Some(seed)
+        {
+            self.seeded_for_clock = Some(seed);
+            self.rng.reseed(seed ^ 0x534D_4F4B_455F_5631);
+            self.next_spawn_id = 0;
+        }
     }
 
     #[inline]
@@ -230,6 +316,7 @@ impl SortedSmokePool {
         self.particles.swap_remove(idx);
         self.links.swap_remove(idx);
         self.clip_caches.swap_remove(idx);
+        self.sim_caches.swap_remove(idx);
         if idx != last {
             let moved_tactical = self.particles[idx].kind.is_tactical();
             let moved_link = self.links[idx];
@@ -250,12 +337,18 @@ impl SortedSmokePool {
     /// keeping tactical [`SortedSmokeEmitterKind::CovertSmoke`] puffs prioritized over decorative
     /// smoke.
     pub(crate) fn push_particle(&mut self, particle: SmokeParticle) {
+        self.push_particle_with_sim(particle, SmokeSimCache::default());
+    }
+
+    /// [`Self::push_particle`] paired with precomputed collision cache `sim`.
+    pub(super) fn push_particle_with_sim(&mut self, particle: SmokeParticle, sim: SmokeSimCache) {
         let tactical = particle.kind.is_tactical();
         if self.particles.len() < MAX_SORTED_SMOKE_PARTICLES {
             let idx = self.particles.len();
             self.particles.push(particle);
             self.links.push(ParticleLink::EMPTY);
             self.clip_caches.push(PyroClipCache::default());
+            self.sim_caches.push(sim);
             self.fifo_push_back(tactical, idx);
             return;
         }
@@ -267,11 +360,13 @@ impl SortedSmokePool {
             if let Some(idx) = victim {
                 self.particles[idx] = particle;
                 self.clip_caches[idx] = PyroClipCache::default();
+                self.sim_caches[idx] = sim;
                 self.fifo_push_back(true, idx);
             }
         } else if let Some(idx) = self.fifo_pop_front(false) {
             self.particles[idx] = particle;
             self.clip_caches[idx] = PyroClipCache::default();
+            self.sim_caches[idx] = sim;
             self.fifo_push_back(false, idx);
         }
     }
@@ -296,9 +391,7 @@ pub fn simulate_sorted_smoke_system(
         Option<&Transform>,
         Option<&InheritedVisibility>,
     )>,
-    (mut last_clock_epoch, mut seeded_for_clock, mut spawn_list, mut staged_spawns): (
-        Local<u64>,
-        Local<Option<u64>>,
+    (mut spawn_list, mut staged_spawns): (
         Local<Vec<(Entity, GlobalTransform, u32)>>,
         Local<Vec<(Entity, GlobalTransform, Vec3, Vec<StagedParticleSpec>)>>,
     ),
@@ -306,23 +399,8 @@ pub fn simulate_sorted_smoke_system(
     let connected = session
         .as_deref()
         .is_some_and(ClientGameSession::is_connected);
-    let epoch_reset = PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
-    if pool.reset.state_changed(loaded_map.as_deref(), connected) || epoch_reset {
-        let should_clear = pool.reset.poll(loaded_map.as_deref(), connected) || epoch_reset;
-        if should_clear {
-            pool.clear();
-            if epoch_reset {
-                *seeded_for_clock = None;
-            }
-        }
-    }
-
-    if let Some(seed) = clock.as_deref().and_then(PresentationClock::effective_seed)
-        && *seeded_for_clock != Some(seed)
-    {
-        *seeded_for_clock = Some(seed);
-        pool.rng.reseed(seed ^ 0x534D_4F4B_455F_5631);
-        pool.next_spawn_id = 0;
+    if pool.needs_reset_or_seed(loaded_map.as_deref(), connected, clock.as_deref()) {
+        pool.sync_reset_and_seed(loaded_map.as_deref(), connected, clock.as_deref());
     }
 
     if pool.particles.is_empty() && emitters.is_empty() {
@@ -446,6 +524,7 @@ pub fn simulate_sorted_smoke_system(
             let mut killed_by_solid = false;
             {
                 let p = &mut pool.particles[i];
+                let sim = &mut pool.sim_caches[i];
                 if p.age < 0.0 {
                     let next_age = p.age + dt;
                     if next_age <= 0.0 {
@@ -477,28 +556,11 @@ pub fn simulate_sorted_smoke_system(
                     p.age += dt;
                     if is_covert {
                         if p.vel.length_squared() > 0.0 {
-                            let next_pos = p.pos + p.vel * dt;
-                            if let Some(clip) = clip {
-                                let tr = clip.box_trace(
-                                    bevy_to_et_pos(p.pos),
-                                    bevy_to_et_pos(next_pos),
-                                    glam::Vec3::ZERO,
-                                    glam::Vec3::ZERO,
-                                    0,
-                                    CONTENTS_SOLID,
-                                );
-                                if tr.fraction < 1.0 {
-                                    if p.age * SMOKEBOMB_SMOKE_VELOCITY < SMOKEBOMB_MIN_HIT_DIST {
-                                        killed_by_solid = true;
-                                    } else {
-                                        p.pos = et_to_bevy_pos(tr.end_pos);
-                                        p.vel = Vec3::ZERO;
-                                    }
-                                } else {
-                                    p.pos = next_pos;
-                                }
+                            if p.age >= sim.wall_hit_age {
+                                p.pos = sim.wall_stop_pos;
+                                p.vel = Vec3::ZERO;
                             } else {
-                                p.pos = next_pos;
+                                p.pos += p.vel * dt;
                             }
                         }
                     } else {
@@ -517,9 +579,31 @@ pub fn simulate_sorted_smoke_system(
                         if matches!(p.kind, SortedSmokeEmitterKind::PyroSmoke)
                             && let Some(clip) = clip
                         {
-                            match move_marker(clip, p.pos, next_pos, &mut p.vel) {
-                                Some(pos) => p.pos = pos,
-                                None => killed_by_solid = true,
+                            if !sim.pyro_trace_initialized {
+                                sim.pyro_last_traced_pos = p.pos;
+                                sim.pyro_trace_accum_sec = 0.0;
+                                sim.pyro_trace_initialized = true;
+                            }
+                            sim.pyro_trace_accum_sec += dt;
+                            if sim.pyro_trace_accum_sec >= PYRO_TRACE_INTERVAL_SEC
+                                || next_pos.distance_squared(sim.pyro_last_traced_pos)
+                                    >= PYRO_TRACE_DIST_SQ
+                            {
+                                match move_marker(
+                                    clip,
+                                    sim.pyro_last_traced_pos,
+                                    next_pos,
+                                    &mut p.vel,
+                                ) {
+                                    Some(pos) => {
+                                        p.pos = pos;
+                                        sim.pyro_last_traced_pos = pos;
+                                        sim.pyro_trace_accum_sec = 0.0;
+                                    }
+                                    None => killed_by_solid = true,
+                                }
+                            } else {
+                                p.pos = next_pos;
                             }
                         } else {
                             p.pos = next_pos;

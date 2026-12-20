@@ -59,11 +59,10 @@ fn resolve_distant_oneshot_path<'a>(
     Some(path)
 }
 
-/// Checks whether `batch[idx + 1]` is the stock `flashEchoSound` or explosion `far` stick-sound
-/// paired with a culled primary sound at `batch[idx]`.
+/// Checks whether `next_event` is the stock `flashEchoSound` or explosion `far` stick-sound
+/// paired with a culled primary sound.
 fn pair_adjacent_stock_echo<'a>(
-    batch: &[&'a PlaySoundEvent],
-    idx: usize,
+    next_event: Option<&'a PlaySoundEvent>,
     primary_is_entity: bool,
     primary_path: &str,
     primary_pos_et: glam::Vec3,
@@ -74,7 +73,7 @@ fn pair_adjacent_stock_echo<'a>(
         pos: echo_pos,
         bus: AudioBus::Effects,
         ..
-    } = batch.get(idx + 1)?
+    } = next_event?
     else {
         return None;
     };
@@ -97,7 +96,7 @@ fn pair_adjacent_stock_echo<'a>(
 /// consumes any adjacent paired stock echo, and appends a [`DistantCandidate`] when eligible.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_culled_distant_candidate(
-    batch: &[&PlaySoundEvent],
+    next_event: Option<&PlaySoundEvent>,
     idx: usize,
     primary_is_entity: bool,
     entity_num: Option<i32>,
@@ -114,7 +113,7 @@ pub(super) fn record_culled_distant_candidate(
 ) {
     let pos_et = bevy_to_et_pos(pos_bevy);
     let paired_echo =
-        pair_adjacent_stock_echo(batch, idx, primary_is_entity, path, pos_et, listener_et);
+        pair_adjacent_stock_echo(next_event, primary_is_entity, path, pos_et, listener_et);
     if paired_echo.is_some() {
         consumed_echo[idx + 1] = true;
         allowed[idx + 1] = false;

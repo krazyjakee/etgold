@@ -67,7 +67,11 @@ pub fn route_cgame_output_system(
     mut vfx: MessageWriter<SpawnVfxEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     gore: Option<Res<GoreSettings>>,
-    (mut rng, mut last_clock_epoch): (Local<u32>, Local<u64>),
+    (mut rng, mut last_clock_epoch, mut routed): (
+        Local<u32>,
+        Local<u64>,
+        Local<crate::vfx::routing::RoutedVfx>,
+    ),
     clock: Option<Res<crate::render::PresentationClock>>,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
     mut splashes: MessageWriter<crate::render::splash::WaterSplashEvent>,
@@ -209,9 +213,9 @@ pub fn route_cgame_output_system(
             e_flags: ps.e_flags,
         },
     };
-    let routed = crate::vfx::routing::route_cgame_vfx(out, &route_ctx, &mut rng);
+    crate::vfx::routing::route_cgame_vfx_into(out, &route_ctx, &mut rng, &mut routed);
     *prev_local_camera = Some((eye, view_angles));
-    vfx.write_batch(routed.vfx);
-    decals.write_batch(routed.decals);
-    splashes.write_batch(routed.splashes);
+    vfx.write_batch(routed.vfx.drain(..));
+    decals.write_batch(routed.decals.drain(..));
+    splashes.write_batch(routed.splashes.drain(..));
 }

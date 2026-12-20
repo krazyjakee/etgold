@@ -827,7 +827,9 @@ pub fn fade_decals(
         let alpha = decal_fade_alpha(now, fade_start, expires);
         let bucket = (alpha * f32::from(FADE_BUCKETS)).round() as u8;
         if bucket > 0 {
-            next_fade = next_fade.min(fade_start);
+            let next_alpha = (f32::from(bucket) - 0.5).max(0.0) / f32::from(FADE_BUCKETS);
+            let next_step_at = expires - f64::from(next_alpha) * (expires - fade_start);
+            next_fade = next_fade.min(next_step_at);
         }
         if bucket >= slot.fade_bucket {
             continue;

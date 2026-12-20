@@ -434,16 +434,24 @@ fn tank_tag_anchor(
     let mut anchor = resolve_tag_attachment(ctx, assets, out, tank, 0)?;
     let mut tag = lookup_entity_tag_pose(ctx, assets, tank, tag_name);
     if tag.is_none() {
-        for child in ctx.interp {
-            if child.number == exclude
-                || child.number == tank
-                || child.e_flags & EF_TAGCONNECT == 0
-                || cg_state.tag_parents.get(&child.number).copied() != Some(tank)
-            {
+        let mut children = [0i32; 16];
+        let mut count = 0usize;
+        for (&child_num, &parent_num) in &cg_state.tag_parents {
+            if parent_num != tank || child_num == exclude || child_num == tank {
                 continue;
             }
-            if let Some(child_tag) = lookup_entity_tag_pose(ctx, assets, child.number, tag_name)
-                && let Some(child_pose) = resolve_tag_attachment(ctx, assets, out, child.number, 1)
+            if let Some(idx) = ctx.interp_index.get(child_num)
+                && ctx.interp[idx].e_flags & EF_TAGCONNECT != 0
+                && count < children.len()
+            {
+                children[count] = child_num;
+                count += 1;
+            }
+        }
+        children[..count].sort_unstable();
+        for &child_num in &children[..count] {
+            if let Some(child_tag) = lookup_entity_tag_pose(ctx, assets, child_num, tag_name)
+                && let Some(child_pose) = resolve_tag_attachment(ctx, assets, out, child_num, 1)
             {
                 anchor = child_pose;
                 tag = Some(child_tag);
@@ -482,16 +490,21 @@ pub(super) fn collect_tank_bits(
         {
             Some((local_client, local_angles))
         } else {
-            ctx.interp
+            tag_parents
                 .iter()
-                .find(|p| {
+                .filter(|&(&child_num, &parent_num)| {
+                    parent_num == tank && child_num != local_client
+                })
+                .filter_map(|(&child_num, _)| {
+                    ctx.interp_index.get(child_num).map(|i| &ctx.interp[i])
+                })
+                .filter(|p| {
                     ((0..max_clients.max(MAX_CLIENTS)).contains(&p.number)
                         || ((0..NATIVE_MAX_CLIENTS as i32).contains(&p.number)
                             && p.e_type == ET_PLAYER))
-                        && p.number != local_client
                         && p.e_flags & EF_MOUNTEDTANK != 0
-                        && tag_parents.get(&p.number).copied() == Some(tank)
                 })
+                .min_by_key(|p| p.number)
                 .map(|p| (p.number, p.angles))
         };
         let exclude = gunner.map_or(-1, |(n, _)| n);

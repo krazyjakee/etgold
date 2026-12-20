@@ -562,6 +562,33 @@ pub fn closest_spawn_point(
         .map(|(id, _)| id)
 }
 
+/// `Update`: keeps console Tab-completion spawn points synchronized with `ClientGameSession`
+/// without holding mutable UI or message resources on steady frames.
+pub fn sync_cgame_spawn_points_system(
+    session: Res<ClientGameSession>,
+    mut cached_spawns: Local<Vec<(u8, String)>>,
+    mut last_spawn_rev: Local<Option<(i32, i32, usize)>>,
+) {
+    if !session.is_changed() {
+        return;
+    }
+    let net_rev = super::viewmodels::server_packet_revision(&session);
+    if net_rev.is_none() || *last_spawn_rev != net_rev {
+        *last_spawn_rev = net_rev;
+        let spawns = &session.cgame.state.spawn_points;
+        let changed = spawns.len() != cached_spawns.len()
+            || spawns
+                .values()
+                .zip(cached_spawns.iter())
+                .any(|(s, (id, name))| s.index != *id || s.name != *name);
+        if changed {
+            cached_spawns.clear();
+            cached_spawns.extend(spawns.values().map(|s| (s.index, s.name.clone())));
+            publish_spawn_points(&cached_spawns);
+        }
+    }
+}
+
 /// `Update` (after the command buffer): resolves cgame-local commands into server commands.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_cgame_commands_system(
@@ -571,26 +598,7 @@ pub fn handle_cgame_commands_system(
     mut console: MessageWriter<ConsolePrintEvent>,
     mut overlays: ResMut<UiOverlays>,
     cvars: Option<Res<CvarStore>>,
-    mut cached_spawns: Local<Vec<(u8, String)>>,
-    mut last_spawn_rev: Local<Option<(i32, i32, usize)>>,
 ) {
-    if session.is_changed() {
-        let net_rev = super::viewmodels::server_packet_revision(&session);
-        if net_rev.is_none() || *last_spawn_rev != net_rev {
-            *last_spawn_rev = net_rev;
-            let spawns = &session.cgame.state.spawn_points;
-            let changed = spawns.len() != cached_spawns.len()
-                || spawns
-                    .values()
-                    .zip(cached_spawns.iter())
-                    .any(|(s, (id, name))| s.index != *id || s.name != *name);
-            if changed {
-                cached_spawns.clear();
-                cached_spawns.extend(spawns.values().map(|s| (s.index, s.name.clone())));
-                publish_spawn_points(&cached_spawns);
-            }
-        }
-    }
     let state = &session.cgame.state;
     let local = state.local_player();
     let team = local.map_or(Team::Spectator, |p| p.team);

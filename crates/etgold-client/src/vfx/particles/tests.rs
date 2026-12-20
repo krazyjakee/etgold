@@ -53,6 +53,8 @@ fn setup_vfx_test_app(quality: VfxQuality, gore: GoreSettings) -> App {
         .init_resource::<Assets<EffectAsset>>()
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<crate::vfx::sorted_smoke::SortedSmokePool>()
+        .init_resource::<UnderwaterBubblePool>()
         .add_message::<SpawnVfxEvent>()
         .add_message::<SpawnCombatLightEvent>()
         .add_systems(Startup, init_vfx_presets)
@@ -163,16 +165,16 @@ fn combat_bursts_apply_vfx_quality_density_and_soft_particles() {
     );
 
     let staged_count = |app: &mut App| -> usize {
-        app.world_mut()
-            .query::<&crate::vfx::sorted_smoke::SortedSmokeEmitter>()
-            .iter(app.world())
-            .find(|e| e.kind == crate::vfx::sorted_smoke::SortedSmokeEmitterKind::StagedBurst)
-            .expect("explosion spawns staged volumetric burst")
-            .staged
-            .len()
+        app.world()
+            .resource::<crate::vfx::sorted_smoke::SortedSmokePool>()
+            .particles()
+            .iter()
+            .filter(|p| p.kind == crate::vfx::sorted_smoke::SortedSmokeEmitterKind::StagedBurst)
+            .count()
     };
     let classic_staged = staged_count(&mut classic_app);
     let ultra_staged = staged_count(&mut ultra_app);
+    assert!(classic_staged > 0, "explosion spawns staged volumetric burst");
     assert!(
         ultra_staged > classic_staged,
         "ultra staged blast ({ultra_staged}) must scale above classic ({classic_staged})"
@@ -971,23 +973,26 @@ fn major_blasts_add_shockwave_smoke_and_dirt_stages() {
     for stage in [presets.explosion_flash, presets.fx.blast_dirt] {
         assert!(handles.contains(&stage));
     }
-    let mut staged = app
-        .world_mut()
-        .query::<&crate::vfx::sorted_smoke::SortedSmokeEmitter>();
-    let emitter = staged
-        .iter(app.world())
-        .find(|e| e.kind == crate::vfx::sorted_smoke::SortedSmokeEmitterKind::StagedBurst)
-        .expect("major blasts must spawn depth-sorted staged blast layers");
+    let staged_particles: Vec<_> = app
+        .world()
+        .resource::<crate::vfx::sorted_smoke::SortedSmokePool>()
+        .particles()
+        .iter()
+        .filter(|p| p.kind == crate::vfx::sorted_smoke::SortedSmokeEmitterKind::StagedBurst)
+        .copied()
+        .collect();
     assert!(
-        emitter
-            .staged
+        !staged_particles.is_empty(),
+        "major blasts must spawn depth-sorted staged blast layers"
+    );
+    assert!(
+        staged_particles
             .iter()
             .any(|p| p.atlas == crate::vfx::sorted_smoke::SmokeAtlas::Explosion),
         "staged blast must include sorted hero fireball lobes"
     );
     assert!(
-        emitter
-            .staged
+        staged_particles
             .iter()
             .any(|p| p.atlas == crate::vfx::sorted_smoke::SmokeAtlas::Cloud),
         "staged blast must include sorted shockwave dust & smoke"

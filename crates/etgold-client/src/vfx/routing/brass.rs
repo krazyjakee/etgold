@@ -4,7 +4,7 @@ use etgold_cgame::WeaponId;
 use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING};
 use etgold_physics::contents::{CONTENTS_SLIME, CONTENTS_WATER};
 
-use super::{VfxRouteCtx, shooter_e_flags};
+use super::{VfxRouteCtx, find_entity, shooter_e_flags};
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::weapons::EjectBrassFunc;
 use crate::vfx::particles::BrassModel;
@@ -173,8 +173,7 @@ pub(super) fn brass_shot_for_hand(
         .anchors
         .and_then(|a| a.third_person_brass.get(&entity_num))
     {
-        let (origin, angles, velocity, ent_e_flags) =
-            match ctx.entities.iter().find(|e| e.number == entity_num) {
+        let (origin, angles, velocity, ent_e_flags) = match find_entity(ctx.entities, entity_num) {
                 Some(e) => (e.origin, e.angles, e.velocity, e.e_flags),
                 None if entity_num == ctx.local.client_num => (
                     ctx.local.origin,
@@ -214,7 +213,7 @@ pub(super) fn brass_shot_for_hand(
                 base_e_flags,
             )
         } else {
-            let e = ctx.entities.iter().find(|e| e.number == entity_num)?;
+            let e = find_entity(ctx.entities, entity_num)?;
             (e.origin, e.angles, e.velocity, e.e_flags)
         };
         let e_flags = if (base_e_flags | ent_e_flags) & mounted_flags != 0 {

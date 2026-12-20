@@ -507,7 +507,6 @@ impl PredictionState {
                     && self
                         .active_rider_mover(c.base_pm.eflags, c.base_pm.ground_entity_num)
                         .is_none()
-                    && c.dynamic_colliders.as_slice() == dynamic_colliders
                     && c.auth_ps == *authoritative_ps
             });
         if can_reuse_idle {
@@ -557,68 +556,15 @@ impl PredictionState {
         // `cg.physicsTime`); boxes such as players use their interpolated origin.
         // `cg_pmove.trace` is `CG_TraceCapsule` (world + entities, capsule), except spectators
         // use `CG_TraceCapsule_World` (world only); `CompositeWorld` sweeps capsules.
+        // Mover collider collection and `CompositeColliderIndex::sync` are deferred until the
+        // first command in the loop that actually runs `pmove`, skipping both on pure-playback
+        // frames and ET:Legacy `saved_prediction_ok` frames with no new commands.
         let spectator = matches!(
             net_pm_type_to_physics(authoritative_ps.pm_type),
             PmType::Spectator | PmType::Noclip
         );
-        let use_mover_colliders = !spectator
-            && !frame.entities.is_empty()
-            && self.update_mover_cache(
-                frame.entities,
-                frame.physics_time,
-                authoritative_ps.client_num,
-            );
-        let mut mover_colliders = std::mem::take(&mut self.mover_colliders_scratch);
-        if use_mover_colliders {
-            mover_colliders.clear();
-            mover_colliders.reserve(dynamic_colliders.len() + self.cached_movers.len());
-            for &c in dynamic_colliders {
-                let num = match c {
-                    DynamicEntityCollider::TempBox { entity_num, .. }
-                    | DynamicEntityCollider::InlineModel { entity_num, .. }
-                    | DynamicEntityCollider::OrientedBox { entity_num, .. } => entity_num,
-                };
-                let shadowed = if let Ok(u) = usize::try_from(num)
-                    && u < NATIVE_MAX_GENTITIES
-                {
-                    (self.cached_mover_mask[u >> 6] & (1u64 << (u & 63))) != 0
-                } else if self.cached_mover_has_extra {
-                    self.cached_movers.iter().any(|m| match *m {
-                        DynamicEntityCollider::InlineModel { entity_num, .. }
-                        | DynamicEntityCollider::TempBox { entity_num, .. }
-                        | DynamicEntityCollider::OrientedBox { entity_num, .. } => {
-                            entity_num == num
-                        }
-                    })
-                } else {
-                    false
-                };
-                if !shadowed {
-                    mover_colliders.push(c);
-                }
-            }
-            mover_colliders.extend_from_slice(&self.cached_movers);
-        }
-        let mut owned_collider_index: Option<CompositeColliderIndex> = None;
-        if !spectator && (use_mover_colliders || pre_synced_index.is_none()) {
-            let colliders = if use_mover_colliders {
-                &mover_colliders[..]
-            } else {
-                dynamic_colliders
-            };
-            let mut idx = std::mem::take(&mut self.collider_index);
-            idx.sync(clipmap, colliders);
-            owned_collider_index = Some(idx);
-        }
-        let active_collider_index: &CompositeColliderIndex = if spectator {
-            static EMPTY: CompositeColliderIndex = CompositeColliderIndex::new();
-            &EMPTY
-        } else if let Some(ref idx) = owned_collider_index {
-            idx
-        } else {
-            pre_synced_index.expect("checked is_some above")
-        };
-        let world = CompositeWorld::with_collider_index(clipmap, active_collider_index);
+        let mut collider_ready = false;
+        let mut use_own_collider_index = false;
 
         let mut cfg = self.pmove_config;
         cfg.client_prediction = true;
@@ -833,6 +779,69 @@ impl PredictionState {
                 if etgold_physics::pm_debug::level() > 0 {
                     etgold_physics::pm_debug::clear();
                 }
+                if !collider_ready {
+                    collider_ready = true;
+                    let use_mover_colliders = !spectator
+                        && !frame.entities.is_empty()
+                        && self.update_mover_cache(
+                            frame.entities,
+                            frame.physics_time,
+                            authoritative_ps.client_num,
+                        );
+                    if !spectator && (use_mover_colliders || pre_synced_index.is_none()) {
+                        let colliders: &[DynamicEntityCollider] = if use_mover_colliders {
+                            self.mover_colliders_scratch.clear();
+                            self.mover_colliders_scratch
+                                .reserve(dynamic_colliders.len() + self.cached_movers.len());
+                            for &c in dynamic_colliders {
+                                let num = match c {
+                                    DynamicEntityCollider::TempBox { entity_num, .. }
+                                    | DynamicEntityCollider::InlineModel { entity_num, .. }
+                                    | DynamicEntityCollider::OrientedBox { entity_num, .. } => {
+                                        entity_num
+                                    }
+                                };
+                                let shadowed = if let Ok(u) = usize::try_from(num)
+                                    && u < NATIVE_MAX_GENTITIES
+                                {
+                                    (self.cached_mover_mask[u >> 6] & (1u64 << (u & 63))) != 0
+                                } else if self.cached_mover_has_extra {
+                                    self.cached_movers.iter().any(|m| match *m {
+                                        DynamicEntityCollider::InlineModel {
+                                            entity_num, ..
+                                        }
+                                        | DynamicEntityCollider::TempBox { entity_num, .. }
+                                        | DynamicEntityCollider::OrientedBox {
+                                            entity_num, ..
+                                        } => entity_num == num,
+                                    })
+                                } else {
+                                    false
+                                };
+                                if !shadowed {
+                                    self.mover_colliders_scratch.push(c);
+                                }
+                            }
+                            self.mover_colliders_scratch
+                                .extend_from_slice(&self.cached_movers);
+                            &self.mover_colliders_scratch[..]
+                        } else {
+                            dynamic_colliders
+                        };
+                        self.collider_index.sync(clipmap, colliders);
+                        use_own_collider_index = true;
+                    }
+                }
+                static EMPTY_COLLIDER_INDEX: CompositeColliderIndex =
+                    CompositeColliderIndex::new();
+                let active_collider_index: &CompositeColliderIndex = if spectator {
+                    &EMPTY_COLLIDER_INDEX
+                } else if use_own_collider_index {
+                    &self.collider_index
+                } else {
+                    pre_synced_index.expect("pre_synced_index is_some when !use_own_collider_index")
+                };
+                let world = CompositeWorld::with_collider_index(clipmap, active_collider_index);
                 pm_state.forced_weapon_select = None;
                 pmove(&mut pm_state, &input, &world, &cfg);
                 if let Some(forced) = pm_state.forced_weapon_select {
@@ -904,13 +913,6 @@ impl PredictionState {
             pm_state.clone_from(&saved.pm);
         }
 
-        // Release `world`'s borrow of `collider_index` and `mover_colliders` and return both
-        // scratch allocations.
-        if let Some(idx) = owned_collider_index {
-            self.collider_index = idx;
-        }
-        self.mover_colliders_scratch = mover_colliders;
-
         // The last command may have brought the replay to the time last frame's prediction
         // ended at (fewer commands than frames): compare there too, still once per frame. A
         // snapshot that acknowledges commands beyond everything we predicted has no state at
@@ -964,8 +966,6 @@ impl PredictionState {
                     cache.local_tag_parent = self.local_tag_parent;
                     cache.local_tag_mover = self.local_tag_mover;
                     cache.has_entities = has_entities;
-                    cache.dynamic_colliders.clear();
-                    cache.dynamic_colliders.extend_from_slice(dynamic_colliders);
                     cache.base_pm.clone_from(&pm_state);
                     cache.played_back_count = played_back_count;
                 }
@@ -979,7 +979,6 @@ impl PredictionState {
                         local_tag_parent: self.local_tag_parent,
                         local_tag_mover: self.local_tag_mover,
                         has_entities,
-                        dynamic_colliders: dynamic_colliders.to_vec(),
                         base_pm: pm_state.clone(),
                         played_back_count,
                     });

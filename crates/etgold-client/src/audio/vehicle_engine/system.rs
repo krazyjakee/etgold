@@ -357,7 +357,10 @@ pub fn update_vehicle_engine_audio(
     } = &mut *audio;
 
     for (ent_num, obs) in classic_by_ent_scratch.drain() {
-        let interp = interpolated.iter().find(|e| e.number == ent_num);
+        let interp = interpolated
+            .binary_search_by_key(&ent_num, |e| e.number)
+            .ok()
+            .map(|idx| &interpolated[idx]);
         let origin_et = interp
             .map(|e| e.origin)
             .filter(|o| o.is_finite())
@@ -738,10 +741,10 @@ pub fn update_vehicle_engine_audio(
             continue;
         }
         // Keep fading classic movers glued to their hull if still interpolated.
-        if let Some(ent) = interpolated.iter().find(|e| e.number == key.entity_num())
-            && ent.origin.is_finite()
+        if let Ok(idx) = interpolated.binary_search_by_key(&key.entity_num(), |e| e.number)
+            && interpolated[idx].origin.is_finite()
         {
-            entry.last_origin_et = ent.origin;
+            entry.last_origin_et = interpolated[idx].origin;
         }
         let pos_bevy = et_to_bevy_pos(entry.last_origin_et);
         let explicit_stop =

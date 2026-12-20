@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::bg_public::EF_MOUNTEDTANK;
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use etgold_cgame::classes::SkillCategory;
 use etgold_cgame::{CGameModule, CGameRenderEvent, EF_TAGCONNECT, Team as CgTeam};
 use etgold_physics::PERS_TEAM;
@@ -343,7 +343,10 @@ pub fn sync_live_entities_system(
         };
         let body_flags = if e.predicted() { ps.e_flags } else { e.e_flags };
         // `CG_Player`: stationary MG42 / AA gunners are drawn clamped behind their gun.
-        if e.e_type == ET_PLAYER {
+        if e.e_type == ET_PLAYER
+            && body_flags & EF_MOUNTEDTANK == 0
+            && body_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE) != 0
+        {
             e.origin = mounted_gunner_origin(e.num, body_flags, origin, angles_deg, interp_slice);
         }
         e.translation = et_to_bevy_pos(e.origin);
@@ -653,7 +656,11 @@ pub fn sync_live_entities_system(
         if let Some(alpha) = x.fade
             && let Some((entity, _)) = spawned
         {
-            commands.entity(*entity).insert(ModelFade(alpha));
+            if let Ok(mut fade) = instances.fades.get_mut(*entity) {
+                fade.set_if_neq(ModelFade(alpha));
+            } else {
+                commands.entity(*entity).insert(ModelFade(alpha));
+            }
         }
         match spawned {
             // Networked animation state for the character rig (inserted on spawn, so it is

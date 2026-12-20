@@ -181,7 +181,7 @@ struct BackupState {
 }
 
 /// Cached non-mover prediction result reused on intermediate render frames when the authoritative
-/// snapshot, `UserCmd` stream, physics configuration, and dynamic colliders have not changed.
+/// snapshot, `UserCmd` stream, and physics configuration have not changed.
 #[derive(Debug, Clone)]
 struct PredictIdleCache {
     physics_time: i32,
@@ -192,7 +192,6 @@ struct PredictIdleCache {
     local_tag_parent: Option<i32>,
     local_tag_mover: Option<i32>,
     has_entities: bool,
-    dynamic_colliders: Vec<DynamicEntityCollider>,
     base_pm: PmovePlayerState,
     played_back_count: usize,
 }
