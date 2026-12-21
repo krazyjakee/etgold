@@ -41,6 +41,14 @@ water_turn_rate = 52.0
 water_drag = 1.6
 buoyancy_stiffness = 19.0
 
+[suspension]
+probes = [[96.0, 36.0], [96.0, -36.0], [-96.0, 36.0], [-96.0, -36.0]]
+sag = 5.0
+travel = 10.0
+droop = 10.0
+damping = 0.45
+tilt_rate = 8.0
+
 [health]
 max_health = 420
 default_respawn_ms = 28000
@@ -97,6 +105,14 @@ water_accel = 150.0
 water_turn_rate = 48.0
 water_drag = 1.8
 buoyancy_stiffness = 18.0
+
+[suspension]
+probes = [[96.0, 36.0], [96.0, -36.0], [-96.0, 36.0], [-96.0, -36.0]]
+sag = 5.0
+travel = 10.0
+droop = 10.0
+damping = 0.45
+tilt_rate = 8.0
 
 [health]
 max_health = 460

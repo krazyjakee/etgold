@@ -33,8 +33,9 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 #[cfg(feature = "dev-hot-reload")]
 use bevy::shader::ShaderCacheError;
 
-/// All 22 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
-pub const ALL_CLIENT_SHADER_FILES: [&str; 22] = [
+/// All WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
+pub const ALL_CLIENT_SHADER_FILES: [&str; 23] = [
+    "boat_wake.wgsl",
     "contact_shadows.wgsl",
     "crosshair.wgsl",
     "crt_monitor.wgsl",
