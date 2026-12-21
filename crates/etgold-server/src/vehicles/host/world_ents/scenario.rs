@@ -162,7 +162,7 @@ pub(in crate::vehicles) struct Scenario {
     velocity: f32,
     blocked: bool,
     last_tick: Option<i32>,
-    ending: Option<(EntityTeam, i32)>,
+    pub(super) ending: Option<(EntityTeam, i32)>,
     activations: HashSet<i32>,
     usable: HashSet<i32>,
     last_scene: String,
@@ -796,16 +796,7 @@ impl NativeVehicleGameHost {
                     carry(pack.ground_entity, &mut pack.origin, &mut pack.path);
                 }
             }
-            for (seat, unit) in s.cfg.seats.iter().copied().enumerate() {
-                let d = &self.world_ents.doors[s.train[unit]];
-                self.move_train_seat(
-                    seat,
-                    d.move_from_pos,
-                    d.cur_origin,
-                    d.cur_angles.y - d.move_from_angles.y,
-                    engine,
-                );
-            }
+            self.sync_train_seats(&s, engine);
             s.distance = next;
             if s.velocity < 0. && next == s.cfg.checkpoint(next).0 {
                 // End snapshot extrapolation at the stop, including the arrival tick.
@@ -919,16 +910,30 @@ impl NativeVehicleGameHost {
         self.world_ents.scenario = Some(s);
     }
 
+    fn sync_train_seats(&mut self, s: &Scenario, engine: &mut dyn GameEngineBridge) {
+        for (seat, unit) in s.cfg.seats.iter().copied().enumerate() {
+            let d = &self.world_ents.doors[s.train[unit]];
+            self.move_train_seat(
+                seat,
+                d.move_from_pos,
+                d.cur_origin,
+                d.cur_angles.y - d.move_from_angles.y,
+                engine,
+            );
+        }
+    }
+
     /// Run before the round is handed to the standard intermission / vote flow.
     pub(in crate::vehicles) fn scenario_film(
         &mut self,
         now: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> bool {
-        let Some(s) = self.world_ents.scenario.as_ref() else {
+        let Some(s) = self.world_ents.scenario.take() else {
             return false;
         };
         let Some((team, at)) = s.ending else {
+            self.world_ents.scenario = Some(s);
             return false;
         };
         let elapsed = now.saturating_sub(at).max(0);
@@ -938,10 +943,13 @@ impl NativeVehicleGameHost {
             for (&idx, pivot) in s.train.iter().zip(s.cfg.units.iter().map(|u| u.pivot)) {
                 let d = &mut self.world_ents.doors[idx];
                 let (origin, yaw) = s.cfg.pose(runout - pivot);
+                d.move_from_pos = d.cur_origin;
+                d.move_from_angles = d.cur_angles;
                 d.cur_origin = origin;
                 d.cur_angles.y = yaw;
                 engine.link_entity(d.to_linked_entity());
             }
+            self.sync_train_seats(&s, engine);
         } else {
             let fall = (t - 1.6).max(0.);
             for sb in &mut self.world_ents.statics {
@@ -957,6 +965,7 @@ impl NativeVehicleGameHost {
                 && elapsed < shot.until_ms
                 && shot.after.is_none_or(|d| s.distance >= d)
         }) else {
+            self.world_ents.scenario = Some(s);
             self.sync_world_ent_links_and_markers(engine);
             return true;
         };
@@ -966,6 +975,7 @@ impl NativeVehicleGameHost {
             shot.origin
         };
         let angles = shot.angles;
+        self.world_ents.scenario = Some(s);
         for p in self.players.values_mut() {
             p.pm_ps.origin = cam;
             p.wire_ps.origin = cam;

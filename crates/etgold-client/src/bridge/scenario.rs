@@ -26,8 +26,32 @@ pub(crate) fn storm_strength(end: i32, now: i32, duration: i32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+/// The first fixed camera after the train chase overlooks the valley. Match the
+/// server camera rather than starting a local timer that drifts for late joins.
+pub(crate) fn train_overview(session: &ClientGameSession) -> bool {
+    if !session.in_intermission() || session.ready_for_debriefing() {
+        return false;
+    }
+    let Some(mission) = Mission::from_state(&session.cgame.state) else {
+        return false;
+    };
+    let Some(snap) = session.cgame.interpolator.snap() else {
+        return false;
+    };
+    mission.winner == Some(true)
+        && mission
+            .cfg
+            .shots
+            .iter()
+            .find(|shot| shot.team == mission.cfg.team && !shot.follow)
+            .is_some_and(|shot| shot.origin.distance_squared(snap.player_state.origin) < 1.)
+}
+
 /// Use the round clock for both horizons and world fog, including late joins.
 pub(crate) fn displayed_storm(session: &ClientGameSession) -> Option<f32> {
+    if train_overview(session) {
+        return None;
+    }
     let state = &session.cgame.state;
     let mission = Mission::from_state(state)?;
     mission.cfg.fog?;
@@ -755,6 +779,34 @@ mod tests {
         let halfway = et_distance_gain(5000., max_distance);
         assert!(halfway > 0. && halfway < 1.);
         assert_eq!(et_distance_gain(15_000., max_distance), 0.);
+    }
+
+    #[test]
+    fn only_the_train_overview_suppresses_storm_fog() {
+        for (camera, clear) in [([0., -4800., 2500.], true), ([-2700., -110., 1850.], false)] {
+            let mut session = super::ClientGameSession::default();
+            let state = &mut session.cgame.state;
+            state.match_info.map_name = "norddal".into();
+            crate::bridge::mission::fixture(state);
+            state.apply_configstring(
+                922,
+                "norddal 300000 0 0 0 hud 15 45 22016 -9472 waiting 0 0 train-win",
+            );
+            session
+                .cgame
+                .interpolator
+                .push_snapshot(etgold_net::Snapshot {
+                    valid: true,
+                    player_state: etgold_net::PlayerState {
+                        pm_type: etgold_cgame::bg_public::PM_INTERMISSION,
+                        origin: camera.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            assert_eq!(super::train_overview(&session), clear);
+            assert_eq!(super::displayed_storm(&session).is_none(), clear);
+        }
     }
 
     #[test]

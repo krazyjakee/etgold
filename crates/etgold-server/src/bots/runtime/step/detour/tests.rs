@@ -353,6 +353,132 @@ fn corner_legs_run_along_the_edge_not_through_it() {
 }
 
 #[test]
+fn lateral_detour_survives_corner_overshoot_and_partial_path_continuation() {
+    use crate::bots::runtime::vfs_load::direct_fallback_path;
+    use crate::bots::{BotDifficulty, BotLocomotionObservation, BotLocomotionState};
+
+    let mut path = direct_fallback_path(Vec3::ZERO, Vec3::X * 320., 0);
+    path.partial = true;
+    let mut loco = BotLocomotionState::new();
+    loco.set_path(path);
+    let turn = Vec3::new(-6., 64., 0.);
+    let exit = Vec3::new(120., 40., 0.);
+    loco.insert_detour(&[turn, exit]);
+    let mut obs = BotLocomotionObservation::default();
+    for (origin, expected) in [(Vec3::ZERO, turn), (turn, exit)] {
+        obs.origin = origin;
+        let _ = loco.step(&obs, BotDifficulty::Hard, &[], false);
+        assert_eq!(loco.current_waypoint().unwrap().pos, expected);
+        assert!(!loco.take_partial_continuation(1_000));
+    }
+    obs.origin = exit;
+    let _ = loco.step(&obs, BotDifficulty::Hard, &[], false);
+    assert!(loco.take_partial_continuation(1_000));
+}
+
+#[test]
+fn allied_bot_recovers_second_cipher_book_on_open_ground_and_between_trunks() {
+    use crate::bots::EgwObjectiveMap;
+    use crate::bots::runtime::tests::{auto_soldiers, bot_tick};
+    use crate::bots::tests::{empty_tile, make_navmesh, push_quad_poly};
+    use crate::interest::EntityTeam;
+    use crate::objectives::MapObjectives;
+    use etgold_physics::{EgwCollisionWorld, PmoveInput, PmovePlayerState, pmove};
+
+    let entities = r#"
+        { "classname" "egw_carryable" "objective_id" "cipher_book_1"
+          "carryable_id" "books" "team" "allies" "origin" "-320 0 0" "radius" "56" }
+        { "classname" "egw_carryable" "objective_id" "cipher_book_2"
+          "carryable_id" "books" "team" "allies" "origin" "-240 0 0" "radius" "56" }
+        { "classname" "egw_dropoff_zone" "objective_id" "cipher_extraction"
+          "carryable_id" "books" "team" "allies" "count_target" "2"
+          "origin" "360 300 0" "radius" "96" }
+    "#;
+    // Both touch points are off the edge of a coarse mesh that misses the trunks.
+    let mut tile = empty_tile(0, 0);
+    push_quad_poly(
+        &mut tile,
+        0,
+        -400.,
+        -400.,
+        300.,
+        400.,
+        0.,
+        NAV_AREA_WALKABLE,
+        48.,
+    );
+    let mut nav = make_navmesh(vec![tile], [1, 1], vec![]);
+    nav.origin_xy = [-400., -400.];
+    nav.tile_size = 1024.;
+    for forest in [false, true] {
+        let mut map = test_map();
+        map.collision_brushes = vec![solid_box(
+            Vec3::new(-512., -512., -64.),
+            Vec3::new(512., 512., 0.),
+        )];
+        if forest {
+            // Side and rear trunks leave only diagonal gaps around the one ahead.
+            for (x, y) in [(108., 0.), (0., -64.), (0., 64.), (-60., 0.)] {
+                map.collision_brushes.push(solid_box(
+                    Vec3::new(x - 9., y - 9., 0.),
+                    Vec3::new(x + 9., y + 9., 144.),
+                ));
+            }
+        }
+        let world = EgwCollisionWorld::from_manifest(&map, vec![]);
+        let (mut runtime, mut players) = auto_soldiers(&world, 1);
+        runtime.egw_objective_map = Some(EgwObjectiveMap::from_entity_string(entities));
+        let mut objectives = MapObjectives::from_entity_string(entities);
+        let allies = EntityTeam::Allies;
+        let _ = objectives.try_touch_carryable(1, allies, Vec3::X * -240., 0);
+        assert!(objectives.drop_carryable(1, Vec3::X * 360., 500, Some(1)));
+        let mut body = PmovePlayerState {
+            origin: Vec3::Z * 24.125,
+            command_time: 950,
+            ..Default::default()
+        };
+        for tick in 0..200 {
+            players[0].origin = body.origin;
+            players[0].velocity = body.velocity;
+            players[0].view_angles = body.view_angles;
+            let tasks = objectives.bot_carryable_tasks();
+            let ctx = BotWorldContext {
+                navmesh: Some(&nav),
+                carryable_tasks: &tasks,
+                ..bot_tick(&world, &players, tick)
+            };
+            let batch = runtime.step_tick(&ctx, None, None);
+            if tick == 0 {
+                assert_eq!(runtime.debug_job_label(0), "ObjSteal@cipher_book_2");
+            }
+            let cmd = &batch.actions[0].cmd;
+            let input = PmoveInput {
+                server_time: cmd.server_time,
+                angles: Vec3::from_array(cmd.angles.map(|a| etgold_net::short2angle(a as i16))),
+                forward_move: cmd.forward_move,
+                right_move: cmd.right_move,
+                up_move: cmd.up_move,
+                ..Default::default()
+            };
+            pmove(&mut body, &input, &world, &Default::default());
+            let _ = objectives.try_touch_carryable(0, allies, body.origin, ctx.level_time_ms);
+            if objectives
+                .try_deliver_carryable(0, allies, body.origin)
+                .is_some()
+            {
+                break;
+            }
+        }
+        assert!(
+            objectives.is_objective_complete("cipher_book_2"),
+            "forest={forest}, stopped at {:?}, job={}",
+            body.origin,
+            runtime.debug_job_label(0)
+        );
+    }
+}
+
+#[test]
 fn dublon_town_bot_leaves_a_repeated_partial_endpoint_and_reaches_the_flag() {
     run_town_approach(false);
 }

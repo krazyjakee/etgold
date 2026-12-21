@@ -378,23 +378,28 @@ pub fn animate_characters_system(
         if anim_lod == CharacterAnimLod::Frozen && state.ragdoll.owns_pose() {
             state.ragdoll.cancel();
         }
-        let use_impostor = should_use_player_impostor(
-            anim_lod,
-            anim_budget.impostor_silhouette,
-            preview,
-            smooth_animations,
-            state.ragdoll.owns_pose(),
-        ) && materials.is_some();
-
         // Skip characters no view (main camera or shadow cascade) sees after their initial pose
         // has been evaluated at least once (never skip active impostors whose `pivot` is hidden).
-        if !is_impostor_active && !use_impostor && !preview && rig.unseen(&view_vis) {
+        if !is_impostor_active && !preview && rig.unseen(&view_vis) {
             if !ragdoll_allowed && state.ragdoll.owns_pose() {
                 state.ragdoll.cancel();
             }
             continue;
         }
 
+        // Resolve even an active billboard's clips so starting a run restores the skeletal
+        // rig. Native hosts without animation data need smoothed velocity for clip selection.
+        state.update_smoothed_velocity(frametime_ms);
+        let ch = &*rig.character;
+        let clips = PlayerClips::resolve(&state, &ch.animations, ch.script.as_ref());
+        let pose_anim_lod = anim_lod.for_locomotion(dead, clips.idle);
+        let use_impostor = should_use_player_impostor(
+            pose_anim_lod,
+            anim_budget.impostor_silhouette,
+            preview,
+            smooth_animations,
+            state.ragdoll.owns_pose(),
+        ) && materials.is_some();
         if use_impostor {
             stages::sync_player_impostor(
                 entity,
@@ -449,24 +454,15 @@ pub fn animate_characters_system(
             rig.last_headshot = Some(headshot);
         }
 
-        // Resolve missing network animations before the idle freeze and turn-shuffle checks.
-        // Use the same smoothed velocity for clip selection and playback rate.
-        state.update_smoothed_velocity(frametime_ms);
-        let clips = PlayerClips::resolve(state, anims, ch.script.as_ref());
-        // Never freeze moving living skeletal rigs into gliding statues, and never freeze a dead
-        // skeletal rig before its death clip has settled onto a lying-down pose (otherwise a body
-        // that dies or enters view beyond `freeze_distance` freezes upright on frame 0 of
-        // `death_*`). Still skip distant shadow cascades via `anim_lod` above.
-        let dead_settled = dead
-            && dead_part_settled(anims, &state.legs, clips.legs)
-            && dead_part_settled(anims, &state.torso, clips.torso);
-        let pose_anim_lod = if anim_lod == CharacterAnimLod::Frozen
-            && ((dead && !dead_settled)
-                || (!dead && !clips.idle && !anim_budget.impostor_silhouette))
+        // A distant skeletal rig must finish falling before freezing its death pose.
+        let pose_anim_lod = if pose_anim_lod == CharacterAnimLod::Frozen
+            && dead
+            && !(dead_part_settled(anims, &state.legs, clips.legs)
+                && dead_part_settled(anims, &state.torso, clips.torso))
         {
             CharacterAnimLod::Throttled
         } else {
-            anim_lod
+            pose_anim_lod
         };
 
         if pose_anim_lod == CharacterAnimLod::Frozen && !state.ragdoll.owns_pose() {

@@ -919,6 +919,12 @@ pub fn sync_global_fog_system(
     };
     let effective = if let Some(wf) = underwater_fog {
         Some(wf)
+    } else if session
+        .as_deref()
+        .is_some_and(crate::bridge::scenario::train_overview)
+    {
+        // Suppress both the storm and the map haze without changing gameplay limits.
+        enforce_server_fog_limit(None, fog.server_view_limits)
     } else {
         enforce_server_fog_limit(fog.inside_volume.or(scene), fog.server_view_limits).map(
             |mut spec| {

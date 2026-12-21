@@ -414,10 +414,43 @@ pub(super) fn find_wall_detour_budgeted(
         best
     };
 
+    // Adjacent trunks may leave only a diagonal gap. Charge both grounded legs
+    // against the same step budget as the tangent and backoff probes.
+    let probe_gap = |steps_left: &mut i32| {
+        if blocked.fraction >= 1.0 || blocked.fraction * ahead < TURN_SPACING {
+            return None;
+        }
+        let length = TURN_SPACING * std::f32::consts::SQRT_2;
+        let turn_steps = (length / STEP).ceil() as i32;
+        for side in [dir.perp(), -dir.perp()] {
+            if turn_steps > *steps_left {
+                break;
+            }
+            *steps_left -= turn_steps;
+            let diagonal = (dir + side).normalize_or_zero();
+            let Some(turn) = walk_far(world, origin, diagonal, length) else {
+                continue;
+            };
+            let remaining = (target - turn).truncate();
+            let probe = remaining.length().min(clear_dist - TURN_SPACING);
+            let exit_steps = (probe / STEP).ceil() as i32;
+            if exit_steps > *steps_left {
+                break;
+            }
+            *steps_left -= exit_steps;
+            if let Some(exit) = walk_far(world, turn, remaining.normalize_or_zero(), probe) {
+                return Some(vec![turn, exit]);
+            }
+        }
+        None
+    };
+
     let res = if let Some((_, [p, beyond])) =
         probe_tangents(start, MAX_FOLLOW, clear_dist, &mut steps_left)
     {
         Some(vec![p, beyond])
+    } else if let Some(path) = probe_gap(&mut steps_left) {
+        Some(path)
     } else {
         // Both tangents hit side walls (e.g. inside an HQ garage bay or sandbagged corner): back
         // away along the blocking surface normal (or opposite travel direction) until either the

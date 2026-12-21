@@ -41,6 +41,8 @@ pub struct LocomotionStepResult {
 pub struct BotLocomotionState {
     path: Option<NavPath>,
     waypoint_index: usize,
+    /// First ordinary waypoint beyond the collision-probed detour.
+    detour_end: usize,
     smoothed_angles: Vec3,
     angles_initialized: bool,
     sprinting: bool,
@@ -66,6 +68,7 @@ impl BotLocomotionState {
         Self {
             path: None,
             waypoint_index: 0,
+            detour_end: 0,
             smoothed_angles: Vec3::ZERO,
             angles_initialized: false,
             sprinting: false,
@@ -100,10 +103,8 @@ impl BotLocomotionState {
 
     /// Assign a newly planned [`NavPath`] and reset waypoint index & stuck anchor.
     pub fn set_path(&mut self, path: NavPath) {
-        self.waypoint_index = if path.waypoints.len() > 1 { 1 } else { 0 };
-        self.path = Some(path);
+        self.set_path_keeping_stuck(path);
         self.stuck.reset();
-        self.traversal.offmesh.reset();
         self.traversal.breakable.reset();
     }
 
@@ -111,6 +112,7 @@ impl BotLocomotionState {
     /// repaths keep running into the same obstacle still escalates to Tier-3 recovery.
     pub fn set_path_keeping_stuck(&mut self, path: NavPath) {
         self.waypoint_index = if path.waypoints.len() > 1 { 1 } else { 0 };
+        self.detour_end = 0;
         self.path = Some(path);
         self.traversal.offmesh.reset();
     }
@@ -127,6 +129,7 @@ impl BotLocomotionState {
     pub fn clear_path(&mut self) {
         self.path = None;
         self.waypoint_index = 0;
+        self.detour_end = 0;
         self.sprinting = false;
         self.stuck.reset();
         self.recovery_jump_origin = None;
@@ -145,9 +148,11 @@ impl BotLocomotionState {
     /// the partial end and stands there with nothing left to follow.
     #[must_use]
     pub fn partial_path_nearly_consumed(&self) -> bool {
-        self.path
-            .as_ref()
-            .is_some_and(|p| p.partial && self.waypoint_index + 2 >= p.waypoints.len())
+        self.waypoint_index >= self.detour_end
+            && self
+                .path
+                .as_ref()
+                .is_some_and(|p| p.partial && self.waypoint_index + 2 >= p.waypoints.len())
     }
 
     /// Returns `true` (at most once per [`PARTIAL_CONTINUE_INTERVAL_MS`]) when the caller should
@@ -233,6 +238,7 @@ impl BotLocomotionState {
             is_offmesh_exit: false,
         });
         path.waypoints.splice(idx..idx, inserted);
+        self.detour_end = self.detour_end.max(idx) + points.len();
         self.waypoint_index = idx;
         if self.stuck.stalled_ms() < STUCK_TIER2_MS {
             self.stuck.reset();
@@ -381,7 +387,10 @@ impl BotLocomotionState {
                         == 0;
                 // If bumped slightly wide past an intermediate plain-ground corner and already
                 // beside the outgoing leg, advance instead of spinning back to touch the vertex.
+                // A 64u sidestep around a trunk can start inside the 70u overshoot
+                // allowance of its outgoing leg. Only the probed legs are clear.
                 if plain_ground
+                    && self.waypoint_index >= self.detour_end
                     && delta.z.abs() <= 72.0
                     && let Some(next_wp) = self.next_waypoint()
                 {

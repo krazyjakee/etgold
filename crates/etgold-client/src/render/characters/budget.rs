@@ -511,9 +511,8 @@ pub(super) fn character_pose_key_with_smooth(
 
 /// Distance-based character animation LOD tier decision.
 ///
-/// Players are **never** culled or hidden by animation LOD: beyond `freeze_distance` they remain
-/// visible as frozen silhouettes at their exact networked world position, preserving visibility
-/// and hitbox fairness across every hardware tier.
+/// Players are never culled by animation LOD. Beyond `freeze_distance`, moving players still
+/// animate at a reduced cadence while idle players can use a static silhouette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CharacterAnimLod {
     /// Normal projected-radius skinning cadence (eligible for smooth near-field interpolation).
@@ -521,9 +520,21 @@ pub(super) enum CharacterAnimLod {
     /// Distance-throttled skeletal updates ([`THROTTLED_ANIM_BACKLERP_STEPS`], 10 Hz cadence,
     /// coarse aim quantization).
     Throttled,
-    /// Frozen silhouette beyond `freeze_distance`: skips per-frame skeletal re-evaluation once
-    /// posed (re-skins only on alive/dead state transitions or when moving back within range).
+    /// Frozen silhouette beyond `freeze_distance`: skips skeletal re-evaluation until the
+    /// character moves, changes alive/dead state or comes back within range.
     Frozen,
+}
+
+impl CharacterAnimLod {
+    /// Apply before choosing either a billboard or a skeletal pose. Both would otherwise
+    /// freeze a moving player on tiers with impostors enabled.
+    pub(super) fn for_locomotion(self, dead: bool, idle: bool) -> Self {
+        if self == Self::Frozen && !dead && !idle {
+            Self::Throttled
+        } else {
+            self
+        }
+    }
 }
 
 /// Per-tier distance cutoffs governing character animation throttling and freezing.
