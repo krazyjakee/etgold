@@ -568,7 +568,11 @@ fn source_view(entities: &[EntityState], num: Option<i32>) -> SourceView {
     let Some(num) = num else {
         return SourceView::Hidden;
     };
-    match entities.iter().find(|e| e.number == num).map(|e| e.e_type) {
+    match entities
+        .binary_search_by_key(&num, |e| e.number)
+        .ok()
+        .map(|idx| entities[idx].e_type)
+    {
         Some(ET_PLAYER) => SourceView::Player,
         Some(ET_VEHICLE) => SourceView::Vehicle,
         _ => SourceView::Hidden,
@@ -728,17 +732,15 @@ pub fn update_distant_audio(
     if state.engines.is_empty() {
         return;
     }
-    for engine in state.engines.values_mut() {
+    let interpolated = session.cgame.interpolated_entities();
+    for (&num, engine) in &mut state.engines {
         engine.in_snapshot = false;
-    }
-    for e in session.cgame.interpolated_entities() {
-        if e.e_type == ET_VEHICLE
-            && e.origin.is_finite()
-            && let Some(engine) = state.engines.get_mut(&e.number)
-            && !engine.in_snapshot
-        {
-            engine.in_snapshot = true;
-            engine.pos_et = e.origin;
+        if let Ok(idx) = interpolated.binary_search_by_key(&num, |e| e.number) {
+            let e = &interpolated[idx];
+            if e.e_type == ET_VEHICLE && e.origin.is_finite() {
+                engine.in_snapshot = true;
+                engine.pos_et = e.origin;
+            }
         }
     }
 

@@ -35,10 +35,11 @@ mod tests;
 
 pub use alpha_shadows::update_alpha_shadows_system;
 pub use assets::{
-    IBL_CUBEMAP_FACE_SIZE, MAX_ADAPTIVE_PATCH_VERTICES, PBR_SIDECAR_SUBDIR, VisualLabRuntimeAssets,
-    adaptive_patch_subdivisions, build_fallback_hemisphere_cubemap_hdr,
-    build_sky_ibl_cubemap_from_farbox_hdr, ensure_neutral_fallback_image, hdr_sun_radiance_scale,
-    refresh_visual_lab_map_assets_system, resolve_cosmetic_sidecar_image,
+    IBL_CUBEMAP_FACE_SIZE, MAX_ADAPTIVE_PATCH_VERTICES, PBR_SIDECAR_SUBDIR,
+    SkyCeilingTextureStaging, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
+    build_fallback_hemisphere_cubemap_hdr, build_sky_ibl_cubemap_from_farbox_hdr,
+    ensure_neutral_fallback_image, hdr_sun_radiance_scale, refresh_visual_lab_map_assets_system,
+    resolve_cosmetic_sidecar_image,
 };
 pub use camera::apply_visual_lab_camera_system;
 pub use config::{

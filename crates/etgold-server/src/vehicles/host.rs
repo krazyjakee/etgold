@@ -29,7 +29,8 @@ pub(in crate::vehicles) use world_effects::UNDERWATER_DAMAGE;
 #[cfg(test)]
 pub(in crate::vehicles) use world_effects::{MOD_FALLING, MOD_WATER, fall_damage};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::{Index, IndexMut};
 use std::sync::Arc;
 
 use etgold_models::animscript::PlayerAnimSet;
@@ -207,10 +208,289 @@ impl SparseInterpDelayTable {
     }
 }
 
+/// Dense client-slot player storage (`Vec<Option<(i32, NativePlayer)>>` for slots
+/// `0..NATIVE_MAX_CLIENTS` plus a `BTreeMap` fallback for out-of-range test IDs) with a
+/// maintained sorted `active_client_ids` index for `O(1)` lookup and deterministic allocation-free
+/// iteration.
+#[derive(Debug, Default)]
+pub(in crate::vehicles) struct DensePlayerMap {
+    slots: Vec<Option<(i32, NativePlayer)>>,
+    active_client_ids: Vec<i32>,
+    overflow: BTreeMap<i32, NativePlayer>,
+}
+
+impl DensePlayerMap {
+    #[must_use]
+    pub(in crate::vehicles) fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    #[must_use]
+    pub(in crate::vehicles) fn len(&self) -> usize {
+        self.active_client_ids.len()
+    }
+
+    #[inline]
+    #[must_use]
+    pub(in crate::vehicles) fn is_empty(&self) -> bool {
+        self.active_client_ids.is_empty()
+    }
+
+    /// Sorted ascending slice of all currently connected client numbers.
+    #[inline]
+    #[must_use]
+    pub(in crate::vehicles) fn active_client_ids(&self) -> &[i32] {
+        &self.active_client_ids
+    }
+
+    pub(in crate::vehicles) fn clear(&mut self) {
+        self.slots.clear();
+        self.active_client_ids.clear();
+        self.overflow.clear();
+    }
+
+    #[inline]
+    #[must_use]
+    pub(in crate::vehicles) fn contains_key(&self, client_num: &i32) -> bool {
+        self.get(client_num).is_some()
+    }
+
+    #[inline]
+    #[must_use]
+    pub(in crate::vehicles) fn get(&self, client_num: &i32) -> Option<&NativePlayer> {
+        let cid = *client_num;
+        if let Ok(slot) = usize::try_from(cid)
+            && slot < crate::config::NATIVE_MAX_CLIENTS
+        {
+            return self
+                .slots
+                .get(slot)
+                .and_then(Option::as_ref)
+                .map(|(_, p)| p);
+        }
+        self.overflow.get(&cid)
+    }
+
+    #[inline]
+    #[must_use]
+    fn get_entry(&self, client_num: i32) -> Option<(&i32, &NativePlayer)> {
+        if let Ok(slot) = usize::try_from(client_num)
+            && slot < crate::config::NATIVE_MAX_CLIENTS
+        {
+            return self
+                .slots
+                .get(slot)
+                .and_then(Option::as_ref)
+                .map(|(cid, p)| (cid, p));
+        }
+        self.overflow.get_key_value(&client_num)
+    }
+
+    #[inline]
+    #[must_use]
+    pub(in crate::vehicles) fn get_mut(&mut self, client_num: &i32) -> Option<&mut NativePlayer> {
+        let cid = *client_num;
+        if let Ok(slot) = usize::try_from(cid)
+            && slot < crate::config::NATIVE_MAX_CLIENTS
+        {
+            return self
+                .slots
+                .get_mut(slot)
+                .and_then(Option::as_mut)
+                .map(|(_, p)| p);
+        }
+        self.overflow.get_mut(&cid)
+    }
+
+    pub(in crate::vehicles) fn insert(
+        &mut self,
+        client_num: i32,
+        player: NativePlayer,
+    ) -> Option<NativePlayer> {
+        let prev = if let Ok(slot) = usize::try_from(client_num)
+            && slot < crate::config::NATIVE_MAX_CLIENTS
+        {
+            if self.slots.len() <= slot {
+                self.slots.resize_with(slot + 1, || None);
+            }
+            self.slots[slot]
+                .replace((client_num, player))
+                .map(|(_, p)| p)
+        } else {
+            self.overflow.insert(client_num, player)
+        };
+        if prev.is_none()
+            && let Err(pos) = self.active_client_ids.binary_search(&client_num)
+        {
+            self.active_client_ids.insert(pos, client_num);
+        }
+        prev
+    }
+
+    pub(in crate::vehicles) fn remove(&mut self, client_num: &i32) -> Option<NativePlayer> {
+        let cid = *client_num;
+        let prev = if let Ok(slot) = usize::try_from(cid)
+            && slot < crate::config::NATIVE_MAX_CLIENTS
+        {
+            self.slots
+                .get_mut(slot)
+                .and_then(Option::take)
+                .map(|(_, p)| p)
+        } else {
+            self.overflow.remove(&cid)
+        };
+        if prev.is_some()
+            && let Ok(pos) = self.active_client_ids.binary_search(&cid)
+        {
+            self.active_client_ids.remove(pos);
+        }
+        prev
+    }
+
+    #[cfg(test)]
+    pub(in crate::vehicles) fn retain(
+        &mut self,
+        mut f: impl FnMut(&i32, &mut NativePlayer) -> bool,
+    ) {
+        for slot in &mut self.slots {
+            if let Some((cid, p)) = slot.as_mut()
+                && !f(cid, p)
+            {
+                *slot = None;
+            }
+        }
+        self.overflow.retain(|cid, p| f(cid, p));
+        let slots = &self.slots;
+        let overflow = &self.overflow;
+        self.active_client_ids.retain(|&cid| {
+            if let Ok(slot) = usize::try_from(cid)
+                && slot < crate::config::NATIVE_MAX_CLIENTS
+            {
+                slots.get(slot).and_then(Option::as_ref).is_some()
+            } else {
+                overflow.contains_key(&cid)
+            }
+        });
+    }
+
+    #[inline]
+    pub(in crate::vehicles) fn keys(&self) -> std::slice::Iter<'_, i32> {
+        self.active_client_ids.iter()
+    }
+
+    #[inline]
+    pub(in crate::vehicles) fn iter(&self) -> DensePlayerIter<'_> {
+        DensePlayerIter {
+            ids: self.active_client_ids.iter(),
+            map: self,
+        }
+    }
+
+    #[inline]
+    pub(in crate::vehicles) fn iter_mut(&mut self) -> DensePlayerIterMut<'_> {
+        DensePlayerIterMut {
+            slots: self.slots.iter_mut(),
+            overflow: self.overflow.iter_mut(),
+        }
+    }
+
+    #[inline]
+    pub(in crate::vehicles) fn values(&self) -> impl Iterator<Item = &NativePlayer> {
+        self.iter().map(|(_, p)| p)
+    }
+
+    #[inline]
+    pub(in crate::vehicles) fn values_mut(&mut self) -> impl Iterator<Item = &mut NativePlayer> {
+        self.iter_mut().map(|(_, p)| p)
+    }
+}
+
+pub(in crate::vehicles) struct DensePlayerIter<'a> {
+    ids: std::slice::Iter<'a, i32>,
+    map: &'a DensePlayerMap,
+}
+
+impl<'a> Iterator for DensePlayerIter<'a> {
+    type Item = (&'a i32, &'a NativePlayer);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        for &cid in &mut self.ids {
+            if let Some(entry) = self.map.get_entry(cid) {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.ids.size_hint()
+    }
+}
+
+pub(in crate::vehicles) struct DensePlayerIterMut<'a> {
+    slots: std::slice::IterMut<'a, Option<(i32, NativePlayer)>>,
+    overflow: std::collections::btree_map::IterMut<'a, i32, NativePlayer>,
+}
+
+impl<'a> Iterator for DensePlayerIterMut<'a> {
+    type Item = (&'a i32, &'a mut NativePlayer);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        for slot in &mut self.slots {
+            if let Some((cid, p)) = slot.as_mut() {
+                return Some((&*cid, p));
+            }
+        }
+        self.overflow.next()
+    }
+}
+
+impl<'a> IntoIterator for &'a DensePlayerMap {
+    type Item = (&'a i32, &'a NativePlayer);
+    type IntoIter = DensePlayerIter<'a>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut DensePlayerMap {
+    type Item = (&'a i32, &'a mut NativePlayer);
+    type IntoIter = DensePlayerIterMut<'a>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl Index<&i32> for DensePlayerMap {
+    type Output = NativePlayer;
+
+    #[inline]
+    fn index(&self, index: &i32) -> &Self::Output {
+        self.get(index)
+            .expect("no player entry found for client_num")
+    }
+}
+
+impl IndexMut<&i32> for DensePlayerMap {
+    #[inline]
+    fn index_mut(&mut self, index: &i32) -> &mut Self::Output {
+        self.get_mut(index)
+            .expect("no player entry found for client_num")
+    }
+}
+
 /// Pure-Rust Native game host with multi-crew drivable vehicles.
 #[derive(Debug)]
 pub struct NativeVehicleGameHost {
-    pub(in crate::vehicles) players: HashMap<i32, NativePlayer>,
+    pub(in crate::vehicles) players: DensePlayerMap,
     loadout_limits: Option<loadout_limits::LoadoutLimits>,
     pub(in crate::vehicles) vehicles: Vec<ServerVehicle>,
     pub(in crate::vehicles) vehicle_defs: LoadedVehicleDefs,
@@ -287,7 +567,7 @@ impl NativeVehicleGameHost {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            players: HashMap::new(),
+            players: DensePlayerMap::new(),
             loadout_limits: None,
             vehicles: Vec::new(),
             vehicle_defs: LoadedVehicleDefs::with_builtins(),
@@ -747,6 +1027,7 @@ impl NativeVehicleGameHost {
         for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
             let es = vehicle.to_entity_state(level_time);
             let team = self.vehicle_effective_team(vehicle);
+            let (occ_buf, occ_len) = vehicle.exposed_occupants_inline();
             let tracked = TrackedEntity::new(
                 es,
                 team,
@@ -754,7 +1035,7 @@ impl NativeVehicleGameHost {
                 vehicle.spec.hull_mins,
                 vehicle.spec.hull_maxs,
             )
-            .with_vehicle(vehicle.exposed_occupants());
+            .with_vehicle(occ_buf[..usize::from(occ_len)].iter().copied());
             out.push(tracked);
         }
 
@@ -763,7 +1044,7 @@ impl NativeVehicleGameHost {
         // `misc_mg42` guns and tripods (S3).
         self.append_mg42_tracked_entities(out);
         // Game manager and `target_speaker`s (#194).
-        out.extend(self.world_ent_tracked());
+        self.append_world_ent_tracked(out);
         // Map objective models and solid-box colliders (S2).
         // Objective render models (non-zero `modelindex`) are broadcast so landmarks such as the
         // radar dish or a blown bridge read from anywhere; collider boxes stay distance-culled.

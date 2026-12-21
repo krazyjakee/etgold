@@ -23,9 +23,10 @@
 import bevy_pbr::render::{
     mesh_functions,
     mesh_view_bindings::view,
-    pbr_functions::alpha_discard,
     view_transformations::position_world_to_clip,
 };
+@if(MAY_DISCARD)
+import bevy_pbr::render::pbr_functions::alpha_discard;
 
 @if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
 import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
@@ -142,6 +143,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         world_from_local,
         vec4<f32>(v.position, 1.0),
     ).xyz;
+@if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     var world_normal = vec3<f32>(0.0, 1.0, 0.0);
 @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
 @if(VERTEX_NORMALS) {
@@ -155,8 +157,8 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 @if(VERTEX_UVS_A) {
     out_uv = v.uv;
 }
+@if(VERTEX_UVS_B)
     var horizon_factor = 1.0;
-    var cam_dist = length(view.world_position - world_pos);
 
     if tile_size > 1.0 {
         let patch_size = max(length(world_from_local[0].xyz), 1.0);
@@ -203,12 +205,15 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         let hd = sample_tile_height_data(tile_uv);
         world_pos = vec3<f32>(morphed_xz.x, hd.x, morphed_xz.z);
 
+@if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
         let nz_et = sqrt(max(1.0 - hd.y * hd.y - hd.z * hd.z, 0.0001));
         // Z-up `(nx, ny, nz)` -> Bevy Y-up `(nx, nz, -ny)`.
         world_normal = normalize(vec3<f32>(hd.y, nz_et, -hd.z));
+}
         out_uv = tile_uv;
+@if(VERTEX_UVS_B) {
         horizon_factor = clamp(hd.w, 0.25, 1.0);
-        cam_dist = length(view.world_position - world_pos);
+}
     }
 
     out.world_position = vec4<f32>(world_pos, 1.0);
@@ -228,6 +233,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     out.uv = out_uv;
 }
 @if(VERTEX_UVS_B) {
+    let cam_dist = length(view.world_position - world_pos);
     out.uv_b = vec2<f32>(horizon_factor, cam_dist);
 }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX) {
@@ -338,10 +344,216 @@ struct EgwLayerSample {
     orm: vec2<f32>,
 }
 
+struct EgwHexTap {
+    uv: vec2<f32>,
+    gdx: vec2<f32>,
+    gdy: vec2<f32>,
+    cs: vec2<f32>,
+    w: f32,
+}
+
+// Cached stochastic Hex-Tiling evaluation for the primary projection axis so active splat layers
+// sharing the same `layer_scale` reuse the hex lattice, cell hashes, trig rotations, and rotated
+// gradients without recomputing them per layer.
+struct EgwHexCache {
+    scale: f32,
+    full: bool,
+    dom_idx: u32,
+    inv_w_sum: f32,
+    t0: EgwHexTap,
+    t1: EgwHexTap,
+    t2: EgwHexTap,
+}
+
+fn egw_build_hex_tap(
+    uv: vec2<f32>,
+    duv_dx: vec2<f32>,
+    duv_dy: vec2<f32>,
+    v: vec2<f32>,
+    w: f32,
+) -> EgwHexTap {
+    let h = egw_hex_hash(v);
+    let ang = h.z * 6.2831853;
+    let cs = vec2<f32>(cos(ang), sin(ang));
+    return EgwHexTap(
+        egw_hex_vertex_uv(uv, v, h, cs),
+        egw_rot_grad(duv_dx, cs),
+        egw_rot_grad(duv_dy, cs),
+        cs,
+        w,
+    );
+}
+
+fn egw_eval_hex_cache(
+    uv: vec2<f32>,
+    duv_dx: vec2<f32>,
+    duv_dy: vec2<f32>,
+    scale: f32,
+    single_tap_hex: bool,
+    hex_min_w: f32,
+) -> EgwHexCache {
+    let hex = egw_hex_lattice(uv);
+    var dom_idx = 0u;
+    if hex.w.y >= hex.w.x && hex.w.y >= hex.w.z {
+        dom_idx = 1u;
+    } else if hex.w.z >= hex.w.x && hex.w.z >= hex.w.y {
+        dom_idx = 2u;
+    }
+
+    var out: EgwHexCache;
+    out.scale = scale;
+    out.full = !single_tap_hex;
+    out.dom_idx = dom_idx;
+
+    if single_tap_hex {
+        if dom_idx == 0u {
+            out.t0 = egw_build_hex_tap(uv, duv_dx, duv_dy, hex.v1, 1.0);
+        } else if dom_idx == 1u {
+            out.t1 = egw_build_hex_tap(uv, duv_dx, duv_dy, hex.v2, 1.0);
+        } else {
+            out.t2 = egw_build_hex_tap(uv, duv_dx, duv_dy, hex.v3, 1.0);
+        }
+        out.inv_w_sum = 1.0;
+        return out;
+    }
+
+    var w_sum = 0.0;
+    if hex.w.x > hex_min_w {
+        out.t0 = egw_build_hex_tap(uv, duv_dx, duv_dy, hex.v1, hex.w.x);
+        w_sum += hex.w.x;
+    }
+    if hex.w.y > hex_min_w {
+        out.t1 = egw_build_hex_tap(uv, duv_dx, duv_dy, hex.v2, hex.w.y);
+        w_sum += hex.w.y;
+    }
+    if hex.w.z > hex_min_w {
+        out.t2 = egw_build_hex_tap(uv, duv_dx, duv_dy, hex.v3, hex.w.z);
+        w_sum += hex.w.z;
+    }
+    out.inv_w_sum = 1.0 / max(w_sum, 1e-5);
+    return out;
+}
+
+fn egw_sample_hex_cached(
+    albedo_tex: texture_2d<f32>,
+    normal_tex: texture_2d<f32>,
+    orm_tex: texture_2d<f32>,
+    ev: EgwHexCache,
+    single_tap_hex: bool,
+    sample_normal: bool,
+    sample_orm: bool,
+    base_roughness: f32,
+) -> EgwLayerSample {
+    var out: EgwLayerSample;
+    if single_tap_hex {
+        var tap = ev.t0;
+        if ev.dom_idx == 1u {
+            tap = ev.t1;
+        } else if ev.dom_idx == 2u {
+            tap = ev.t2;
+        }
+        out.albedo = textureSampleGrad(albedo_tex, egw_layer_sampler, tap.uv, tap.gdx, tap.gdy).rgb;
+        if sample_normal {
+            let tn = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, tap.uv, tap.gdx, tap.gdy).rg,
+            );
+            out.normal = vec3<f32>(
+                tn.x * tap.cs.x + tn.y * tap.cs.y,
+                -tn.x * tap.cs.y + tn.y * tap.cs.x,
+                tn.z,
+            );
+        } else {
+            out.normal = vec3<f32>(0.0, 0.0, 1.0);
+        }
+        if sample_orm {
+            out.orm = textureSampleGrad(orm_tex, egw_layer_sampler, tap.uv, tap.gdx, tap.gdy).rg;
+        } else {
+            out.orm = vec2<f32>(1.0, base_roughness);
+        }
+        return out;
+    }
+
+    var acc_col = vec3<f32>(0.0);
+    var acc_n = vec3<f32>(0.0);
+    var acc_orm = vec2<f32>(0.0);
+
+    if ev.t0.w > 0.0 {
+        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, ev.t0.uv, ev.t0.gdx, ev.t0.gdy).rgb
+            * ev.t0.w;
+        if sample_normal {
+            let tn = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, ev.t0.uv, ev.t0.gdx, ev.t0.gdy).rg,
+            );
+            acc_n += vec3<f32>(
+                tn.x * ev.t0.cs.x + tn.y * ev.t0.cs.y,
+                -tn.x * ev.t0.cs.y + tn.y * ev.t0.cs.x,
+                tn.z,
+            ) * ev.t0.w;
+        }
+        if sample_orm {
+            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, ev.t0.uv, ev.t0.gdx, ev.t0.gdy).rg
+                * ev.t0.w;
+        }
+    }
+    if ev.t1.w > 0.0 {
+        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, ev.t1.uv, ev.t1.gdx, ev.t1.gdy).rgb
+            * ev.t1.w;
+        if sample_normal {
+            let tn = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, ev.t1.uv, ev.t1.gdx, ev.t1.gdy).rg,
+            );
+            acc_n += vec3<f32>(
+                tn.x * ev.t1.cs.x + tn.y * ev.t1.cs.y,
+                -tn.x * ev.t1.cs.y + tn.y * ev.t1.cs.x,
+                tn.z,
+            ) * ev.t1.w;
+        }
+        if sample_orm {
+            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, ev.t1.uv, ev.t1.gdx, ev.t1.gdy).rg
+                * ev.t1.w;
+        }
+    }
+    if ev.t2.w > 0.0 {
+        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, ev.t2.uv, ev.t2.gdx, ev.t2.gdy).rgb
+            * ev.t2.w;
+        if sample_normal {
+            let tn = unpack_tangent_normal(
+                textureSampleGrad(normal_tex, egw_layer_sampler, ev.t2.uv, ev.t2.gdx, ev.t2.gdy).rg,
+            );
+            acc_n += vec3<f32>(
+                tn.x * ev.t2.cs.x + tn.y * ev.t2.cs.y,
+                -tn.x * ev.t2.cs.y + tn.y * ev.t2.cs.x,
+                tn.z,
+            ) * ev.t2.w;
+        }
+        if sample_orm {
+            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, ev.t2.uv, ev.t2.gdx, ev.t2.gdy).rg
+                * ev.t2.w;
+        }
+    }
+
+    out.albedo = acc_col * ev.inv_w_sum;
+    if sample_normal {
+        let n_len_sq = dot(acc_n, acc_n);
+        out.normal = select(
+            vec3<f32>(0.0, 0.0, 1.0),
+            acc_n * inverseSqrt(max(n_len_sq, 1e-6)),
+            n_len_sq > 1e-6,
+        );
+    } else {
+        out.normal = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    if sample_orm {
+        out.orm = acc_orm * ev.inv_w_sum;
+    } else {
+        out.orm = vec2<f32>(1.0, base_roughness);
+    }
+    return out;
+}
+
 // Fused per-layer albedo + optional tangent-space normal + optional packed ORM sample at world
-// position `et_xy`, computing the stochastic Hex-Tiling lattice, cell hashes, trig rotations, and
-// rotated UV gradients once per layer instead of repeating them separately for albedo, normal, and
-// ORM (#153).
+// position `et_xy`, computing or reusing the stochastic Hex-Tiling lattice, cell hashes, trig
+// rotations, and rotated UV gradients (#153).
 fn egw_sample_layer_grad(
     albedo_tex: texture_2d<f32>,
     normal_tex: texture_2d<f32>,
@@ -356,6 +568,8 @@ fn egw_sample_layer_grad(
     sample_orm: bool,
     base_roughness: f32,
     hex_min_w: f32,
+    use_cache: bool,
+    hex_cache: ptr<function, EgwHexCache>,
 ) -> EgwLayerSample {
     let inv_s = 1.0 / max(scale, 1.0);
     let uv = et_xy * inv_s;
@@ -380,124 +594,25 @@ fn egw_sample_layer_grad(
         return out;
     }
 
-    let hex = egw_hex_lattice(uv);
-    if single_tap_hex {
-        var v_dom = hex.v1;
-        if hex.w.y >= hex.w.x && hex.w.y >= hex.w.z {
-            v_dom = hex.v2;
-        } else if hex.w.z >= hex.w.x && hex.w.z >= hex.w.y {
-            v_dom = hex.v3;
-        }
-        let h = egw_hex_hash(v_dom);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, v_dom, h, cs);
-        let gdx = egw_rot_grad(duv_dx, cs);
-        let gdy = egw_rot_grad(duv_dy, cs);
-        out.albedo = textureSampleGrad(albedo_tex, egw_layer_sampler, u, gdx, gdy).rgb;
-        if sample_normal {
-            let tn = unpack_tangent_normal(
-                textureSampleGrad(normal_tex, egw_layer_sampler, u, gdx, gdy).rg,
-            );
-            out.normal = vec3<f32>(
-                tn.x * cs.x + tn.y * cs.y,
-                -tn.x * cs.y + tn.y * cs.x,
-                tn.z,
-            );
-        } else {
-            out.normal = vec3<f32>(0.0, 0.0, 1.0);
-        }
-        if sample_orm {
-            out.orm = textureSampleGrad(orm_tex, egw_layer_sampler, u, gdx, gdy).rg;
-        } else {
-            out.orm = vec2<f32>(1.0, base_roughness);
-        }
-        return out;
-    }
-    var acc_col = vec3<f32>(0.0);
-    var acc_n = vec3<f32>(0.0);
-    var acc_orm = vec2<f32>(0.0);
-    var w_sum = 0.0;
-
-    if hex.w.x > hex_min_w {
-        let h = egw_hex_hash(hex.v1);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v1, h, cs);
-        let gdx = egw_rot_grad(duv_dx, cs);
-        let gdy = egw_rot_grad(duv_dy, cs);
-        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, u, gdx, gdy).rgb * hex.w.x;
-        if sample_normal {
-            let tn = unpack_tangent_normal(
-                textureSampleGrad(normal_tex, egw_layer_sampler, u, gdx, gdy).rg,
-            );
-            acc_n += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z)
-                * hex.w.x;
-        }
-        if sample_orm {
-            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, u, gdx, gdy).rg * hex.w.x;
-        }
-        w_sum += hex.w.x;
-    }
-    if hex.w.y > hex_min_w {
-        let h = egw_hex_hash(hex.v2);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v2, h, cs);
-        let gdx = egw_rot_grad(duv_dx, cs);
-        let gdy = egw_rot_grad(duv_dy, cs);
-        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, u, gdx, gdy).rgb * hex.w.y;
-        if sample_normal {
-            let tn = unpack_tangent_normal(
-                textureSampleGrad(normal_tex, egw_layer_sampler, u, gdx, gdy).rg,
-            );
-            acc_n += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z)
-                * hex.w.y;
-        }
-        if sample_orm {
-            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, u, gdx, gdy).rg * hex.w.y;
-        }
-        w_sum += hex.w.y;
-    }
-    if hex.w.z > hex_min_w {
-        let h = egw_hex_hash(hex.v3);
-        let ang = h.z * 6.2831853;
-        let cs = vec2<f32>(cos(ang), sin(ang));
-        let u = egw_hex_vertex_uv(uv, hex.v3, h, cs);
-        let gdx = egw_rot_grad(duv_dx, cs);
-        let gdy = egw_rot_grad(duv_dy, cs);
-        acc_col += textureSampleGrad(albedo_tex, egw_layer_sampler, u, gdx, gdy).rgb * hex.w.z;
-        if sample_normal {
-            let tn = unpack_tangent_normal(
-                textureSampleGrad(normal_tex, egw_layer_sampler, u, gdx, gdy).rg,
-            );
-            acc_n += vec3<f32>(tn.x * cs.x + tn.y * cs.y, -tn.x * cs.y + tn.y * cs.x, tn.z)
-                * hex.w.z;
-        }
-        if sample_orm {
-            acc_orm += textureSampleGrad(orm_tex, egw_layer_sampler, u, gdx, gdy).rg * hex.w.z;
-        }
-        w_sum += hex.w.z;
-    }
-
-    let inv_w = 1.0 / max(w_sum, 1e-5);
-    out.albedo = acc_col * inv_w;
-    if sample_normal {
-        let n_len_sq = dot(acc_n, acc_n);
-        out.normal = select(
-            vec3<f32>(0.0, 0.0, 1.0),
-            acc_n * inverseSqrt(max(n_len_sq, 1e-6)),
-            n_len_sq > 1e-6,
-        );
+    var ev: EgwHexCache;
+    if use_cache && (*hex_cache).scale == scale && (single_tap_hex || (*hex_cache).full) {
+        ev = *hex_cache;
     } else {
-        out.normal = vec3<f32>(0.0, 0.0, 1.0);
+        ev = egw_eval_hex_cache(uv, duv_dx, duv_dy, scale, single_tap_hex, hex_min_w);
+        if use_cache {
+            *hex_cache = ev;
+        }
     }
-    if sample_orm {
-        out.orm = acc_orm * inv_w;
-    } else {
-        out.orm = vec2<f32>(1.0, base_roughness);
-    }
-    return out;
+    return egw_sample_hex_cached(
+        albedo_tex,
+        normal_tex,
+        orm_tex,
+        ev,
+        single_tap_hex,
+        sample_normal,
+        sample_orm,
+        base_roughness,
+    );
 }
 
 // ET Z-up coordinates. Use the same stochastic rotations and gradients for all
@@ -521,6 +636,7 @@ fn sample_terrain_layer(
     sample_orm: bool,
     base_roughness: f32,
     hex_min_w: f32,
+    hex_cache: ptr<function, EgwHexCache>,
 ) -> EgwLayerSample {
     var result: EgwLayerSample;
     var primary_axis = 2u;
@@ -548,10 +664,13 @@ fn sample_terrain_layer(
             gx = proj.dx.xz;
             gy = proj.dy.xz;
         }
+        let is_primary = axis == primary_axis;
         let layer = egw_sample_layer_grad(
             albedo_tex, normal_tex, orm_tex, uv, gx, gy, scale, anti_tile,
-            single_tap_hex || (axis != primary_axis),
+            single_tap_hex || !is_primary,
             sample_normal, sample_orm, base_roughness, hex_min_w,
+            is_primary,
+            hex_cache,
         );
         result.albedo += layer.albedo * weight;
         result.orm += layer.orm * weight;
@@ -603,19 +722,20 @@ fn fragment(
 
     // Enable stochastic Hex-Tiling at all distances when `info.y > 0` (ETGold preset), and ramp
     // subtle macro soil/pasture variation in across `EGW_COARSE_RAMP_START..END`.
-    let frag_dist = length(view.world_position - in.world_position.xyz);
     let anti_tile = egw_terrain.info.y > 0.001;
+@if(VERTEX_UVS_B)
+    let horizon_factor = clamp(in.uv_b.x, 0.25, 1.0);
+@if(VERTEX_UVS_B)
+    let cam_dist = max(in.uv_b.y, 0.0);
+@if(!VERTEX_UVS_B)
+    let horizon_factor = 1.0;
+@if(!VERTEX_UVS_B)
+    let cam_dist = length(view.world_position - in.world_position.xyz);
     let macro_mix = select(
         0.0,
-        smoothstep(EGW_COARSE_RAMP_START, EGW_COARSE_RAMP_END, frag_dist),
+        smoothstep(EGW_COARSE_RAMP_START, EGW_COARSE_RAMP_END, cam_dist),
         anti_tile,
     );
-    var horizon_factor = 1.0;
-    var cam_dist = frag_dist;
-@if(VERTEX_UVS_B) {
-    horizon_factor = clamp(in.uv_b.x, 0.25, 1.0);
-    cam_dist = max(in.uv_b.y, 0.0);
-}
     let pbr_fade = 1.0 - smoothstep(EGW_PBR_FADE_START, EGW_PBR_FADE_END, cam_dist);
     // Fade triplanar blending back to planar `(0, 0, 1)` past `EGW_PBR_FADE_END` and drop
     // negligible triplanar axes (`< 0.04`), renormalizing the remaining weights.
@@ -674,6 +794,8 @@ fn fragment(
     var blended_gradient = vec3<f32>(0.0);
     var blended_ao = 0.0;
     var blended_roughness = 0.0;
+    var hex_cache: EgwHexCache;
+    hex_cache.scale = -1.0;
 
     if nw.x > 0.01 {
         let want_n = pbr_active && nw.x > 0.04 && (pbr_bits & 1u) != 0u;
@@ -690,6 +812,7 @@ fn fragment(
             want_o,
             base_roughness,
             hex_min_w,
+            &hex_cache,
         );
         albedo += s0.albedo * egw_terrain.layer_tint[0].rgb * nw.x;
         blended_gradient += s0.normal * nw.x;
@@ -711,6 +834,7 @@ fn fragment(
             want_o,
             base_roughness,
             hex_min_w,
+            &hex_cache,
         );
         albedo += s1.albedo * egw_terrain.layer_tint[1].rgb * nw.y;
         blended_gradient += s1.normal * nw.y;
@@ -732,6 +856,7 @@ fn fragment(
             want_o,
             base_roughness,
             hex_min_w,
+            &hex_cache,
         );
         albedo += s2.albedo * egw_terrain.layer_tint[2].rgb * nw.z;
         blended_gradient += s2.normal * nw.z;
@@ -753,6 +878,7 @@ fn fragment(
             want_o,
             base_roughness,
             hex_min_w,
+            &hex_cache,
         );
         albedo += s3.albedo * egw_terrain.layer_tint[3].rgb * nw.w;
         blended_gradient += s3.normal * nw.w;
@@ -793,11 +919,15 @@ fn fragment(
 
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0) * pbr_input.material.base_color;
 
+@if(MAY_DISCARD) {
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
-        pbr_input.material.base_color
+        pbr_input.material.base_color,
     );
+} @else {
+    pbr_input.material.base_color.a = 1.0;
+}
 
 @if(PREPASS_PIPELINE) {
     return deferred_output(in, pbr_input);

@@ -5,7 +5,9 @@ use bevy::prelude::*;
 use super::super::gibs::{
     GIB_SPRAY_SCALE, emit_gore_spray, launch_gib_burst_chunks, nearest_gib_models, spawn_gib_chunk,
 };
-use super::super::pools::{BurstArchetype, BurstEmitter, TransientVfxRings, track_capped};
+use super::super::pools::{
+    BurstArchetype, BurstEmitter, DebrisEmitter, TransientVfxRings, track_capped,
+};
 use super::super::presets::{
     BLOOD_CHARRED_BITS_CAPACITY, BLOOD_CHARRED_BITS_COUNT, GIB_BURNT_BITS_CAPACITY,
 };
@@ -111,7 +113,7 @@ pub(super) fn spawn_impact_sparks(
     quality: VfxQuality,
     gore: GoreSettings,
     combat_debris: bool,
-    debris_count: &mut usize,
+    debris: &mut DebrisEmitter<'_, '_, '_>,
     pos: Vec3,
     normal: Vec3,
     surface: ImpactSurface,
@@ -151,7 +153,7 @@ pub(super) fn spawn_impact_sparks(
     }
     // Surface-matched impact particles (`CG_AddCommonImpact` per sound surface): only metal sparks;
     // stone puffs dust, wood splinters, dirt throws clods, snow puffs white, glass shatters.
-    for (archetype, handle, base) in impact_bursts(presets, surface) {
+    for (archetype, handle, base) in impact_bursts(presets, surface).into_iter().flatten() {
         bursts.emit(
             commands,
             archetype,
@@ -162,7 +164,7 @@ pub(super) fn spawn_impact_sparks(
         );
     }
     if combat_debris {
-        spawn_impact_chips(commands, presets, surface, pos, up, debris_count);
+        spawn_impact_chips(commands, presets, surface, pos, up, debris);
     }
 }
 

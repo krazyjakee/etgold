@@ -10,7 +10,6 @@
 //! owns timing and rendering. Missing VFS art just leaves the icon slot empty.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::MeansOfDeath;
@@ -24,7 +23,7 @@ use crate::ui::state::{
     BigPopupKind, BigPopupRequest, CvarStore, HudViewModel, ObituaryInfo, PopupKind, PopupRequest,
     UiScreen, XpGainRequest,
 };
-use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image, vfs_image_bundle};
+use crate::ui::vfs_assets::{AsyncUiImageBatchLoader, UiVfsImages, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
 mod feed;
@@ -104,6 +103,7 @@ impl Plugin for PopupsPlugin {
             register_popup_cvars(&mut cvars);
         }
         app.init_resource::<PopupState>()
+            .init_resource::<ExtraHudImagesLoader>()
             .add_systems(
                 Startup,
                 spawn_popup_roots_system.after(crate::ui::hud::spawn_hud_system),
@@ -112,6 +112,7 @@ impl Plugin for PopupsPlugin {
                 Update,
                 (
                     load_extra_hud_images_system
+                        .run_if(should_load_extra_hud_images)
                         .after(crate::ui::vfs_assets::load_ui_vfs_assets_system)
                         .before(crate::ui::vfs_assets::apply_vfs_image_slots_system),
                     update_popups_system
@@ -151,25 +152,29 @@ fn timing(cvars: &CvarStore, feed: &str, stay: &str, fade: &str, d: [i32; 3]) ->
     }
 }
 
-/// Loads [`EXTRA_HUD_IMAGES`] into [`UiVfsImages`] whenever the VFS is (re)mounted.
+#[derive(Resource, Default)]
+struct ExtraHudImagesLoader(AsyncUiImageBatchLoader);
+
+fn should_load_extra_hud_images(
+    vfs: Option<Res<MapVfsResource>>,
+    loader: Res<ExtraHudImagesLoader>,
+) -> bool {
+    loader.0.needs_run(vfs.as_deref())
+}
+
+/// Loads [`EXTRA_HUD_IMAGES`] into [`UiVfsImages`] off-thread whenever the VFS is (re)mounted.
 fn load_extra_hud_images_system(
     vfs: Option<Res<MapVfsResource>>,
     mut images: ResMut<Assets<Image>>,
     mut ui_images: ResMut<UiVfsImages>,
-    mut loaded_from: Local<Option<usize>>,
+    mut loader: ResMut<ExtraHudImagesLoader>,
 ) {
-    let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
-    if source == *loaded_from {
-        return;
-    }
-    *loaded_from = source;
-    let Some(vfs) = vfs else {
-        return;
-    };
-    // Shared cache: art other modules already loaded (`sprites/objective`) is not decoded twice.
-    for path in EXTRA_HUD_IMAGES {
-        let _ = ensure_ui_image(&vfs, path, &mut images, &mut ui_images);
-    }
+    loader.0.poll_or_spawn(
+        vfs.as_deref(),
+        EXTRA_HUD_IMAGES.iter().copied(),
+        &mut images,
+        &mut ui_images,
+    );
 }
 
 fn spawn_popup_roots_system(mut commands: Commands, root: Query<Entity, With<HudRoot>>) {

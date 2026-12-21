@@ -17,12 +17,12 @@ use crate::oob::{
     parse_pb_oob_packet,
 };
 use crate::protocol::{
-    ClcOp, EntityState, MAX_PACKET_USERCMDS, ProtocolProfile, SvcOp, UserCmd,
+    ClcOp, ENTITY_RAW_FIELDS, EntityState, MAX_PACKET_USERCMDS, ProtocolProfile, SvcOp, UserCmd,
     read_delta_usercmd_key,
 };
 use crate::snapshot::{
     DLTYPE_WWW, DownloadMessage, Gamestate, Snapshot, write_download_block, write_gamestate,
-    write_snapshot, write_snapshot_with_slice,
+    write_snapshot, write_snapshot_with_raw, write_snapshot_with_slice,
 };
 
 /// Default Wolfenstein: Enemy Territory master server heartbeat game identifier.
@@ -547,6 +547,72 @@ where
 
     if let Some((snap, old_snap, baselines)) = snapshot {
         write_snapshot_with_slice(writer, snap, old_snap, baselines, profile)?;
+    }
+
+    writer.write_byte(SvcOp::Eof as u8)?;
+
+    encode_server_message(
+        writer.as_bytes_mut(),
+        challenge,
+        outgoing_sequence,
+        strip_high_ascii,
+        lookup_client_cmd,
+    )?;
+    Ok(writer.as_bytes())
+}
+
+/// Variant of [`build_server_message_into`] that writes snapshots via [`write_snapshot_with_raw`]
+/// using pre-marshaled `[u32; ENTITY_RAW_FIELDS]` arrays for `snap`, `old_snap`, and `baselines`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn build_server_message_with_raw_into<'w, 'c, 'a, I, S, F>(
+    writer: &'w mut MsgWriter,
+    reliable_acknowledge: i32,
+    server_commands: I,
+    gamestate: Option<&Gamestate>,
+    download: Option<&DownloadMessage>,
+    snapshot: Option<(
+        &Snapshot,
+        &[[u32; ENTITY_RAW_FIELDS]],
+        Option<(&Snapshot, &[[u32; ENTITY_RAW_FIELDS]])>,
+        &[[u32; ENTITY_RAW_FIELDS]],
+    )>,
+    challenge: i32,
+    outgoing_sequence: i32,
+    profile: ProtocolProfile,
+    lookup_client_cmd: F,
+) -> Result<&'w [u8], NetError>
+where
+    I: IntoIterator<Item = (i32, &'c str)>,
+    S: AsRef<[u8]> + ?Sized + 'a,
+    F: FnOnce(i32) -> &'a S,
+{
+    let strip_high_ascii = profile.strip_high_ascii();
+    writer.reset();
+    writer.set_bitstream();
+    writer.set_strip_high_ascii(strip_high_ascii);
+
+    writer.write_long(reliable_acknowledge)?;
+
+    for (seq, cmd) in server_commands {
+        write_server_command(writer, seq, cmd)?;
+    }
+
+    if let Some(gs) = gamestate {
+        write_gamestate(writer, gs, profile)?;
+    }
+
+    if let Some(dl) = download {
+        match dl {
+            DownloadMessage::Block(block) => write_download_block(writer, block)?,
+            DownloadMessage::WwwRedirect { url, size, flags } => {
+                write_download_www_redirect(writer, url, *size, *flags)?;
+            }
+            DownloadMessage::Error(err_msg) => write_download_error(writer, err_msg)?,
+        }
+    }
+
+    if let Some((snap, snap_raw, old_snap, baselines_raw)) = snapshot {
+        write_snapshot_with_raw(writer, snap, snap_raw, old_snap, baselines_raw, profile)?;
     }
 
     writer.write_byte(SvcOp::Eof as u8)?;

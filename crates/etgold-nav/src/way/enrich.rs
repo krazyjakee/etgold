@@ -4,7 +4,8 @@ use etgold_bsp::EGW_HARD_COORD_BOUND;
 use etgold_bsp::navmesh::{
     EgwNavMesh, MAX_NAV_OFFMESH_LINKS, NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_DROP,
     NAV_AREA_DYNAMIC_GATE, NAV_AREA_JUMP_PAD, NAV_AREA_LADDER, NAV_AREA_PRONE, NAV_AREA_STAIR,
-    NAV_AREA_TELEPORT, NAV_AREA_WATER, NavOffMeshLink, NavPolyRef, nav_area_with_gate_id,
+    NAV_AREA_TELEPORT, NAV_AREA_WATER, NavOffMeshLink, NavPolyRef, NavTile, NavTileWindow,
+    aabb_distance_squared, nav_area_with_gate_id,
 };
 use glam::Vec3;
 
@@ -110,6 +111,19 @@ pub fn enrich_navmesh_with_way(
     let mut visited_bidir: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut wp_gate_index: BTreeMap<usize, usize> = BTreeMap::new();
 
+    let dense_row_major = {
+        let cols = usize::from(mesh.grid_dims[0]);
+        let rows = usize::from(mesh.grid_dims[1]);
+        cols > 0
+            && rows > 0
+            && cols.checked_mul(rows) == Some(mesh.tiles.len())
+            && mesh
+                .tiles
+                .iter()
+                .enumerate()
+                .all(|(idx, t)| usize::from(t.ty) * cols + usize::from(t.tx) == idx)
+    };
+
     // Pass 1: Extract dynamic gate records for blockable, closed, team-restricted, and
     // paththrough waypoints and tag overlapped navmesh polygons.
     for (wp_idx, wp) in way.waypoints.iter().enumerate() {
@@ -120,29 +134,51 @@ pub fn enrich_navmesh_with_way(
         next_gate_id = next_gate_id.saturating_add(1).max(1);
 
         let search_r = wp.radius.clamp(24.0, 128.0);
+        let search_r_sq = search_r * search_r;
+        let is_door_gate =
+            matches!(gate_kind, WayGateKind::TeamDoor { .. }) || (wp.flags & way_flags::DOOR) != 0;
         let mut tagged_polys = Vec::new();
-        for (tile_idx, tile) in mesh.tiles.iter_mut().enumerate() {
-            let Ok(tile_u16) = u16::try_from(tile_idx) else {
-                break;
-            };
-            for (poly_idx, poly) in tile.polys.iter_mut().enumerate() {
-                let dist_sq =
-                    etgold_bsp::navmesh::aabb_distance_squared(wp.position, poly.mins, poly.maxs);
-                if dist_sq > search_r * search_r {
-                    continue;
+
+        match mesh.tile_window_for_xy(
+            wp.position.x - search_r,
+            wp.position.x + search_r,
+            wp.position.y - search_r,
+            wp.position.y + search_r,
+        ) {
+            NavTileWindow::Empty => {}
+            NavTileWindow::Grid {
+                cols,
+                tx_lo,
+                tx_hi,
+                ty_lo,
+                ty_hi,
+            } if dense_row_major => {
+                for ty in ty_lo..=ty_hi {
+                    for tx in tx_lo..=tx_hi {
+                        let tile_idx = ty * cols + tx;
+                        tag_gate_polys_in_tile(
+                            tile_idx,
+                            &mut mesh.tiles[tile_idx],
+                            wp.position,
+                            search_r_sq,
+                            is_door_gate,
+                            gate_id,
+                            &mut tagged_polys,
+                        );
+                    }
                 }
-                if matches!(gate_kind, WayGateKind::TeamDoor { .. })
-                    || (wp.flags & way_flags::DOOR) != 0
-                {
-                    poly.area_flags |= NAV_AREA_DOORWAY;
-                }
-                if poly.dynamic_gate_id().is_none() {
-                    poly.area_flags = nav_area_with_gate_id(poly.area_flags, gate_id);
-                } else {
-                    poly.area_flags |= NAV_AREA_DYNAMIC_GATE;
-                }
-                if let Ok(poly_u16) = u16::try_from(poly_idx) {
-                    tagged_polys.push(NavPolyRef::new(tile_u16, poly_u16));
+            }
+            _ => {
+                for (tile_idx, tile) in mesh.tiles.iter_mut().enumerate() {
+                    tag_gate_polys_in_tile(
+                        tile_idx,
+                        tile,
+                        wp.position,
+                        search_r_sq,
+                        is_door_gate,
+                        gate_id,
+                        &mut tagged_polys,
+                    );
                 }
             }
         }
@@ -238,21 +274,27 @@ pub fn enrich_navmesh_with_way(
 
             let start_pos = src.position.clamp(-bound, bound);
             let end_pos = dst.position.clamp(-bound, bound);
-            if start_pos.distance(end_pos) < 4.0 {
+            if start_pos.distance_squared(end_pos) < 16.0 {
                 continue;
             }
 
             let (start, start_poly) = snap(src_idx, start_pos, mesh);
             let (end, end_poly) = snap(dst_idx, end_pos, mesh);
 
-            let duplicate = mesh.offmesh_links.iter().any(|existing| {
-                (existing.area_flags & primary_flag) != 0
-                    && ((existing.start.distance(start) < config.dedup_radius
-                        && existing.end.distance(end) < config.dedup_radius)
-                        || (existing.bidirectional
-                            && existing.start.distance(end) < config.dedup_radius
-                            && existing.end.distance(start) < config.dedup_radius))
-            });
+            let dedup_r_sq = if config.dedup_radius > 0.0 {
+                config.dedup_radius * config.dedup_radius
+            } else {
+                0.0
+            };
+            let duplicate = dedup_r_sq > 0.0
+                && mesh.offmesh_links.iter().any(|existing| {
+                    (existing.area_flags & primary_flag) != 0
+                        && ((existing.start.distance_squared(start) < dedup_r_sq
+                            && existing.end.distance_squared(end) < dedup_r_sq)
+                            || (existing.bidirectional
+                                && existing.start.distance_squared(end) < dedup_r_sq
+                                && existing.end.distance_squared(start) < dedup_r_sq))
+                });
             if duplicate {
                 continue;
             }
@@ -290,6 +332,39 @@ pub fn enrich_navmesh_with_way(
     }
 
     report
+}
+
+fn tag_gate_polys_in_tile(
+    tile_idx: usize,
+    tile: &mut NavTile,
+    wp_pos: Vec3,
+    search_r_sq: f32,
+    is_door_gate: bool,
+    gate_id: u16,
+    tagged_polys: &mut Vec<NavPolyRef>,
+) {
+    if tile.polys.is_empty() || aabb_distance_squared(wp_pos, tile.mins, tile.maxs) > search_r_sq {
+        return;
+    }
+    let Ok(tile_u16) = u16::try_from(tile_idx) else {
+        return;
+    };
+    for (poly_idx, poly) in tile.polys.iter_mut().enumerate() {
+        if aabb_distance_squared(wp_pos, poly.mins, poly.maxs) > search_r_sq {
+            continue;
+        }
+        if is_door_gate {
+            poly.area_flags |= NAV_AREA_DOORWAY;
+        }
+        if poly.dynamic_gate_id().is_none() {
+            poly.area_flags = nav_area_with_gate_id(poly.area_flags, gate_id);
+        } else {
+            poly.area_flags |= NAV_AREA_DYNAMIC_GATE;
+        }
+        if let Ok(poly_u16) = u16::try_from(poly_idx) {
+            tagged_polys.push(NavPolyRef::new(tile_u16, poly_u16));
+        }
+    }
 }
 
 fn classify_way_gate(flags: u64, properties: &BTreeMap<String, String>) -> Option<WayGateKind> {

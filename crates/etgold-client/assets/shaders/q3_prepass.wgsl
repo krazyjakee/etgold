@@ -100,12 +100,7 @@ fn q3_entity_color(instance_index: u32) -> vec4<f32> {
     let q3 = &q3_uniform;
     var c = vec4<f32>(1.0);
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    if (((*q3).stage_ext[0].modes.x
-        | (*q3).stage_ext[1].modes.x
-        | (*q3).stage_ext[2].modes.x
-        | (*q3).stage_ext[3].modes.x)
-        & Q3_EXT_ENTITY_MASK) != 0u
-    {
+    if ((*q3).stage_ext[0].modes.x & Q3_EXT_ENTITY_MASK) != 0u {
         c = unpack4x8unorm(~mesh_functions::get_tag(instance_index));
     }
     return c;
@@ -348,18 +343,28 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
     }
 }
 @if(MAY_DISCARD) {
+    // Keep position derivatives in uniform control flow for Naga uniformity before any branch or
+    // `discard`, but only pay `cross`/`q3_safe_normalize`/`q3_bevy_to_et` when env-UV or normal
+    // alpha-gen actually consumes the surface normal.
+@if(!NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+    let dpdx_p = dpdx(in.world_position.xyz);
+@if(!NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+    let dpdy_p = dpdy(in.world_position.xyz);
     let time_sec = q3_stage_time();
     let pos_et = q3_bevy_to_et(in.world_position.xyz);
+    let base_ext_modes = (*q3).stage_ext[0].modes.x;
+    let need_normal = ((*q3).flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u
+        || (base_ext_modes & (Q3_EXT_ALPHA_SPECULAR | Q3_EXT_ALPHA_NORMALZFADE)) != 0u;
     var prepass_normal = vec3<f32>(0.0, 1.0, 0.0);
+    var n_et = vec3<f32>(0.0, 0.0, 1.0);
+    if need_normal {
 @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
-    prepass_normal = in.world_normal;
+        prepass_normal = in.world_normal;
+} @else {
+        prepass_normal = q3_safe_normalize(cross(dpdy_p, dpdx_p), vec3<f32>(0.0, 1.0, 0.0));
 }
-@else {
-    let dpdx_p = dpdx(in.world_position.xyz);
-    let dpdy_p = dpdy(in.world_position.xyz);
-    prepass_normal = q3_safe_normalize(cross(dpdy_p, dpdx_p), vec3<f32>(0.0, 1.0, 0.0));
-}
-    let n_et = q3_bevy_to_et(prepass_normal);
+        n_et = q3_bevy_to_et(prepass_normal);
+    }
 @if(BINDLESS)
     let pbr_mat = &pbr_bindings::material_array[material_indices[q3_slot].material];
 @else

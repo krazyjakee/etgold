@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use super::parse::parse_packet_entities_with;
+use super::parse::parse_packet_entities_with_into;
 use crate::error::NetError;
 use crate::msg::MsgReader;
 use crate::protocol::{
@@ -205,6 +205,7 @@ pub struct SnapshotHistory {
     snapshots: Box<[Option<Arc<Snapshot>>]>,
     baselines: Arc<[EntityState]>,
     latest_message_num: i32,
+    recycled_entities: Option<Vec<EntityState>>,
 }
 
 impl Default for SnapshotHistory {
@@ -221,6 +222,7 @@ impl SnapshotHistory {
             snapshots: vec![None; PACKET_BACKUP].into_boxed_slice(),
             baselines: default_baselines(),
             latest_message_num: 0,
+            recycled_entities: None,
         }
     }
 
@@ -229,6 +231,7 @@ impl SnapshotHistory {
         self.snapshots.fill(None);
         self.baselines = default_baselines();
         self.latest_message_num = 0;
+        self.recycled_entities = None;
     }
 
     /// Populate the flat entity baseline table from a sparse map without cloning the map.
@@ -326,6 +329,23 @@ impl SnapshotHistory {
         self.record_arc(Arc::new(snap));
     }
 
+    fn recycle_evicted(&mut self, evicted: Option<Arc<Snapshot>>) {
+        let Some(mut arc) = evicted else {
+            return;
+        };
+        if let Some(snap) = Arc::get_mut(&mut arc) {
+            let mut buf = std::mem::take(&mut snap.entities);
+            buf.clear();
+            let keep = self
+                .recycled_entities
+                .as_ref()
+                .is_none_or(|cur| buf.capacity() > cur.capacity());
+            if keep {
+                self.recycled_entities = Some(buf);
+            }
+        }
+    }
+
     /// Record a valid shared snapshot into the 32-entry ring buffer without deep-cloning it,
     /// invalidating any skipped slots between the previous snapshot and `snap.message_num`.
     pub fn record_arc(&mut self, snap: Arc<Snapshot>) {
@@ -341,12 +361,14 @@ impl SnapshotHistory {
         while old_msg < new_msg {
             if old_msg >= 0 {
                 let idx = (old_msg as usize) & PACKET_MASK;
-                self.snapshots[idx] = None;
+                let evicted = self.snapshots[idx].take();
+                self.recycle_evicted(evicted);
             }
             old_msg += 1;
         }
         let msg_num = snap.message_num;
-        self.snapshots[(msg_num as usize) & PACKET_MASK] = Some(snap);
+        let evicted = self.snapshots[(msg_num as usize) & PACKET_MASK].replace(snap);
+        self.recycle_evicted(evicted);
         self.latest_message_num = msg_num;
     }
 
@@ -370,7 +392,8 @@ impl SnapshotHistory {
         };
         let snap_flags = reader.read_byte()?;
 
-        let (valid, area_mask, player_state, entities) = {
+        let mut entities = self.recycled_entities.take().unwrap_or_default();
+        let (valid, area_mask, player_state) = {
             let (old_snap, valid) = if delta_num <= 0 {
                 (None, true)
             } else {
@@ -387,14 +410,15 @@ impl SnapshotHistory {
             let player_state =
                 read_delta_playerstate(reader, old_snap.map(|s| &s.player_state), profile)?;
 
-            let entities = parse_packet_entities_with(
+            parse_packet_entities_with_into(
                 reader,
                 old_snap.map(|s| s.entities.as_slice()),
                 |num| self.baselines.get(num as usize),
                 profile,
+                &mut entities,
             )?;
 
-            (valid, area_mask, player_state, entities)
+            (valid, area_mask, player_state)
         };
 
         let snap = Arc::new(Snapshot {
@@ -414,6 +438,67 @@ impl SnapshotHistory {
         }
 
         Ok(snap)
+    }
+
+    /// Parse an `svc_snapshot` body from `reader` directly into `out`, reusing `out.entities`'s
+    /// allocation (`CL_ParseSnapshot` + `CL_ParsePacketEntities`).
+    pub fn parse_snapshot_into(
+        &mut self,
+        reader: &mut MsgReader<'_>,
+        message_num: i32,
+        server_command_num: i32,
+        profile: ProtocolProfile,
+        out: &mut Snapshot,
+    ) -> Result<(), NetError> {
+        let server_time = reader.read_long()?;
+        let delta_byte = i32::from(reader.read_byte()?);
+        let delta_num = if delta_byte == 0 {
+            -1
+        } else {
+            message_num.saturating_sub(delta_byte)
+        };
+        let snap_flags = reader.read_byte()?;
+
+        let (valid, player_state) = {
+            let (old_snap, valid) = if delta_num <= 0 {
+                (None, true)
+            } else {
+                match self.get(delta_num) {
+                    Some(prev) => (Some(prev), true),
+                    None => (None, false),
+                }
+            };
+
+            let area_len = usize::from(reader.read_byte()?);
+            out.area_mask.read_from(reader, area_len)?;
+
+            let player_state =
+                read_delta_playerstate(reader, old_snap.map(|s| &s.player_state), profile)?;
+
+            parse_packet_entities_with_into(
+                reader,
+                old_snap.map(|s| s.entities.as_slice()),
+                |num| self.baselines.get(num as usize),
+                profile,
+                &mut out.entities,
+            )?;
+
+            (valid, player_state)
+        };
+
+        out.server_time = server_time;
+        out.message_num = message_num;
+        out.delta_num = delta_num;
+        out.snap_flags = snap_flags;
+        out.player_state = player_state;
+        out.server_command_num = server_command_num;
+        out.valid = valid;
+
+        if out.valid {
+            self.record(out.clone());
+        }
+
+        Ok(())
     }
 
     /// Parse an `svc_snapshot` body from `reader`, delta-reconstructing against the ring buffer

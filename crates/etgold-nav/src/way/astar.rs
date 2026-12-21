@@ -37,9 +37,62 @@ impl Default for WayPathFilter {
     }
 }
 
-impl WayPathFilter {
+#[derive(Debug, Clone, Copy)]
+enum BlockedUids<'a> {
+    Empty,
+    Small { buf: [u32; 8], len: usize },
+    Set(&'a BTreeSet<u32>),
+}
+
+impl<'a> BlockedUids<'a> {
+    #[inline]
+    fn from_set(set: &'a BTreeSet<u32>) -> Self {
+        let len = set.len();
+        if len == 0 {
+            Self::Empty
+        } else if len <= 8 {
+            let mut buf = [0_u32; 8];
+            for (slot, &uid) in buf.iter_mut().zip(set.iter()) {
+                *slot = uid;
+            }
+            Self::Small { buf, len }
+        } else {
+            Self::Set(set)
+        }
+    }
+
+    #[inline]
+    fn contains(&self, uid: u32) -> bool {
+        match *self {
+            Self::Empty => false,
+            Self::Small { ref buf, len } => buf[..len].contains(&uid),
+            Self::Set(set) => set.contains(&uid),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FastWayFilter<'a> {
+    team_flag: u64,
+    is_infiltrator: bool,
+    allow_closed: bool,
+    blocked: BlockedUids<'a>,
+}
+
+impl<'a> FastWayFilter<'a> {
+    #[inline]
+    fn from_filter(filter: &'a WayPathFilter) -> Self {
+        Self {
+            team_flag: filter.team_flag,
+            is_infiltrator: filter.is_infiltrator,
+            allow_closed: filter.allow_closed,
+            blocked: BlockedUids::from_set(&filter.blocked_uids),
+        }
+    }
+
+    #[inline]
     fn allows_flags(&self, flags: u64, uid: u32) -> bool {
-        if self.blocked_uids.contains(&uid) {
+        if self.blocked.contains(uid) {
             return false;
         }
         if !self.allow_closed && (flags & way_flags::CLOSED) != 0 {
@@ -75,7 +128,7 @@ pub struct WayPath {
 
 #[derive(Debug, Clone, Copy)]
 struct WayOpenEntry {
-    index: usize,
+    index: u32,
     f_score: f32,
     g_score: f32,
 }
@@ -103,23 +156,75 @@ impl PartialOrd for WayOpenEntry {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+const NO_PARENT: u32 = u32::MAX;
+
+#[derive(Debug, Clone, Copy)]
 struct WayNodeState {
     seen_stamp: u32,
     closed_stamp: u32,
     g_score: f32,
-    parent: Option<(usize, u64)>,
+    parent_idx: u32,
+    edge_flags: u32,
+}
+
+impl Default for WayNodeState {
+    fn default() -> Self {
+        Self {
+            seen_stamp: 0,
+            closed_stamp: 0,
+            g_score: 0.0,
+            parent_idx: NO_PARENT,
+            edge_flags: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WayGraphSig {
+    ptr: usize,
+    len: usize,
+    fp: u64,
+}
+
+#[inline]
+fn way_graph_sig(way: &WayGraph) -> WayGraphSig {
+    let n = way.waypoints.len();
+    let mut fp = n as u64;
+    if n > 0 {
+        for idx in [0, n / 4, n / 2, (n * 3) / 4, n - 1] {
+            let wp = &way.waypoints[idx];
+            let p_bits =
+                (u64::from(wp.position.x.to_bits()) << 32) | u64::from(wp.position.y.to_bits());
+            let c_bits = ((u64::from(wp.uid) << 32) | u64::from(wp.position.z.to_bits()))
+                ^ (wp.connections.as_ptr() as u64)
+                ^ (wp.connections.len() as u64).rotate_left(19);
+            let mut h = fp ^ p_bits ^ c_bits.rotate_left(13);
+            h ^= h >> 33;
+            h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+            h ^= h >> 33;
+            fp = h;
+        }
+    }
+    WayGraphSig {
+        ptr: way.waypoints.as_ptr() as usize,
+        len: n,
+        fp,
+    }
 }
 
 /// Reusable generation-stamped scratch buffers for [`find_way_path_with_scratch`].
 ///
 /// Reusing one [`WaySearchScratch`] across repeated `.way` A* queries eliminates per-query `O(V)`
-/// allocations for `g_score`, `parent`, `closed`, and the open priority queue.
+/// allocations for `g_score`, `parent`, `closed`, and the open priority queue, and caches
+/// precomputed static edge lengths for the active [`WayGraph`].
 #[derive(Debug, Clone, Default)]
 pub struct WaySearchScratch {
     nodes: Vec<WayNodeState>,
     open: BinaryHeap<WayOpenEntry>,
     stamp: u32,
+    cached_graph_sig: Option<WayGraphSig>,
+    edge_offsets: Vec<u32>,
+    edge_dists: Vec<f32>,
 }
 
 impl WaySearchScratch {
@@ -144,13 +249,39 @@ impl WaySearchScratch {
         }
         self.stamp
     }
+
+    fn ensure_edge_cache(&mut self, way: &WayGraph) {
+        let sig = way_graph_sig(way);
+        if self.cached_graph_sig == Some(sig) && self.edge_offsets.len() == way.waypoints.len() + 1
+        {
+            return;
+        }
+        self.edge_offsets.clear();
+        self.edge_offsets.reserve(way.waypoints.len() + 1);
+        self.edge_dists.clear();
+        let mut running = 0_u32;
+        self.edge_offsets.push(0);
+        for wp in &way.waypoints {
+            for conn in &wp.connections {
+                let nb_idx = conn.target_index as usize;
+                let dist = way
+                    .waypoints
+                    .get(nb_idx)
+                    .map_or(1.0, |nb| wp.position.distance(nb.position).max(1.0));
+                self.edge_dists.push(dist);
+                running = running.saturating_add(1);
+            }
+            self.edge_offsets.push(running);
+        }
+        self.cached_graph_sig = Some(sig);
+    }
 }
 
 /// Optional bounded A* pathfinder operating directly over an Omni-Bot [`WayGraph`] for niche
 /// custom maps (trick-jump courses, complex multi-lift maps) where `.way` links govern traversal.
 ///
 /// For repeated queries against the same graph, prefer [`find_way_path_with_scratch`] to avoid
-/// per-query `O(V)` scratch allocations.
+/// per-query `O(V)` scratch allocations and to reuse precomputed edge lengths.
 #[must_use]
 pub fn find_way_path(
     way: &WayGraph,
@@ -159,11 +290,12 @@ pub fn find_way_path(
     filter: &WayPathFilter,
 ) -> Option<WayPath> {
     let mut scratch = WaySearchScratch::new();
-    find_way_path_with_scratch(way, start, goal, filter, &mut scratch)
+    find_way_path_impl(way, start, goal, filter, &mut scratch, false)
 }
 
 /// Bounded A* pathfinder over [`WayGraph`] reusing caller-owned generation-stamped `scratch`
-/// buffers so repeated queries allocate zero per-query `O(V)` working arrays.
+/// buffers so repeated queries allocate zero per-query `O(V)` working arrays and reuse
+/// precomputed static edge lengths.
 #[must_use]
 pub fn find_way_path_with_scratch(
     way: &WayGraph,
@@ -172,24 +304,47 @@ pub fn find_way_path_with_scratch(
     filter: &WayPathFilter,
     scratch: &mut WaySearchScratch,
 ) -> Option<WayPath> {
+    find_way_path_impl(way, start, goal, filter, scratch, true)
+}
+
+fn find_way_path_impl(
+    way: &WayGraph,
+    start: Vec3,
+    goal: Vec3,
+    filter: &WayPathFilter,
+    scratch: &mut WaySearchScratch,
+    cache_edges: bool,
+) -> Option<WayPath> {
     if way.waypoints.is_empty() || !start.is_finite() || !goal.is_finite() {
         return None;
     }
-    let start_idx = find_nearest_passable_waypoint(way, start, filter)?;
-    let goal_idx = find_nearest_passable_waypoint(way, goal, filter)?;
+    let fast_filter = FastWayFilter::from_filter(filter);
+    let start_idx =
+        find_nearest_passable_waypoint(way, start, filter.max_snap_distance, &fast_filter)?;
+    let goal_idx =
+        find_nearest_passable_waypoint(way, goal, filter.max_snap_distance, &fast_filter)?;
     let goal_pos = way.waypoints[goal_idx].position;
 
     let n = way.waypoints.len();
     let stamp = scratch.begin(n);
+    if cache_edges {
+        scratch.ensure_edge_cache(way);
+    }
 
-    scratch.nodes[start_idx] = WayNodeState {
+    let nodes = &mut scratch.nodes;
+    let open = &mut scratch.open;
+    let edge_offsets = &scratch.edge_offsets;
+    let edge_dists = &scratch.edge_dists;
+
+    nodes[start_idx] = WayNodeState {
         seen_stamp: stamp,
         closed_stamp: 0,
         g_score: 0.0,
-        parent: None,
+        parent_idx: NO_PARENT,
+        edge_flags: 0,
     };
-    scratch.open.push(WayOpenEntry {
-        index: start_idx,
+    open.push(WayOpenEntry {
+        index: start_idx as u32,
         f_score: way.waypoints[start_idx].position.distance(goal_pos) * 0.5,
         g_score: 0.0,
     });
@@ -200,58 +355,73 @@ pub fn find_way_path_with_scratch(
     let mut best_goal_dist_sq = way.waypoints[start_idx].position.distance_squared(goal_pos);
     let mut reached_goal = start_idx == goal_idx;
 
-    while let Some(cur) = scratch.open.pop() {
-        if cur.index == goal_idx {
+    while let Some(cur) = open.pop() {
+        let cur_idx = cur.index as usize;
+        if cur_idx == goal_idx {
             reached_goal = true;
-            best_idx = cur.index;
+            best_idx = cur_idx;
             break;
         }
-        if scratch.nodes[cur.index].closed_stamp == stamp {
+        if nodes[cur_idx].closed_stamp == stamp {
             continue;
         }
-        scratch.nodes[cur.index].closed_stamp = stamp;
-        let cur_g = scratch.nodes[cur.index].g_score;
+        nodes[cur_idx].closed_stamp = stamp;
+        let cur_g = nodes[cur_idx].g_score;
         expansions += 1;
 
-        let cur_wp = &way.waypoints[cur.index];
+        let cur_wp = &way.waypoints[cur_idx];
         let d_goal_sq = cur_wp.position.distance_squared(goal_pos);
         if d_goal_sq < best_goal_dist_sq {
             best_goal_dist_sq = d_goal_sq;
-            best_idx = cur.index;
+            best_idx = cur_idx;
         }
         if expansions >= max_exp {
             break;
         }
 
-        for conn in &cur_wp.connections {
+        let cached_dists = if cache_edges {
+            let lo = edge_offsets[cur_idx] as usize;
+            let hi = edge_offsets[cur_idx + 1] as usize;
+            let slice = &edge_dists[lo..hi];
+            (slice.len() == cur_wp.connections.len()).then_some(slice)
+        } else {
+            None
+        };
+
+        for (conn_i, conn) in cur_wp.connections.iter().enumerate() {
             let nb_idx = conn.target_index as usize;
-            if nb_idx >= n || scratch.nodes[nb_idx].closed_stamp == stamp {
+            if nb_idx >= n || nodes[nb_idx].closed_stamp == stamp {
                 continue;
             }
             let nb = &way.waypoints[nb_idx];
             let edge_flags = u64::from(conn.flags);
-            if !filter.allows_flags(nb.flags | edge_flags, nb.uid) {
+            let combined_flags = nb.flags | edge_flags;
+            if !fast_filter.allows_flags(combined_flags, nb.uid) {
                 continue;
             }
-            let dist = cur_wp.position.distance(nb.position).max(1.0);
-            let step_cost = dist * way_edge_cost_multiplier(nb.flags | edge_flags);
+            let dist = cached_dists.map_or_else(
+                || cur_wp.position.distance(nb.position).max(1.0),
+                |dists| dists[conn_i],
+            );
+            let step_cost = dist * way_edge_cost_multiplier(combined_flags);
             let cand_g = cur_g + step_cost;
-            let nb_state = &scratch.nodes[nb_idx];
+            let nb_state = &nodes[nb_idx];
             let prev_g = if nb_state.seen_stamp == stamp {
                 nb_state.g_score
             } else {
                 f32::INFINITY
             };
             if cand_g < prev_g {
-                scratch.nodes[nb_idx] = WayNodeState {
+                nodes[nb_idx] = WayNodeState {
                     seen_stamp: stamp,
                     closed_stamp: 0,
                     g_score: cand_g,
-                    parent: Some((cur.index, edge_flags)),
+                    parent_idx: cur.index,
+                    edge_flags: conn.flags,
                 };
                 let h = nb.position.distance(goal_pos) * 0.5;
-                scratch.open.push(WayOpenEntry {
-                    index: nb_idx,
+                open.push(WayOpenEntry {
+                    index: nb_idx as u32,
                     f_score: cand_g + h,
                     g_score: cand_g,
                 });
@@ -265,12 +435,9 @@ pub fn find_way_path_with_scratch(
     let mut guard = 0usize;
     loop {
         let wp = &way.waypoints[cursor];
-        let state = scratch.nodes[cursor];
-        let (prev, edge_flags) = if state.seen_stamp == stamp {
-            match state.parent {
-                Some((p, ef)) => (Some(p), ef),
-                None => (None, 0),
-            }
+        let state = nodes[cursor];
+        let (prev, edge_flags) = if state.seen_stamp == stamp && state.parent_idx != NO_PARENT {
+            (Some(state.parent_idx as usize), u64::from(state.edge_flags))
         } else {
             (None, 0)
         };
@@ -293,8 +460,8 @@ pub fn find_way_path_with_scratch(
     }
     rev_nodes.reverse();
 
-    let total_cost = if scratch.nodes[end_idx].seen_stamp == stamp {
-        scratch.nodes[end_idx].g_score
+    let total_cost = if nodes[end_idx].seen_stamp == stamp {
+        nodes[end_idx].g_score
     } else {
         f32::INFINITY
     };
@@ -310,9 +477,9 @@ pub fn find_way_path_with_scratch(
 fn find_nearest_passable_waypoint(
     way: &WayGraph,
     pos: Vec3,
-    filter: &WayPathFilter,
+    max_d: f32,
+    filter: &FastWayFilter<'_>,
 ) -> Option<usize> {
-    let max_d = filter.max_snap_distance;
     if !max_d.is_finite() || max_d < 0.0 {
         return None;
     }

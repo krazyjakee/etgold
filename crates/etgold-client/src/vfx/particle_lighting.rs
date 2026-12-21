@@ -12,6 +12,9 @@
 //! strictly preserved — alpha is locked to `1.0` both on the CPU and in the Hanabi expression
 //! graph, and RGB gain is clamped to a safe readability range.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use bevy_hanabi::graph::expr::PropertyHandle;
 use bevy_hanabi::{EffectProperties, ExprWriter, Value, ValueType, VectorType, WriterExpr};
@@ -275,6 +278,108 @@ const fn entity_fx_lit_kind(kind: EntityFxKind) -> Option<LitParticleKind> {
     }
 }
 
+/// Precomputed per-frame active combat light terms hoisted outside the emitter loop.
+#[derive(Clone, Copy)]
+struct PreparedCombatLight {
+    pos: Vec3,
+    range_sq: f32,
+    cutoff_sq: f32,
+    /// `sanitized_linear_rgb * (strength * 0.85)`.
+    scaled_rgb: Vec3,
+}
+
+/// Cached static (lightgrid + sun) lighting state for a lit particle emitter.
+#[derive(Clone, Copy)]
+struct CachedEmitterLight {
+    pos: Vec3,
+    kind: LitParticleKind,
+    /// Unclamped `base_lightgrid + sun_wrap` RGB before additive combat lights.
+    base_rgb: Vec3,
+    /// Clamped tint when no combat lights are active.
+    static_tint: Vec3,
+    /// True once `static_tint` has been applied to the emitter with zero active combat lights.
+    synced_static: bool,
+}
+
+/// Per-system scratch/cache state for [`update_particle_lighting_system`].
+#[derive(Default)]
+pub struct ParticleLightingState {
+    was_active: bool,
+    env_key: Option<(usize, Option<[u32; 3]>)>,
+    cache: HashMap<Entity, CachedEmitterLight>,
+    hoisted_lights: Vec<PreparedCombatLight>,
+}
+
+/// Minimum squared movement before re-sampling the BSP lightgrid for an emitter.
+const LIGHTGRID_POS_EPSILON_SQ: f32 = 1e-4;
+
+fn prepare_combat_lights(active_lights: &[ActiveCombatLight], out: &mut Vec<PreparedCombatLight>) {
+    out.clear();
+    for light in active_lights {
+        if !light.current_intensity.is_finite()
+            || light.current_intensity <= 0.0
+            || !light.range.is_finite()
+            || !light.pos.is_finite()
+        {
+            continue;
+        }
+        let r = light.range.max(16.0);
+        let range_sq = r * r;
+        let cutoff_sq = range_sq * 6.25;
+        let strength = (light.current_intensity / COMBAT_LIGHT_REF_INTENSITY).clamp(0.0, 2.2);
+        let lin = light.color.to_linear();
+        let light_rgb = sanitize_vec3(Vec3::new(lin.red, lin.green, lin.blue), Vec3::ONE)
+            .clamp(Vec3::ZERO, Vec3::splat(2.0));
+        out.push(PreparedCombatLight {
+            pos: light.pos,
+            range_sq,
+            cutoff_sq,
+            scaled_rgb: light_rgb * (strength * 0.85),
+        });
+    }
+}
+
+fn sample_static_base_rgb(
+    bevy_pos: Vec3,
+    bsp: Option<&BspMap>,
+    sun: Option<ParticleSunInput>,
+) -> Vec3 {
+    let (base_rgb, sun_exposure) = sample_base_lightgrid(bsp, bevy_pos);
+    let mut rgb = base_rgb;
+    if let Some(sun) = sun {
+        let sun_rgb =
+            sanitize_vec3(sun.color_linear, Vec3::ONE).clamp(Vec3::ZERO, Vec3::splat(2.0));
+        rgb += sun_rgb * (0.38 * sun_exposure);
+    }
+    rgb
+}
+
+fn clamp_particle_tint(rgb: Vec3, kind: LitParticleKind) -> Vec3 {
+    let (min_gain, max_gain) = kind.gain_bounds();
+    sanitize_vec3(rgb, NEUTRAL_LIGHTGRID_FALLBACK)
+        .clamp(Vec3::splat(min_gain), Vec3::splat(max_gain))
+}
+
+fn apply_prepared_combat_lights(
+    bevy_pos: Vec3,
+    base_rgb: Vec3,
+    kind: LitParticleKind,
+    lights: &[PreparedCombatLight],
+) -> Vec3 {
+    let mut rgb = base_rgb;
+    for light in lights {
+        let d_sq = bevy_pos.distance_squared(light.pos);
+        if d_sq >= light.cutoff_sq {
+            continue;
+        }
+        let atten = 1.0 / (1.0 + d_sq / light.range_sq);
+        let edge = 1.0 - (d_sq / light.cutoff_sq);
+        let window = edge * edge;
+        rgb += light.scaled_rgb * (atten * window);
+    }
+    clamp_particle_tint(rgb, kind)
+}
+
 /// Live `Update` system driving [`PARTICLE_LIGHT_PROP`] on all active lit particle emitters
 /// when `r_expParticleLighting` is effectively active (`#307`).
 ///
@@ -290,6 +395,7 @@ pub fn update_particle_lighting_system(
     combat_lights: Option<Res<CombatLightPool>>,
     mut emitters: Query<
         (
+            Entity,
             Option<&GlobalTransform>,
             Option<&Transform>,
             Option<&mut EffectProperties>,
@@ -305,7 +411,7 @@ pub fn update_particle_lighting_system(
             With<SortedSmokeEmitter>,
         )>,
     >,
-    mut was_active: Local<bool>,
+    mut state: Local<ParticleLightingState>,
 ) {
     let preset = settings
         .as_deref()
@@ -316,11 +422,13 @@ pub fn update_particle_lighting_system(
         .is_some_and(|cfg| cfg.effective(preset, map_name).particle_lighting);
 
     if !active {
-        if !*was_active {
+        if !state.was_active {
             return;
         }
-        *was_active = false;
-        for (_, _, props, sorted_smoke, lit, entity_fx, _, _) in &mut emitters {
+        state.was_active = false;
+        state.env_key = None;
+        state.cache.clear();
+        for (_, _, _, props, sorted_smoke, lit, entity_fx, _, _) in &mut emitters {
             let is_lit = lit.is_some()
                 || entity_fx.is_some_and(|efx| entity_fx_lit_kind(efx.kind).is_some());
             if !is_lit {
@@ -341,14 +449,35 @@ pub fn update_particle_lighting_system(
         return;
     }
 
-    *was_active = true;
+    state.was_active = true;
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
+    let bsp_key = loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_ref())
+        .map_or(0, |b| Arc::as_ptr(b) as usize);
     let sun = ParticleSunInput::from_runtime(runtime.as_deref());
+    let sun_key = sun.map(|s| {
+        [
+            s.color_linear.x.to_bits(),
+            s.color_linear.y.to_bits(),
+            s.color_linear.z.to_bits(),
+        ]
+    });
+    let env_key = Some((bsp_key, sun_key));
+    if state.env_key != env_key {
+        state.env_key = env_key;
+        state.cache.clear();
+    }
+
     let active_lights: &[ActiveCombatLight] = combat_lights
         .as_deref()
         .map_or(&[], CombatLightPool::active_lights);
+    let state = &mut *state;
+    prepare_combat_lights(active_lights, &mut state.hoisted_lights);
+    let has_lights = !state.hoisted_lights.is_empty();
 
-    for (gtf, tf, props, sorted_smoke, lit, entity_fx, view_vis, inh_vis) in &mut emitters {
+    let mut seen_emitters = 0usize;
+    for (entity, gtf, tf, props, sorted_smoke, lit, entity_fx, view_vis, inh_vis) in &mut emitters {
         // Skip PVS-culled, hidden, or off-screen emitters (including idle pooled burst emitters).
         if inh_vis.is_some_and(|v| !v.get()) || view_vis.is_some_and(|v| !v.get()) {
             continue;
@@ -359,11 +488,46 @@ pub fn update_particle_lighting_system(
         else {
             continue;
         };
+        seen_emitters += 1;
         let pos = gtf.map_or_else(
             || tf.map_or(Vec3::ZERO, |t| t.translation),
             GlobalTransform::translation,
         );
-        let tint = compute_particle_light_tint(pos, kind, bsp, sun, active_lights);
+
+        let entry = match state.cache.get_mut(&entity) {
+            Some(cached)
+                if cached.kind == kind
+                    && cached.pos.distance_squared(pos) <= LIGHTGRID_POS_EPSILON_SQ =>
+            {
+                if !has_lights && cached.synced_static {
+                    continue;
+                }
+                cached
+            }
+            _ => {
+                let base_rgb = sample_static_base_rgb(pos, bsp, sun);
+                let static_tint = clamp_particle_tint(base_rgb, kind);
+                state.cache.insert(
+                    entity,
+                    CachedEmitterLight {
+                        pos,
+                        kind,
+                        base_rgb,
+                        static_tint,
+                        synced_static: false,
+                    },
+                );
+                state.cache.get_mut(&entity).expect("just inserted")
+            }
+        };
+
+        let tint = if has_lights {
+            entry.synced_static = false;
+            apply_prepared_combat_lights(pos, entry.base_rgb, kind, &state.hoisted_lights)
+        } else {
+            entry.synced_static = true;
+            entry.static_tint
+        };
         let target = particle_light_vec4(tint);
         if let Some(props) = props
             && !stored_particle_light(&props)
@@ -376,6 +540,10 @@ pub fn update_particle_lighting_system(
         {
             smoke.light_rgb = tint;
         }
+    }
+
+    if state.cache.len() > seen_emitters * 2 + 32 {
+        state.cache.retain(|&e, _| emitters.get(e).is_ok());
     }
 }
 

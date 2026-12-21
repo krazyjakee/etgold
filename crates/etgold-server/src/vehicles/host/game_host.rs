@@ -646,6 +646,10 @@ impl GameHost for NativeVehicleGameHost {
         Self::tracked_entities(self, self.last_frame_time)
     }
 
+    fn tracked_entities_into(&self, out: &mut Vec<TrackedEntity>) {
+        Self::tracked_entities_into(self, self.last_frame_time, out);
+    }
+
     fn last_sound_events(&self) -> Vec<VehicleSoundEvent> {
         self.sound_events.clone()
     }
@@ -707,87 +711,107 @@ impl GameHost for NativeVehicleGameHost {
         &self,
         is_human_client: &dyn Fn(i32) -> bool,
     ) -> Vec<crate::bots::BotVehicleSnapshot> {
+        let mut out = Vec::new();
+        self.bot_vehicle_snapshots_into(is_human_client, &mut out);
+        out
+    }
+
+    fn bot_vehicle_snapshots_into(
+        &self,
+        is_human_client: &dyn Fn(i32) -> bool,
+        out: &mut Vec<crate::bots::BotVehicleSnapshot>,
+    ) {
+        out.clear();
         let now = self.last_frame_time;
-        self.vehicles
-            .iter()
-            .filter(|v| v.is_present())
-            .map(|v| {
-                let team = v
-                    .occupant_team(|cid| {
-                        self.players
-                            .get(&cid)
-                            .filter(|p| !p.spectator)
-                            .map(|p| p.team)
+        for v in self.vehicles.iter().filter(|v| v.is_present()) {
+            let team = v
+                .occupant_team(|cid| {
+                    self.players
+                        .get(&cid)
+                        .filter(|p| !p.spectator)
+                        .map(|p| p.team)
+                })
+                .unwrap_or(v.team);
+            let seats = v
+                .occupants
+                .iter()
+                .take(v.spec.seats.len())
+                .map(|occ| {
+                    occ.map(|client_num| crate::bots::VehicleSeatOccupant {
+                        client_num,
+                        is_human: is_human_client(client_num),
                     })
-                    .unwrap_or(v.team);
-                let seats = v
-                    .occupants
-                    .iter()
-                    .take(v.spec.seats.len())
-                    .map(|occ| {
-                        occ.map(|client_num| crate::bots::VehicleSeatOccupant {
-                            client_num,
-                            is_human: is_human_client(client_num),
-                        })
-                    })
-                    .collect();
-                let origin = v.move_state.origin;
-                let incoming_hazard = self.ordnance.strikes.iter().any(|s| {
-                    let r = s.spec.splash_radius.max(320.0);
-                    s.origin.distance_squared(origin) <= r * r
-                }) || self.ordnance.live.iter().any(|o| {
-                    matches!(
-                        o.spec.kind,
-                        OrdnanceKind::SmokeMarker | OrdnanceKind::Satchel | OrdnanceKind::Dynamite
-                    ) && o.origin.distance_squared(origin) <= 320.0 * 320.0
-                });
-                crate::bots::BotVehicleSnapshot {
-                    entity_num: v.entity_num,
-                    vehicle_type: v.move_state.vehicle_type,
-                    def_id: v.def_id,
-                    spec: Arc::clone(&v.spec),
-                    team,
-                    move_state: v.move_state.clone(),
-                    health: v.health,
-                    max_health: v.spec.max_health,
-                    seats,
-                    main_cannon_ready: now >= v.cannon_ready_time,
-                    top_mg_heat: v.top_mg_heat.round().clamp(0.0, 255.0) as u8,
-                    top_mg_overheated: v.top_mg_overheated,
-                    incoming_hazard,
-                }
-            })
-            .collect()
+                })
+                .collect();
+            let origin = v.move_state.origin;
+            let incoming_hazard = self.ordnance.strikes.iter().any(|s| {
+                let r = s.spec.splash_radius.max(320.0);
+                s.origin.distance_squared(origin) <= r * r
+            }) || self.ordnance.live.iter().any(|o| {
+                matches!(
+                    o.spec.kind,
+                    OrdnanceKind::SmokeMarker | OrdnanceKind::Satchel | OrdnanceKind::Dynamite
+                ) && o.origin.distance_squared(origin) <= 320.0 * 320.0
+            });
+            out.push(crate::bots::BotVehicleSnapshot {
+                entity_num: v.entity_num,
+                vehicle_type: v.move_state.vehicle_type,
+                def_id: v.def_id,
+                spec: Arc::clone(&v.spec),
+                team,
+                move_state: v.move_state.clone(),
+                health: v.health,
+                max_health: v.spec.max_health,
+                seats,
+                main_cannon_ready: now >= v.cannon_ready_time,
+                top_mg_heat: v.top_mg_heat.round().clamp(0.0, 255.0) as u8,
+                top_mg_overheated: v.top_mg_overheated,
+                incoming_hazard,
+            });
+        }
     }
 
     fn bot_smoke_clouds(&self) -> Vec<crate::bots::SmokeCloud> {
+        let mut out = Vec::new();
+        self.bot_smoke_clouds_into(&mut out);
+        out
+    }
+
+    fn bot_smoke_clouds_into(&self, out: &mut Vec<crate::bots::SmokeCloud>) {
+        out.clear();
         let now = self.last_frame_time;
-        self.ordnance
-            .live
-            .iter()
-            .filter(|o| o.spec.kind == OrdnanceKind::SmokeBomb)
-            .filter_map(|o| {
-                let raw = o.smoke_radius(now);
-                // Match W:ET / ETGold client opaque dome radius (`effect1Time * 0.60`, peak 384 u
-                // centered +32 u above the canister; half-radius during the 2 s `-1` tail).
-                let radius = if raw > 16 {
-                    (raw as f32 * 0.60).min(384.0)
-                } else if raw == -1 {
-                    192.0
-                } else {
-                    0.0
-                };
-                (radius > 0.0).then_some(crate::bots::SmokeCloud {
+        for o in &self.ordnance.live {
+            if o.spec.kind != OrdnanceKind::SmokeBomb {
+                continue;
+            }
+            let raw = o.smoke_radius(now);
+            // Match W:ET / ETGold client opaque dome radius (`effect1Time * 0.60`, peak 384 u
+            // centered +32 u above the canister; half-radius during the 2 s `-1` tail).
+            let radius = if raw > 16 {
+                (raw as f32 * 0.60).min(384.0)
+            } else if raw == -1 {
+                192.0
+            } else {
+                0.0
+            };
+            if radius > 0.0 {
+                out.push(crate::bots::SmokeCloud {
                     center: o.origin + Vec3::Z * 32.0,
                     radius,
-                })
-            })
-            .collect()
+                });
+            }
+        }
     }
 
     fn bot_world_hazards(&self) -> Vec<crate::bots::WorldHazard> {
+        let mut out = Vec::new();
+        self.bot_world_hazards_into(&mut out);
+        out
+    }
+
+    fn bot_world_hazards_into(&self, out: &mut Vec<crate::bots::WorldHazard>) {
+        out.clear();
         let now = self.last_frame_time;
-        let mut out = Vec::with_capacity(self.ordnance.live.len() + self.ordnance.strikes.len());
         for o in &self.ordnance.live {
             let kind = match o.spec.kind {
                 OrdnanceKind::Grenade => crate::bots::HazardKind::LiveGrenade,
@@ -813,14 +837,18 @@ impl GameHost for NativeVehicleGameHost {
                 fuse_remaining_ms: Some(s.at_ms.saturating_sub(now).max(0) as u32),
             });
         }
-        out
     }
 
     fn bot_world_pickups(&self) -> Vec<crate::bots::WorldPickup> {
-        self.ordnance
-            .packs
-            .iter()
-            .map(|p| crate::bots::WorldPickup {
+        let mut out = Vec::new();
+        self.bot_world_pickups_into(&mut out);
+        out
+    }
+
+    fn bot_world_pickups_into(&self, out: &mut Vec<crate::bots::WorldPickup>) {
+        out.clear();
+        for p in &self.ordnance.packs {
+            out.push(crate::bots::WorldPickup {
                 entity_num: p.entity_num,
                 kind: match p.kind {
                     PackKind::Health => crate::bots::PickupKind::Medpack,
@@ -829,8 +857,8 @@ impl GameHost for NativeVehicleGameHost {
                 origin: p.origin,
                 available: true,
                 remaining_charges: 1,
-            })
-            .collect()
+            });
+        }
     }
 
     fn bot_player_seat(&self, client_num: i32) -> Option<PlayerVehicleSeat> {
@@ -854,16 +882,32 @@ impl GameHost for NativeVehicleGameHost {
         self.objectives.bot_targets()
     }
 
+    fn bot_map_objectives_into(&self, out: &mut Vec<crate::objectives::BotMapObjective>) {
+        self.objectives.bot_targets_into(out);
+    }
+
     fn bot_capture_flags(&self) -> Vec<crate::objectives::BotCaptureFlag> {
         self.objectives.bot_capture_flags()
+    }
+
+    fn bot_capture_flags_into(&self, out: &mut Vec<crate::objectives::BotCaptureFlag>) {
+        self.objectives.bot_capture_flags_into(out);
     }
 
     fn bot_carryable_tasks(&self) -> Vec<crate::objectives::BotCarryableTask> {
         self.objectives.bot_carryable_tasks()
     }
 
+    fn bot_carryable_tasks_into(&self, out: &mut Vec<crate::objectives::BotCarryableTask>) {
+        self.objectives.bot_carryable_tasks_into(out);
+    }
+
     fn bot_dynamic_bridges(&self) -> Vec<crate::objectives::BotDynamicBridge> {
         self.objectives.bot_dynamic_bridges()
+    }
+
+    fn bot_dynamic_bridges_into(&self, out: &mut Vec<crate::objectives::BotDynamicBridge>) {
+        self.objectives.bot_dynamic_bridges_into(out);
     }
 
     fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
@@ -871,8 +915,15 @@ impl GameHost for NativeVehicleGameHost {
     }
 
     fn bot_dynamite(&self) -> crate::bots::BotDynamite {
-        let now = self.last_frame_time;
         let mut out = crate::bots::BotDynamite::default();
+        self.bot_dynamite_into(&mut out);
+        out
+    }
+
+    fn bot_dynamite_into(&self, out: &mut crate::bots::BotDynamite) {
+        out.armed.clear();
+        out.unarmed.clear();
+        let now = self.last_frame_time;
         for o in &self.ordnance.live {
             if o.spec.kind != OrdnanceKind::Dynamite {
                 continue;
@@ -885,7 +936,7 @@ impl GameHost for NativeVehicleGameHost {
                 continue;
             }
             out.armed.push(crate::bots::ArmedDynamite {
-                goal_id: crate::bots::blackboard_goal_id(&format!("dyna:{}", o.entity_num)),
+                goal_id: crate::bots::scheduler::blackboard_goal_id_i1("dyna", o.entity_num),
                 planter_team,
                 pos: o.origin,
                 fuse_remaining_ms: o
@@ -893,7 +944,6 @@ impl GameHost for NativeVehicleGameHost {
                     .map_or(30_000, |f| f.saturating_sub(now).max(0) as u32),
             });
         }
-        out
     }
 
     fn award_xp(

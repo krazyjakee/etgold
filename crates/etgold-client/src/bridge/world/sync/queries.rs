@@ -21,6 +21,7 @@ use crate::render::CharacterAnimState;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::characters::CharacterRig;
 use crate::render::material::ModelMaterialCache;
+use crate::render::model_fade::ModelFade;
 use crate::render::models::Q3ModelAssetParams;
 use crate::ui::CvarStore;
 use crate::vfx::arty_flight::ArtyFlights;
@@ -83,7 +84,7 @@ pub struct WorldModelAssets<'w> {
     pub(super) cvars: Option<Res<'w, CvarStore>>,
 }
 
-/// Per-entity animated model instances of [`super::sync_live_entities_system`].
+/// Per-entity animated model instances and fade components of [`super::sync_live_entities_system`].
 #[derive(SystemParam)]
 pub struct LiveModelInstances<'w, 's> {
     pub(super) mds: Query<'w, 's, (&'static mut MdsModelInstance, &'static InheritedVisibility)>,
@@ -95,6 +96,7 @@ pub struct LiveModelInstances<'w, 's> {
             &'static InheritedVisibility,
         ),
     >,
+    pub(super) fades: Query<'w, 's, &'static mut ModelFade, With<LiveEntity>>,
 }
 
 /// Per-frame read-only inputs shared by the per-type visual resolvers.

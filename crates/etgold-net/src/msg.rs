@@ -36,7 +36,10 @@ impl MsgWriter {
     #[must_use]
     pub fn new(maxsize: usize) -> Self {
         Self {
-            data: vec![0u8; maxsize],
+            // Pad by +8 sentinel bytes beyond `maxsize` so `StaticHuffCodec::offset_transmit`
+            // can perform a single 64-bit little-endian write without tail bounds checks while
+            // `max_bits`/`maxsize` guards preserve exact overflow behavior.
+            data: vec![0u8; maxsize.saturating_add(8)],
             maxsize,
             cursize: 0,
             bit: 0,
@@ -156,6 +159,44 @@ impl MsgWriter {
             self.data[end >> 3] = 0;
         }
         self.cursize = (end >> 3) + 1;
+        Ok(())
+    }
+
+    /// Write `count` consecutive zero bits (`0`) in bitstream mode.
+    ///
+    /// Bit- and overflow-identical to calling [`Self::write_bit`]`(false)` `count` times,
+    /// avoiding per-bit branches on long runs of unchanged delta fields.
+    #[inline]
+    pub fn write_zero_bits(&mut self, count: usize) -> Result<(), NetError> {
+        if count == 0 {
+            return Ok(());
+        }
+        if self.overflowed {
+            return Err(NetError::BufferOverflow { max: self.maxsize });
+        }
+        if self.oob {
+            return Err(NetError::InvalidBitCount(1));
+        }
+        let pos = self.bit;
+        let max_bits = self.maxsize << 3;
+        let end = pos.saturating_add(count);
+        if end >= max_bits {
+            self.overflowed = true;
+            return Err(NetError::BufferOverflow { max: self.maxsize });
+        }
+        let start_byte = pos >> 3;
+        let start_bit = pos & 7;
+        let end_byte = end >> 3;
+        if start_bit == 0 {
+            self.data[start_byte..=end_byte].fill(0);
+        } else {
+            self.data[start_byte] &= (1u8 << start_bit) - 1;
+            if end_byte > start_byte {
+                self.data[start_byte + 1..=end_byte].fill(0);
+            }
+        }
+        self.bit = end;
+        self.cursize = end_byte + 1;
         Ok(())
     }
 
@@ -513,6 +554,86 @@ impl<'a> MsgReader<'a> {
         self.bit = end;
         self.readcount = (end >> 3) + 1;
         Ok(bit)
+    }
+
+    /// Scan up to `max_count` bitstream bits for the next `1` bit using a 64-bit window and
+    /// `trailing_zeros()`.
+    ///
+    /// - If a `1` bit is found at offset `k < max_count`, consumes all `k + 1` bits (the `k`
+    ///   leading zero bits plus the `1` bit) and returns `Ok(Some(k))`.
+    /// - If all `max_count` bits are `0`, consumes them and returns `Ok(None)`.
+    /// - Preserves exact `bit`, `readcount`, and EOF/OOB error behavior of calling
+    ///   [`Self::read_bit`] in a loop.
+    #[inline]
+    pub(crate) fn scan_next_one_bit(
+        &mut self,
+        max_count: usize,
+    ) -> Result<Option<usize>, NetError> {
+        if max_count == 0 {
+            return Ok(None);
+        }
+        if self.readcount > self.data.len() {
+            return Err(NetError::UnexpectedEof("read past end of message"));
+        }
+        if self.oob {
+            return Err(NetError::InvalidBitCount(1));
+        }
+        let total_bits = self.data.len() << 3;
+        let mut pos = self.bit;
+        let mut scanned = 0usize;
+
+        while scanned < max_count {
+            if pos >= total_bits {
+                self.bit = pos;
+                self.readcount = self.data.len() + 1;
+                return Err(NetError::UnexpectedEof("bitstream raw bits past EOF"));
+            }
+            let rem_wanted = max_count - scanned;
+            let rem_avail = total_bits - pos;
+            let byte_idx = pos >> 3;
+            let bit_idx = pos & 7;
+
+            let (window, window_bits) = if byte_idx + 8 <= self.data.len() {
+                let raw = u64::from_le_bytes([
+                    self.data[byte_idx],
+                    self.data[byte_idx + 1],
+                    self.data[byte_idx + 2],
+                    self.data[byte_idx + 3],
+                    self.data[byte_idx + 4],
+                    self.data[byte_idx + 5],
+                    self.data[byte_idx + 6],
+                    self.data[byte_idx + 7],
+                ]);
+                (raw >> bit_idx, 64 - bit_idx)
+            } else {
+                let rem_bytes = self.data.len() - byte_idx;
+                let mut buf = [0u8; 8];
+                buf[..rem_bytes].copy_from_slice(&self.data[byte_idx..]);
+                (u64::from_le_bytes(buf) >> bit_idx, rem_avail)
+            };
+
+            let step = rem_wanted.min(rem_avail).min(window_bits);
+            let masked = if step == 64 {
+                window
+            } else {
+                window & ((1u64 << step) - 1)
+            };
+
+            if masked != 0 {
+                let zeros = masked.trailing_zeros() as usize;
+                let end = pos + zeros + 1;
+                self.bit = end;
+                self.readcount = (end >> 3) + 1;
+                return Ok(Some(scanned + zeros));
+            }
+
+            pos += step;
+            scanned += step;
+        }
+
+        self.bit = pos;
+        self.readcount = (pos >> 3) + 1;
+        Ok(None)
     }
 
     /// Read a single Huffman-coded byte in bitstream mode (`MSG_ReadBits(msg, 8)`).

@@ -515,13 +515,18 @@ pub fn tick_combat_light_pool(
     mut pool: ResMut<CombatLightPool>,
     mut lights: Query<(&mut PointLight, &mut Visibility)>,
 ) {
+    if pool.active_count() == 0 {
+        return;
+    }
     let dt = crate::render::PresentationClock::resolve_delta_secs(clock.as_deref(), &time);
     let expired = pool.tick(crate::vfx::clamp_visual_dt(dt));
     for light in expired {
         if let Some(entity) = light.entity {
             if pool.recycle_entity(entity) {
                 if let Ok((mut point_light, mut vis)) = lights.get_mut(entity) {
-                    point_light.intensity = 0.0;
+                    if point_light.intensity != 0.0 {
+                        point_light.intensity = 0.0;
+                    }
                     vis.set_if_neq(Visibility::Hidden);
                 } else {
                     commands.entity(entity).try_despawn();
@@ -536,7 +541,10 @@ pub fn tick_combat_light_pool(
         if let Some(entity) = slot.entity
             && let Ok((mut point_light, _)) = lights.get_mut(entity)
         {
-            point_light.intensity = combat_point_light_lumens(slot.current_intensity);
+            let target = combat_point_light_lumens(slot.current_intensity);
+            if (point_light.intensity - target).abs() > 1.0 {
+                point_light.intensity = target;
+            }
         }
     }
 }

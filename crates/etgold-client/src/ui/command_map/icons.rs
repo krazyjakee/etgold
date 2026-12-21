@@ -2,9 +2,9 @@
 
 pub(super) mod escort;
 
-use std::collections::HashMap;
 use std::fmt::Write;
 
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use etgold_cgame::{
     CGameModule, CGameState, MapEntityInfo, ObjectiveState, PlayerClass, Team as CgTeam, WeaponId,

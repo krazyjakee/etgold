@@ -1,6 +1,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use etgold_cgame::territory::FireteamRallyStatus;
 use etgold_cgame::{PlayerClass as CgClass, Team as CgTeam};
 use etgold_cvar::{EtColor, parse_color_spans};
 
@@ -65,6 +66,17 @@ impl QuakeTextKey {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct FireteamRenderKey {
+    rows_rev: u64,
+    assets_rev: u64,
+    header_rev: u64,
+    style: i32,
+    is_private: bool,
+    geom_bits: [u32; 5],
+    rally_key: Option<(Option<FireteamRallyStatus>, bool)>,
+}
+
 /// Cached rows, formatted strings, image handles, and per-row Quake-span invalidation keys for
 /// [`update_fireteam_hud_system`].
 #[derive(Default)]
@@ -73,12 +85,16 @@ pub(in crate::ui::fireteam) struct FireteamNativeCache {
     rows: Vec<FireteamRow>,
     formatted_rows: Vec<FormattedFireteamRow>,
     row_fmt_key: Option<RowFormatKey>,
+    rows_rev: u64,
     header_source: String,
     header_text: String,
+    header_rev: u64,
     class_synced: bool,
     class_handles: [Option<Handle<Image>>; 5],
     ft_key: Option<(Option<u8>, String)>,
     ft_handle: Option<Handle<Image>>,
+    assets_rev: u64,
+    last_render_key: Option<FireteamRenderKey>,
     name_keys: [QuakeTextKey; MAX_FIRETEAM_MEMBERS],
     loc_keys: [QuakeTextKey; MAX_FIRETEAM_MEMBERS],
 }
@@ -122,7 +138,7 @@ pub(in crate::ui::fireteam) struct FireteamHudUiQueries<'w, 's> {
     children: Query<'w, 's, &'static Children>,
 }
 
-fn set_display(node: &mut Node, visible: bool) {
+fn set_display(node: &mut Mut<'_, Node>, visible: bool) {
     let target = if visible {
         Display::Flex
     } else {
@@ -322,6 +338,7 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
                 selected_spawn_point: sp,
                 spawn_name: spawn_name.to_owned(),
             });
+            cache.rows_rev = cache.rows_rev.wrapping_add(1);
         }
     } else {
         fallback_rows = params
@@ -379,6 +396,7 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
         for ch in ft_name.chars() {
             cache.header_text.push(ch.to_ascii_uppercase());
         }
+        cache.header_rev = cache.header_rev.wrapping_add(1);
     }
     if !cache.class_synced {
         for (slot, class) in cache.class_handles.iter_mut().zip([
@@ -394,6 +412,7 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
                 .map(|img| img.handle.clone());
         }
         cache.class_synced = true;
+        cache.assets_rev = cache.assets_rev.wrapping_add(1);
     }
     let ft_id = ft.map(|f| f.id);
     let ft_stale = cache
@@ -417,6 +436,7 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
                 String::new()
             },
         ));
+        cache.assets_rev = cache.assets_rev.wrapping_add(1);
     }
 
     let (win_w, win_h) = params
@@ -427,6 +447,36 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
     let hud_scale = crate::ui::resolve_hud_scale(&params.cvars.0, params.hud.as_deref());
     let vs = VirtualScreen::new(win_w, win_h, hud_scale);
     let (px_x, px_y, max_w, ts) = fireteam_overlay_geometry(anchor, &vs);
+    let is_private = ft.is_some_and(|f| f.private);
+    let rally_key = (params.frame.active && state.territory.is_active()).then(|| {
+        let viewer_team = state.local_player().map_or(CgTeam::Spectator, |p| p.team);
+        let team_has_rally = matches!(viewer_team, CgTeam::Axis | CgTeam::Allies)
+            && state
+                .territory
+                .regions()
+                .iter()
+                .any(|r| r.owner == viewer_team && !r.cut_off && r.has_rally_point);
+        (state.territory.rally_status(), team_has_rally)
+    });
+    let render_key = FireteamRenderKey {
+        rows_rev: cache.rows_rev,
+        assets_rev: cache.assets_rev,
+        header_rev: cache.header_rev,
+        style,
+        is_private,
+        geom_bits: [
+            px_x.to_bits(),
+            px_y.to_bits(),
+            max_w.to_bits(),
+            ts.to_bits(),
+            inv.to_bits(),
+        ],
+        rally_key,
+    };
+    if use_live_rows && cache.last_render_key.as_ref() == Some(&render_key) {
+        return;
+    }
+    cache.last_render_key = use_live_rows.then_some(render_key);
 
     // Panel geometry.
     if let Ok(mut node) = ui.nodes.get_mut(entities.panel) {
@@ -478,7 +528,6 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
                 font.font_size = font_size;
             }
         }
-        let is_private = ft.is_some_and(|f| f.private);
         if let Ok(mut node) = ui.nodes.get_mut(entities.header_private) {
             set_display(&mut node, is_private);
         }
@@ -675,7 +724,9 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
                     node.width = pct;
                 }
             }
-            if let Ok(mut bg) = ui.bgs.get_mut(ent.health_bar_fill) {
+            if let Ok(mut bg) = ui.bgs.get_mut(ent.health_bar_fill)
+                && bg.0 != status
+            {
                 bg.0 = status;
             }
         }
@@ -699,18 +750,8 @@ pub(in crate::ui::fireteam) fn update_fireteam_hud_system(
     }
 
     // Territory squad-rally status row.
-    let rally_row = (params.frame.active && state.territory.is_active())
-        .then(|| {
-            let viewer_team = state.local_player().map_or(CgTeam::Spectator, |p| p.team);
-            let team_has_rally = matches!(viewer_team, CgTeam::Axis | CgTeam::Allies)
-                && state
-                    .territory
-                    .regions()
-                    .iter()
-                    .any(|r| r.owner == viewer_team && !r.cut_off && r.has_rally_point);
-            format_rally_status_bevy(state.territory.rally_status(), team_has_rally)
-        })
-        .flatten();
+    let rally_row = rally_key
+        .and_then(|(status, team_has_rally)| format_rally_status_bevy(status, team_has_rally));
     if let Some((rally_text, rally_color)) = rally_row {
         if let Ok(mut node) = ui.nodes.get_mut(entities.rally) {
             set_display(&mut node, true);

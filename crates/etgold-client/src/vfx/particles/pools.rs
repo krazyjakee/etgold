@@ -214,6 +214,9 @@ pub const MAX_GIB_BLOOD_TRAILS: usize = 18;
 /// Concurrent tracer streak cap.
 pub const MAX_TRACERS: usize = 64;
 
+/// Concurrent pooled 3D underwater bubble sphere cap.
+pub const MAX_UNDERWATER_BUBBLES: usize = 64;
+
 /// Fixed-capacity FIFO of live transient VFX entities. Pushing past capacity evicts the oldest
 /// entry, mirroring `CG_AllocLocalEntity` freeing the oldest active local entity.
 #[derive(Debug, Clone)]
@@ -365,16 +368,62 @@ impl ShellCasingPool {
     }
 }
 
+/// Fixed-cap FIFO pool of reusable 3D [`ExpCombatDebris`] chunk entities capped at
+/// [`MAX_EXP_COMBAT_DEBRIS`].
+#[derive(Debug, Default)]
+pub(super) struct CombatDebrisPool {
+    entries: VecDeque<Entity>,
+}
+
+impl CombatDebrisPool {
+    pub(super) fn drain_entities(&mut self) -> Vec<Entity> {
+        self.entries.drain(..).collect()
+    }
+}
+
+/// Fixed-cap ring pool of reusable 3D [`UnderwaterBubble`] sphere entities shared between
+/// combat water events (`handle_spawn_vfx_events`) and ambient submersion bubbles
+/// (`tick_underwater_bubbles_system`).
+#[derive(Resource, Debug)]
+pub struct UnderwaterBubblePool {
+    entities: Vec<Entity>,
+    cursor: usize,
+    capacity: usize,
+}
+
+impl Default for UnderwaterBubblePool {
+    fn default() -> Self {
+        Self {
+            entities: Vec::with_capacity(MAX_UNDERWATER_BUBBLES),
+            cursor: 0,
+            capacity: MAX_UNDERWATER_BUBBLES,
+        }
+    }
+}
+
+impl UnderwaterBubblePool {
+    pub(super) fn drain_entities(&mut self) -> Vec<Entity> {
+        self.cursor = 0;
+        std::mem::take(&mut self.entities)
+    }
+}
+
 /// Per-system pooling state of [`handle_spawn_vfx_events`].
 #[derive(Default)]
 pub struct VfxSpawnState {
     pub(super) bursts: BurstEffectPool,
     pub(super) tracers: TracerPool,
     pub(super) shells: ShellCasingPool,
+    pub(super) debris: CombatDebrisPool,
+    /// Fallback bubble pool used only in minimal unit tests without the [`UnderwaterBubblePool`]
+    /// resource registered.
+    pub(super) local_bubbles: UnderwaterBubblePool,
     pub(super) rings: TransientVfxRings,
     pub(super) reset: VfxResetWatch,
     pub(super) spawned_tracers_this_run: Vec<Entity>,
     pub(super) spawned_shells_this_run: Vec<Entity>,
+    pub(super) spawned_debris_this_run: Vec<Entity>,
+    pub(super) spawned_bubbles_this_run: Vec<Entity>,
     /// Running counter seeding the placement of decorative one-off spawns (splash bubbles).
     pub(super) decor_seq: u32,
 }
@@ -391,7 +440,12 @@ pub(super) type PooledBurstQuery<'w, 's> = Query<
         Option<&'static mut LocalMuzzleFollow>,
         Option<&'static mut EffectProperties>,
     ),
-    (Without<TracerBeam>, Without<PooledShellCasing>),
+    (
+        Without<TracerBeam>,
+        Without<PooledShellCasing>,
+        Without<PooledCombatDebris>,
+        Without<PooledUnderwaterBubble>,
+    ),
 >;
 
 pub(super) type TracerPoolQuery<'w, 's> = Query<
@@ -408,6 +462,8 @@ pub(super) type TracerPoolQuery<'w, 's> = Query<
         With<TracerBeam>,
         Without<PooledBurstEffect>,
         Without<PooledShellCasing>,
+        Without<PooledCombatDebris>,
+        Without<PooledUnderwaterBubble>,
     ),
 >;
 
@@ -427,6 +483,48 @@ pub(super) type ShellPoolQuery<'w, 's> = Query<
         With<PooledShellCasing>,
         Without<PooledBurstEffect>,
         Without<TracerBeam>,
+        Without<PooledCombatDebris>,
+        Without<PooledUnderwaterBubble>,
+    ),
+>;
+
+pub(super) type DebrisPoolQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Mesh3d,
+        &'static mut MeshMaterial3d<StandardMaterial>,
+        &'static mut Transform,
+        &'static mut Visibility,
+        &'static mut ShellCasingPhysics,
+        &'static mut ExpCombatDebris,
+        &'static mut EphemeralVfx,
+        &'static mut PooledCombatDebris,
+    ),
+    (
+        With<PooledCombatDebris>,
+        Without<PooledBurstEffect>,
+        Without<TracerBeam>,
+        Without<PooledShellCasing>,
+        Without<PooledUnderwaterBubble>,
+    ),
+>;
+
+pub(super) type BubblePoolQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static mut Visibility,
+        &'static mut UnderwaterBubble,
+        &'static mut PooledUnderwaterBubble,
+    ),
+    (
+        With<PooledUnderwaterBubble>,
+        Without<PooledBurstEffect>,
+        Without<TracerBeam>,
+        Without<PooledShellCasing>,
+        Without<PooledCombatDebris>,
     ),
 >;
 
@@ -859,18 +957,17 @@ pub(super) fn emit_pooled_shell_casing(
                 .get(entry.entity)
                 .is_ok_and(|(_, _, _, _, pooled, _, _)| !pooled.active)
     }) {
-        if debris_full(*debris_count) {
-            return;
-        }
+        // Re-arming an already-existing slot with matching `key` keeps total `ExpCombatDebris`
+        // entity count unchanged.
         let entry = pool.entries.remove(idx).expect("checked index");
         if rearm_shell(shells, entry.entity, &shot).is_some() {
             pool.entries.push_back(entry);
-            if combat_debris {
-                *debris_count += 1;
-            }
             return;
         }
         commands.entity(entry.entity).try_despawn();
+        if combat_debris {
+            *debris_count = debris_count.saturating_sub(1);
+        }
     }
 
     if pool.entries.len() < MAX_SHELL_CASINGS {
@@ -889,22 +986,15 @@ pub(super) fn emit_pooled_shell_casing(
     let Some(&oldest) = pool.entries.front() else {
         return;
     };
-    let oldest_is_active_debris = oldest.key.combat_debris
-        && (spawned_this_run.contains(&oldest.entity)
-            || shells
-                .get(oldest.entity)
-                .is_ok_and(|(_, _, _, _, pooled, _, _)| pooled.active));
-    if debris_full(*debris_count) && !oldest_is_active_debris {
+    let oldest_has_debris = oldest.key.combat_debris;
+    if debris_full(*debris_count) && !oldest_has_debris {
         return;
     }
 
     let oldest = pool.entries.pop_front().expect("checked non-empty");
     if oldest.key == key {
-        if let Some(was_active) = rearm_shell(shells, oldest.entity, &shot) {
+        if rearm_shell(shells, oldest.entity, &shot).is_some() {
             pool.entries.push_back(oldest);
-            if combat_debris && !was_active {
-                *debris_count += 1;
-            }
             return;
         }
         if spawned_this_run.contains(&oldest.entity) {
@@ -916,7 +1006,7 @@ pub(super) fn emit_pooled_shell_casing(
     }
 
     commands.entity(oldest.entity).try_despawn();
-    if oldest_is_active_debris {
+    if oldest_has_debris {
         *debris_count = debris_count.saturating_sub(1);
     }
     let entity = shot.spawn(commands, presets, brass_parts);
@@ -924,5 +1014,275 @@ pub(super) fn emit_pooled_shell_casing(
     spawned_this_run.push(entity);
     if combat_debris {
         *debris_count += 1;
+    }
+}
+
+/// One 3D bouncing combat debris chunk handed to [`emit_pooled_combat_debris`].
+pub(super) struct DebrisShot {
+    pub(super) mesh: Handle<Mesh>,
+    pub(super) material: Handle<StandardMaterial>,
+    pub(super) transform: Transform,
+    pub(super) velocity: Vec3,
+    pub(super) angular_velocity: Vec3,
+    pub(super) bounces_remaining: u8,
+    pub(super) lifetime_sec: f32,
+}
+
+impl DebrisShot {
+    fn spawn(self, commands: &mut Commands) -> Entity {
+        commands
+            .spawn((
+                Mesh3d(self.mesh),
+                MeshMaterial3d(self.material),
+                self.transform,
+                Visibility::Inherited,
+                NotShadowCaster,
+                NotShadowReceiver,
+                ShellCasingPhysics {
+                    velocity: self.velocity,
+                    angular_velocity: self.angular_velocity,
+                },
+                ExpCombatDebris {
+                    bounces_remaining: self.bounces_remaining,
+                },
+                EphemeralVfx {
+                    remaining_sec: self.lifetime_sec,
+                },
+                PooledCombatDebris { active: true },
+            ))
+            .id()
+    }
+}
+
+fn rearm_debris(debris: &mut DebrisPoolQuery<'_, '_>, entity: Entity, shot: &DebrisShot) -> bool {
+    let Ok((mut mesh, mut mat, mut tf, mut vis, mut phys, mut exp, mut vfx, mut pooled)) =
+        debris.get_mut(entity)
+    else {
+        return false;
+    };
+    if mesh.0 != shot.mesh {
+        mesh.0 = shot.mesh.clone();
+    }
+    if mat.0 != shot.material {
+        mat.0 = shot.material.clone();
+    }
+    *tf = shot.transform;
+    vis.set_if_neq(Visibility::Inherited);
+    phys.velocity = shot.velocity;
+    phys.angular_velocity = shot.angular_velocity;
+    exp.bounces_remaining = shot.bounces_remaining;
+    vfx.remaining_sec = shot.lifetime_sec;
+    pooled.active = true;
+    true
+}
+
+/// Pooled 3D combat debris emission shared by bullet impact chips and explosion chunks.
+pub(super) struct DebrisEmitter<'a, 'w, 's> {
+    pub(super) pool: &'a mut CombatDebrisPool,
+    pub(super) spawned_this_run: &'a mut Vec<Entity>,
+    pub(super) query: &'a mut DebrisPoolQuery<'w, 's>,
+    pub(super) count: &'a mut usize,
+}
+
+impl DebrisEmitter<'_, '_, '_> {
+    pub(super) fn emit(&mut self, commands: &mut Commands, shot: DebrisShot) {
+        if let Some(idx) = self.pool.entries.iter().position(|&e| {
+            self.query
+                .get(e)
+                .is_ok_and(|(_, _, _, _, _, _, _, pooled)| !pooled.active)
+        }) {
+            let entity = self.pool.entries.remove(idx).expect("checked index");
+            if rearm_debris(self.query, entity, &shot) {
+                self.pool.entries.push_back(entity);
+                return;
+            }
+            commands.entity(entity).try_despawn();
+            *self.count = self.count.saturating_sub(1);
+        }
+
+        if *self.count < MAX_EXP_COMBAT_DEBRIS {
+            let entity = shot.spawn(commands);
+            self.pool.entries.push_back(entity);
+            self.spawned_this_run.push(entity);
+            *self.count += 1;
+            return;
+        }
+
+        let Some(oldest) = self.pool.entries.pop_front() else {
+            return;
+        };
+        if rearm_debris(self.query, oldest, &shot) {
+            self.pool.entries.push_back(oldest);
+            return;
+        }
+        if self.spawned_this_run.contains(&oldest) {
+            commands.entity(oldest).insert((
+                Mesh3d(shot.mesh),
+                MeshMaterial3d(shot.material),
+                shot.transform,
+                Visibility::Inherited,
+                ShellCasingPhysics {
+                    velocity: shot.velocity,
+                    angular_velocity: shot.angular_velocity,
+                },
+                ExpCombatDebris {
+                    bounces_remaining: shot.bounces_remaining,
+                },
+                EphemeralVfx {
+                    remaining_sec: shot.lifetime_sec,
+                },
+                PooledCombatDebris { active: true },
+            ));
+            self.pool.entries.push_back(oldest);
+            return;
+        }
+        commands.entity(oldest).try_despawn();
+        let fresh = shot.spawn(commands);
+        self.pool.entries.push_back(fresh);
+        self.spawned_this_run.push(fresh);
+    }
+}
+
+/// Re-arms a pooled 3D underwater bubble in place; `false` when not queryable or busy (`only_idle`).
+fn rearm_bubble(
+    bubbles: &mut BubblePoolQuery<'_, '_>,
+    entity: Entity,
+    pos: Vec3,
+    scale: f32,
+    bubble: UnderwaterBubble,
+    lifetime_sec: f32,
+    only_idle: bool,
+) -> bool {
+    let Ok((mut tf, mut vis, mut b, mut pooled)) = bubbles.get_mut(entity) else {
+        return false;
+    };
+    if only_idle && pooled.active {
+        return false;
+    }
+    *tf = Transform::from_translation(pos).with_scale(Vec3::splat(scale));
+    vis.set_if_neq(Visibility::Inherited);
+    *b = bubble;
+    pooled.active = true;
+    pooled.remaining_sec = lifetime_sec;
+    true
+}
+
+/// Spawns or reuses a pooled 3D [`UnderwaterBubble`] sphere entity from `pool`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_pooled_bubble(
+    commands: &mut Commands,
+    pool: &mut UnderwaterBubblePool,
+    spawned_this_run: &mut Vec<Entity>,
+    bubbles: &mut BubblePoolQuery<'_, '_>,
+    presets: &VfxEffectPresets,
+    pos: Vec3,
+    scale: f32,
+    bubble: UnderwaterBubble,
+    lifetime_sec: f32,
+) {
+    let len = pool.entities.len();
+    for offset in 0..len {
+        let idx = (pool.cursor + offset) % len;
+        if rearm_bubble(
+            bubbles,
+            pool.entities[idx],
+            pos,
+            scale,
+            bubble,
+            lifetime_sec,
+            true,
+        ) {
+            pool.cursor = (idx + 1) % len;
+            return;
+        }
+    }
+
+    if pool.entities.len() < pool.capacity {
+        let entity = commands
+            .spawn((
+                Mesh3d(presets.bubble_mesh.clone()),
+                MeshMaterial3d(presets.bubble_material.clone()),
+                Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+                Visibility::Inherited,
+                NotShadowCaster,
+                NotShadowReceiver,
+                bubble,
+                PooledUnderwaterBubble {
+                    active: true,
+                    remaining_sec: lifetime_sec,
+                },
+            ))
+            .id();
+        pool.entities.push(entity);
+        spawned_this_run.push(entity);
+        return;
+    }
+
+    let slot = pool.cursor;
+    pool.cursor = (pool.cursor + 1) % pool.capacity;
+    let entity = pool.entities[slot];
+    if rearm_bubble(bubbles, entity, pos, scale, bubble, lifetime_sec, false) {
+        return;
+    }
+    if spawned_this_run.contains(&entity) {
+        commands.entity(entity).insert((
+            Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+            Visibility::Inherited,
+            bubble,
+            PooledUnderwaterBubble {
+                active: true,
+                remaining_sec: lifetime_sec,
+            },
+        ));
+    } else {
+        commands.entity(entity).try_despawn();
+        let fresh = commands
+            .spawn((
+                Mesh3d(presets.bubble_mesh.clone()),
+                MeshMaterial3d(presets.bubble_material.clone()),
+                Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+                Visibility::Inherited,
+                NotShadowCaster,
+                NotShadowReceiver,
+                bubble,
+                PooledUnderwaterBubble {
+                    active: true,
+                    remaining_sec: lifetime_sec,
+                },
+            ))
+            .id();
+        pool.entities[slot] = fresh;
+        spawned_this_run.push(fresh);
+    }
+}
+
+/// Pooled 3D underwater bubble emitter passed to water VFX helpers.
+pub(super) struct BubbleEmitter<'a, 'w, 's> {
+    pub(super) pool: &'a mut UnderwaterBubblePool,
+    pub(super) spawned_this_run: &'a mut Vec<Entity>,
+    pub(super) query: &'a mut BubblePoolQuery<'w, 's>,
+}
+
+impl BubbleEmitter<'_, '_, '_> {
+    pub(super) fn emit(
+        &mut self,
+        commands: &mut Commands,
+        presets: &VfxEffectPresets,
+        pos: Vec3,
+        scale: f32,
+        bubble: UnderwaterBubble,
+        lifetime_sec: f32,
+    ) {
+        emit_pooled_bubble(
+            commands,
+            self.pool,
+            self.spawned_this_run,
+            self.query,
+            presets,
+            pos,
+            scale,
+            bubble,
+            lifetime_sec,
+        );
     }
 }

@@ -90,17 +90,29 @@ impl BotRuntime {
         let enemy_nearby = best_target.is_some_and(|t| t.currently_visible && t.distance <= 800.0);
         match class {
             BotClass::Medic => {
+                let nearby_medpack = if ctx.pickups.is_empty() {
+                    false
+                } else {
+                    self.spatial_grid.query_radius(
+                        obs.origin,
+                        220.0,
+                        crate::bots::scheduler::spatial_flags::PICKUP,
+                        &mut self.spatial_scratch,
+                    );
+                    self.spatial_scratch.iter().any(|entry| {
+                        ctx.pickups.get(entry.id).is_some_and(|p| {
+                            p.available
+                                && matches!(p.kind, PickupKind::Medpack | PickupKind::HealthCabinet)
+                                && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
+                        })
+                    })
+                };
                 let brain = self.brains.entry(slot).or_default();
                 let medic = &mut brain.medic;
                 self.tick_scratch
                     .fill_medic_allies(team, slot, |entity_id| {
                         medic.can_assist(entity_id, ctx.level_time_ms)
                     });
-                let nearby_medpack = ctx.pickups.iter().any(|p| {
-                    p.available
-                        && matches!(p.kind, PickupKind::Medpack | PickupKind::HealthCabinet)
-                        && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
-                });
                 let pack_charge_ready = class_charge_ready(
                     obs.class_weapon_time,
                     ctx.level_time_ms,
@@ -150,29 +162,47 @@ impl BotRuntime {
                     // A standoff point can be on the wrong side of a wall, already
                     // inside waypoint tolerance. Route to the patient until the final
                     // approach is clear. Include linked doors and moving brushes.
-                    let eye = obs.origin + Vec3::Z * obs.posture.eye_height();
-                    let tr = ctx.world.trace_world_and_entities(
-                        eye,
-                        *aim,
-                        Vec3::ZERO,
-                        Vec3::ZERO,
-                        slot as i32,
-                        etgold_physics::MASK_SOLID,
-                        false,
-                    );
-                    if tr.start_solid || tr.all_solid || tr.fraction < 1.0 {
+                    // Rate-limit the approach LOS & walk probes to 200 ms per patient.
+                    let cache_fresh = brain.medic_approach_patient == patient.entity_id
+                        && ctx.level_time_ms.saturating_sub(brain.medic_approach_ms) < 200;
+                    if !cache_fresh {
+                        let eye = obs.origin + Vec3::Z * obs.posture.eye_height();
+                        let tr = ctx.world.trace_world_and_entities(
+                            eye,
+                            *aim,
+                            Vec3::ZERO,
+                            Vec3::ZERO,
+                            slot as i32,
+                            etgold_physics::MASK_SOLID,
+                            false,
+                        );
+                        brain.medic_approach_ms = ctx.level_time_ms;
+                        brain.medic_approach_patient = patient.entity_id;
+                        brain.medic_approach_los_blocked =
+                            tr.start_solid || tr.all_solid || tr.fraction < 1.0;
+                        brain.medic_approach_walk_checked = false;
+                        brain.medic_approach_walk_clear = true;
+                    }
+                    if brain.medic_approach_los_blocked {
                         *attack = false;
                         *crouch = false;
                         *target_pos = patient.pos;
-                    } else if !*attack
-                        && (obs.origin.distance_squared(patient.pos) > 160.0 * 160.0
-                            || !super::detour::direct_walk_clear(
-                                ctx.world,
-                                obs.origin,
-                                *target_pos,
-                            ))
-                    {
-                        *target_pos = patient.pos;
+                    } else if !*attack {
+                        if obs.origin.distance_squared(patient.pos) > 160.0 * 160.0 {
+                            *target_pos = patient.pos;
+                        } else {
+                            if !brain.medic_approach_walk_checked {
+                                brain.medic_approach_walk_clear = super::detour::direct_walk_clear(
+                                    ctx.world,
+                                    obs.origin,
+                                    *target_pos,
+                                );
+                                brain.medic_approach_walk_checked = true;
+                            }
+                            if !brain.medic_approach_walk_clear {
+                                *target_pos = patient.pos;
+                            }
+                        }
                     }
                 }
                 action
@@ -228,11 +258,23 @@ impl BotRuntime {
                             prefer_artillery,
                         }
                     });
-                let nearby_ammo_pack = ctx.pickups.iter().any(|p| {
-                    p.available
-                        && matches!(p.kind, PickupKind::AmmoPack | PickupKind::AmmoCabinet)
-                        && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
-                });
+                let nearby_ammo_pack = if ctx.pickups.is_empty() {
+                    false
+                } else {
+                    self.spatial_grid.query_radius(
+                        obs.origin,
+                        220.0,
+                        crate::bots::scheduler::spatial_flags::PICKUP,
+                        &mut self.spatial_scratch,
+                    );
+                    self.spatial_scratch.iter().any(|entry| {
+                        ctx.pickups.get(entry.id).is_some_and(|p| {
+                            p.available
+                                && matches!(p.kind, PickupKind::AmmoPack | PickupKind::AmmoCabinet)
+                                && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
+                        })
+                    })
+                };
                 let can_supply = self
                     .brains
                     .get(&slot)

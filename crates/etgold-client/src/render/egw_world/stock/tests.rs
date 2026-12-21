@@ -144,7 +144,7 @@ fn custom_glb_prop_renders_embedded_pbr_textures_and_averages_base_color() {
     };
 
     let second_lod = scene.clone();
-    let model = build_stock_glb_model(&mut ctx, scene, &mut Q3TextureAverageCache::default());
+    let model = build_stock_glb_model(&mut ctx, scene, None, &mut Q3TextureAverageCache::default());
     assert_eq!(model.parts.len(), 1);
     let ModelMaterial::Enhanced(mat_h) = &model.parts[0].1 else {
         panic!("expected Q3EnhancedMaterial wrapping embedded PBR StandardMaterial");
@@ -236,7 +236,7 @@ fn q3_named_glb_material_still_routes_through_q3_shader_pipeline() {
         material_cache: None,
     };
 
-    let model = build_stock_glb_model(&mut ctx, scene, &mut Q3TextureAverageCache::default());
+    let model = build_stock_glb_model(&mut ctx, scene, None, &mut Q3TextureAverageCache::default());
     assert_eq!(model.parts.len(), 2);
     let ModelMaterial::Enhanced(q3_h) = &model.parts[0].1 else {
         panic!("expected Q3 shader material");

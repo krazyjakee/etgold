@@ -5,10 +5,11 @@ use bevy::prelude::*;
 use bevy_seedling::prelude::{
     EffectOf, SampleEffects, SamplePlayer, SpatialBasicNode, SpatialListener3D,
 };
-use etgold_cgame::CGameRenderEvent;
+use etgold_cgame::{CGameModule, CGameRenderEvent};
 
-use super::{ChannelSounds, SoundEntityOrigins};
+use super::ChannelSounds;
 use crate::audio::channels::{NO_MUFFLE_CUTOFF_HZ, rear_shadow_cutoff_hz};
+use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::SkyPortalCamera;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
@@ -126,35 +127,14 @@ pub fn attach_spatial_listener_to_camera(
     }
 }
 
-/// Refreshes [`SoundEntityOrigins`] from the latest cgame frame (entities + local view).
-pub fn update_sound_entity_origins(
-    frame: Option<Res<LiveFrame>>,
-    mut origins: ResMut<SoundEntityOrigins>,
-) {
-    let Some(frame) = frame else { return };
-    if !frame.active || !frame.is_changed() {
-        return;
-    }
-    for ev in &frame.output.render {
-        match ev {
-            CGameRenderEvent::EntitySync {
-                entity_num, origin, ..
-            } => {
-                origins.0.insert(*entity_num, et_to_bevy_pos(*origin));
-            }
-            CGameRenderEvent::CameraUpdate { origin, .. } => {
-                origins
-                    .0
-                    .insert(frame.local_client_num, et_to_bevy_pos(*origin));
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Moves spatial channel sounds with their entities and forgets finished ones.
+///
+/// Looks up active spatial channel entity origins directly via binary search in
+/// `session.cgame.interpolated_entities()` (plus the latest `LiveFrame` camera origin for the
+/// local client) instead of rebuilding a per-frame entity-origin `HashMap`.
 pub fn follow_entity_sounds(
-    origins: Res<SoundEntityOrigins>,
+    session: Option<Res<ClientGameSession>>,
+    frame: Option<Res<LiveFrame>>,
     mut channels: ResMut<ChannelSounds>,
     players: Query<(), With<SamplePlayer>>,
     mut transforms: Query<&mut Transform, With<SamplePlayer>>,
@@ -163,16 +143,40 @@ pub fn follow_entity_sounds(
         return;
     }
     channels.0.retain_alive(|e| players.contains(*e));
+    if channels.0.is_empty() {
+        return;
+    }
+    let entities = session
+        .as_deref()
+        .filter(|s| s.is_connected())
+        .map(|s| s.cgame.interpolated_entities())
+        .unwrap_or(&[]);
+    let local_camera = frame.as_deref().filter(|f| f.active).and_then(|f| {
+        f.output.render.iter().rev().find_map(|ev| match ev {
+            CGameRenderEvent::CameraUpdate { origin, .. } => {
+                Some((f.local_client_num, et_to_bevy_pos(*origin)))
+            }
+            _ => None,
+        })
+    });
     for sound in channels.0.iter() {
         if !sound.spatial || sound.entity_num < 0 {
             continue;
         }
-        if let (Some(pos), Ok(mut tf)) = (
-            origins.0.get(&sound.entity_num),
-            transforms.get_mut(sound.handle),
-        ) && tf.translation != *pos
+        let pos = if let Some((local_num, cam_pos)) = local_camera
+            && sound.entity_num == local_num
         {
-            tf.translation = *pos;
+            Some(cam_pos)
+        } else {
+            entities
+                .binary_search_by_key(&sound.entity_num, |e| e.number)
+                .ok()
+                .map(|idx| et_to_bevy_pos(entities[idx].origin))
+        };
+        if let (Some(pos), Ok(mut tf)) = (pos, transforms.get_mut(sound.handle))
+            && tf.translation != pos
+        {
+            tf.translation = pos;
         }
     }
 }

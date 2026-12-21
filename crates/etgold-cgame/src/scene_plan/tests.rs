@@ -826,3 +826,87 @@ pos = [0, 0, 0]
         ScenePlanError::TooManyEntities { kind: "dlight", .. }
     ));
 }
+
+#[test]
+fn parses_and_merges_event_states_and_brush_overrides() {
+    let plan = ScenePlan::parse_str(
+        r#"
+map = "norddal"
+
+[state]
+storm = true
+avalanche = "buried"
+fire = true
+
+  [[state.brush]]
+  target = "nd_drift"
+  visible = true
+
+[[shot]]
+name = "overview_clear"
+pos = [0, -4800, 2500]
+angles = [13, 90, 0]
+
+  [shot.state]
+  cutscene = "axis:3.5"
+  fog = "off"
+  storm = 0.0
+
+  [[shot.state.brush]]
+  target = "nd_drift"
+  visible = false
+
+  [[shot.state.brush]]
+  target = "*4"
+  offset = [0, 0, -128]
+  angles = [0, 90, 0]
+"#,
+    )
+    .expect("parse event state scene");
+
+    assert_eq!(plan.state.storm, Some(1.0));
+    assert_eq!(
+        plan.state.avalanche,
+        Some(super::SceneAvalancheState::Buried)
+    );
+    assert_eq!(plan.state.fire, Some(true));
+    assert_eq!(plan.state.brushes.len(), 1);
+
+    let item = &plan.render_queue[0];
+    assert_eq!(
+        item.state.train,
+        Some(super::SceneTrainPosition::Runout { elapsed_secs: 3.5 })
+    );
+    assert_eq!(
+        item.state.winner,
+        Some(Some(super::SceneScenarioTeam::Axis))
+    );
+    assert_eq!(item.state.fog, Some(super::SceneFogState::Off));
+    assert_eq!(item.state.storm, Some(0.0));
+    assert_eq!(item.state.fire, Some(true));
+    assert_eq!(item.state.brushes.len(), 2);
+    assert_eq!(item.state.brushes[0].target, "nd_drift");
+    assert_eq!(item.state.brushes[0].visible, Some(false));
+    assert_eq!(item.state.brushes[1].target, "*4");
+    assert_eq!(
+        item.state.brushes[1].offset,
+        Some(Vec3::new(0.0, 0.0, -128.0))
+    );
+
+    // Reject conflicting pos + offset on brush override.
+    let err = ScenePlan::parse_str(
+        r#"
+map = "norddal"
+[state]
+  [[state.brush]]
+  target = "nd_drift"
+  pos = [0, 0, 0]
+  offset = [1, 2, 3]
+[[shot]]
+name = "s1"
+pos = [0, 0, 0]
+"#,
+    )
+    .unwrap_err();
+    assert!(matches!(err, ScenePlanError::InvalidState { .. }));
+}

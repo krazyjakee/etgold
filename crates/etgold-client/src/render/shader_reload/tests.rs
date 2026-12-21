@@ -99,6 +99,7 @@ fn all_client_shaders_register_cleanly_with_embedded_sources() {
 
     crate::render::register_core_render_shaders(&mut app);
     crate::render::sky::register_sky_ocean_shader(&mut app);
+    crate::render::vehicles::register_boat_wake_shader(&mut app);
     crate::render::characters::register_mdm_skinned_shader(&mut app);
     crate::render::egw_world::terrain_material::register_egw_terrain_shader(&mut app);
     crate::render::egw_world::impostor::register_egw_impostor_shader(&mut app);
@@ -124,6 +125,7 @@ fn all_client_shaders_register_cleanly_with_embedded_sources() {
         &crate::render::sky::SKY_OCEAN_SHADER_HANDLE,
         &crate::render::light_beams::LIGHT_BEAM_SHADER_HANDLE,
         &crate::render::splash::WATER_SPLASH_SHADER_HANDLE,
+        &crate::render::vehicles::BOAT_WAKE_SHADER_HANDLE,
         &crate::render::characters::MDM_SKINNED_SHADER_HANDLE,
         &crate::render::egw_world::terrain_material::EGW_TERRAIN_SHADER_HANDLE,
         &crate::render::egw_world::impostor::EGW_IMPOSTOR_SHADER_HANDLE,

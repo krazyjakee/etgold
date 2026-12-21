@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use etgold_cgame::CGameOutput;
 use etgold_physics::contents::MASK_SHOT;
 
-use super::VfxRouteCtx;
+use super::{VfxRouteCtx, find_entity};
 use crate::render::coords::{et_angles_to_bevy_quat, et_to_bevy_pos};
 use crate::render::weapons::MuzzleAnchors;
 
@@ -138,7 +138,7 @@ pub(super) fn tool_spark_pose(
     let (start_et, dir_et) = if shooter == Some(ctx.local.client_num) {
         let axis = etgold_models::angles_to_axis(ctx.local.view_angles);
         (ctx.local.eye, axis.x_axis)
-    } else if let Some(ent) = shooter.and_then(|n| ctx.entities.iter().find(|e| e.number == n)) {
+    } else if let Some(ent) = shooter.and_then(|n| find_entity(ctx.entities, n)) {
         let axis = etgold_models::angles_to_axis(ent.angles);
         (ent.origin + glam::Vec3::Z * 26.0, axis.x_axis)
     } else {

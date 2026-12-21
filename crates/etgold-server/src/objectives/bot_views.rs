@@ -10,107 +10,137 @@ impl MapObjectives {
     /// Engineer bot targets: every objective that some team can build or destroy now.
     #[must_use]
     pub fn bot_targets(&self) -> Vec<BotMapObjective> {
-        (0..self.objectives.len())
-            .filter_map(|i| {
-                let builder = self.builder_team(i);
-                let buildable_by = if self.can_build(i, builder) {
-                    builder
-                } else {
-                    EntityTeam::Neutral
-                };
-                let destroyable_by = [
-                    self.can_destroy(i, EntityTeam::Axis, false),
-                    self.can_destroy(i, EntityTeam::Allies, false),
-                ];
-                (buildable_by != EntityTeam::Neutral || destroyable_by.contains(&true)).then(|| {
-                    let def = &self.objectives[i].def;
-                    BotMapObjective {
-                        pos: def.origin,
-                        radius: def.radius,
-                        yaw_deg: def.yaw_deg,
-                        solid_boxes: def.solid_boxes.clone(),
-                        buildable_by,
-                        destroyable_by,
-                    }
-                })
-            })
-            .collect()
+        let mut out = Vec::new();
+        self.bot_targets_into(&mut out);
+        out
+    }
+
+    /// Reusable-buffer variant of [`Self::bot_targets`].
+    pub fn bot_targets_into(&self, out: &mut Vec<BotMapObjective>) {
+        out.clear();
+        for i in 0..self.objectives.len() {
+            let builder = self.builder_team(i);
+            let buildable_by = if self.can_build(i, builder) {
+                builder
+            } else {
+                EntityTeam::Neutral
+            };
+            let destroyable_by = [
+                self.can_destroy(i, EntityTeam::Axis, false),
+                self.can_destroy(i, EntityTeam::Allies, false),
+            ];
+            if buildable_by != EntityTeam::Neutral || destroyable_by.contains(&true) {
+                let def = &self.objectives[i].def;
+                out.push(BotMapObjective {
+                    pos: def.origin,
+                    radius: def.radius,
+                    yaw_deg: def.yaw_deg,
+                    solid_boxes: def.solid_boxes.clone(),
+                    buildable_by,
+                    destroyable_by,
+                });
+            }
+        }
     }
 
     /// Live state of every `effect "bridge"` objective for dynamic navmesh gating.
     #[must_use]
     pub fn bot_dynamic_bridges(&self) -> Vec<BotDynamicBridge> {
-        self.objectives
-            .iter()
-            .filter(|o| o.def.effect == ObjectiveEffect::Bridge && !o.def.solid_boxes.is_empty())
-            .map(|o| BotDynamicBridge {
-                origin: o.def.origin,
-                yaw_deg: o.def.yaw_deg,
-                solid_boxes: o.def.solid_boxes.clone(),
-                built: o.state == ObjectiveState::Built,
-            })
-            .collect()
+        let mut out = Vec::new();
+        self.bot_dynamic_bridges_into(&mut out);
+        out
+    }
+
+    /// Reusable-buffer variant of [`Self::bot_dynamic_bridges`].
+    pub fn bot_dynamic_bridges_into(&self, out: &mut Vec<BotDynamicBridge>) {
+        out.clear();
+        for o in &self.objectives {
+            if o.def.effect == ObjectiveEffect::Bridge && !o.def.solid_boxes.is_empty() {
+                out.push(BotDynamicBridge {
+                    origin: o.def.origin,
+                    yaw_deg: o.def.yaw_deg,
+                    solid_boxes: o.def.solid_boxes.clone(),
+                    built: o.state == ObjectiveState::Built,
+                });
+            }
+        }
     }
 
     /// Unlocked, non-locked `egw_capture_flag` forward spawns bots can contest or defend.
     #[must_use]
     pub fn bot_capture_flags(&self) -> Vec<BotCaptureFlag> {
-        self.capture_flags
-            .iter()
-            .enumerate()
-            .filter(|&(i, f)| !f.locked && self.capture_flag_unlocked(i))
-            .map(|(_, f)| BotCaptureFlag {
-                id: f.def.id.clone(),
-                pos: f.def.origin,
-                radius: f.def.radius,
-                owner: f.owner,
-            })
-            .collect()
+        let mut out = Vec::new();
+        self.bot_capture_flags_into(&mut out);
+        out
+    }
+
+    /// Reusable-buffer variant of [`Self::bot_capture_flags`].
+    pub fn bot_capture_flags_into(&self, out: &mut Vec<BotCaptureFlag>) {
+        out.clear();
+        for (i, f) in self.capture_flags.iter().enumerate() {
+            if !f.locked && self.capture_flag_unlocked(i) {
+                out.push(BotCaptureFlag {
+                    id: f.def.id.clone(),
+                    pos: f.def.origin,
+                    radius: f.def.radius,
+                    owner: f.owner,
+                });
+            }
+        }
     }
 
     /// Unlocked, uncaptured `egw_carryable` items paired with an unlocked, incomplete matching
     /// `egw_dropoff_zone` for carry/deliver/return bot AI.
     #[must_use]
     pub fn bot_carryable_tasks(&self) -> Vec<BotCarryableTask> {
-        self.carryables
-            .iter()
-            .enumerate()
-            .filter(|&(i, c)| !c.is_captured() && self.carryable_unlocked(i))
-            .filter_map(|(_, c)| {
-                let team_for_match = c
-                    .carrier()
-                    .map(|(_, t)| t)
-                    .or(c.def.team)
-                    .unwrap_or(EntityTeam::Allies);
-                let zone = self
-                    .dropoff_zones
-                    .iter()
-                    .enumerate()
-                    .filter(|&(zi, z)| !z.is_complete() && self.dropoff_unlocked(zi))
-                    .map(|(_, z)| z)
-                    .find(|z| {
-                        z.accepts(&c.def, team_for_match)
-                            || (c.def.team.is_none()
-                                && (z.accepts(&c.def, EntityTeam::Axis)
-                                    || z.accepts(&c.def, EntityTeam::Allies)))
-                    })?;
-                let (carrier_client_num, carrier_team) = match c.carrier() {
-                    Some((cid, team)) => (Some(cid), Some(team)),
-                    None => (None, None),
-                };
-                Some(BotCarryableTask {
-                    id: c.def.id.clone(),
-                    carryable_id: c.def.carryable_id.clone(),
-                    pos: c.world_origin(),
-                    carrier_client_num,
-                    carrier_team,
-                    dropped: matches!(c.state, CarryableState::Dropped { .. }),
-                    allowed_team: c.def.team.or(zone.def.team),
-                    dropoff_id: zone.def.id.clone(),
-                    dropoff_pos: zone.def.origin,
+        let mut out = Vec::new();
+        self.bot_carryable_tasks_into(&mut out);
+        out
+    }
+
+    /// Reusable-buffer variant of [`Self::bot_carryable_tasks`].
+    pub fn bot_carryable_tasks_into(&self, out: &mut Vec<BotCarryableTask>) {
+        out.clear();
+        for (i, c) in self.carryables.iter().enumerate() {
+            if c.is_captured() || !self.carryable_unlocked(i) {
+                continue;
+            }
+            let team_for_match = c
+                .carrier()
+                .map(|(_, t)| t)
+                .or(c.def.team)
+                .unwrap_or(EntityTeam::Allies);
+            let Some(zone) = self
+                .dropoff_zones
+                .iter()
+                .enumerate()
+                .filter(|&(zi, z)| !z.is_complete() && self.dropoff_unlocked(zi))
+                .map(|(_, z)| z)
+                .find(|z| {
+                    z.accepts(&c.def, team_for_match)
+                        || (c.def.team.is_none()
+                            && (z.accepts(&c.def, EntityTeam::Axis)
+                                || z.accepts(&c.def, EntityTeam::Allies)))
                 })
-            })
-            .collect()
+            else {
+                continue;
+            };
+            let (carrier_client_num, carrier_team) = match c.carrier() {
+                Some((cid, team)) => (Some(cid), Some(team)),
+                None => (None, None),
+            };
+            out.push(BotCarryableTask {
+                id: c.def.id.clone(),
+                carryable_id: c.def.carryable_id.clone(),
+                pos: c.world_origin(),
+                carrier_client_num,
+                carrier_team,
+                dropped: matches!(c.state, CarryableState::Dropped { .. }),
+                allowed_team: c.def.team.or(zone.def.team),
+                dropoff_id: zone.def.id.clone(),
+                dropoff_pos: zone.def.origin,
+            });
+        }
     }
 }
 

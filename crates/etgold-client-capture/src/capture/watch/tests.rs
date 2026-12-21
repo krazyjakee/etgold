@@ -7,8 +7,8 @@ use etgold_cgame::ScenePlan;
 use etgold_cvar::{CvarFlags, CvarRegistry};
 
 use super::control::{
-    ControlCommand, WatchControlChannel, classify_console_output, parse_control_command,
-    read_stream_loop,
+    BrushControlAction, ControlCommand, StateControlCmd, WatchControlChannel,
+    classify_console_output, parse_control_command, read_stream_loop,
 };
 use super::status::{
     LastRenderStatus, ReplySink, format_reply_batch, format_reply_error, format_reply_ok,
@@ -417,4 +417,77 @@ fn console_output_classifier_flags_errors_and_passes_normal_output() {
             .unwrap_err()
             .contains("read-only")
     );
+}
+
+#[test]
+fn parses_live_cam_and_event_state_control_commands() {
+    assert_eq!(
+        parse_control_command("cam pos 0 -4800 2500 13 90 0 95").unwrap(),
+        ControlCommand::CamPosAngles {
+            pos: glam::Vec3::new(0.0, -4800.0, 2500.0),
+            angles: glam::Vec3::new(13.0, 90.0, 0.0),
+            fov_deg: Some(95.0),
+        }
+    );
+    assert_eq!(
+        parse_control_command("cam cutscene axis 3.5").unwrap(),
+        ControlCommand::CamCutscene {
+            team: etgold_cgame::SceneScenarioTeam::Axis,
+            elapsed_secs: 3.5,
+            fov_deg: None,
+        }
+    );
+    assert_eq!(
+        parse_control_command("state list").unwrap(),
+        ControlCommand::State(StateControlCmd::List)
+    );
+    assert_eq!(
+        parse_control_command("state reset").unwrap(),
+        ControlCommand::State(StateControlCmd::Reset)
+    );
+    assert_eq!(
+        parse_control_command("state brush nd_drift toggle").unwrap(),
+        ControlCommand::State(StateControlCmd::Brush {
+            target: "nd_drift".to_owned(),
+            action: BrushControlAction::Toggle,
+        })
+    );
+    assert_eq!(
+        parse_control_command("state brush nd_span offset 0 0 -400 0 90 0").unwrap(),
+        ControlCommand::State(StateControlCmd::Brush {
+            target: "nd_span".to_owned(),
+            action: BrushControlAction::Offset {
+                offset: glam::Vec3::new(0.0, 0.0, -400.0),
+                angles: Some(glam::Vec3::new(0.0, 90.0, 0.0)),
+            },
+        })
+    );
+    assert_eq!(
+        parse_control_command("state train cp2").unwrap(),
+        ControlCommand::State(StateControlCmd::Train(
+            etgold_cgame::SceneTrainPosition::Checkpoint(2)
+        ))
+    );
+    assert_eq!(
+        parse_control_command("state avalanche sliding 0.4").unwrap(),
+        ControlCommand::State(StateControlCmd::Avalanche(
+            etgold_cgame::SceneAvalancheState::Sliding { progress: 0.4 }
+        ))
+    );
+    assert_eq!(
+        parse_control_command("state fog off").unwrap(),
+        ControlCommand::State(StateControlCmd::Fog(etgold_cgame::SceneFogState::Off))
+    );
+    assert_eq!(
+        parse_control_command("state cutscene allies 3.2").unwrap(),
+        ControlCommand::State(StateControlCmd::Cutscene {
+            team: etgold_cgame::SceneScenarioTeam::Allies,
+            elapsed_secs: 3.2,
+        })
+    );
+
+    assert!(parse_control_command("state").is_err());
+    assert!(parse_control_command("state brush nd_drift bogus").is_err());
+    assert!(parse_control_command("state storm 2.5").is_err());
+    assert!(parse_control_command("cam cutscene neutral 1.0").is_err());
 }

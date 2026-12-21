@@ -15,7 +15,8 @@ use etgold_net::{
 };
 use etgold_physics::contents::{CONTENTS_BODY, CONTENTS_ITEM, CONTENTS_SOLID};
 use etgold_physics::{
-    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, VehicleDefId, angle_vectors,
+    ClipMap, CollisionWorld, CompositeColliderIndex, CompositeWorld, DynamicEntityCollider,
+    ENTITYNUM_WORLD, VehicleDefId, angle_vectors,
 };
 
 use super::{ET_CONSTRUCTIBLE_MARKER, ET_MOVER, ET_PLAYER, VIEWLOCK_MEDIC, ui_class, ui_team};
@@ -128,6 +129,15 @@ pub fn crosshair_view_from_render(
         })
 }
 
+/// Binary-searches `entities` (sorted by `InterpolatedEntity::number`) for `number`.
+#[inline]
+fn find_entity(entities: &[InterpolatedEntity], number: i32) -> Option<&InterpolatedEntity> {
+    entities
+        .binary_search_by_key(&number, |e| e.number)
+        .ok()
+        .map(|idx| &entities[idx])
+}
+
 /// Resolves a player crosshair target (`CG_DrawCrosshairNames` / `CG_DrawCrosshairHealthBar`),
 /// preserving teammate, Covert Ops disguise, and Field Ops enemy-recognition presentation.
 fn crosshair_player_target(
@@ -148,9 +158,8 @@ fn crosshair_player_target(
     if !spectator && ui_team(p.team) != hud_team {
         // #272 (`CG_DrawCrosshairNames`): a disguised Covert Ops shows his disguise; a Field
         // Ops with enemy recognition (Signals 4) reads "Disguised Enemy!" instead.
-        let powerups = entities
-            .iter()
-            .find(|e| e.e_type == ET_PLAYER && e.client_num == client)
+        let powerups = find_entity(entities, client)
+            .filter(|e| e.e_type == ET_PLAYER && e.client_num == client)
             .map_or(0, |e| e.state.powerups);
         if powerups & (1 << PW_OPS_DISGUISED) == 0 {
             return None;
@@ -213,53 +222,20 @@ fn crosshair_player_target(
     })
 }
 
-/// Scene-aware `CG_ScanForCrosshairEntity` query against BSP world geometry and dynamic solid
-/// entities (`CompositeWorld::box_trace`) along the rendered camera ray (`view`).
-///
-/// Closed doors and solid movers occlude players behind them; named `ET_MOVER` vehicles
-/// (`effect1_time != 0`) report their `CS_SCRIPT_MOVER_NAMES` display name and `dl_intensity`
-/// health (`0..=255`), Native `ET_VEHICLE` vehicles their definition display name and hull
-/// health, and named `ET_CONSTRUCTIBLE_MARKER` entities report their `CS_CONSTRUCTION_NAMES`
-/// display name.
-#[must_use]
-pub fn scan_crosshair_target(
+/// Resolves a traced entity hit into a [`CrosshairTarget`].
+fn resolve_hit_target(
+    hit_entity_num: i32,
     hud_team: Team,
     ps: &PlayerState,
     state: &CGameState,
-    view: CrosshairView,
-    clipmap: Option<&ClipMap>,
     entities: &[InterpolatedEntity],
-    colliders: &[DynamicEntityCollider],
 ) -> Option<CrosshairTarget> {
     let spectator = hud_team == Team::Spectator;
     let shoutcaster = state.cast.is_shoutcaster(state.local_client_num);
-    if view.third_person {
-        if ps.viewlocked == VIEWLOCK_MEDIC {
-            return crosshair_player_target(ps.viewlocked_ent_num, hud_team, ps, state, entities);
-        }
-        return None;
-    }
-    let (forward, _, _) = angle_vectors(view.angles_deg);
-    let end = view.origin + forward * crosshair_range(clipmap);
-    let empty = ClipMap::empty();
-    let world = CompositeWorld {
-        clipmap: clipmap.unwrap_or(&empty),
-        entities: colliders,
-    };
-    let tr = world.box_trace(
-        view.origin,
-        end,
-        glam::Vec3::ZERO,
-        glam::Vec3::ZERO,
-        CONTENTS_SOLID | CONTENTS_BODY | CONTENTS_ITEM,
-    );
-    if tr.fraction >= 1.0 || tr.entity_num < 0 || tr.entity_num >= ENTITYNUM_WORLD {
-        return None;
-    }
-    let mut ent = entities.iter().find(|e| e.number == tr.entity_num)?;
+    let mut ent = find_entity(entities, hit_entity_num)?;
     if ent.e_flags & EF_TAGCONNECT != 0 {
         let parent_num = *state.tag_parents.get(&ent.number)?;
-        ent = entities.iter().find(|e| e.number == parent_num)?;
+        ent = find_entity(entities, parent_num)?;
     }
     let is_player_entity = (0..i32::from(MAX_CLIENTS)).contains(&ent.number)
         || ((i32::from(MAX_CLIENTS)..NATIVE_MAX_CLIENTS as i32).contains(&ent.number)
@@ -321,6 +297,95 @@ pub fn scan_crosshair_target(
     }
 }
 
+/// Scene-aware `CG_ScanForCrosshairEntity` query against BSP world geometry and dynamic solid
+/// entities (`CompositeWorld::box_trace`) along the rendered camera ray (`view`).
+///
+/// Closed doors and solid movers occlude players behind them; named `ET_MOVER` vehicles
+/// (`effect1_time != 0`) report their `CS_SCRIPT_MOVER_NAMES` display name and `dl_intensity`
+/// health (`0..=255`), Native `ET_VEHICLE` vehicles their definition display name and hull
+/// health, and named `ET_CONSTRUCTIBLE_MARKER` entities report their `CS_CONSTRUCTION_NAMES`
+/// display name.
+#[must_use]
+pub fn scan_crosshair_target(
+    hud_team: Team,
+    ps: &PlayerState,
+    state: &CGameState,
+    view: CrosshairView,
+    clipmap: Option<&ClipMap>,
+    entities: &[InterpolatedEntity],
+    colliders: &[DynamicEntityCollider],
+) -> Option<CrosshairTarget> {
+    if view.third_person {
+        if ps.viewlocked == VIEWLOCK_MEDIC {
+            return crosshair_player_target(ps.viewlocked_ent_num, hud_team, ps, state, entities);
+        }
+        return None;
+    }
+    let (forward, _, _) = angle_vectors(view.angles_deg);
+    let end = view.origin + forward * crosshair_range(clipmap);
+    let empty_clip;
+    let clip = match clipmap {
+        Some(c) => c,
+        None => {
+            empty_clip = ClipMap::empty();
+            &empty_clip
+        }
+    };
+    let world = CompositeWorld {
+        clipmap: clip,
+        entities: colliders,
+    };
+    let tr = world.box_trace(
+        view.origin,
+        end,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        CONTENTS_SOLID | CONTENTS_BODY | CONTENTS_ITEM,
+    );
+    if tr.fraction >= 1.0 || tr.entity_num < 0 || tr.entity_num >= ENTITYNUM_WORLD {
+        return None;
+    }
+    resolve_hit_target(tr.entity_num, hud_team, ps, state, entities)
+}
+
+/// Indexed variant of [`scan_crosshair_target`] tracing against a pre-synced
+/// [`CompositeColliderIndex`] with `pass_entity_num` excluded.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn scan_crosshair_target_indexed(
+    hud_team: Team,
+    ps: &PlayerState,
+    state: &CGameState,
+    view: CrosshairView,
+    clipmap: &ClipMap,
+    entities: &[InterpolatedEntity],
+    collider_index: &CompositeColliderIndex,
+    pass_entity_num: i32,
+) -> Option<CrosshairTarget> {
+    if view.third_person {
+        if ps.viewlocked == VIEWLOCK_MEDIC {
+            return crosshair_player_target(ps.viewlocked_ent_num, hud_team, ps, state, entities);
+        }
+        return None;
+    }
+    let (forward, _, _) = angle_vectors(view.angles_deg);
+    let end = view.origin + forward * crosshair_range(Some(clipmap));
+    let world = CompositeWorld::with_collider_index(clipmap, collider_index);
+    let tr = world.trace_world_and_entities(
+        view.origin,
+        end,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        pass_entity_num,
+        CONTENTS_SOLID | CONTENTS_BODY | CONTENTS_ITEM,
+        false,
+    );
+    if tr.fraction >= 1.0 || tr.entity_num < 0 || tr.entity_num >= ENTITYNUM_WORLD {
+        return None;
+    }
+    resolve_hit_target(tr.entity_num, hud_team, ps, state, entities)
+}
+
 /// The teammate or named map interactive under the crosshair (`CG_ScanForCrosshairEntity`).
 pub(super) fn crosshair_target(
     hud: &HudViewModel,
@@ -330,13 +395,36 @@ pub(super) fn crosshair_target(
     colliders: &mut Vec<DynamicEntityCollider>,
 ) -> Option<CrosshairTarget> {
     let entities = session.cgame.interpolated_entities();
+    let seat = decode_player_vehicle_seat(&snap.player_state);
+    let same_client = snap.player_state.client_num == session.cgame.state.local_client_num;
+    // Fast path: trace against `CGameRuntime`'s already-synced `CompositeColliderIndex` (which
+    // already excludes `local_client_num`) instead of rebuilding dynamic colliders and scanning
+    // linearly. Fall back only when no clipmap is loaded or when spectating a seated passenger
+    // (which needs to skip both the followed player and their vehicle hull).
+    if let Some(clipmap) = session.link.clipmap.as_deref()
+        && (same_client || seat.is_none())
+    {
+        let pass_entity_num = seat
+            .map(|s| s.vehicle_entity_num)
+            .unwrap_or(snap.player_state.client_num);
+        return scan_crosshair_target_indexed(
+            hud.team,
+            &snap.player_state,
+            &session.cgame.state,
+            view,
+            clipmap,
+            entities,
+            session.cgame.dynamic_collider_index(),
+            pass_entity_num,
+        );
+    }
     session.cgame.interpolator.build_dynamic_colliders_into(
         entities,
         snap.player_state.client_num,
         colliders,
     );
     // A seated player's own hull would swallow every trace from a first-person seat.
-    if let Some(seat) = decode_player_vehicle_seat(&snap.player_state) {
+    if let Some(seat) = seat {
         colliders.retain(|c| c.entity_num() != seat.vehicle_entity_num);
     }
     scan_crosshair_target(

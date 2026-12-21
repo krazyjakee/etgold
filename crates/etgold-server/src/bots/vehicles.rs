@@ -18,13 +18,14 @@ use etgold_physics::{
 use glam::{Vec2, Vec3};
 
 pub use self::boarding::{
-    VehicleBoardDecision, ally_heading_for_vehicle, select_vehicle_to_board, select_waiting_ride,
+    VehicleBoardDecision, ally_heading_for_vehicle, select_vehicle_to_board,
+    select_vehicle_to_board_indexed, select_waiting_ride, select_waiting_ride_indexed,
     should_truck_pause_for_allies,
 };
 pub use self::combat::{
     AntiArmorDecision, BailoutReason, VehicleAimSolution, VehicleRepairDirective,
     compute_tank_cannon_aim, compute_tank_top_mg_aim, evaluate_infantry_vs_vehicle,
-    find_vehicle_repair_directive, should_bail_out,
+    find_vehicle_repair_directive, find_vehicle_repair_directive_indexed, should_bail_out,
 };
 pub use self::driver::{
     VehicleDriveContext, VehicleDriveOutput, VehicleDriverState, forward_arc_radius_to,

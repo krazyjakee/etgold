@@ -78,40 +78,35 @@ impl CompositeSweepBounds {
     }
 }
 
-/// Precomputed collider variant with cached [`OrientedBox`] axes and world-space bounds.
+/// Compact hot broadphase entry stored parallel to [`PreparedColliderKind`] in
+/// [`CompositeColliderIndex`] so linear scans (`<= 32` colliders) touch ~1 KB instead of ~13 KB.
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "keep the per-frame collider cache contiguous and Copy without per-box allocations"
-)]
+struct PreparedColliderBounds {
+    wmin: Vec3,
+    wmax: Vec3,
+    entity_num: i32,
+    contents: u32,
+    has_bounds: bool,
+    is_inline_model: bool,
+}
+
+/// Precomputed narrow-phase collider payload stored parallel to [`PreparedColliderBounds`], with
+/// large [`OrientedBox`] instances stored out-of-line in [`CompositeColliderIndex::obbs`].
+#[derive(Debug, Clone, Copy)]
 enum PreparedColliderKind {
     TempBox {
-        entity_num: i32,
         origin: Vec3,
         mins: Vec3,
         maxs: Vec3,
-        contents: u32,
     },
     InlineModel {
-        entity_num: i32,
         model_idx: usize,
         origin: Vec3,
         basis: Option<[Vec3; 3]>,
     },
     OrientedBox {
-        entity_num: i32,
-        obb: OrientedBox,
-        contents: u32,
+        obb_idx: u32,
     },
-}
-
-/// Precomputed [`DynamicEntityCollider`] entry stored in [`CompositeColliderIndex`].
-#[derive(Debug, Clone, Copy)]
-struct PreparedCollider {
-    wmin: Vec3,
-    wmax: Vec3,
-    has_bounds: bool,
-    kind: PreparedColliderKind,
 }
 
 /// Reusable caller-owned spatial index holding precomputed world AABBs, [`OrientedBox`] bases,
@@ -126,7 +121,9 @@ pub struct CompositeColliderIndex {
     clipmap_id: u64,
     snapshot_valid: bool,
     snapshot: Vec<DynamicEntityCollider>,
-    prepared: Vec<PreparedCollider>,
+    bounds: Vec<PreparedColliderBounds>,
+    kinds: Vec<PreparedColliderKind>,
+    obbs: Vec<OrientedBox>,
     has_grid: bool,
     origin_x: f32,
     origin_y: f32,
@@ -155,7 +152,9 @@ impl CompositeColliderIndex {
             clipmap_id: 0,
             snapshot_valid: false,
             snapshot: Vec::new(),
-            prepared: Vec::new(),
+            bounds: Vec::new(),
+            kinds: Vec::new(),
+            obbs: Vec::new(),
             has_grid: false,
             origin_x: 0.0,
             origin_y: 0.0,
@@ -183,21 +182,23 @@ impl CompositeColliderIndex {
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.prepared.len()
+        self.bounds.len()
     }
 
     /// `true` when the index contains no active dynamic colliders.
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.prepared.is_empty()
+        self.bounds.is_empty()
     }
 
     /// Remove all indexed colliders while retaining allocated backing buffers for reuse.
     pub fn clear(&mut self) {
         self.snapshot_valid = false;
         self.snapshot.clear();
-        self.prepared.clear();
+        self.bounds.clear();
+        self.kinds.clear();
+        self.obbs.clear();
         self.unbounded.clear();
         self.has_grid = false;
     }
@@ -233,7 +234,9 @@ impl CompositeColliderIndex {
     }
 
     fn prepare_and_build(&mut self, clipmap: &ClipMap, entities: &[DynamicEntityCollider]) {
-        self.prepared.clear();
+        self.bounds.clear();
+        self.kinds.clear();
+        self.obbs.clear();
         self.unbounded.clear();
         self.has_grid = false;
 
@@ -251,18 +254,16 @@ impl CompositeColliderIndex {
                     }
                     let wmin = origin + mins;
                     let wmax = origin + maxs;
-                    self.prepared.push(PreparedCollider {
+                    self.bounds.push(PreparedColliderBounds {
                         wmin,
                         wmax,
+                        entity_num,
+                        contents,
                         has_bounds: wmin.is_finite() && wmax.is_finite(),
-                        kind: PreparedColliderKind::TempBox {
-                            entity_num,
-                            origin,
-                            mins,
-                            maxs,
-                            contents,
-                        },
+                        is_inline_model: false,
                     });
+                    self.kinds
+                        .push(PreparedColliderKind::TempBox { origin, mins, maxs });
                 }
                 DynamicEntityCollider::InlineModel {
                     entity_num,
@@ -272,31 +273,35 @@ impl CompositeColliderIndex {
                 } => match clipmap.model_conservative_world_bounds(model_idx, origin, angles_deg) {
                     ModelWorldBounds::Bounds(wmin, wmax) => {
                         let basis = rotation_basis_for_angles(angles_deg);
-                        self.prepared.push(PreparedCollider {
+                        self.bounds.push(PreparedColliderBounds {
                             wmin,
                             wmax,
+                            entity_num,
+                            contents: u32::MAX,
                             has_bounds: wmin.is_finite() && wmax.is_finite(),
-                            kind: PreparedColliderKind::InlineModel {
-                                entity_num,
-                                model_idx,
-                                origin,
-                                basis,
-                            },
+                            is_inline_model: true,
+                        });
+                        self.kinds.push(PreparedColliderKind::InlineModel {
+                            model_idx,
+                            origin,
+                            basis,
                         });
                     }
                     ModelWorldBounds::Missing => continue,
                     ModelWorldBounds::Unbounded => {
                         let basis = rotation_basis_for_angles(angles_deg);
-                        self.prepared.push(PreparedCollider {
+                        self.bounds.push(PreparedColliderBounds {
                             wmin: Vec3::ZERO,
                             wmax: Vec3::ZERO,
+                            entity_num,
+                            contents: u32::MAX,
                             has_bounds: false,
-                            kind: PreparedColliderKind::InlineModel {
-                                entity_num,
-                                model_idx,
-                                origin,
-                                basis,
-                            },
+                            is_inline_model: true,
+                        });
+                        self.kinds.push(PreparedColliderKind::InlineModel {
+                            model_idx,
+                            origin,
+                            basis,
                         });
                     }
                 },
@@ -314,22 +319,26 @@ impl CompositeColliderIndex {
                     let Some(obb) = OrientedBox::new(origin, angles_deg, mins, maxs) else {
                         continue;
                     };
+                    let Ok(obb_idx) = u32::try_from(self.obbs.len()) else {
+                        continue;
+                    };
                     let (wmin, wmax) = obb.world_bounds();
-                    self.prepared.push(PreparedCollider {
+                    self.obbs.push(obb);
+                    self.bounds.push(PreparedColliderBounds {
                         wmin,
                         wmax,
+                        entity_num,
+                        contents,
                         has_bounds: wmin.is_finite() && wmax.is_finite(),
-                        kind: PreparedColliderKind::OrientedBox {
-                            entity_num,
-                            obb,
-                            contents,
-                        },
+                        is_inline_model: false,
                     });
+                    self.kinds
+                        .push(PreparedColliderKind::OrientedBox { obb_idx });
                 }
             }
         }
 
-        if self.prepared.len() > COMPOSITE_GRID_THRESHOLD {
+        if self.bounds.len() > COMPOSITE_GRID_THRESHOLD {
             self.build_grid();
         }
     }
@@ -339,7 +348,7 @@ impl CompositeColliderIndex {
         let mut min_y = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
         let mut max_y = f32::NEG_INFINITY;
-        for item in &self.prepared {
+        for item in &self.bounds {
             if item.has_bounds && item.wmin.x <= item.wmax.x && item.wmin.y <= item.wmax.y {
                 min_x = min_x.min(item.wmin.x);
                 min_y = min_y.min(item.wmin.y);
@@ -376,7 +385,7 @@ impl CompositeColliderIndex {
         self.unbounded.clear();
 
         // Pass 1: count entries per cell; route unbounded or oversized colliders to `unbounded`.
-        for (idx, item) in self.prepared.iter().enumerate() {
+        for (idx, item) in self.bounds.iter().enumerate() {
             let Ok(idx_u32) = u32::try_from(idx) else {
                 break;
             };
@@ -414,7 +423,7 @@ impl CompositeColliderIndex {
             .extend_from_slice(&self.cell_offsets[..cell_count]);
 
         // Pass 2: scatter collider indices into CSR buckets in ascending order.
-        for (idx, item) in self.prepared.iter().enumerate() {
+        for (idx, item) in self.bounds.iter().enumerate() {
             let Ok(idx_u32) = u32::try_from(idx) else {
                 break;
             };
@@ -481,75 +490,115 @@ impl CompositeColliderIndex {
         capsule: bool,
         best: &mut TraceResult,
     ) {
-        if self.prepared.is_empty() {
+        if self.bounds.is_empty() {
             return;
         }
-        let mut bounds = CompositeSweepBounds::new(start, end, mins, maxs, best.fraction);
-        let finite_sweep = bounds.start_c.is_finite() && bounds.delta_c.is_finite();
+        let mut sweep = CompositeSweepBounds::new(start, end, mins, maxs, best.fraction);
+        let finite_sweep = sweep.start_c.is_finite() && sweep.delta_c.is_finite();
+        let all_bounds = &self.bounds;
+        let kinds = &self.kinds;
+        let obbs = &self.obbs;
 
         if self.has_grid && finite_sweep {
             let cols = self.cols;
             let rows = self.rows;
-            let origin_x = self.origin_x;
-            let origin_y = self.origin_y;
-            let inv_cell_size = self.inv_cell_size;
-            let end_c = bounds.start_c + bounds.delta_c;
-            let prepared = &self.prepared;
             let cell_offsets = &self.cell_offsets;
             let cell_entries = &self.cell_entries;
             let unbounded = &self.unbounded;
 
-            COMPOSITE_QUERY_MARKS.with_borrow_mut(|marks| {
-                let stamp = marks.begin(prepared.len());
-                dda_traverse_2d(
-                    origin_x,
-                    origin_y,
-                    inv_cell_size,
-                    inv_cell_size,
-                    cols,
-                    rows,
-                    bounds.start_c.x,
-                    bounds.start_c.y,
-                    end_c.x,
-                    end_c.y,
-                    bounds.model_pad_ext.x,
-                    bounds.model_pad_ext.y,
-                    best.fraction,
-                    |c, r| {
-                        let cell = r * cols + c;
-                        let lo = cell_offsets[cell] as usize;
-                        let hi = cell_offsets[cell + 1] as usize;
-                        for &raw_idx in &cell_entries[lo..hi] {
-                            let idx = raw_idx as usize;
-                            if !marks.mark(idx, stamp) {
-                                continue;
-                            }
-                            if test_prepared_collider(
-                                clipmap,
-                                &prepared[idx],
-                                start,
-                                end,
-                                mins,
-                                maxs,
-                                pass_entity_num,
-                                content_mask,
-                                capsule,
-                                &mut bounds,
-                                best,
-                            ) {
-                                return -1.0;
-                            }
+            if let Some((c0, c1, r0, r1)) = self.cell_range(
+                sweep.model_trace_mins.x,
+                sweep.model_trace_mins.y,
+                sweep.model_trace_maxs.x,
+                sweep.model_trace_maxs.y,
+            ) {
+                if c0 == c1 && r0 == r1 {
+                    let cell = r0 * cols + c0;
+                    let lo = cell_offsets[cell] as usize;
+                    let hi = cell_offsets[cell + 1] as usize;
+                    for &raw_idx in &cell_entries[lo..hi] {
+                        let idx = raw_idx as usize;
+                        if test_prepared_collider(
+                            clipmap,
+                            &all_bounds[idx],
+                            &kinds[idx],
+                            obbs,
+                            start,
+                            end,
+                            mins,
+                            maxs,
+                            pass_entity_num,
+                            content_mask,
+                            capsule,
+                            &mut sweep,
+                            best,
+                        ) {
+                            break;
                         }
-                        best.fraction
-                    },
-                );
-            });
+                    }
+                } else {
+                    let origin_x = self.origin_x;
+                    let origin_y = self.origin_y;
+                    let inv_cell_size = self.inv_cell_size;
+                    let end_c = sweep.start_c + sweep.delta_c;
+                    COMPOSITE_QUERY_MARKS.with_borrow_mut(|marks| {
+                        let stamp = marks.begin(all_bounds.len());
+                        dda_traverse_2d(
+                            origin_x,
+                            origin_y,
+                            inv_cell_size,
+                            inv_cell_size,
+                            cols,
+                            rows,
+                            sweep.start_c.x,
+                            sweep.start_c.y,
+                            end_c.x,
+                            end_c.y,
+                            sweep.model_pad_ext.x,
+                            sweep.model_pad_ext.y,
+                            best.fraction,
+                            |c, r| {
+                                let cell = r * cols + c;
+                                let lo = cell_offsets[cell] as usize;
+                                let hi = cell_offsets[cell + 1] as usize;
+                                for &raw_idx in &cell_entries[lo..hi] {
+                                    let idx = raw_idx as usize;
+                                    if !marks.mark(idx, stamp) {
+                                        continue;
+                                    }
+                                    if test_prepared_collider(
+                                        clipmap,
+                                        &all_bounds[idx],
+                                        &kinds[idx],
+                                        obbs,
+                                        start,
+                                        end,
+                                        mins,
+                                        maxs,
+                                        pass_entity_num,
+                                        content_mask,
+                                        capsule,
+                                        &mut sweep,
+                                        best,
+                                    ) {
+                                        return -1.0;
+                                    }
+                                }
+                                best.fraction
+                            },
+                        );
+                    });
+                }
+            }
 
             if !best.all_solid {
                 for &raw_idx in unbounded {
+                    let idx = raw_idx as usize;
                     if test_prepared_collider(
                         clipmap,
-                        &prepared[raw_idx as usize],
+                        &all_bounds[idx],
+                        &kinds[idx],
+                        obbs,
                         start,
                         end,
                         mins,
@@ -557,7 +606,7 @@ impl CompositeColliderIndex {
                         pass_entity_num,
                         content_mask,
                         capsule,
-                        &mut bounds,
+                        &mut sweep,
                         best,
                     ) {
                         break;
@@ -565,10 +614,12 @@ impl CompositeColliderIndex {
                 }
             }
         } else {
-            for item in &self.prepared {
+            for (idx, item_bounds) in all_bounds.iter().enumerate() {
                 if test_prepared_collider(
                     clipmap,
-                    item,
+                    item_bounds,
+                    &kinds[idx],
+                    obbs,
                     start,
                     end,
                     mins,
@@ -576,7 +627,7 @@ impl CompositeColliderIndex {
                     pass_entity_num,
                     content_mask,
                     capsule,
-                    &mut bounds,
+                    &mut sweep,
                     best,
                 ) {
                     break;
@@ -592,17 +643,19 @@ impl CompositeColliderIndex {
         point: Vec3,
         pass_entity_num: i32,
     ) -> u32 {
-        if self.prepared.is_empty() {
+        if self.bounds.is_empty() {
             return 0;
         }
         let point_min = point - Vec3::splat(2.0);
         let point_max = point + Vec3::splat(2.0);
         let mut contents = 0u32;
+        let all_bounds = &self.bounds;
+        let kinds = &self.kinds;
+        let obbs = &self.obbs;
 
         if self.has_grid {
             let cols = self.cols;
             let range = self.cell_range(point_min.x, point_min.y, point_max.x, point_max.y);
-            let prepared = &self.prepared;
             let cell_offsets = &self.cell_offsets;
             let cell_entries = &self.cell_entries;
             let unbounded = &self.unbounded;
@@ -613,9 +666,12 @@ impl CompositeColliderIndex {
                     let lo = cell_offsets[cell] as usize;
                     let hi = cell_offsets[cell + 1] as usize;
                     for &raw_idx in &cell_entries[lo..hi] {
+                        let idx = raw_idx as usize;
                         contents |= point_contents_prepared_collider(
                             clipmap,
-                            &prepared[raw_idx as usize],
+                            &all_bounds[idx],
+                            &kinds[idx],
+                            obbs,
                             point,
                             point_min,
                             point_max,
@@ -624,7 +680,7 @@ impl CompositeColliderIndex {
                     }
                 } else {
                     COMPOSITE_QUERY_MARKS.with_borrow_mut(|marks| {
-                        let stamp = marks.begin(prepared.len());
+                        let stamp = marks.begin(all_bounds.len());
                         for r in r0..=r1 {
                             let row_base = r * cols;
                             for c in c0..=c1 {
@@ -638,7 +694,9 @@ impl CompositeColliderIndex {
                                     }
                                     contents |= point_contents_prepared_collider(
                                         clipmap,
-                                        &prepared[idx],
+                                        &all_bounds[idx],
+                                        &kinds[idx],
+                                        obbs,
                                         point,
                                         point_min,
                                         point_max,
@@ -652,9 +710,12 @@ impl CompositeColliderIndex {
             }
 
             for &raw_idx in unbounded {
+                let idx = raw_idx as usize;
                 contents |= point_contents_prepared_collider(
                     clipmap,
-                    &prepared[raw_idx as usize],
+                    &all_bounds[idx],
+                    &kinds[idx],
+                    obbs,
                     point,
                     point_min,
                     point_max,
@@ -662,10 +723,12 @@ impl CompositeColliderIndex {
                 );
             }
         } else {
-            for item in &self.prepared {
+            for (idx, item_bounds) in all_bounds.iter().enumerate() {
                 contents |= point_contents_prepared_collider(
                     clipmap,
-                    item,
+                    item_bounds,
+                    &kinds[idx],
+                    obbs,
                     point,
                     point_min,
                     point_max,
@@ -685,13 +748,15 @@ thread_local! {
         const { RefCell::new(QueryMarks::new()) };
 }
 
-/// Test a single precomputed dynamic collider against the current sweep, tightening `bounds`
+/// Test a single precomputed dynamic collider against the current sweep, tightening `sweep`
 /// whenever `best.fraction` decreases. Returns `true` if `all_solid` aborts the sweep.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn test_prepared_collider(
     clipmap: &ClipMap,
-    item: &PreparedCollider,
+    item: &PreparedColliderBounds,
+    kind: &PreparedColliderKind,
+    obbs: &[OrientedBox],
     start: Vec3,
     end: Vec3,
     mins: Vec3,
@@ -699,65 +764,63 @@ fn test_prepared_collider(
     pass_entity_num: i32,
     content_mask: u32,
     capsule: bool,
-    bounds: &mut CompositeSweepBounds,
+    sweep: &mut CompositeSweepBounds,
     best: &mut TraceResult,
 ) -> bool {
-    let item_entity_num = match item.kind {
-        PreparedColliderKind::TempBox { entity_num, .. }
-        | PreparedColliderKind::InlineModel { entity_num, .. }
-        | PreparedColliderKind::OrientedBox { entity_num, .. } => entity_num,
-    };
-    if pass_entity_num != ENTITYNUM_NONE && item_entity_num == pass_entity_num {
+    if pass_entity_num != ENTITYNUM_NONE && item.entity_num == pass_entity_num {
         return false;
     }
-    let mut candidate = match item.kind {
+    if (item.contents & content_mask) == 0 {
+        return false;
+    }
+    if item.has_bounds {
+        let (tmin, tmax) = if item.is_inline_model {
+            (sweep.model_trace_mins, sweep.model_trace_maxs)
+        } else {
+            (sweep.trace_mins, sweep.trace_maxs)
+        };
+        if tmax.x < item.wmin.x
+            || tmin.x > item.wmax.x
+            || tmax.y < item.wmin.y
+            || tmin.y > item.wmax.y
+            || tmax.z < item.wmin.z
+            || tmin.z > item.wmax.z
+        {
+            return false;
+        }
+    }
+
+    let mut candidate = match *kind {
         PreparedColliderKind::TempBox {
-            entity_num,
             origin,
             mins: box_mins,
             maxs: box_maxs,
-            contents,
         } => {
-            if (contents & content_mask) == 0 {
-                return false;
-            }
-            if item.has_bounds
-                && (bounds.trace_maxs.x < item.wmin.x
-                    || bounds.trace_mins.x > item.wmax.x
-                    || bounds.trace_maxs.y < item.wmin.y
-                    || bounds.trace_mins.y > item.wmax.y
-                    || bounds.trace_maxs.z < item.wmin.z
-                    || bounds.trace_mins.z > item.wmax.z)
-            {
-                return false;
-            }
             let sweep_box = if capsule {
                 ClipMap::trace_temp_box_capsule
             } else {
                 ClipMap::trace_temp_box
             };
-            let mut tr = sweep_box(start, end, mins, maxs, origin, box_mins, box_maxs, contents);
+            let mut tr = sweep_box(
+                start,
+                end,
+                mins,
+                maxs,
+                origin,
+                box_mins,
+                box_maxs,
+                item.contents,
+            );
             if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
-                tr.entity_num = entity_num;
+                tr.entity_num = item.entity_num;
             }
             tr
         }
         PreparedColliderKind::InlineModel {
-            entity_num,
             model_idx,
             origin,
             basis,
         } => {
-            if item.has_bounds
-                && (bounds.model_trace_maxs.x < item.wmin.x
-                    || bounds.model_trace_mins.x > item.wmax.x
-                    || bounds.model_trace_maxs.y < item.wmin.y
-                    || bounds.model_trace_mins.y > item.wmax.y
-                    || bounds.model_trace_maxs.z < item.wmin.z
-                    || bounds.model_trace_mins.z > item.wmax.z)
-            {
-                return false;
-            }
             let mut tr = clipmap.transformed_trace_unchecked_bounds_with_basis(
                 start,
                 end,
@@ -770,31 +833,15 @@ fn test_prepared_collider(
                 capsule,
             );
             if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
-                tr.entity_num = entity_num;
+                tr.entity_num = item.entity_num;
             }
             tr
         }
-        PreparedColliderKind::OrientedBox {
-            entity_num,
-            obb,
-            contents,
-        } => {
-            if (contents & content_mask) == 0 {
-                return false;
-            }
-            if item.has_bounds
-                && (bounds.trace_maxs.x < item.wmin.x
-                    || bounds.trace_mins.x > item.wmax.x
-                    || bounds.trace_maxs.y < item.wmin.y
-                    || bounds.trace_mins.y > item.wmax.y
-                    || bounds.trace_maxs.z < item.wmin.z
-                    || bounds.trace_mins.z > item.wmax.z)
-            {
-                return false;
-            }
-            let mut tr = obb.trace(start, end, mins, maxs, contents, capsule);
+        PreparedColliderKind::OrientedBox { obb_idx } => {
+            let mut tr =
+                obbs[obb_idx as usize].trace(start, end, mins, maxs, item.contents, capsule);
             if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
-                tr.entity_num = entity_num;
+                tr.entity_num = item.entity_num;
             }
             tr
         }
@@ -812,30 +859,28 @@ fn test_prepared_collider(
         let old_start_solid = best.start_solid;
         *best = candidate;
         best.start_solid |= old_start_solid;
-        bounds.tighten(best.fraction);
+        sweep.tighten(best.fraction);
     }
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline]
 fn point_contents_prepared_collider(
     clipmap: &ClipMap,
-    item: &PreparedCollider,
+    item: &PreparedColliderBounds,
+    kind: &PreparedColliderKind,
+    obbs: &[OrientedBox],
     point: Vec3,
     point_min: Vec3,
     point_max: Vec3,
     pass_entity_num: i32,
 ) -> u32 {
-    let item_entity_num = match item.kind {
-        PreparedColliderKind::TempBox { entity_num, .. }
-        | PreparedColliderKind::InlineModel { entity_num, .. }
-        | PreparedColliderKind::OrientedBox { entity_num, .. } => entity_num,
-    };
-    if pass_entity_num != ENTITYNUM_NONE && item_entity_num == pass_entity_num {
+    if pass_entity_num != ENTITYNUM_NONE && item.entity_num == pass_entity_num {
         return 0;
     }
-    match item.kind {
-        PreparedColliderKind::TempBox { contents, .. } => {
+    match *kind {
+        PreparedColliderKind::TempBox { .. } => {
             if point.x >= item.wmin.x
                 && point.x <= item.wmax.x
                 && point.y >= item.wmin.y
@@ -843,7 +888,7 @@ fn point_contents_prepared_collider(
                 && point.z >= item.wmin.z
                 && point.z <= item.wmax.z
             {
-                contents
+                item.contents
             } else {
                 0
             }
@@ -852,7 +897,6 @@ fn point_contents_prepared_collider(
             model_idx,
             origin,
             basis,
-            ..
         } => {
             if item.has_bounds
                 && (point_max.x < item.wmin.x
@@ -868,7 +912,7 @@ fn point_contents_prepared_collider(
                 point, model_idx, origin, basis,
             )
         }
-        PreparedColliderKind::OrientedBox { obb, contents, .. } => {
+        PreparedColliderKind::OrientedBox { obb_idx } => {
             if item.has_bounds
                 && (point_max.x < item.wmin.x
                     || point_min.x > item.wmax.x
@@ -879,8 +923,8 @@ fn point_contents_prepared_collider(
             {
                 return 0;
             }
-            if obb.contains_point(point) {
-                contents
+            if obbs[obb_idx as usize].contains_point(point) {
+                item.contents
             } else {
                 0
             }

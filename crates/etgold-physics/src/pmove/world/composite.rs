@@ -443,6 +443,20 @@ macro_rules! impl_composite_worlds {
                     .map_or_else(Vec::new, |w| w.box_leafnums(mins, maxs, max_leaves))
             }
 
+            fn box_leafnums_into(
+                &self,
+                mins: Vec3,
+                maxs: Vec3,
+                max_leaves: usize,
+                out: &mut Vec<usize>,
+            ) {
+                if let Some(w) = self.clipmap.egw_world() {
+                    w.box_leafnums_into(mins, maxs, max_leaves, out);
+                } else {
+                    out.clear();
+                }
+            }
+
             fn leaf_cluster(&self, leaf_num: usize) -> i32 {
                 self.clipmap
                     .egw_world()

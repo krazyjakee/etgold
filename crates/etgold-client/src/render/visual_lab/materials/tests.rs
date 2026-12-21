@@ -285,10 +285,13 @@ fn underwater_state_transition_drives_caustics_uniform() {
         c.underwater_fx = true;
     });
     app.update();
+    assert_ne!(exp_bits(&app, &floor) & Q3_EXP_UNDERWATER_CAUSTICS, 0);
+    // Camera submersion is carried by `Q3_GLOBAL_SCENE_TEXTURE_HANDLE` (`uw_medium`), so
+    // diving/surfacing leaves `exp_sky_tint.w == 0.0` and triggers zero per-material churn.
     assert_eq!(get(&app, &floor).extension.params.exp_sky_tint.w, 0.0);
     app.world_mut().resource_mut::<GlobalFogState>().underwater = true;
     app.update();
-    assert_eq!(get(&app, &floor).extension.params.exp_sky_tint.w, 1.0);
+    assert_eq!(get(&app, &floor).extension.params.exp_sky_tint.w, 0.0);
     app.world_mut().resource_mut::<GlobalFogState>().underwater = false;
     app.update();
     assert_eq!(get(&app, &floor).extension.params.exp_sky_tint.w, 0.0);

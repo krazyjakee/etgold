@@ -131,6 +131,10 @@ fn sky_ocean_sample_waves(
         let f = SKY_OCEAN_FREQS[i];
         // Identical distance anti-aliasing curve to `q3_enhanced.wgsl::sample_water_waves`.
         let dist_aa = 1.0 / (1.0 + cam_dist * f * 0.0038);
+        if dist_aa < 0.02 {
+            break;
+        }
+        let aa_fade = dist_aa * smoothstep(0.02, 0.04, dist_aa);
         let env_p = p_base * (f * 0.32)
             + vec2<f32>(fi * 11.3, fi * 5.7)
             + perp * (time_sec * 0.18);
@@ -145,12 +149,12 @@ fn sky_ocean_sample_waves(
         let sharp = u * su;
         let dsharp_du = 1.5 * su;
         let gain = mix(1.0, chop_gain, min(fi / 3.0, 1.0));
-        let a = SKY_OCEAN_AMPS[i] * dist_aa * exp_boost * group_env * gain;
+        let a = SKY_OCEAN_AMPS[i] * aa_fade * exp_boost * group_env * gain;
 
         slope += d * (c * dsharp_du * a);
         height += (sharp * 2.0 - 1.0) * a;
         weight_sum += a;
-        disp += d * (c * 0.30 / f) * dist_aa;
+        disp += d * (c * 0.30 / f) * aa_fade;
     }
 
     let norm_h = clamp((height / max(weight_sum, 1e-4)) * 0.5 + 0.5, 0.0, 1.0);

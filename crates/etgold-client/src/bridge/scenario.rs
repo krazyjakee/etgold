@@ -93,6 +93,36 @@ pub(super) fn nearby_slide(
     })
 }
 
+/// Tracks whether the currently loaded map has an active escort scenario definition so
+/// [`should_sync_scene`] can skip [`sync_scene`] on ordinary maps without taking mutable queries.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ScenarioSceneActive(pub bool);
+
+/// Run condition gating [`sync_scene`]: runs when the loaded map changed (to load or tear down a
+/// scenario definition) or while an escort scenario is active on the current map.
+pub(super) fn should_sync_scene(
+    map: Option<Res<LoadedMapAssets>>,
+    active: Res<ScenarioSceneActive>,
+) -> bool {
+    active.0 || map.as_ref().is_some_and(DetectChanges::is_changed)
+}
+
+type SceneTransformQuery<'w, 's> =
+    Query<'w, 's, &'static mut Transform, (Without<InlineBrushModel>, Without<EgwInstanceEntity>)>;
+
+fn set_scene_transform(
+    commands: &mut Commands,
+    transforms: &mut SceneTransformQuery<'_, '_>,
+    entity: Entity,
+    pose: Transform,
+) {
+    if let Ok(mut tf) = transforms.get_mut(entity) {
+        tf.set_if_neq(pose);
+    } else {
+        commands.entity(entity).insert(pose);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Scene {
     def: Option<Arc<Definition>>,
@@ -221,7 +251,14 @@ impl RunningGear {
         }
     }
 
-    fn roll(&mut self, cmd: &mut Commands, pos: Vec3, forward: Vec3, start: Vec3) {
+    fn roll(
+        &mut self,
+        cmd: &mut Commands,
+        transforms: &mut SceneTransformQuery<'_, '_>,
+        pos: Vec3,
+        forward: Vec3,
+        start: Vec3,
+    ) {
         if let Some(previous) = self.last_pos.replace(pos) {
             if previous == pos {
                 return;
@@ -245,7 +282,10 @@ impl RunningGear {
         for &(hub, centre, r) in &self.hubs {
             let rotation = Quat::from_rotation_z(phase(centre.z, r))
                 * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-            cmd.entity(hub).insert(
+            set_scene_transform(
+                cmd,
+                transforms,
+                hub,
                 Transform::from_translation(centre)
                     .with_rotation(rotation)
                     .with_scale(Vec3::new(r, 7., r)),
@@ -253,7 +293,10 @@ impl RunningGear {
         }
         for &(rod, sign) in &self.rods {
             let (sin, cos) = phase(sign, 28.).sin_cos();
-            cmd.entity(rod).insert(
+            set_scene_transform(
+                cmd,
+                transforms,
+                rod,
                 Transform::from_xyz(277.5 + 14. * cos, 34. + 14. * sin, sign * 34.)
                     .with_scale(Vec3::new(202., 4., 3.)),
             );
@@ -335,9 +378,11 @@ pub(super) fn sync_scene(
     frame: Res<super::LiveFrame>,
     mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility)>,
     mut props: Query<(&EgwInstanceEntity, &mut Transform), Without<InlineBrushModel>>,
+    mut scene_transforms: SceneTransformQuery<'_, '_>,
     mut scene: Local<Scene>,
     mut assets: SceneAssets,
     mut weather: Option<ResMut<SceneWeatherOverride>>,
+    mut active: Option<ResMut<ScenarioSceneActive>>,
 ) {
     if map.as_ref().is_some_and(|m| m.is_changed()) || (map.is_none() && scene.def.is_some()) {
         for entity in [
@@ -385,6 +430,12 @@ pub(super) fn sync_scene(
             scene.coaches = vec![None; cfg.units.len() - 1];
             scene.span_model = model(cfg.target("span"));
             scene.drift_model = model(cfg.target("drift"));
+        }
+        if let Some(active) = active.as_deref_mut() {
+            let has_escort = scene.def.as_ref().is_some_and(|d| d.escort.is_some());
+            if active.0 != has_escort {
+                active.0 = has_escort;
+            }
         }
     }
     let Some(def) = scene.def.clone() else { return };
@@ -438,7 +489,12 @@ pub(super) fn sync_scene(
         },
     );
     if let (Some(id), Some(pos)) = (scene.package, package) {
-        commands.entity(id).insert(Transform::from_translation(pos));
+        set_scene_transform(
+            &mut commands,
+            &mut scene_transforms,
+            id,
+            Transform::from_translation(pos),
+        );
     }
     let placement = |idx| {
         brushes
@@ -512,7 +568,7 @@ pub(super) fn sync_scene(
             },
         );
         if let (Some(id), Some(pose)) = (scene.coaches[i], coach) {
-            commands.entity(id).insert(pose);
+            set_scene_transform(&mut commands, &mut scene_transforms, id, pose);
         }
     }
     let train = scene.train_model.and_then(placement);
@@ -571,12 +627,13 @@ pub(super) fn sync_scene(
     if let (Some(id), Some(mut pose)) = (*train_root, train) {
         gear.roll(
             &mut commands,
+            &mut scene_transforms,
             pose.translation,
             pose.rotation * Vec3::NEG_X,
             et_to_bevy_pos(cfg.pose(-cfg.units[0].pivot).0),
         );
         pose.translation -= pose.rotation * (Vec3::X * cfg.units[0].pivot);
-        commands.entity(id).insert(pose);
+        set_scene_transform(&mut commands, &mut scene_transforms, id, pose);
     }
     let scene_span = scene.span_model.and_then(placement);
     // The glTF receiver can be attached to the moving span.
@@ -659,9 +716,12 @@ pub(super) fn sync_scene(
     if let Some(id) = scene.slide {
         let t = (slide_at.saturating_sub(now) as f32 / cfg.warning_ms.max(1) as f32).clamp(0., 1.);
         let crest = cfg.point("front_end").lerp(cfg.point("front_start"), t);
-        commands
-            .entity(id)
-            .insert(Transform::from_translation(et_to_bevy_pos(crest)));
+        set_scene_transform(
+            &mut commands,
+            &mut scene_transforms,
+            id,
+            Transform::from_translation(et_to_bevy_pos(crest)),
+        );
     }
     let span = scene.span_model;
     toggle(

@@ -398,6 +398,7 @@ impl Plugin for EtVfxPlugin {
         app.init_resource::<HanabiTextureBindGeneration>()
             .init_resource::<sorted_smoke::SortedSmokePool>()
             .init_resource::<sorted_smoke::SortedSmokeRenderer>()
+            .init_resource::<particles::UnderwaterBubblePool>()
             .init_resource::<VfxQuality>()
             .init_resource::<ParticleQualityBudget>()
             .init_resource::<CombatLightPool>()
@@ -435,7 +436,13 @@ impl Plugin for EtVfxPlugin {
                     lights::sync_light_budget_from_quality,
                     sync_particle_quality_system
                         .after(lights::sync_light_budget_from_quality)
-                        .before(particles::handle_spawn_vfx_events),
+                        .before(particles::handle_spawn_vfx_events)
+                        .run_if(
+                            resource_exists_and_changed::<crate::render::RenderSettings>
+                                .or_eager(resource_exists_and_changed::<CvarStore>)
+                                .or_eager(resource_changed::<VfxQuality>)
+                                .or_eager(resource_changed::<ParticleQualityBudget>),
+                        ),
                     gore::sync_gore_settings_system.before(particles::handle_spawn_vfx_events),
                     sprites::sync_vfx_sprite_textures_system
                         .before(particles::handle_spawn_vfx_events),

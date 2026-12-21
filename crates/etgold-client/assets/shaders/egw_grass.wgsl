@@ -60,14 +60,9 @@ const GRASS_CYCLES_2: f32 = 2767.0 / 3600.0;
 
 fn bayer4x4(frag_xy: vec2<f32>) -> f32 {
     let p = vec2<u32>(floor(frag_xy)) & vec2<u32>(3u, 3u);
-    let idx = p.y * 4u + p.x;
-    var table = array<f32, 16>(
-        0.0,  8.0,  2.0, 10.0,
-        12.0, 4.0, 14.0,  6.0,
-        3.0, 11.0,  1.0,  9.0,
-        15.0, 7.0, 13.0,  5.0,
-    );
-    return (table[idx] + 0.5) / 16.0;
+    let m = p.x ^ p.y;
+    let b = ((m & 1u) << 3u) | ((p.y & 1u) << 2u) | (m & 2u) | ((p.y & 2u) >> 1u);
+    return (f32(b) + 0.5) * (1.0 / 16.0);
 }
 
 @vertex
@@ -87,6 +82,20 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     let fade_start = egw_grass.fade_params.x;
     let fade_end = max(egw_grass.fade_params.y, fade_start + 1.0);
     let dist_fade = 1.0 - smoothstep(fade_start, fade_end, dist);
+    var coverage = dist_fade;
+@if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) {
+    // Dither away the shadow before its chunk leaves the CPU caster budget.
+    coverage = min(coverage, 0.30 * (1.0 - smoothstep(480.0, 832.0, dist)));
+}
+    // Collapse completely faded-out grass blades to degenerate clip-space coords so zero
+    // fragments rasterise (any triangle touching `(0, 0, 0, 0)` has zero screen area).
+    if coverage <= 0.005 {
+        out.position = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+@if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+        out.unclipped_depth = 0.0;
+}
+        return out;
+    }
 
     var height_above_root = 0.0;
     var clump_phase = 0.0;
@@ -146,11 +155,6 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     out.world_normal = wn;
 }
 @if(VERTEX_COLORS) {
-    var coverage = dist_fade;
-@if(PREPASS_PIPELINE && VIEW_PROJECTION_ORTHOGRAPHIC) {
-    // Dither away the shadow before its chunk leaves the CPU caster budget.
-    coverage = min(coverage, 0.30 * (1.0 - smoothstep(480.0, 832.0, dist)));
-}
     out.color = vec4<f32>(tint, coverage);
 }
 @if(VERTEX_OUTPUT_INSTANCE_INDEX) {

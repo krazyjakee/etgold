@@ -142,7 +142,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let dist_mask = smoothstep(horizon_start, horizon_start * 2.2, linear_depth);
         // Concentrate softly around the horizon band so steep floor/ceiling angles stay calm.
         let horizon_y = shimmer.horizon.x;
-        let band = exp(-pow((uv.y - horizon_y) / 0.24, 2.0));
+        let dy = (uv.y - horizon_y) * (1.0 / 0.24);
+        let band = exp(-(dy * dy));
         let h_weight = horizon_strength * dist_mask * band * reticle_calm;
         if h_weight > 0.001 {
             let hp = vec2<f32>(uv.x * aspect * 2.2, uv.y * 3.4);

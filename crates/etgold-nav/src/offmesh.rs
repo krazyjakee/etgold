@@ -8,7 +8,7 @@ use etgold_bsp::{EGW_HARD_COORD_BOUND, EgwManifest};
 use etgold_physics::{CollisionWorld, SURF_LADDER};
 use glam::Vec3;
 
-use crate::config::{CellSpan, DIR_OFFSETS, MASK_WALKABLE_SOLID, NavBakeConfig, TileGridSpec};
+use crate::config::{DIR_OFFSETS, MASK_WALKABLE_SOLID, NavBakeConfig, SpanColumns, TileGridSpec};
 
 pub(crate) fn collect_egw_ladder_offmesh_links(
     manifest: &EgwManifest,
@@ -259,7 +259,7 @@ pub(crate) fn collect_step_and_drop_offmesh_links(
     grid: &TileGridSpec,
     global_cols: usize,
     global_rows: usize,
-    columns: &[Vec<CellSpan>],
+    columns: &SpanColumns,
     config: &NavBakeConfig,
     out: &mut Vec<NavOffMeshLink>,
 ) {
@@ -282,7 +282,7 @@ pub(crate) fn collect_step_and_drop_offmesh_links(
         for gx in 0..global_cols {
             let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
             let idx = gy * global_cols + gx;
-            for span in &columns[idx] {
+            for span in columns.col(idx) {
                 let Some(src_poly) = span.poly else {
                     continue;
                 };
@@ -300,7 +300,7 @@ pub(crate) fn collect_step_and_drop_offmesh_links(
                     let nwx = grid.origin_xy[0] + (nx as f32 + 0.5) * grid.cell_size;
                     let nwy = grid.origin_xy[1] + (ny as f32 + 0.5) * grid.cell_size;
 
-                    for nb in &columns[n_idx] {
+                    for nb in columns.col(n_idx) {
                         let Some(dst_poly) = nb.poly else {
                             continue;
                         };

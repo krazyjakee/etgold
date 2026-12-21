@@ -36,8 +36,8 @@ mod scope_material;
 pub use cursor_hint::ResolvedCursorHint;
 use cursor_hint::{HintIcon, cursor_hint_icon};
 use hud_nodes::{
-    load_overlay_images_system, resolve_cursor_hint_system, spawn_overlays_system,
-    update_hud_overlays_system,
+    OverlayImagesLoader, load_overlay_images_system, resolve_cursor_hint_system,
+    should_load_overlay_images, spawn_overlays_system, update_hud_overlays_system,
 };
 pub use reticle::Reticle;
 use reticle_nodes::{update_gpu_scope_optics_system, update_reticle_system};
@@ -225,6 +225,7 @@ impl Plugin for ContextOverlaysPlugin {
             app.add_plugins(UiMaterialPlugin::<ScopeReticleMaterial>::default());
         }
         app.init_resource::<ResolvedCursorHint>()
+            .init_resource::<OverlayImagesLoader>()
             .add_plugins(crate::ui::hud_extras::HudExtrasPlugin);
         app.add_systems(
             Startup,
@@ -234,6 +235,7 @@ impl Plugin for ContextOverlaysPlugin {
             Update,
             (
                 load_overlay_images_system
+                    .run_if(should_load_overlay_images)
                     .after(crate::ui::vfs_assets::load_ui_vfs_assets_system)
                     .before(crate::ui::vfs_assets::apply_vfs_image_slots_system),
                 resolve_cursor_hint_system

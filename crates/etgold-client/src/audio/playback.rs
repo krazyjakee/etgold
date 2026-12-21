@@ -27,7 +27,7 @@ pub use looping::{ActiveLoopingSound, LoopingEntitySounds};
 pub(crate) use spatial::sample_effect_mut;
 pub use spatial::{
     EmitterMuffleCutoff, attach_spatial_listener_to_camera, follow_entity_sounds,
-    update_rear_head_shadow, update_sound_entity_origins,
+    update_rear_head_shadow,
 };
 pub use spawn::SoundLoader;
 pub(crate) use spawn::{

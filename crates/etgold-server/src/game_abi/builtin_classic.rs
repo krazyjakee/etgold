@@ -567,22 +567,26 @@ impl GameHost for BuiltinClassicGameHost {
     }
 
     fn tracked_entities(&self) -> Vec<TrackedEntity> {
-        let mut out: Vec<TrackedEntity> = self
-            .players
-            .iter()
-            .filter(|(_, player)| player.pm_ps.pm_type != PmType::Intermission)
-            .map(|(&client_num, player)| {
-                let es = Self::player_entity_state(client_num, player);
-                let (mins, maxs) = if player.pm_ps.view_height <= CROUCH_VIEWHEIGHT {
-                    (CROUCH_MINS, CROUCH_MAXS)
-                } else {
-                    (STAND_MINS, STAND_MAXS)
-                };
-                TrackedEntity::new(es, player.team, true, mins, maxs)
-            })
-            .collect();
-        out.sort_by_key(|t| t.state.number);
+        let mut out = Vec::new();
+        self.tracked_entities_into(&mut out);
         out
+    }
+
+    fn tracked_entities_into(&self, out: &mut Vec<TrackedEntity>) {
+        out.clear();
+        for (&client_num, player) in &self.players {
+            if player.pm_ps.pm_type == PmType::Intermission {
+                continue;
+            }
+            let es = Self::player_entity_state(client_num, player);
+            let (mins, maxs) = if player.pm_ps.view_height <= CROUCH_VIEWHEIGHT {
+                (CROUCH_MINS, CROUCH_MAXS)
+            } else {
+                (STAND_MINS, STAND_MAXS)
+            };
+            out.push(TrackedEntity::new(es, player.team, true, mins, maxs));
+        }
+        out.sort_by_key(|t| t.state.number);
     }
 
     fn enforce_out_of_bounds_kill(

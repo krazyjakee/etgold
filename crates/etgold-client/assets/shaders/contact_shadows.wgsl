@@ -19,8 +19,6 @@ struct ContactShadowsUniform {
     ray_params: vec4<f32>,
     // x = base depth bias, y = step count (<= 10), z/w = reserved.
     bias_and_steps: vec4<f32>,
-    clip_from_view: mat4x4<f32>,
-    view_from_clip: mat4x4<f32>,
 };
 
 struct ReceiverDepth {

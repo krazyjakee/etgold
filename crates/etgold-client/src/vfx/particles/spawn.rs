@@ -6,28 +6,40 @@ mod impacts;
 
 pub(super) use combat::tracer_kinematics;
 
-use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy_hanabi::{
     EffectAsset, EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
 };
 
 use super::pools::*;
 use super::water::{
-    UnderwaterBlast, emit_bullet_water_splash, emit_underwater_explosion, emit_water_blast_plume,
-    emit_water_splash,
+    UnderwaterBlast, emit_boat_wake_spray, emit_bullet_water_splash, emit_underwater_explosion,
+    emit_water_blast_plume, emit_water_splash,
 };
 use super::*;
 use crate::bridge::ClientGameSession;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::fog::MapCollision;
 use crate::render::presets::{RenderSettings, VisualPreset};
-use crate::render::visual_lab::VisualLabConfig;
+use crate::render::visual_lab::{VisualLabConfig, VisualLabRuntimeAssets};
 use crate::vfx::gore::GoreSettings;
-use crate::vfx::lights::SpawnCombatLightEvent;
-use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind};
+use crate::vfx::lights::{ActiveCombatLight, CombatLightPool, SpawnCombatLightEvent};
+use crate::vfx::particle_lighting::{
+    LitParticleEmitter, LitParticleKind, ParticleSunInput, compute_particle_light_tint,
+};
 use crate::vfx::smoke::ActiveSmokePlume;
 use crate::vfx::soft_particles::{SoftDepthParticle, SoftParticleDepth};
-use crate::vfx::sorted_smoke::SortedSmokeEmitter;
+use crate::vfx::sorted_smoke::{SortedSmokeEmitter, SortedSmokePool};
+
+/// Context for pushing one-shot sorted smoke bursts directly into [`SortedSmokePool`] without
+/// spawning an intermediate ECS emitter entity.
+pub(super) struct SmokeBurstCtx<'a> {
+    pub(super) pool: Option<&'a mut SortedSmokePool>,
+    pub(super) clip: Option<&'a etgold_physics::ClipMap>,
+    pub(super) bsp: Option<&'a etgold_bsp::BspMap>,
+    pub(super) sun: Option<ParticleSunInput>,
+    pub(super) combat_lights: &'a [ActiveCombatLight],
+    pub(super) particle_lighting: bool,
+}
 
 /// Consumes [`SpawnVfxEvent`] messages and spawns Hanabi effects, tracers, shell casings,
 /// smoke plumes, and companion combat lights.
@@ -44,16 +56,32 @@ pub fn handle_spawn_vfx_events(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
     gore: Option<Res<GoreSettings>>,
-    (visual_lab, render_settings, loaded_map, soft_depth, time, clock, modfx): (
+    (
+        visual_lab,
+        visual_lab_runtime,
+        render_settings,
+        loaded_map,
+        soft_depth,
+        time,
+        clock,
+        modfx,
+        combat_lights,
+    ): (
         Option<Res<VisualLabConfig>>,
+        Option<Res<VisualLabRuntimeAssets>>,
         Option<Res<RenderSettings>>,
         Option<Res<LoadedMapAssets>>,
         Option<Res<SoftParticleDepth>>,
         Option<Res<Time>>,
         Option<Res<crate::render::PresentationClock>>,
         Option<Res<crate::vfx::modfx::ModFx>>,
+        Option<Res<CombatLightPool>>,
     ),
-    session: Option<Res<ClientGameSession>>,
+    (session, mut smoke_pool, mut bubble_pool_res): (
+        Option<Res<ClientGameSession>>,
+        Option<ResMut<SortedSmokePool>>,
+        Option<ResMut<UnderwaterBubblePool>>,
+    ),
     (mut state, mut last_clock_epoch): (Local<VfxSpawnState>, Local<u64>),
     (mut weapons, vfs, brass_cache, gib_cache, anchors, collision, cvars): (
         Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
@@ -64,7 +92,6 @@ pub fn handle_spawn_vfx_events(
         Option<Res<MapCollision>>,
         Option<Res<crate::ui::CvarStore>>,
     ),
-    existing_debris: Query<Entity, (With<ExpCombatDebris>, Without<PooledShellCasing>)>,
     alive: Query<
         (),
         Or<(
@@ -75,7 +102,12 @@ pub fn handle_spawn_vfx_events(
     >,
     gib_rigs: Query<(&crate::render::characters::CharacterRig, &GlobalTransform)>,
     mut pooled: PooledBurstQuery<'_, '_>,
-    (mut pooled_tracers, mut pooled_shells): (TracerPoolQuery<'_, '_>, ShellPoolQuery<'_, '_>),
+    (mut pooled_tracers, mut pooled_shells, mut pooled_debris, mut pooled_bubbles): (
+        TracerPoolQuery<'_, '_>,
+        ShellPoolQuery<'_, '_>,
+        DebrisPoolQuery<'_, '_>,
+        BubblePoolQuery<'_, '_>,
+    ),
 ) {
     let state = &mut *state;
     let connected = session
@@ -83,6 +115,9 @@ pub fn handle_spawn_vfx_events(
         .is_some_and(ClientGameSession::is_connected);
     let epoch_reset =
         crate::render::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch);
+    let bubble_pool = bubble_pool_res
+        .as_deref_mut()
+        .unwrap_or(&mut state.local_bubbles);
     if state.reset.poll(loaded_map.as_deref(), connected) || epoch_reset {
         for entity in state
             .bursts
@@ -90,10 +125,16 @@ pub fn handle_spawn_vfx_events(
             .into_iter()
             .chain(state.tracers.drain_entities())
             .chain(state.shells.drain_entities())
+            .chain(state.debris.drain_entities())
+            .chain(bubble_pool.drain_entities())
             .chain(state.rings.drain_all())
-            .chain(existing_debris.iter())
         {
             commands.entity(entity).try_despawn();
+        }
+        if let Some(smoke_pool) = smoke_pool.as_deref_mut()
+            && smoke_pool.needs_reset_or_seed(loaded_map.as_deref(), connected, clock.as_deref())
+        {
+            smoke_pool.sync_reset_and_seed(loaded_map.as_deref(), connected, clock.as_deref());
         }
         if epoch_reset {
             state.decor_seq = clock
@@ -109,11 +150,19 @@ pub fn handle_spawn_vfx_events(
         return;
     }
 
+    if let Some(smoke_pool) = smoke_pool.as_deref_mut()
+        && smoke_pool.needs_reset_or_seed(loaded_map.as_deref(), connected, clock.as_deref())
+    {
+        smoke_pool.sync_reset_and_seed(loaded_map.as_deref(), connected, clock.as_deref());
+    }
+
     let tracer_pool = &mut state.tracers;
     let shell_pool = &mut state.shells;
     let rings = &mut state.rings;
     state.spawned_tracers_this_run.clear();
     state.spawned_shells_this_run.clear();
+    state.spawned_debris_this_run.clear();
+    state.spawned_bubbles_this_run.clear();
     let spawned_tracers_this_run = &mut state.spawned_tracers_this_run;
     let spawned_shells_this_run = &mut state.spawned_shells_this_run;
     let decor_seq = &mut state.decor_seq;
@@ -142,11 +191,32 @@ pub fn handle_spawn_vfx_events(
         .as_deref()
         .filter(|_| eff_vl.soft_particles)
         .and_then(SoftParticleDepth::material);
-    let mut debris_count = existing_debris.iter().count()
+    let mut debris_count = pooled_debris.iter().count()
         + pooled_shells
             .iter()
-            .filter(|(_, _, _, _, pooled, debris, _)| pooled.active && debris.is_some())
+            .filter(|(_, _, _, _, _, debris, _)| debris.is_some())
             .count();
+    let mut debris = DebrisEmitter {
+        pool: &mut state.debris,
+        spawned_this_run: &mut state.spawned_debris_this_run,
+        query: &mut pooled_debris,
+        count: &mut debris_count,
+    };
+    let mut bubbles = BubbleEmitter {
+        pool: bubble_pool,
+        spawned_this_run: &mut state.spawned_bubbles_this_run,
+        query: &mut pooled_bubbles,
+    };
+    let mut smoke_ctx = SmokeBurstCtx {
+        pool: smoke_pool.as_deref_mut(),
+        clip: collision.as_deref().and_then(|c| c.clip.as_deref()),
+        bsp: loaded_map.as_deref().and_then(|m| m.bsp.as_deref()),
+        sun: ParticleSunInput::from_runtime(visual_lab_runtime.as_deref()),
+        combat_lights: combat_lights
+            .as_deref()
+            .map_or(&[], CombatLightPool::active_lights),
+        particle_lighting: eff_vl.particle_lighting,
+    };
     let brass_cache = brass_cache.as_deref();
     let gib_cache = gib_cache.as_deref();
     let brass_vfs_id = brass_cache.map_or(0, crate::vfx::fragments::BrassModelCache::vfs_id);
@@ -185,13 +255,14 @@ pub fn handle_spawn_vfx_events(
             } => combat::spawn_explosion(
                 &mut commands,
                 &mut bursts,
+                &mut smoke_ctx,
                 rings,
                 presets,
                 *quality,
                 depth_material.as_ref(),
                 &mut light_writer,
                 decor_seq,
-                &mut debris_count,
+                &mut debris,
                 *pos,
                 *normal,
                 *radius,
@@ -206,6 +277,8 @@ pub fn handle_spawn_vfx_events(
             } => emit_underwater_explosion(
                 &mut commands,
                 &mut bursts,
+                &mut smoke_ctx,
+                &mut bubbles,
                 rings,
                 presets,
                 eff_quality,
@@ -227,6 +300,7 @@ pub fn handle_spawn_vfx_events(
             } => combat::spawn_muzzle_flash(
                 &mut commands,
                 bursts.now_secs,
+                &mut smoke_ctx,
                 rings,
                 depth_material.as_ref(),
                 &mut light_writer,
@@ -266,7 +340,7 @@ pub fn handle_spawn_vfx_events(
                 *quality,
                 gore,
                 eff_vl.combat_debris,
-                &mut debris_count,
+                &mut debris,
                 *pos,
                 *normal,
                 *surface,
@@ -351,7 +425,7 @@ pub fn handle_spawn_vfx_events(
                 brass_vfs_id,
                 gore,
                 eff_vl.combat_debris,
-                &mut debris_count,
+                debris.count,
                 *pos,
                 *vel,
                 *model,
@@ -400,6 +474,7 @@ pub fn handle_spawn_vfx_events(
                 duration_sec,
             } => combat::spawn_smoke_puff(
                 &mut commands,
+                &mut smoke_ctx,
                 rings,
                 *quality,
                 depth_material.is_some(),
@@ -416,6 +491,7 @@ pub fn handle_spawn_vfx_events(
                 scale,
             } => combat::spawn_debris(
                 &mut commands,
+                &mut smoke_ctx,
                 rings,
                 presets,
                 *quality,
@@ -437,6 +513,7 @@ pub fn handle_spawn_vfx_events(
             } => emit_water_splash(
                 &mut commands,
                 &mut bursts,
+                &mut bubbles,
                 presets,
                 decor_seq,
                 *pos,
@@ -452,6 +529,7 @@ pub fn handle_spawn_vfx_events(
             } => emit_bullet_water_splash(
                 &mut commands,
                 &mut bursts,
+                &mut bubbles,
                 presets,
                 decor_seq,
                 *pos,
@@ -490,6 +568,20 @@ pub fn handle_spawn_vfx_events(
                 *duration_sec,
                 *rate,
             ),
+            SpawnVfxEvent::BoatWakeSpray {
+                pos,
+                vel,
+                outward,
+                intensity,
+            } => emit_boat_wake_spray(
+                &mut commands,
+                &mut bursts,
+                presets,
+                *pos,
+                *vel,
+                *outward,
+                *intensity,
+            ),
             // Presentation-only hook for `.etgfx` bindings (`vfx::modfx`); stock ET draws nothing.
             SpawnVfxEvent::ItemPickup { .. } => {}
         }
@@ -500,30 +592,36 @@ pub fn handle_spawn_vfx_events(
 fn impact_bursts(
     presets: &VfxEffectPresets,
     surface: ImpactSurface,
-) -> Vec<(BurstArchetype, Handle<EffectAsset>, f32)> {
+) -> [Option<(BurstArchetype, Handle<EffectAsset>, f32)>; 2] {
     let fx = &presets.fx;
-    let dust = |n: f32| (BurstArchetype::ImpactDust, fx.impact_dust.clone(), n);
+    let dust = |n: f32| Some((BurstArchetype::ImpactDust, fx.impact_dust.clone(), n));
     match surface {
-        ImpactSurface::Metal => vec![
-            (
+        ImpactSurface::Metal => [
+            Some((
                 BurstArchetype::ImpactSparks,
                 presets.impact_sparks.clone(),
                 28.0,
-            ),
+            )),
             dust(4.0),
         ],
-        ImpactSurface::Stone | ImpactSurface::Flesh => vec![dust(10.0)],
-        ImpactSurface::Wood => vec![
-            (BurstArchetype::ImpactWood, fx.impact_wood.clone(), 10.0),
+        ImpactSurface::Stone | ImpactSurface::Flesh => [dust(10.0), None],
+        ImpactSurface::Wood => [
+            Some((BurstArchetype::ImpactWood, fx.impact_wood.clone(), 10.0)),
             dust(4.0),
         ],
-        ImpactSurface::Dirt => vec![
-            (BurstArchetype::ImpactDirt, fx.impact_dirt.clone(), 12.0),
+        ImpactSurface::Dirt => [
+            Some((BurstArchetype::ImpactDirt, fx.impact_dirt.clone(), 12.0)),
             dust(6.0),
         ],
-        ImpactSurface::Snow => vec![(BurstArchetype::ImpactSnow, fx.impact_snow.clone(), 12.0)],
-        ImpactSurface::Glass => vec![(BurstArchetype::ImpactGlass, fx.impact_glass.clone(), 14.0)],
-        ImpactSurface::Carpet => vec![dust(6.0)],
+        ImpactSurface::Snow => [
+            Some((BurstArchetype::ImpactSnow, fx.impact_snow.clone(), 12.0)),
+            None,
+        ],
+        ImpactSurface::Glass => [
+            Some((BurstArchetype::ImpactGlass, fx.impact_glass.clone(), 14.0)),
+            None,
+        ],
+        ImpactSurface::Carpet => [dust(6.0), None],
     }
 }
 
@@ -565,10 +663,13 @@ pub(super) fn spawn_tinted_burst(
     track_capped(commands, ring, entity);
 }
 
-/// Spawns a one-shot depth-sorted smoke burst tracked by `ring`.
+/// Emits a one-shot depth-sorted smoke burst directly into [`SortedSmokePool`] (sampling
+/// lightgrid/combat lighting once at spawn), avoiding per-shot/explosion ECS entity churn.
+/// Falls back to spawning a capped entity only when [`SortedSmokePool`] is absent in minimal tests.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_sorted_smoke_burst(
     commands: &mut Commands,
+    smoke_ctx: &mut SmokeBurstCtx<'_>,
     ring: &mut VfxEntityRing,
     emitter: SortedSmokeEmitter,
     transform: Transform,
@@ -576,6 +677,21 @@ pub(super) fn spawn_sorted_smoke_burst(
     remaining_sec: f32,
     lit_kind: LitParticleKind,
 ) {
+    if let Some(pool) = smoke_ctx.pool.as_deref_mut() {
+        let light_rgb = if smoke_ctx.particle_lighting {
+            compute_particle_light_tint(
+                transform.translation,
+                lit_kind,
+                smoke_ctx.bsp,
+                smoke_ctx.sun,
+                smoke_ctx.combat_lights,
+            )
+        } else {
+            Vec3::ONE
+        };
+        pool.emit_one_shot_burst(emitter, transform, light_rgb, smoke_ctx.clip);
+        return;
+    }
     let mut ec = commands.spawn((
         emitter,
         transform,
@@ -591,14 +707,14 @@ pub(super) fn spawn_sorted_smoke_burst(
 }
 
 /// Surface-matched 3D impact debris (wood splinters, stone chips, snow) for a non-flesh bullet
-/// impact, ring-capped by [`MAX_EXP_COMBAT_DEBRIS`].
+/// impact, pooled in place up to [`MAX_EXP_COMBAT_DEBRIS`].
 fn spawn_impact_chips(
     commands: &mut Commands,
     presets: &VfxEffectPresets,
     surface: ImpactSurface,
     pos: Vec3,
     up: Vec3,
-    debris_count: &mut usize,
+    debris: &mut DebrisEmitter<'_, '_, '_>,
 ) {
     let (mesh, mat, chips) = match surface {
         ImpactSurface::Wood => (&presets.debris_wood_mesh, &presets.debris_wood_material, 3),
@@ -616,26 +732,19 @@ fn spawn_impact_chips(
     };
     let bitangent = up.cross(tangent).normalize_or(Vec3::Z);
     for i in 0..chips {
-        if *debris_count >= MAX_EXP_COMBAT_DEBRIS {
-            break;
-        }
         let a = (i as f32) * std::f32::consts::TAU / (chips as f32) + pos.x * 0.1;
         let spread = (tangent * a.cos() + bitangent * a.sin()) * (55.0 + i as f32 * 18.0);
-        commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(mat.clone()),
-            Transform::from_translation(pos + up * 1.5),
-            NotShadowCaster,
-            NotShadowReceiver,
-            ShellCasingPhysics {
+        debris.emit(
+            commands,
+            DebrisShot {
+                mesh: mesh.clone(),
+                material: mat.clone(),
+                transform: Transform::from_translation(pos + up * 1.5),
                 velocity: up * (95.0 + i as f32 * 24.0) + spread,
                 angular_velocity: Vec3::new(11.0, 8.0 + i as f32 * 2.0, 14.0),
-            },
-            ExpCombatDebris {
                 bounces_remaining: 2,
+                lifetime_sec: 1.1,
             },
-            EphemeralVfx { remaining_sec: 1.1 },
-        ));
-        *debris_count += 1;
+        );
     }
 }

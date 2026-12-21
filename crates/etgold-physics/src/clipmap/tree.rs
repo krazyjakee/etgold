@@ -7,10 +7,211 @@ use super::{
 };
 use crate::contents::SURFACE_CLIP_EPSILON;
 
-/// Shared id Tech 3 `CM_TestBoxInBrush` over any convex brush's plane iterator.
-///
-/// If `sides` yields `None` (an out-of-range plane index in a malformed BSP), returns early
-/// without modifying `trace`.
+/// Hoisted per-brush plane clipping mode eliminating per-side point/box/capsule branches.
+#[derive(Clone, Copy)]
+pub(crate) enum BrushClipMode<'a> {
+    Point {
+        start: Vec3,
+        end: Vec3,
+    },
+    Box {
+        start: Vec3,
+        end: Vec3,
+        offsets: &'a [Vec3; 8],
+    },
+    Capsule {
+        radius: f32,
+        offset: Vec3,
+        upright: bool,
+        start_minus_off: Vec3,
+        start_plus_off: Vec3,
+        end_minus_off: Vec3,
+        end_plus_off: Vec3,
+    },
+}
+
+#[inline(always)]
+fn eval_side_start_point(plane: &ClipPlane, start: Vec3) -> f32 {
+    match plane.plane_type {
+        0 => start.x - plane.dist,
+        1 => start.y - plane.dist,
+        2 => start.z - plane.dist,
+        _ => start.dot(plane.normal) - plane.dist,
+    }
+}
+
+#[inline(always)]
+fn eval_side_start_box(plane: &ClipPlane, start: Vec3, offsets: &[Vec3; 8]) -> f32 {
+    match plane.plane_type {
+        0 => {
+            let dist = plane.dist - offsets[0].x;
+            start.x - dist
+        }
+        1 => {
+            let dist = plane.dist - offsets[0].y;
+            start.y - dist
+        }
+        2 => {
+            let dist = plane.dist - offsets[0].z;
+            start.z - dist
+        }
+        _ => {
+            let dist = plane.dist - offsets[(plane.signbits & 7) as usize].dot(plane.normal);
+            start.dot(plane.normal) - dist
+        }
+    }
+}
+
+#[inline(always)]
+fn eval_side_start_capsule(
+    plane: &ClipPlane,
+    radius: f32,
+    offset: Vec3,
+    upright: bool,
+    start_minus_off: Vec3,
+    start_plus_off: Vec3,
+) -> f32 {
+    let dist = plane.dist + radius;
+    match plane.plane_type {
+        0 => {
+            let sp = if !upright && offset.x > 0.0 {
+                start_minus_off.x
+            } else {
+                start_plus_off.x
+            };
+            sp - dist
+        }
+        1 => {
+            let sp = if !upright && offset.y > 0.0 {
+                start_minus_off.y
+            } else {
+                start_plus_off.y
+            };
+            sp - dist
+        }
+        2 => {
+            let sp = if upright || offset.z > 0.0 {
+                start_minus_off.z
+            } else {
+                start_plus_off.z
+            };
+            sp - dist
+        }
+        _ => {
+            let use_minus = if upright {
+                plane.normal.z > 0.0
+            } else {
+                plane.normal.dot(offset) > 0.0
+            };
+            let startp = if use_minus {
+                start_minus_off
+            } else {
+                start_plus_off
+            };
+            startp.dot(plane.normal) - dist
+        }
+    }
+}
+
+#[inline(always)]
+fn eval_side_sweep_point(plane: &ClipPlane, start: Vec3, end: Vec3) -> (f32, f32) {
+    match plane.plane_type {
+        0 => (start.x - plane.dist, end.x - plane.dist),
+        1 => (start.y - plane.dist, end.y - plane.dist),
+        2 => (start.z - plane.dist, end.z - plane.dist),
+        _ => (
+            start.dot(plane.normal) - plane.dist,
+            end.dot(plane.normal) - plane.dist,
+        ),
+    }
+}
+
+#[inline(always)]
+fn eval_side_sweep_box(
+    plane: &ClipPlane,
+    start: Vec3,
+    end: Vec3,
+    offsets: &[Vec3; 8],
+) -> (f32, f32) {
+    match plane.plane_type {
+        0 => {
+            let dist = plane.dist - offsets[0].x;
+            (start.x - dist, end.x - dist)
+        }
+        1 => {
+            let dist = plane.dist - offsets[0].y;
+            (start.y - dist, end.y - dist)
+        }
+        2 => {
+            let dist = plane.dist - offsets[0].z;
+            (start.z - dist, end.z - dist)
+        }
+        _ => {
+            let dist = plane.dist - offsets[(plane.signbits & 7) as usize].dot(plane.normal);
+            (start.dot(plane.normal) - dist, end.dot(plane.normal) - dist)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn eval_side_sweep_capsule(
+    plane: &ClipPlane,
+    radius: f32,
+    offset: Vec3,
+    upright: bool,
+    start_minus_off: Vec3,
+    start_plus_off: Vec3,
+    end_minus_off: Vec3,
+    end_plus_off: Vec3,
+) -> (f32, f32) {
+    let dist = plane.dist + radius;
+    match plane.plane_type {
+        0 => {
+            let (sp, ep) = if !upright && offset.x > 0.0 {
+                (start_minus_off.x, end_minus_off.x)
+            } else {
+                (start_plus_off.x, end_plus_off.x)
+            };
+            (sp - dist, ep - dist)
+        }
+        1 => {
+            let (sp, ep) = if !upright && offset.y > 0.0 {
+                (start_minus_off.y, end_minus_off.y)
+            } else {
+                (start_plus_off.y, end_plus_off.y)
+            };
+            (sp - dist, ep - dist)
+        }
+        2 => {
+            let (sp, ep) = if upright || offset.z > 0.0 {
+                (start_minus_off.z, end_minus_off.z)
+            } else {
+                (start_plus_off.z, end_plus_off.z)
+            };
+            (sp - dist, ep - dist)
+        }
+        _ => {
+            let use_minus = if upright {
+                plane.normal.z > 0.0
+            } else {
+                plane.normal.dot(offset) > 0.0
+            };
+            let (startp, endp) = if use_minus {
+                (start_minus_off, end_minus_off)
+            } else {
+                (start_plus_off, end_plus_off)
+            };
+            (
+                startp.dot(plane.normal) - dist,
+                endp.dot(plane.normal) - dist,
+            )
+        }
+    }
+}
+
+/// Shared id Tech 3 `CM_TestBoxInBrush` over any convex brush's plane iterator with mode dispatch
+/// hoisted outside the per-side loop.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn test_box_in_brush_planes<'a>(
@@ -19,8 +220,8 @@ pub(crate) fn test_box_in_brush_planes<'a>(
     brush_contents: u32,
     bounds_mins: Vec3,
     bounds_maxs: Vec3,
-    clip_plane: impl Fn(&ClipPlane) -> (f32, Vec3, Vec3),
-    sides: impl ExactSizeIterator<Item = Option<&'a ClipPlane>>,
+    mode: BrushClipMode<'_>,
+    sides: impl ExactSizeIterator<Item = &'a ClipPlane>,
     trace: &mut TraceResult,
 ) {
     if sides.len() == 0 {
@@ -36,16 +237,42 @@ pub(crate) fn test_box_in_brush_planes<'a>(
         return;
     }
 
-    for side_plane in sides {
-        let Some(plane) = side_plane else {
-            return;
-        };
-        // Box: expand by the corner offset; capsule: expand by the radius and test the
-        // capsule end closest to the plane (`CM_TestBoxInBrush` sphere branch).
-        let (dist, startp, _) = clip_plane(plane);
-        let d1 = startp.dot(plane.normal) - dist;
-        if d1 > 0.0 {
-            return;
+    match mode {
+        BrushClipMode::Point { start, .. } => {
+            for plane in sides {
+                if eval_side_start_point(plane, start) > 0.0 {
+                    return;
+                }
+            }
+        }
+        BrushClipMode::Box { start, offsets, .. } => {
+            for plane in sides {
+                if eval_side_start_box(plane, start, offsets) > 0.0 {
+                    return;
+                }
+            }
+        }
+        BrushClipMode::Capsule {
+            radius,
+            offset,
+            upright,
+            start_minus_off,
+            start_plus_off,
+            ..
+        } => {
+            for plane in sides {
+                if eval_side_start_capsule(
+                    plane,
+                    radius,
+                    offset,
+                    upright,
+                    start_minus_off,
+                    start_plus_off,
+                ) > 0.0
+                {
+                    return;
+                }
+            }
         }
     }
 
@@ -55,36 +282,14 @@ pub(crate) fn test_box_in_brush_planes<'a>(
     trace.contents = brush_contents;
 }
 
-/// Shared id Tech 3 `CM_TraceThroughBrush` over any convex brush's `(plane, surface_flags)`
-/// iterator.
-///
-/// If `sides` yields `None` (an out-of-range plane index in a malformed BSP), returns early
-/// without modifying `trace`.
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn trace_through_brush_planes<'a>(
-    brush_mins: Vec3,
-    brush_maxs: Vec3,
+/// Inner monomorphized loop for [`trace_through_brush_planes`].
+#[inline(always)]
+fn trace_through_brush_planes_loop<'a>(
     brush_contents: u32,
-    bounds_mins: Vec3,
-    bounds_maxs: Vec3,
-    clip_plane_fn: impl Fn(&ClipPlane) -> (f32, Vec3, Vec3),
-    sides: impl ExactSizeIterator<Item = Option<(&'a ClipPlane, u32)>>,
+    sides: impl Iterator<Item = (&'a ClipPlane, u32)>,
+    mut eval: impl FnMut(&ClipPlane) -> (f32, f32),
     trace: &mut TraceResult,
 ) {
-    if sides.len() == 0 {
-        return;
-    }
-    if bounds_maxs.x < brush_mins.x
-        || bounds_mins.x > brush_maxs.x
-        || bounds_maxs.y < brush_mins.y
-        || bounds_mins.y > brush_maxs.y
-        || bounds_maxs.z < brush_mins.z
-        || bounds_mins.z > brush_maxs.z
-    {
-        return;
-    }
-
     let mut enter_frac = -1.0_f32;
     let mut leave_frac = 1.0_f32;
     let mut clip_plane: Option<ClipPlane> = None;
@@ -92,16 +297,8 @@ pub(crate) fn trace_through_brush_planes<'a>(
     let mut getout = false;
     let mut startout = false;
 
-    for side in sides {
-        let Some((plane, surface_flags)) = side else {
-            return;
-        };
-
-        // Expand brush plane outward by the box's half-extents along this normal, or by the
-        // capsule radius with the closest capsule end (`CM_TraceThroughBrush` sphere branch).
-        let (dist, startp, endp) = clip_plane_fn(plane);
-        let d1 = startp.dot(plane.normal) - dist;
-        let d2 = endp.dot(plane.normal) - dist;
+    for (plane, surface_flags) in sides {
+        let (d1, d2) = eval(plane);
 
         if d2 > 0.0 {
             getout = true;
@@ -159,6 +356,84 @@ pub(crate) fn trace_through_brush_planes<'a>(
     }
 }
 
+/// Shared id Tech 3 `CM_TraceThroughBrush` over any convex brush's `(plane, surface_flags)`
+/// iterator with mode dispatch hoisted outside the per-side loop.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_through_brush_planes<'a>(
+    brush_mins: Vec3,
+    brush_maxs: Vec3,
+    brush_contents: u32,
+    bounds_mins: Vec3,
+    bounds_maxs: Vec3,
+    mode: BrushClipMode<'_>,
+    sides: impl ExactSizeIterator<Item = (&'a ClipPlane, u32)>,
+    trace: &mut TraceResult,
+) {
+    if sides.len() == 0 {
+        return;
+    }
+    if bounds_maxs.x < brush_mins.x
+        || bounds_mins.x > brush_maxs.x
+        || bounds_maxs.y < brush_mins.y
+        || bounds_mins.y > brush_maxs.y
+        || bounds_maxs.z < brush_mins.z
+        || bounds_mins.z > brush_maxs.z
+    {
+        return;
+    }
+
+    match mode {
+        BrushClipMode::Point { start, end } => {
+            trace_through_brush_planes_loop(
+                brush_contents,
+                sides,
+                |plane| eval_side_sweep_point(plane, start, end),
+                trace,
+            );
+        }
+        BrushClipMode::Box {
+            start,
+            end,
+            offsets,
+        } => {
+            trace_through_brush_planes_loop(
+                brush_contents,
+                sides,
+                |plane| eval_side_sweep_box(plane, start, end, offsets),
+                trace,
+            );
+        }
+        BrushClipMode::Capsule {
+            radius,
+            offset,
+            upright,
+            start_minus_off,
+            start_plus_off,
+            end_minus_off,
+            end_plus_off,
+        } => {
+            trace_through_brush_planes_loop(
+                brush_contents,
+                sides,
+                |plane| {
+                    eval_side_sweep_capsule(
+                        plane,
+                        radius,
+                        offset,
+                        upright,
+                        start_minus_off,
+                        start_plus_off,
+                        end_minus_off,
+                        end_plus_off,
+                    )
+                },
+                trace,
+            );
+        }
+    }
+}
+
 impl IbspClipData {
     pub(super) fn find_leaf(&self, point: Vec3) -> Option<usize> {
         if self.nodes.is_empty() || self.leaves.is_empty() {
@@ -172,8 +447,10 @@ impl IbspClipData {
                 return (leaf_idx < self.leaves.len()).then_some(leaf_idx);
             }
             let node = self.nodes.get(num as usize)?;
-            let plane = self.planes.get(node.plane_num)?;
-            let d = plane.signed_distance(point);
+            if node.plane.plane_type == u8::MAX {
+                return None;
+            }
+            let d = node.plane.signed_distance(point);
             num = if d < 0.0 {
                 node.children[1]
             } else {
@@ -219,13 +496,10 @@ impl IbspClipData {
             }
 
             let mut inside = true;
-            let sides = &self.brush_sides[brush.first_side..brush.first_side + brush.num_sides];
+            let first = brush.first_side as usize;
+            let sides = &self.brush_sides[first..first + brush.num_sides as usize];
             for side in sides {
-                let Some(plane) = self.planes.get(side.plane_num) else {
-                    inside = false;
-                    break;
-                };
-                if plane.signed_distance(point) > 0.0 {
+                if side.plane.signed_distance(point) > 0.0 {
                     inside = false;
                     break;
                 }
@@ -271,141 +545,117 @@ impl IbspClipData {
     #[allow(clippy::too_many_arguments)]
     fn trace_through_tree_depth(
         &self,
-        num: i32,
-        p1f: f32,
+        mut num: i32,
+        mut p1f: f32,
         p2f: f32,
-        p1: Vec3,
+        mut p1: Vec3,
         p2: Vec3,
         tw: &TraceWork,
         trace: &mut TraceResult,
         check_counts: &mut TraceCheckCounts,
         checkcount: u32,
-        depth: usize,
+        mut depth: usize,
     ) {
-        if trace.fraction <= p1f || depth >= Self::MAX_BSP_TREE_DEPTH {
-            return;
-        }
-
-        if num < 0 {
-            let leaf_idx = (!num) as usize;
-            if let Some(leaf) = self.leaves.get(leaf_idx) {
-                self.trace_through_leaf(leaf, tw, trace, check_counts, checkcount);
+        loop {
+            if trace.fraction <= p1f || depth >= Self::MAX_BSP_TREE_DEPTH {
+                return;
             }
-            return;
-        }
 
-        let Some(node) = self.nodes.get(num as usize) else {
-            return;
-        };
-        let Some(plane) = self.planes.get(node.plane_num) else {
-            return;
-        };
+            if num < 0 {
+                let leaf_idx = (!num) as usize;
+                if let Some(leaf) = self.leaves.get(leaf_idx) {
+                    self.trace_through_leaf(leaf, tw, trace, check_counts, checkcount);
+                }
+                return;
+            }
 
-        let (t1, t2, offset) = if plane.plane_type < 3 {
-            let axis = plane.plane_type as usize;
-            (
-                p1[axis] - plane.dist,
-                p2[axis] - plane.dist,
-                tw.extents[axis],
-            )
-        } else {
-            let d1 = plane.normal.dot(p1) - plane.dist;
-            let d2 = plane.normal.dot(p2) - plane.dist;
-            let off = if tw.is_point { 0.0 } else { tw.max_offset };
-            (d1, d2, off)
-        };
+            let Some(node) = self.nodes.get(num as usize) else {
+                return;
+            };
+            let plane = &node.plane;
+            if plane.plane_type == u8::MAX {
+                return;
+            }
 
-        // Entire segment lies strictly on one side of the splitting plane.
-        if t1 >= offset + 1.0 && t2 >= offset + 1.0 {
+            let (t1, t2, offset) = if plane.plane_type < 3 {
+                let axis = plane.plane_type as usize;
+                (
+                    p1[axis] - plane.dist,
+                    p2[axis] - plane.dist,
+                    tw.extents[axis],
+                )
+            } else {
+                let d1 = plane.normal.dot(p1) - plane.dist;
+                let d2 = plane.normal.dot(p2) - plane.dist;
+                let off = if tw.is_point { 0.0 } else { tw.max_offset };
+                (d1, d2, off)
+            };
+
+            // Entire segment lies strictly on one side of the splitting plane: descend iteratively.
+            if t1 >= offset + 1.0 && t2 >= offset + 1.0 {
+                num = node.children[0];
+                depth += 1;
+                continue;
+            }
+            if t1 < -offset - 1.0 && t2 < -offset - 1.0 {
+                num = node.children[1];
+                depth += 1;
+                continue;
+            }
+
+            // Put the crosspoint SURFACE_CLIP_EPSILON on the near side (`CM_TraceThroughTree`):
+            // `frac` bounds the near-side recursion, `frac2` starts the far-side one.
+            let (side, frac, frac2) = if t1 < t2 {
+                let idist = 1.0 / (t1 - t2);
+                (
+                    1_usize,
+                    (t1 - offset + SURFACE_CLIP_EPSILON) * idist,
+                    (t1 + offset + SURFACE_CLIP_EPSILON) * idist,
+                )
+            } else if t1 > t2 {
+                let idist = 1.0 / (t1 - t2);
+                (
+                    0_usize,
+                    (t1 + offset + SURFACE_CLIP_EPSILON) * idist,
+                    (t1 - offset - SURFACE_CLIP_EPSILON) * idist,
+                )
+            } else {
+                (0_usize, 1.0, 0.0)
+            };
+            let frac = frac.clamp(0.0, 1.0);
+            let frac2 = frac2.clamp(0.0, 1.0);
+
+            let midf = p1f + (p2f - p1f) * frac;
+            let mid = Vec3::new(
+                p1.x + frac * (p2.x - p1.x),
+                p1.y + frac * (p2.y - p1.y),
+                p1.z + frac * (p2.z - p1.z),
+            );
             self.trace_through_tree_depth(
-                node.children[0],
+                node.children[side],
                 p1f,
-                p2f,
+                midf,
                 p1,
-                p2,
+                mid,
                 tw,
                 trace,
                 check_counts,
                 checkcount,
                 depth + 1,
             );
-            return;
-        }
-        if t1 < -offset - 1.0 && t2 < -offset - 1.0 {
-            self.trace_through_tree_depth(
-                node.children[1],
-                p1f,
-                p2f,
-                p1,
-                p2,
-                tw,
-                trace,
-                check_counts,
-                checkcount,
-                depth + 1,
+
+            // Tail-iterate into the far side without pushing another stack frame.
+            let midf2 = p1f + (p2f - p1f) * frac2;
+            let mid2 = Vec3::new(
+                p1.x + frac2 * (p2.x - p1.x),
+                p1.y + frac2 * (p2.y - p1.y),
+                p1.z + frac2 * (p2.z - p1.z),
             );
-            return;
+            num = node.children[side ^ 1];
+            p1f = midf2;
+            p1 = mid2;
+            depth += 1;
         }
-
-        // Put the crosspoint SURFACE_CLIP_EPSILON on the near side (`CM_TraceThroughTree`):
-        // `frac` bounds the near-side recursion, `frac2` starts the far-side one.
-        let (side, frac, frac2) = if t1 < t2 {
-            let idist = 1.0 / (t1 - t2);
-            (
-                1_usize,
-                (t1 - offset + SURFACE_CLIP_EPSILON) * idist,
-                (t1 + offset + SURFACE_CLIP_EPSILON) * idist,
-            )
-        } else if t1 > t2 {
-            let idist = 1.0 / (t1 - t2);
-            (
-                0_usize,
-                (t1 + offset + SURFACE_CLIP_EPSILON) * idist,
-                (t1 - offset - SURFACE_CLIP_EPSILON) * idist,
-            )
-        } else {
-            (0_usize, 1.0, 0.0)
-        };
-        let frac = frac.clamp(0.0, 1.0);
-        let frac2 = frac2.clamp(0.0, 1.0);
-
-        let midf = p1f + (p2f - p1f) * frac;
-        let mid = Vec3::new(
-            p1.x + frac * (p2.x - p1.x),
-            p1.y + frac * (p2.y - p1.y),
-            p1.z + frac * (p2.z - p1.z),
-        );
-        self.trace_through_tree_depth(
-            node.children[side],
-            p1f,
-            midf,
-            p1,
-            mid,
-            tw,
-            trace,
-            check_counts,
-            checkcount,
-            depth + 1,
-        );
-
-        let midf2 = p1f + (p2f - p1f) * frac2;
-        let mid2 = Vec3::new(
-            p1.x + frac2 * (p2.x - p1.x),
-            p1.y + frac2 * (p2.y - p1.y),
-            p1.z + frac2 * (p2.z - p1.z),
-        );
-        self.trace_through_tree_depth(
-            node.children[side ^ 1],
-            midf2,
-            p2f,
-            mid2,
-            p2,
-            tw,
-            trace,
-            check_counts,
-            checkcount,
-            depth + 1,
-        );
     }
 
     pub(super) fn position_test_tree(
@@ -443,9 +693,10 @@ impl IbspClipData {
         let Some(node) = self.nodes.get(num as usize) else {
             return;
         };
-        let Some(plane) = self.planes.get(node.plane_num) else {
+        let plane = &node.plane;
+        if plane.plane_type == u8::MAX {
             return;
-        };
+        }
 
         // `CM_PositionTest` gathers leaves with `BoxOnPlaneSide` on the box grown by 1 unit
         // per axis, i.e. a half-extent of `(extents + 1)·|n|` along the plane normal.
@@ -636,33 +887,31 @@ impl IbspClipData {
     }
 
     fn test_box_in_brush(&self, brush: &ClipBrush, tw: &TraceWork, trace: &mut TraceResult) {
-        let sides = &self.brush_sides[brush.first_side..brush.first_side + brush.num_sides];
+        let first = brush.first_side as usize;
+        let sides = &self.brush_sides[first..first + brush.num_sides as usize];
         test_box_in_brush_planes(
             brush.mins,
             brush.maxs,
             brush.contents,
             tw.bounds_mins,
             tw.bounds_maxs,
-            |plane| tw.clip_plane(plane),
-            sides.iter().map(|side| self.planes.get(side.plane_num)),
+            tw.brush_clip_mode(),
+            sides.iter().map(|side| &side.plane),
             trace,
         );
     }
 
     fn trace_through_brush(&self, brush: &ClipBrush, tw: &TraceWork, trace: &mut TraceResult) {
-        let sides = &self.brush_sides[brush.first_side..brush.first_side + brush.num_sides];
+        let first = brush.first_side as usize;
+        let sides = &self.brush_sides[first..first + brush.num_sides as usize];
         trace_through_brush_planes(
             brush.mins,
             brush.maxs,
             brush.contents,
             tw.bounds_mins,
             tw.bounds_maxs,
-            |plane| tw.clip_plane(plane),
-            sides.iter().map(|side| {
-                self.planes
-                    .get(side.plane_num)
-                    .map(|p| (p, side.surface_flags))
-            }),
+            tw.brush_clip_mode(),
+            sides.iter().map(|side| (&side.plane, side.surface_flags)),
             trace,
         );
     }

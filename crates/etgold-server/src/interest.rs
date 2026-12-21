@@ -24,6 +24,7 @@ pub use mtu::{
     DEFAULT_SNAPSHOT_MTU_BUDGET, DynamicMtuBudget, measure_delta_entity_bits, remaining_mtu_budget,
 };
 pub use pool::{InterestEngine, InterestWorkerPool, evaluate_interest_parallel};
+pub(crate) use priority::evaluate_observer_with_dynamic_mtu_raw_into;
 pub use priority::{
     ClientInterestState, FAR_ENTITY_DISTANCE, InterestResult, NEAR_ENTITY_DISTANCE,
     evaluate_observer_interest, select_entities_for_observer, select_entities_with_dynamic_mtu,

@@ -32,8 +32,8 @@ use crate::bots::scheduler::{
 };
 use crate::bots::squad::{CABINET_DETOUR_RADIUS, SustainNeed, select_sustain_pickup};
 use crate::bots::vehicles::{
-    WAITING_RIDE_SEARCH_DIST, find_vehicle_repair_directive, select_vehicle_to_board,
-    select_waiting_ride,
+    WAITING_RIDE_SEARCH_DIST, find_vehicle_repair_directive_indexed,
+    select_vehicle_to_board_indexed, select_waiting_ride_indexed,
 };
 use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 
@@ -183,11 +183,17 @@ impl BotRuntime {
             && !ctx.vehicles.is_empty()
             && self.mg42.job_gun(slot).is_none()
             && (!runner || goal_far);
-        self.foot_vehicles_scratch.clear();
+        let repair_search_r = 1_200.0 + self.max_vehicle_hull_radius + 16.0;
+        self.foot_vehicle_indices_scratch.clear();
+        let mut engineer_repair_queried = false;
         if check_nearby_vehicles {
-            let veh_search_r = HUMAN_VEHICLE_BOARD_DIST.max(WAITING_RIDE_SEARCH_DIST)
+            let mut veh_search_r = HUMAN_VEHICLE_BOARD_DIST.max(WAITING_RIDE_SEARCH_DIST)
                 + self.max_vehicle_hull_radius
                 + 16.0;
+            if agent_class == BotClass::Engineer && repair_search_r > veh_search_r {
+                veh_search_r = repair_search_r;
+                engineer_repair_queried = true;
+            }
             self.spatial_grid.query_radius(
                 obs.origin,
                 veh_search_r,
@@ -195,17 +201,18 @@ impl BotRuntime {
                 &mut self.spatial_scratch,
             );
             for entry in &self.spatial_scratch {
-                if let Some(v) = ctx.vehicles.get(entry.id) {
-                    self.foot_vehicles_scratch.push(v.clone());
+                if entry.id < ctx.vehicles.len() {
+                    self.foot_vehicle_indices_scratch.push(entry.id);
                 }
             }
         }
-        let board_decision = if !self.foot_vehicles_scratch.is_empty() {
-            select_vehicle_to_board(
+        let board_decision = if !self.foot_vehicle_indices_scratch.is_empty() {
+            select_vehicle_to_board_indexed(
                 obs.origin,
                 agent_team,
                 agent_class,
-                &self.foot_vehicles_scratch,
+                ctx.vehicles,
+                &self.foot_vehicle_indices_scratch,
                 HUMAN_VEHICLE_BOARD_DIST,
             )
             .filter(|b| {
@@ -227,14 +234,15 @@ impl BotRuntime {
         // A crewed vehicle stopped right here with free seats is waiting for riders: take it only
         // when it is conveniently close and heading roughly toward our objective.
         let waiting_ride = if board_decision.is_none()
-            && !self.foot_vehicles_scratch.is_empty()
+            && !self.foot_vehicle_indices_scratch.is_empty()
             && let Some(goal) = travel_goal
         {
-            select_waiting_ride(
+            select_waiting_ride_indexed(
                 obs.origin,
                 agent_team,
                 goal,
-                &self.foot_vehicles_scratch,
+                ctx.vehicles,
+                &self.foot_vehicle_indices_scratch,
                 bailed_vehicle,
             )
             .filter(|b| self.is_convenient_vehicle_board(obs.origin, travel_goal, b, ctx.vehicles))
@@ -640,27 +648,30 @@ impl BotRuntime {
             if agent_class != BotClass::Engineer || ctx.vehicles.is_empty() {
                 return None;
             }
-            self.spatial_grid.query_radius(
-                obs.origin,
-                1_200.0 + self.max_vehicle_hull_radius + 16.0,
-                spatial_flags::VEHICLE,
-                &mut self.spatial_scratch,
-            );
-            if self.spatial_scratch.is_empty() {
-                return None;
-            }
-            self.foot_vehicles_scratch.clear();
-            for entry in &self.spatial_scratch {
-                if let Some(v) = ctx.vehicles.get(entry.id) {
-                    self.foot_vehicles_scratch.push(v.clone());
+            if !engineer_repair_queried {
+                self.spatial_grid.query_radius(
+                    obs.origin,
+                    repair_search_r,
+                    spatial_flags::VEHICLE,
+                    &mut self.spatial_scratch,
+                );
+                self.foot_vehicle_indices_scratch.clear();
+                for entry in &self.spatial_scratch {
+                    if entry.id < ctx.vehicles.len() {
+                        self.foot_vehicle_indices_scratch.push(entry.id);
+                    }
                 }
             }
-            find_vehicle_repair_directive(
+            if self.foot_vehicle_indices_scratch.is_empty() {
+                return None;
+            }
+            find_vehicle_repair_directive_indexed(
                 obs.origin,
                 agent_team,
                 agent_class,
                 best_target.map(|t| t.last_known_pos),
-                &self.foot_vehicles_scratch,
+                ctx.vehicles,
+                &self.foot_vehicle_indices_scratch,
                 1_200.0,
             )
             .map(|rep| rep.vehicle_entity)
@@ -707,7 +718,8 @@ impl BotRuntime {
             self.probe_bot_ladder_normal(slot, obs, ctx);
         }
 
-        let mut obstacles = self.collect_local_obstacles(slot, obs, player_by_slot, ctx.players);
+        let mut obstacles = std::mem::take(&mut self.local_obstacles_scratch);
+        self.collect_local_obstacles_into(slot, obs, player_by_slot, ctx.players, &mut obstacles);
         if obs.alive {
             self.collect_classic_world_obstacles(
                 slot,
@@ -786,7 +798,9 @@ impl BotRuntime {
         }
 
         // Pass `nav = None` into `tick_bot`: budgeted A* is owned by `BotScheduler`.
-        let mut tick_out = self.manager.tick_bot(slot, None, &tick_input)?;
+        let tick_out = self.manager.tick_bot(slot, None, &tick_input);
+        self.local_obstacles_scratch = obstacles;
+        let mut tick_out = tick_out?;
         tick_out.client_commands.extend(extra_cmds);
 
         match tick_out.stuck_action {

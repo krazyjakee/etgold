@@ -11,18 +11,18 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use bevy_egui::egui;
 use etgold_cgame::territory::{DOMINANCE_FINAL_WARNING_MS, TerritoryMapOverlayRef};
-use etgold_cgame::{GameStateKind, Team as CgTeam, TerritoryPreset};
+use etgold_cgame::{Team as CgTeam, TerritoryPreset};
 
-use crate::bridge::ClientGameSession;
-use crate::bridge::net_loop::LiveFrame;
 use crate::ui::command_map::{objective_breathe_alpha, territory_owner_color};
 use crate::ui::hud_layout::HudLayout;
-use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::egui_colors;
-use crate::ui::vfs_assets::{UiVfsImages, egui_texture};
 use crate::ui::virtual_screen::{VRect, VirtualScreen};
+
+mod hud_nodes;
+
+pub use hud_nodes::{ActiveCaptureBarRoot, TerritoryHudCache, TerritoryStatusRoot};
 
 /// [`HudLayout`] component name for the top-of-HUD territory status strip.
 pub const TERRITORY_STATUS_COMPONENT: &str = "territory_status";
@@ -361,59 +361,6 @@ pub const fn should_draw_territory_status(
         && territory_active
         && draw_2d
         && has_placement
-}
-
-#[derive(Default)]
-pub struct TerritoryHudCache {
-    cvar_gen: Option<u64>,
-    draw_2d: bool,
-    hud_scale: Option<f32>,
-    axis_flag: Option<(egui::TextureId, egui::Vec2)>,
-    allies_flag: Option<(egui::TextureId, egui::Vec2)>,
-    flags_synced: bool,
-    pips: Vec<SectorPipView>,
-    frontline_topo_sig: Option<u64>,
-    frontline_order: Vec<usize>,
-}
-
-impl TerritoryHudCache {
-    fn refresh_frontline_order(&mut self, overlay: TerritoryMapOverlayRef<'_>) {
-        if overlay.mode != TerritoryPreset::Frontline || overlay.links.is_empty() {
-            return;
-        }
-        let sig = frontline_topology_signature(overlay);
-        if self.frontline_topo_sig != Some(sig) {
-            self.frontline_order = frontline_chain_order(overlay);
-            self.frontline_topo_sig = Some(sig);
-        }
-    }
-    fn refresh_cvars(&mut self, reg: &etgold_cvar::CvarRegistry) {
-        let generation = reg.generation();
-        if self.cvar_gen == Some(generation) {
-            return;
-        }
-        self.cvar_gen = Some(generation);
-        self.draw_2d = reg.get_i32("cg_draw2D").unwrap_or(1) != 0;
-        self.hud_scale = reg
-            .get_f32("cg_hudScale")
-            .filter(|s| s.is_finite() && *s > 0.0);
-    }
-
-    fn sync_flags(&mut self, contexts: &mut EguiContexts, ui_images: Option<&UiVfsImages>) {
-        self.flags_synced = true;
-        self.axis_flag = None;
-        self.allies_flag = None;
-        let Some(imgs) = ui_images else {
-            return;
-        };
-        if imgs.is_empty() {
-            return;
-        }
-        self.axis_flag = egui_texture(contexts, imgs, "gfx/limbo/flag_axis")
-            .or_else(|| egui_texture(contexts, imgs, "gfx/limbo/cm_flagaxis"));
-        self.allies_flag = egui_texture(contexts, imgs, "gfx/limbo/flag_allied")
-            .or_else(|| egui_texture(contexts, imgs, "gfx/limbo/cm_flagallied"));
-    }
 }
 
 /// Paints a stock faction flag texture or crisp 2003 W:ET procedural fallback swatch inside `rect`.
@@ -756,81 +703,17 @@ fn paint_dominance_hold_bar(
     );
 }
 
-/// Renders the persistent top-of-HUD territory status strip when a Territory / Frontline /
-/// Conquest match is active.
-#[allow(clippy::too_many_arguments)]
-pub fn render_territory_status_system(
-    mut contexts: EguiContexts,
-    screen: Res<State<UiScreen>>,
-    overlays: Res<UiOverlays>,
-    frame: Res<LiveFrame>,
-    session: Res<ClientGameSession>,
-    cvars: Res<CvarStore>,
-    hud: Option<Res<HudViewModel>>,
-    ui_images: Option<Res<UiVfsImages>>,
-    layout: Res<HudLayout>,
-    time: Option<Res<Time<Real>>>,
-    mut cache: Local<TerritoryHudCache>,
-) {
-    if ui_images.as_ref().is_some_and(|u| u.is_changed()) {
-        cache.flags_synced = false;
-    }
-    let state = &session.cgame.state;
-    cache.refresh_cvars(&cvars.0);
-    let placement = layout.place(TERRITORY_STATUS_COMPONENT, TERRITORY_STATUS_RECT);
-    if !should_draw_territory_status(
-        *screen.get() == UiScreen::InGame,
-        frame.active,
-        overlays.show_limbo,
-        state.match_info.game_state == GameStateKind::Intermission,
-        state.territory.is_active(),
-        cache.draw_2d,
-        placement.is_some(),
-    ) {
-        return;
-    }
-    if !cache.flags_synced {
-        cache.sync_flags(&mut contexts, ui_images.as_deref());
-    }
-    let Ok(ctx) = contexts.ctx_mut() else {
-        return;
-    };
-    let content = ctx.content_rect();
-    let hud_scale = crate::ui::resolve_hud_scale_from_cvar(cache.hud_scale, hud.as_deref());
-    let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
-    let Some(strip_rect) = territory_status_strip_rect(content, &vs, &layout) else {
-        return;
-    };
-    let overlay = state.territory.map_overlay_ref();
-    cache.refresh_frontline_order(overlay);
-    let cache = &mut *cache;
-    let frontline_order = (overlay.mode == TerritoryPreset::Frontline && !overlay.links.is_empty())
-        .then_some(cache.frontline_order.as_slice());
-    let mut counts = build_territory_status_with_order(overlay, frontline_order, &mut cache.pips);
-    counts.hold_remaining_ms = state.territory.dominance_hold_remaining_ms();
-    let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Background,
-        egui::Id::new("etgold_territory_status_hud"),
-    ));
-    paint_territory_status_strip(
-        &painter,
-        strip_rect,
-        counts,
-        &cache.pips,
-        cache.axis_flag,
-        cache.allies_flag,
-        now_secs,
-        &vs,
-    );
-}
-
-/// Bevy plugin for the top-of-HUD Territory / Frontline / Conquest status strip.
+/// Bevy plugin for the top-of-HUD Territory / Frontline / Conquest status strip and active
+/// capture-zone progress bar (rendered natively in `bevy_ui`, zero `bevy_egui` work).
 pub struct TerritoryHudPlugin;
 
 impl Plugin for TerritoryHudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(EguiPrimaryContextPass, render_territory_status_system);
+        app.add_systems(Startup, hud_nodes::spawn_territory_hud_system)
+            .add_systems(
+                Update,
+                hud_nodes::update_territory_hud_system.after(crate::ui::hud::layout_hud_system),
+            );
     }
 }
 

@@ -177,6 +177,9 @@ pub enum ScenePlanError {
         count: usize,
         max: usize,
     },
+    /// Invalid `[state]` or `[shot.state]` configuration.
+    #[error("invalid [state] configuration in {scope}: {reason}")]
+    InvalidState { scope: String, reason: String },
 }
 
 /// Visual quality preset selectable in a scene file.
@@ -356,6 +359,8 @@ pub struct SceneShot {
     pub weather: Option<SceneWeather>,
     /// Optional per-shot `[[shot.entity]]` synthetic entities appended to top-level entities.
     pub entities: Vec<SceneEntity>,
+    /// Optional per-shot `[shot.state]` event/scenario/brush overrides.
+    pub state: Option<super::state::SceneEventState>,
 }
 
 /// One expanded concrete image render item (`shot` or `shot × variant`).
@@ -385,6 +390,8 @@ pub struct SceneRenderItem {
     pub weather: Option<SceneWeather>,
     /// Complete effective synthetic entity list for this render (top-level + per-shot).
     pub entities: Vec<SceneEntity>,
+    /// Complete effective map event / scenario / brush state for this render.
+    pub state: super::state::SceneEventState,
     /// Output PNG filename (`<shot>.png` or `<shot>_<variant>.png`).
     pub file_name: String,
 }
@@ -412,6 +419,8 @@ pub struct ScenePlan {
     pub weather: Option<SceneWeather>,
     /// Top-level `[[entity]]` synthetic entities shared across shots.
     pub entities: Vec<SceneEntity>,
+    /// Top-level `[state]` event/scenario/brush defaults shared across shots.
+    pub state: super::state::SceneEventState,
     /// Validated shots in file order.
     pub shots: Vec<SceneShot>,
     /// Expanded render queue grouped by map (preserving first-seen map order).
@@ -438,6 +447,8 @@ pub(super) struct RawSceneFile {
     pub(super) weather: Option<RawWeather>,
     #[serde(default)]
     pub(super) entity: Vec<RawSceneEntity>,
+    #[serde(default)]
+    pub(super) state: Option<super::state::RawSceneState>,
     #[serde(default)]
     pub(super) shot: Vec<RawShot>,
 }
@@ -553,6 +564,8 @@ pub(super) struct RawShot {
     pub(super) weather: Option<RawWeather>,
     #[serde(default)]
     pub(super) entity: Vec<RawSceneEntity>,
+    #[serde(default)]
+    pub(super) state: Option<super::state::RawSceneState>,
 }
 
 const _: usize = MAX_SCENE_ENTITIES;

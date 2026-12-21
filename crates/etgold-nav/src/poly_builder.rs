@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use etgold_bsp::EGW_HARD_COORD_BOUND;
 use etgold_bsp::navmesh::{
@@ -12,7 +12,7 @@ use glam::Vec3;
 
 use crate::config::{
     BakeDeadline, CellSpan, DIR_OFFSETS, MAX_CLEARANCE_RADIUS, NavBakeConfig, NavBakeError,
-    PolyRect, TileGridSpec, VERT_QUANT_SCALE,
+    PolyRect, SpanColumns, TileGridSpec, VERT_QUANT_SCALE,
 };
 
 /// Detailed polygon and off-mesh link diagnostics computed from a baked [`EgwNavMesh`].
@@ -125,30 +125,28 @@ pub(crate) fn compute_clearance_and_vehicle_flags(
     global_rows: usize,
     config: &NavBakeConfig,
     road_surface: Option<&dyn Fn(f32, f32, f32) -> bool>,
-    columns: &mut [Vec<CellSpan>],
+    columns: &mut SpanColumns,
 ) {
-    let mut dist_steps: Vec<Vec<u16>> = columns
-        .iter()
-        .map(|col| vec![u16::MAX; col.len()])
-        .collect();
+    let mut dist_steps: Vec<u16> = vec![u16::MAX; columns.total_spans()];
     let mut queue: VecDeque<(usize, usize, usize)> = VecDeque::new();
 
     for gy in 0..global_rows {
         for gx in 0..global_cols {
             let idx = gy * global_cols + gx;
-            for (s_idx, span) in columns[idx].iter().enumerate() {
+            let base = columns.col_range(idx).start;
+            for (s_idx, span) in columns.col(idx).iter().enumerate() {
                 if span.neighbors.iter().any(Option::is_none) {
-                    dist_steps[idx][s_idx] = 0;
-                    queue.push_back((gx, gy, s_idx));
+                    let flat_idx = base + s_idx;
+                    dist_steps[flat_idx] = 0;
+                    queue.push_back((gx, gy, flat_idx));
                 }
             }
         }
     }
 
-    while let Some((gx, gy, s_idx)) = queue.pop_front() {
-        let idx = gy * global_cols + gx;
-        let next = dist_steps[idx][s_idx].saturating_add(1);
-        let neighbors = columns[idx][s_idx].neighbors;
+    while let Some((gx, gy, flat_idx)) = queue.pop_front() {
+        let next = dist_steps[flat_idx].saturating_add(1);
+        let neighbors = columns.span(flat_idx).neighbors;
         for (dir, maybe_nb) in neighbors.iter().enumerate() {
             let Some(nb_span) = *maybe_nb else {
                 continue;
@@ -157,9 +155,10 @@ pub(crate) fn compute_clearance_and_vehicle_flags(
             let nx = (gx as isize + dx) as usize;
             let ny = (gy as isize + dy) as usize;
             let n_idx = ny * global_cols + nx;
-            if next < dist_steps[n_idx][nb_span] {
-                dist_steps[n_idx][nb_span] = next;
-                queue.push_back((nx, ny, nb_span));
+            let nb_flat = columns.flat_index(n_idx, nb_span);
+            if next < dist_steps[nb_flat] {
+                dist_steps[nb_flat] = next;
+                queue.push_back((nx, ny, nb_flat));
             }
         }
     }
@@ -169,7 +168,12 @@ pub(crate) fn compute_clearance_and_vehicle_flags(
         for gx in 0..global_cols {
             let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
             let idx = gy * global_cols + gx;
-            for (span, &steps) in columns[idx].iter_mut().zip(&dist_steps[idx]) {
+            let range = columns.col_range(idx);
+            for (span, &steps) in columns
+                .col_mut(idx)
+                .iter_mut()
+                .zip(&dist_steps[range.start..range.end])
+            {
                 let extra = if steps == u16::MAX {
                     MAX_CLEARANCE_RADIUS
                 } else {
@@ -227,7 +231,7 @@ pub(crate) fn build_tiles_from_spans(
     global_cols: usize,
     config: &NavBakeConfig,
     deadline: BakeDeadline,
-    columns: &mut [Vec<CellSpan>],
+    columns: &mut SpanColumns,
 ) -> Result<BuiltNavTiles, NavBakeError> {
     let mut tiles = Vec::with_capacity(grid.cols * grid.rows);
     let mut poly_rects = Vec::new();
@@ -237,6 +241,11 @@ pub(crate) fn build_tiles_from_spans(
     let max_total_polys = config.budget.max_total_polys;
     let mut total_polys_emitted = 0usize;
 
+    // Reusable scratch buffers hoisted outside the tile/cell/polygon loops.
+    let mut rows_spans: Vec<usize> = Vec::with_capacity(max_rect.saturating_mul(max_rect));
+    let mut cand_row: Vec<usize> = Vec::with_capacity(max_rect);
+    let mut vert_map: HashMap<(i32, i32, i32), u16> = HashMap::new();
+
     for ty in 0..grid.rows {
         for tx in 0..grid.cols {
             deadline.check()?;
@@ -245,7 +254,7 @@ pub(crate) fn build_tiles_from_spans(
             let tile_oy = grid.origin_xy[1] + ty as f32 * grid.tile_size;
 
             let mut verts: Vec<Vec3> = Vec::new();
-            let mut vert_map: BTreeMap<(i32, i32, i32), u16> = BTreeMap::new();
+            vert_map.clear();
             let mut polys: Vec<NavPoly> = Vec::new();
 
             'tile_cells: for ly in 0..cpt {
@@ -253,10 +262,11 @@ pub(crate) fn build_tiles_from_spans(
                 for lx in 0..cpt {
                     let gx = tx * cpt + lx;
                     let cell_idx = gy * global_cols + gx;
-                    let span_count = columns[cell_idx].len();
+                    let span_count = columns.col_len(cell_idx);
 
                     for seed_s in 0..span_count {
-                        if columns[cell_idx][seed_s].poly.is_some() {
+                        let seed_flat = columns.flat_index(cell_idx, seed_s);
+                        if columns.span(seed_flat).poly.is_some() {
                             continue;
                         }
                         if total_polys_emitted >= max_total_polys {
@@ -268,52 +278,55 @@ pub(crate) fn build_tiles_from_spans(
                             break 'tile_cells;
                         }
 
-                        let seed = columns[cell_idx][seed_s].clone();
+                        let seed = columns.span(seed_flat).clone();
 
-                        // Extend right (+X, dir 1) inside this tile.
-                        let mut first_row = vec![seed_s];
-                        while first_row.len() < max_rect && lx + first_row.len() < cpt {
-                            let prev_gx = gx + first_row.len() - 1;
-                            let prev_s = *first_row.last().expect("non-empty row");
+                        // Extend right (+X, dir 1) inside this tile into row 0 of `rows_spans`.
+                        rows_spans.clear();
+                        rows_spans.push(seed_s);
+                        while rows_spans.len() < max_rect && lx + rows_spans.len() < cpt {
+                            let prev_gx = gx + rows_spans.len() - 1;
+                            let prev_s = *rows_spans.last().expect("non-empty row");
                             let prev_col = gy * global_cols + prev_gx;
-                            let Some(east_s) = columns[prev_col][prev_s].neighbors[1] else {
+                            let Some(east_s) = columns.col(prev_col)[prev_s].neighbors[1] else {
                                 break;
                             };
-                            let cand = &columns[gy * global_cols + prev_gx + 1][east_s];
-                            let dx_w = first_row.len() as f32 * grid.cell_size;
+                            let cand = &columns.col(gy * global_cols + prev_gx + 1)[east_s];
+                            let dx_w = rows_spans.len() as f32 * grid.cell_size;
                             if !can_merge_span(&seed, cand, dx_w, 0.0, grid.cell_size, config) {
                                 break;
                             }
-                            first_row.push(east_s);
+                            rows_spans.push(east_s);
                         }
-                        let w = first_row.len();
+                        let w = rows_spans.len();
 
-                        // Extend up (+Y, dir 2) inside this tile.
-                        let mut rows_spans: Vec<Vec<usize>> = vec![first_row];
-                        while rows_spans.len() < max_rect && ly + rows_spans.len() < cpt {
-                            let prev_gy = gy + rows_spans.len() - 1;
+                        // Extend up (+Y, dir 2) inside this tile, appending flat `w`-wide rows.
+                        let mut h = 1usize;
+                        while h < max_rect && ly + h < cpt {
+                            let prev_gy = gy + h - 1;
                             let next_gy = prev_gy + 1;
-                            let prev_row = rows_spans.last().expect("non-empty rows");
-                            let dy_w = rows_spans.len() as f32 * grid.cell_size;
-                            let mut cand_row: Vec<usize> = Vec::with_capacity(w);
+                            let prev_row_start = (h - 1) * w;
+                            let dy_w = h as f32 * grid.cell_size;
+                            cand_row.clear();
                             let mut row_ok = true;
 
-                            for (dx_i, &prev_s) in prev_row.iter().enumerate() {
+                            for dx_i in 0..w {
+                                let prev_s = rows_spans[prev_row_start + dx_i];
                                 let cur_gx = gx + dx_i;
                                 let prev_col = prev_gy * global_cols + cur_gx;
-                                let Some(north_s) = columns[prev_col][prev_s].neighbors[2] else {
+                                let Some(north_s) = columns.col(prev_col)[prev_s].neighbors[2]
+                                else {
                                     row_ok = false;
                                     break;
                                 };
                                 if dx_i > 0 {
                                     let left_s = cand_row[dx_i - 1];
                                     let left_col = next_gy * global_cols + cur_gx - 1;
-                                    if columns[left_col][left_s].neighbors[1] != Some(north_s) {
+                                    if columns.col(left_col)[left_s].neighbors[1] != Some(north_s) {
                                         row_ok = false;
                                         break;
                                     }
                                 }
-                                let cand = &columns[next_gy * global_cols + cur_gx][north_s];
+                                let cand = &columns.col(next_gy * global_cols + cur_gx)[north_s];
                                 let dx_w = dx_i as f32 * grid.cell_size;
                                 if !can_merge_span(&seed, cand, dx_w, dy_w, grid.cell_size, config)
                                 {
@@ -326,9 +339,9 @@ pub(crate) fn build_tiles_from_spans(
                             if !row_ok {
                                 break;
                             }
-                            rows_spans.push(cand_row);
+                            rows_spans.extend_from_slice(&cand_row);
+                            h += 1;
                         }
-                        let h = rows_spans.len();
 
                         let poly_idx = polys.len();
                         let poly_ref = NavPolyRef::new(tile_idx as u16, poly_idx as u16);
@@ -336,11 +349,14 @@ pub(crate) fn build_tiles_from_spans(
 
                         let mut normal_sum = Vec3::ZERO;
                         let mut min_clearance = f32::INFINITY;
-                        for (dy_i, row) in rows_spans.iter().enumerate() {
+                        for dy_i in 0..h {
                             let cur_gy = gy + dy_i;
-                            for (dx_i, &s_idx) in row.iter().enumerate() {
+                            let row_base = dy_i * w;
+                            for dx_i in 0..w {
+                                let s_idx = rows_spans[row_base + dx_i];
                                 let cur_gx = gx + dx_i;
-                                let span = &mut columns[cur_gy * global_cols + cur_gx][s_idx];
+                                let span =
+                                    &mut columns.col_mut(cur_gy * global_cols + cur_gx)[s_idx];
                                 span.poly = Some(poly_ref);
                                 normal_sum += span.normal;
                                 min_clearance = min_clearance.min(span.clearance_radius);
@@ -356,10 +372,12 @@ pub(crate) fn build_tiles_from_spans(
                         let half = grid.cell_size * 0.5;
 
                         let ne_col = (gy + h - 1) * global_cols + gx + w - 1;
-                        let s_sw = &columns[gy * global_cols + gx][rows_spans[0][0]];
-                        let s_se = &columns[gy * global_cols + gx + w - 1][rows_spans[0][w - 1]];
-                        let s_ne = &columns[ne_col][rows_spans[h - 1][w - 1]];
-                        let s_nw = &columns[(gy + h - 1) * global_cols + gx][rows_spans[h - 1][0]];
+                        let last_row_base = (h - 1) * w;
+                        let s_sw = &columns.col(gy * global_cols + gx)[rows_spans[0]];
+                        let s_se = &columns.col(gy * global_cols + gx + w - 1)[rows_spans[w - 1]];
+                        let s_ne = &columns.col(ne_col)[rows_spans[last_row_base + w - 1]];
+                        let nw_col = (gy + h - 1) * global_cols + gx;
+                        let s_nw = &columns.col(nw_col)[rows_spans[last_row_base]];
 
                         let z00 = extrapolate_corner_z(s_sw, -half, -half, config.max_step_height);
                         let z10 = extrapolate_corner_z(s_se, half, -half, config.max_step_height);
@@ -462,11 +480,7 @@ fn extrapolate_corner_z(span: &CellSpan, dx: f32, dy: f32, max_delta: f32) -> f3
     (span.z + clamped).clamp(-EGW_HARD_COORD_BOUND, EGW_HARD_COORD_BOUND)
 }
 
-fn intern_vertex(
-    verts: &mut Vec<Vec3>,
-    map: &mut BTreeMap<(i32, i32, i32), u16>,
-    pos: Vec3,
-) -> u16 {
+fn intern_vertex(verts: &mut Vec<Vec3>, map: &mut HashMap<(i32, i32, i32), u16>, pos: Vec3) -> u16 {
     let clamped = pos.clamp(
         Vec3::splat(-EGW_HARD_COORD_BOUND),
         Vec3::splat(EGW_HARD_COORD_BOUND),
@@ -492,7 +506,7 @@ fn intern_vertex(
 pub(crate) fn build_portal_links(
     grid: &TileGridSpec,
     global_cols: usize,
-    columns: &[Vec<CellSpan>],
+    columns: &SpanColumns,
     poly_rects: &[PolyRect],
     rect_spans: &[usize],
     tiles: &mut [NavTile],
@@ -586,19 +600,19 @@ pub(crate) fn build_portal_links(
 }
 
 fn neighbor_poly_and_z(
-    columns: &[Vec<CellSpan>],
+    columns: &SpanColumns,
     global_cols: usize,
     gx: usize,
     gy: usize,
     s_idx: usize,
     dir: usize,
 ) -> Option<(NavPolyRef, f32)> {
-    let span = &columns[gy * global_cols + gx][s_idx];
+    let span = &columns.col(gy * global_cols + gx)[s_idx];
     let nb_s = span.neighbors[dir]?;
     let (dx, dy) = DIR_OFFSETS[dir];
     let nx = (gx as isize + dx) as usize;
     let ny = (gy as isize + dy) as usize;
-    let nb = &columns[ny * global_cols + nx][nb_s];
+    let nb = &columns.col(ny * global_cols + nx)[nb_s];
     let target = nb.poly?;
     Some((target, (span.z + nb.z) * 0.5))
 }

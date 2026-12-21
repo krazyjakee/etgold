@@ -62,8 +62,8 @@ fn lamp_scatter(dir: vec3<f32>, lamp: vec4<f32>, t_max: f32) -> f32 {
     let p = lamp.xyz;
     let t0 = dot(p, dir);
     let h2 = max(dot(p, p) - t0 * t0, lamp.w * lamp.w);
-    let h = sqrt(h2);
-    return max(atan((t_max - t0) / h) + atan(t0 / h), 0.0) / h;
+    let inv_h = inverseSqrt(h2);
+    return max(atan((t_max - t0) * inv_h) + atan(t0 * inv_h), 0.0) * inv_h;
 }
 
 // How sheltered (0 = open to the sky, 1 = under a roof) a point at height `y` is in one roof
@@ -157,36 +157,40 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // 2. Purkinje shift: rods dominate below the mesopic range, blue-weighted and colourless.
     let strength = night.params.x;
     if strength > 0.0 {
-        // Moonlight only reaches what the sky can see. The roof map is read a little off the
-        // surface along its normal (facing the eye), so a wall is classified by the room or
-        // street it faces rather than by its own column. The sky itself is fully exposed.
-        var exposure = 1.0;
-        if has_surface {
-            var normal = cross(view_dx, view_dy);
-            let normal_len = length(normal);
-            if normal_len > 1e-12 {
-                normal = normal / normal_len;
-                if dot(normal, view_pos) > 0.0 {
-                    normal = -normal;
-                }
-            } else {
-                normal = vec3<f32>(0.0);
-            }
-            let probe = view_pos + normal * night.shelter_params.x;
-            exposure = sky_exposure((night.world_from_view * vec4<f32>(probe, 1.0)).xyz);
-        }
-
         let lum = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let rod = max(dot(color, vec3<f32>(0.04, 0.58, 0.38)), 0.0);
-        let scotopic = night.moon_tint.rgb * rod;
-        let s = (1.0 - smoothstep(night.params.y, night.params.z, lum)) * strength * exposure;
-        color = mix(color, scotopic, s);
+        // Both Purkinje desaturation and midrange dimming vanish identically for `lum >= params.z`;
+        // skip the surface normal reconstruction and 4 `shelter_texture` loads on bright pixels.
+        if lum < night.params.z {
+            // Moonlight only reaches what the sky can see. The roof map is read a little off the
+            // surface along its normal (facing the eye), so a wall is classified by the room or
+            // street it faces rather than by its own column. The sky itself is fully exposed.
+            var exposure = 1.0;
+            if has_surface {
+                var normal = cross(view_dx, view_dy);
+                let normal_len = length(normal);
+                if normal_len > 1e-12 {
+                    normal = normal / normal_len;
+                    if dot(normal, view_pos) > 0.0 {
+                        normal = -normal;
+                    }
+                } else {
+                    normal = vec3<f32>(0.0);
+                }
+                let probe = view_pos + normal * night.shelter_params.x;
+                exposure = sky_exposure((night.world_from_view * vec4<f32>(probe, 1.0)).xyz);
+            }
 
-        // Dim the moonlit midrange (walls, cobbles under moonlight) while leaving deep shadows
-        // (readability) and lamp pools (contrast) untouched: widens the lamp/moonlight ratio.
-        // Monotonic: the 4x luminance ramp outpaces the <= 25% dimming ramp.
-        let band = smoothstep(0.015, 0.06, lum) * (1.0 - smoothstep(0.15, night.params.z, lum));
-        color *= 1.0 - night.moon_tint.a * band * exposure;
+            let rod = max(dot(color, vec3<f32>(0.04, 0.58, 0.38)), 0.0);
+            let scotopic = night.moon_tint.rgb * rod;
+            let s = (1.0 - smoothstep(night.params.y, night.params.z, lum)) * strength * exposure;
+            color = mix(color, scotopic, s);
+
+            // Dim the moonlit midrange (walls, cobbles under moonlight) while leaving deep shadows
+            // (readability) and lamp pools (contrast) untouched: widens the lamp/moonlight ratio.
+            // Monotonic: the 4x luminance ramp outpaces the <= 25% dimming ramp.
+            let band = smoothstep(0.015, 0.06, lum) * (1.0 - smoothstep(0.15, night.params.z, lum));
+            color *= 1.0 - night.moon_tint.a * band * exposure;
+        }
     }
 
     return vec4<f32>(color, src.a);

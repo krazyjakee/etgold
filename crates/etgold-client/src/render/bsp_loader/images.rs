@@ -137,7 +137,7 @@ fn decode_with_limits(bytes: &[u8], format: Option<ImageFormat>) -> Option<RgbaI
             .ok()?,
     };
     reader.limits(texture_decode_limits());
-    let rgba = reader.decode().ok()?.to_rgba8();
+    let rgba = reader.decode().ok()?.into_rgba8();
     if rgba.width() == 0
         || rgba.height() == 0
         || rgba.width() > MAX_TEXTURE_DIM

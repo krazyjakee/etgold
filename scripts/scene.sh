@@ -24,6 +24,7 @@ PROFILE_EXPLICIT=0
 BIN_OVERRIDE=""
 DISPLAY_MODE="auto" # auto | headless | display
 WATCH_MODE=0
+CONTROL_SOCK=""
 MAKE_SHEET=0
 COMPARE_DIR=""
 TIMEOUT="${ETGOLD_SCENE_TIMEOUT:-300}"
@@ -58,6 +59,8 @@ Options:
   --display                 Require a real DISPLAY/WAYLAND_DISPLAY (never fall back to xvfb)
   --watch                   Forward --watch to etgold-client (disables timeout unless --timeout
                             is explicitly set)
+  --control PATH            Bind a local Unix control socket for live cam/state/shot commands
+                            (implies --watch; drive with scripts/scene_ctl.py)
   --sheet                   Build a labelled contact sheet (<out>/contact_sheet.png) via ab_diff
   --compare OTHER_OUT_DIR   Compare rendered PNGs against OTHER_OUT_DIR via `ab_diff diff`
                             (writes <out>/compare/report.tsv and contact_sheet.png)
@@ -153,6 +156,17 @@ while (($# > 0)); do
       shift
       ;;
     --watch)
+      WATCH_MODE=1
+      shift
+      ;;
+    --control)
+      (($# >= 2)) || usage_die "--control requires a local Unix socket path"
+      CONTROL_SOCK="$2"
+      WATCH_MODE=1
+      shift 2
+      ;;
+    --control=*)
+      CONTROL_SOCK="${1#--control=}"
       WATCH_MODE=1
       shift
       ;;
@@ -522,7 +536,7 @@ fi
 # Select display backend: real display vs xvfb-run.
 USE_XVFB=0
 HAS_DISPLAY=0
-if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+if [[ "$(uname -s)" == "Darwin" ]] || [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
   HAS_DISPLAY=1
 fi
 
@@ -569,6 +583,9 @@ fi
 CLIENT_CMD+=(--scene "$SCENE_FILE" --scene-out "$OUT_DIR")
 if (( WATCH_MODE == 1 )); then
   CLIENT_CMD+=(--watch)
+fi
+if [[ -n "$CONTROL_SOCK" ]]; then
+  CLIENT_CMD+=(--control "$CONTROL_SOCK")
 fi
 if (( ${#EXTRA_ARGS[@]} > 0 )); then
   CLIENT_CMD+=("${EXTRA_ARGS[@]}")

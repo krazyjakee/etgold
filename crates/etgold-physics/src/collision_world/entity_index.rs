@@ -1,6 +1,7 @@
 //! Spatial linked-entity index ([`LinkedEntityIndex`]) and 2D swept-box DDA traversal.
 
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 
 use glam::Vec3;
 
@@ -186,6 +187,10 @@ pub(crate) fn dda_traverse_2d(
                 return;
             }
         }
+    }
+
+    if vx.abs() <= 1e-12 && vy.abs() <= 1e-12 {
+        return;
     }
 
     // Set up leading-edge DDA state along X and Y.
@@ -375,22 +380,15 @@ fn compute_entity_cell_rect(abs_mins: Vec3, abs_maxs: Vec3) -> EntityCellRect {
 pub(crate) struct LinkedEntityEntry {
     pub(crate) entity: LinkedEntity,
     rect: EntityCellRect,
-    pub(crate) cached_obb: Option<OrientedBox>,
+    pub(crate) cached_obb: Option<NonZeroU32>,
     pub(crate) cached_basis: Option<[Vec3; 3]>,
 }
 
 #[inline]
-fn compute_cached_transforms(entity: &LinkedEntity) -> (Option<OrientedBox>, Option<[Vec3; 3]>) {
-    if is_oriented_hull_entity(entity) {
-        (
-            OrientedBox::new(entity.origin, entity.angles_deg, entity.mins, entity.maxs),
-            None,
-        )
-    } else if entity.inline_model.is_some() {
-        (None, rotation_basis_for_angles(entity.angles_deg))
-    } else {
-        (None, None)
-    }
+fn vec3_bits_eq(a: Vec3, b: Vec3) -> bool {
+    a.x.to_bits() == b.x.to_bits()
+        && a.y.to_bits() == b.y.to_bits()
+        && a.z.to_bits() == b.z.to_bits()
 }
 
 thread_local! {
@@ -405,6 +403,8 @@ thread_local! {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LinkedEntityIndex {
     slots: Vec<Option<LinkedEntityEntry>>,
+    obbs: Vec<OrientedBox>,
+    free_obbs: Vec<u32>,
     cells: Vec<Vec<u16>>,
     large_entities: Vec<u16>,
     linked_count: usize,
@@ -427,6 +427,34 @@ impl LinkedEntityIndex {
         self.slots.get(idx)?.as_ref().map(|entry| &entry.entity)
     }
 
+    #[inline]
+    pub(crate) fn obb(&self, handle: Option<NonZeroU32>) -> Option<&OrientedBox> {
+        let idx = (handle?.get() - 1) as usize;
+        self.obbs.get(idx)
+    }
+
+    #[inline]
+    fn alloc_obb(&mut self, obb: OrientedBox) -> Option<NonZeroU32> {
+        if let Some(free_idx) = self.free_obbs.pop() {
+            self.obbs[free_idx as usize] = obb;
+            return NonZeroU32::new(free_idx + 1);
+        }
+        let idx = u32::try_from(self.obbs.len()).ok()?;
+        let handle = NonZeroU32::new(idx.checked_add(1)?)?;
+        self.obbs.push(obb);
+        Some(handle)
+    }
+
+    #[inline]
+    fn free_obb(&mut self, handle: Option<NonZeroU32>) {
+        if let Some(h) = handle {
+            let idx = h.get() - 1;
+            if (idx as usize) < self.obbs.len() {
+                self.free_obbs.push(idx);
+            }
+        }
+    }
+
     pub(crate) fn link(&mut self, mut entity: LinkedEntity) {
         let Ok(idx) = usize::try_from(entity.entity_num) else {
             return;
@@ -436,25 +464,74 @@ impl LinkedEntityIndex {
         }
         entity.linked = true;
         let rect = compute_entity_cell_rect(entity.abs_mins, entity.abs_maxs);
-        let (cached_obb, cached_basis) = compute_cached_transforms(&entity);
         if idx >= self.slots.len() {
             self.slots.resize(idx + 1, None);
         }
-        if let Some(existing) = &mut self.slots[idx] {
-            if existing.rect == rect {
-                existing.entity = entity;
-                existing.cached_obb = cached_obb;
-                existing.cached_basis = cached_basis;
-                return;
-            }
+        if let Some(existing) = self.slots[idx] {
+            let (cached_obb, cached_basis) = if is_oriented_hull_entity(&entity) {
+                let same_shape = is_oriented_hull_entity(&existing.entity)
+                    && vec3_bits_eq(existing.entity.angles_deg, entity.angles_deg)
+                    && vec3_bits_eq(existing.entity.mins, entity.mins)
+                    && vec3_bits_eq(existing.entity.maxs, entity.maxs);
+                if same_shape && let Some(handle) = existing.cached_obb {
+                    if entity.origin.is_finite() {
+                        self.obbs[(handle.get() - 1) as usize].update_origin(entity.origin);
+                        (Some(handle), None)
+                    } else {
+                        self.free_obb(Some(handle));
+                        (None, None)
+                    }
+                } else if let Some(obb) =
+                    OrientedBox::new(entity.origin, entity.angles_deg, entity.mins, entity.maxs)
+                {
+                    if let Some(handle) = existing.cached_obb {
+                        self.obbs[(handle.get() - 1) as usize] = obb;
+                        (Some(handle), None)
+                    } else {
+                        (self.alloc_obb(obb), None)
+                    }
+                } else {
+                    self.free_obb(existing.cached_obb);
+                    (None, None)
+                }
+            } else if entity.inline_model.is_some() {
+                self.free_obb(existing.cached_obb);
+                let basis = if existing.entity.inline_model.is_some()
+                    && vec3_bits_eq(existing.entity.angles_deg, entity.angles_deg)
+                {
+                    existing.cached_basis
+                } else {
+                    rotation_basis_for_angles(entity.angles_deg)
+                };
+                (None, basis)
+            } else {
+                self.free_obb(existing.cached_obb);
+                (None, None)
+            };
+
             let old_rect = existing.rect;
-            existing.entity = entity;
-            existing.rect = rect;
-            existing.cached_obb = cached_obb;
-            existing.cached_basis = cached_basis;
-            self.remove_from_rect(idx as u16, old_rect);
-            self.insert_into_rect(idx as u16, rect);
+            self.slots[idx] = Some(LinkedEntityEntry {
+                entity,
+                rect,
+                cached_obb,
+                cached_basis,
+            });
+            if old_rect != rect {
+                self.remove_from_rect(idx as u16, old_rect);
+                self.insert_into_rect(idx as u16, rect);
+            }
         } else {
+            let (cached_obb, cached_basis) = if is_oriented_hull_entity(&entity) {
+                let handle =
+                    OrientedBox::new(entity.origin, entity.angles_deg, entity.mins, entity.maxs)
+                        .and_then(|obb| self.alloc_obb(obb));
+                (handle, None)
+            } else if entity.inline_model.is_some() {
+                (None, rotation_basis_for_angles(entity.angles_deg))
+            } else {
+                (None, None)
+            };
+
             self.slots[idx] = Some(LinkedEntityEntry {
                 entity,
                 rect,
@@ -476,6 +553,7 @@ impl LinkedEntityIndex {
         let Some(entry) = slot.take() else {
             return;
         };
+        self.free_obb(entry.cached_obb);
         self.linked_count = self.linked_count.saturating_sub(1);
         self.remove_from_rect(idx as u16, entry.rect);
     }
@@ -669,6 +747,22 @@ impl LinkedEntityIndex {
         ) && (cx1 - cx0) <= MAX_ENTITY_DDA_SPAN
             && (cy1 - cy0) <= MAX_ENTITY_DDA_SPAN
         {
+            if cx0 == cx1 && cy0 == cy1 {
+                let bucket = entity_grid_bucket(cx0, cy0);
+                for &raw_id in &self.cells[bucket] {
+                    if let Some(entry) =
+                        self.slots.get(usize::from(raw_id)).and_then(Option::as_ref)
+                        && entry.entity.linked
+                    {
+                        best_frac = visit(entry);
+                        if best_frac < 0.0 {
+                            return;
+                        }
+                    }
+                }
+                return;
+            }
+
             let cols = (cx1 - cx0 + 1) as usize;
             let rows = (cy1 - cy0 + 1) as usize;
             let origin_x = (cx0 as f32) * ENTITY_GRID_CELL_SIZE;

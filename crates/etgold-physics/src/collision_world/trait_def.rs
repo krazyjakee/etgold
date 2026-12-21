@@ -244,6 +244,19 @@ pub trait CollisionWorld: Send + Sync {
     /// BSP leaf indices overlapped by `[mins, maxs]`, capped at `max_leaves` (`CM_BoxLeafnums`).
     fn box_leafnums(&self, mins: Vec3, maxs: Vec3, max_leaves: usize) -> Vec<usize>;
 
+    /// Populate `out` with BSP leaf indices overlapped by `[mins, maxs]`, capped at `max_leaves`
+    /// (`CM_BoxLeafnums`).
+    ///
+    /// Clears `out` before writing so callers can reuse a scratch buffer across queries without
+    /// per-call heap allocations.
+    fn box_leafnums_into(&self, mins: Vec3, maxs: Vec3, max_leaves: usize, out: &mut Vec<usize>) {
+        out.clear();
+        if max_leaves == 0 {
+            return;
+        }
+        out.extend(self.box_leafnums(mins, maxs, max_leaves));
+    }
+
     /// PVS visibility cluster index for `leaf_num`, or `-1` if solid / out of bounds.
     fn leaf_cluster(&self, leaf_num: usize) -> i32;
 

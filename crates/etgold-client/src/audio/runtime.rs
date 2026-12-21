@@ -248,6 +248,38 @@ pub fn load_map_audio_scripts(
     }
 }
 
+/// Tracks which `(vfs_sig, game_profile)` weapon scripts have been loaded for, and whether a
+/// background weapon-sound prefetch task is in flight, so [`weapon_scripts_need_sync`] can gate
+/// [`load_weapon_scripts`] without taking `ResMut<ClientGameSession>` on steady frames.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WeaponScriptsLoadState {
+    pub loaded_for: Option<(u64, etgold_physics::GameProfile)>,
+    pub prefetch_pending: bool,
+}
+
+/// Read-only run condition for [`load_weapon_scripts`]: returns `true` only when the VFS active
+/// layer signature or game profile changed, a new [`ClientGameSession`] was added, or a
+/// background weapon-sound prefetch task needs polling.
+pub fn weapon_scripts_need_sync(
+    vfs: Option<Res<AudioVfs>>,
+    session: Option<Res<ClientGameSession>>,
+    state: Res<WeaponScriptsLoadState>,
+) -> bool {
+    let Some(session) = session else {
+        return false;
+    };
+    if state.prefetch_pending || session.is_added() {
+        return true;
+    }
+    match vfs {
+        Some(vfs) => {
+            let key = (vfs.0.active_layer_signature(), session.cgame.game_profile());
+            state.loaded_for != Some(key)
+        }
+        None => state.loaded_for.is_some(),
+    }
+}
+
 /// `CG_RegisterWeapon`: feeds the mounted `weapons/*.weap` scripts' sounds (`flashSound`
 /// variants, `flashEchoSound`, `lastShotSound`, `reloadFastSound`, ...) to the cgame whenever
 /// the VFS active-layer signature or game profile changes, and prefetches their clips off-thread
@@ -256,6 +288,7 @@ pub fn load_weapon_scripts(
     vfs: Option<Res<AudioVfs>>,
     mut session: ResMut<ClientGameSession>,
     mut install: SoundInstallParams<'_>,
+    mut state: Option<ResMut<WeaponScriptsLoadState>>,
     mut loaded_for: Local<Option<(u64, etgold_physics::GameProfile)>>,
     mut prefetch_task: Local<Option<Task<PrefetchedSounds>>>,
 ) {
@@ -277,47 +310,54 @@ pub fn load_weapon_scripts(
         }
     }
 
-    let Some(vfs) = vfs else {
+    if let Some(vfs) = vfs {
+        let key = (vfs.0.active_layer_signature(), session.cgame.game_profile());
+        if *loaded_for != Some(key) || session.is_added() {
+            *loaded_for = Some(key);
+            let count = session
+                .cgame
+                .load_weapon_scripts(|path| vfs.0.read_string(path).ok());
+            tracing::debug!(count, game = ?key.1, "weapon scripts loaded");
+
+            if install.cache.is_none() {
+                *prefetch_task = None;
+            } else {
+                let mut paths = collect_weapon_script_sound_paths(&session.cgame.weapon_assets);
+                if let Some(cache) = install.cache.as_deref() {
+                    paths.retain(|p| !cache.is_warm(p));
+                }
+                if paths.is_empty() {
+                    *prefetch_task = None;
+                } else if let Some(pool) = AsyncComputeTaskPool::try_get() {
+                    let vfs_arc = Arc::clone(&vfs.0);
+                    *prefetch_task =
+                        Some(pool.spawn(async move { prefetch_sounds_from_vfs(&vfs_arc, &paths) }));
+                } else {
+                    let prefetched = prefetch_sounds_from_vfs(&vfs.0, &paths);
+                    if let Some(cache) = install.cache.as_deref_mut() {
+                        cache.install_prefetched(
+                            prefetched,
+                            install.audio_samples.as_deref_mut(),
+                            install.sample_rate.as_deref().map(SampleRate::get),
+                            install.embedded.as_deref(),
+                            install.asset_server.as_deref(),
+                        );
+                    }
+                }
+            }
+        }
+    } else {
         *loaded_for = None;
         *prefetch_task = None;
-        return;
-    };
-    let key = (vfs.0.active_layer_signature(), session.cgame.game_profile());
-    if *loaded_for == Some(key) && !session.is_added() {
-        return;
     }
-    *loaded_for = Some(key);
-    let count = session
-        .cgame
-        .load_weapon_scripts(|path| vfs.0.read_string(path).ok());
-    tracing::debug!(count, game = ?key.1, "weapon scripts loaded");
 
-    if install.cache.is_none() {
-        *prefetch_task = None;
-        return;
-    }
-    let mut paths = collect_weapon_script_sound_paths(&session.cgame.weapon_assets);
-    if let Some(cache) = install.cache.as_deref() {
-        paths.retain(|p| !cache.is_warm(p));
-    }
-    if paths.is_empty() {
-        *prefetch_task = None;
-        return;
-    }
-    if let Some(pool) = AsyncComputeTaskPool::try_get() {
-        let vfs_arc = Arc::clone(&vfs.0);
-        *prefetch_task =
-            Some(pool.spawn(async move { prefetch_sounds_from_vfs(&vfs_arc, &paths) }));
-    } else {
-        let prefetched = prefetch_sounds_from_vfs(&vfs.0, &paths);
-        if let Some(cache) = install.cache.as_deref_mut() {
-            cache.install_prefetched(
-                prefetched,
-                install.audio_samples.as_deref_mut(),
-                install.sample_rate.as_deref().map(SampleRate::get),
-                install.embedded.as_deref(),
-                install.asset_server.as_deref(),
-            );
+    if let Some(state) = state.as_deref_mut() {
+        let next = WeaponScriptsLoadState {
+            loaded_for: *loaded_for,
+            prefetch_pending: prefetch_task.is_some(),
+        };
+        if *state != next {
+            *state = next;
         }
     }
 }

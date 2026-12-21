@@ -215,6 +215,14 @@ impl SuspicionTracker {
         visible_enemies: &[i32],
         server_time_ms: i32,
     ) {
+        if visible_enemies.is_empty() {
+            if let Some(profile) = self.profiles.get_mut(&observer)
+                && !profile.enemy_visible_since.is_empty()
+            {
+                profile.enemy_visible_since.clear();
+            }
+            return;
+        }
         let sorted: Cow<'_, [i32]> = if visible_enemies.windows(2).all(|w| w[0] <= w[1]) {
             Cow::Borrowed(visible_enemies)
         } else {

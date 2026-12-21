@@ -8,9 +8,9 @@ pub(in crate::vehicles) mod fire_support;
 use etgold_physics::bg_classes::{self, PC_MEDIC, TEAM_ALLIES, TEAM_AXIS};
 use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_SYRINGUE};
 use etgold_physics::{
-    CollisionWorld, ENTITYNUM_NONE, EntityFlags, MASK_SOLID, MAX_WEAPONS, PmFlags, PmType,
-    PmovePlayerState, STAND_MAXS, STAND_MINS, STAT_HEALTH, WP_NUM_WEAPONS, WeaponState,
-    angle_vectors, bg_add_predictable_event, owns_weapon, snap_vector, weapon_entry,
+    CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD, EntityFlags, MASK_SOLID, MAX_WEAPONS, PmFlags,
+    PmType, PmovePlayerState, STAT_HEALTH, WP_NUM_WEAPONS, WeaponState, angle_vectors,
+    bg_add_predictable_event, owns_weapon, snap_vector, weapon_entry,
 };
 use glam::Vec3;
 
@@ -345,6 +345,12 @@ impl NativeVehicleGameHost {
     /// Fly, bounce and expire dropped packs; hand them to the first player touching one who can
     /// use it.
     pub(super) fn run_packs(&mut self, now: i32, world: &dyn CollisionWorld) {
+        if self.ordnance.packs.is_empty() {
+            return;
+        }
+        let mut bodies = std::mem::take(&mut self.player_bodies_scratch);
+        self.fill_player_bodies(&mut bodies);
+
         let packs = std::mem::take(&mut self.ordnance.packs);
         let mut kept = Vec::with_capacity(packs.len());
         for mut pack in packs {
@@ -361,7 +367,11 @@ impl NativeVehicleGameHost {
                 ENTITYNUM_NONE,
             );
             let mut used = matches!(motion, Motion::Lost) || now >= pack.expire_at_ms;
-            if !used && !pack.path.is_moving() {
+            if !used
+                && !pack.path.is_moving()
+                && (matches!(motion, Motion::Stopped { .. })
+                    || pack.ground_entity != ENTITYNUM_WORLD)
+            {
                 if let Some(id) =
                     ordnance::support_entity(world, pack.origin, (ITEM_MINS, ITEM_MAXS))
                 {
@@ -373,32 +383,19 @@ impl NativeVehicleGameHost {
             }
             if !used {
                 let (item_mins, item_maxs) = (pack.origin + ITEM_MINS, pack.origin + ITEM_MAXS);
-                let mut takers: Vec<i32> = self
-                    .players
-                    .iter()
-                    .filter(|&(&cid, p)| {
-                        if p.spectator || p.health <= 0 || p.seat.is_some() {
-                            return false;
-                        }
-                        if cid == pack.owner
-                            && now < pack.spawned_ms.saturating_add(PACK_OWNER_PICKUP_DELAY_MS)
-                        {
-                            return false;
-                        }
-                        let (mins, maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
-                            (p.pm_ps.mins, p.pm_ps.maxs)
-                        } else {
-                            (STAND_MINS, STAND_MAXS)
-                        };
-                        let o = p.wire_ps.origin;
-                        aabb_overlaps(item_mins, item_maxs, o + mins, o + maxs)
-                    })
-                    .map(|(&cid, _)| cid)
-                    .collect();
-                takers.sort_unstable();
-                let picked_by = takers
-                    .into_iter()
-                    .find(|&cid| self.apply_pack(cid, pack.kind));
+                let owner_locked = now < pack.spawned_ms.saturating_add(PACK_OWNER_PICKUP_DELAY_MS);
+                let mut picked_by = None;
+                for body in &bodies {
+                    if owner_locked && body.client == pack.owner {
+                        continue;
+                    }
+                    if aabb_overlaps(item_mins, item_maxs, body.mins, body.maxs)
+                        && self.apply_pack(body.client, pack.kind)
+                    {
+                        picked_by = Some(body.client);
+                        break;
+                    }
+                }
                 used = picked_by.is_some();
                 if let Some(taker) = picked_by
                     && taker != pack.owner
@@ -436,6 +433,7 @@ impl NativeVehicleGameHost {
                 kept.push(pack);
             }
         }
+        self.player_bodies_scratch = bodies;
         kept.append(&mut self.ordnance.packs);
         self.ordnance.packs = kept;
     }

@@ -1,5 +1,6 @@
 //! Per-frame [`PlaySoundEvent`] culling, proximity budgeting, and playback dispatch.
 
+use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 use bevy_seedling::prelude::{
     SampleEffects, SamplePlayer, SamplePriority, SpatialBasicNode, SpatialListener3D, VolumeNode,
@@ -44,6 +45,7 @@ const LOOP_STOP_HYSTERESIS: f32 = 1.12;
 #[derive(Default)]
 pub struct PlaybackScratch {
     frame_counter: u64,
+    cursor: MessageCursor<PlaySoundEvent>,
     allowed: Vec<bool>,
     consumed_echo: Vec<bool>,
     spatial_candidates: Vec<(usize, f32)>,
@@ -67,7 +69,7 @@ pub struct PlaybackScratch {
 )]
 pub fn handle_play_sound_events(
     mut commands: Commands,
-    mut events: MessageReader<PlaySoundEvent>,
+    events: Res<Messages<PlaySoundEvent>>,
     mut loader: SoundLoader<'_>,
     mut loops: ResMut<LoopingEntitySounds>,
     mut channels: ResMut<ChannelSounds>,
@@ -92,7 +94,8 @@ pub fn handle_play_sound_events(
     let scratch = &mut *scratch;
     scratch.frame_counter += 1;
     let frame = scratch.frame_counter;
-    if events.is_empty() && loops.is_empty() {
+    let event_count = scratch.cursor.len(&events);
+    if event_count == 0 && loops.is_empty() {
         return;
     }
 
@@ -102,23 +105,28 @@ pub fn handle_play_sound_events(
         .map(|tf| bevy_to_et_pos(tf.translation()))
         .filter(|p| p.is_finite());
 
-    let batch: Vec<&PlaySoundEvent> = events.read().collect();
     let distant_enabled = distant_ctx.distant.is_some();
     scratch.allowed.clear();
-    scratch.allowed.resize(batch.len(), true);
+    scratch.allowed.resize(event_count, true);
     scratch.consumed_echo.clear();
-    scratch.consumed_echo.resize(batch.len(), false);
+    scratch.consumed_echo.resize(event_count, false);
     scratch.spatial_candidates.clear();
     scratch.distant_candidates.clear();
 
     // Phase 1: distance-cull out-of-range spatial spawns before script resolution, VFS reads,
     // or ECS spawns; collect surviving close spawns for proximity budgeting and culled loud
-    // one-shots for delayed distant playback.
-    for (idx, event) in batch.iter().enumerate() {
+    // one-shots for delayed distant playback without allocating a temporary event slice.
+    let mut phase1_cursor = scratch.cursor.clone();
+    let mut phase1_iter = phase1_cursor.read(&events).peekable();
+    for idx in 0..event_count {
+        let Some(event) = phase1_iter.next() else {
+            break;
+        };
         if scratch.consumed_echo[idx] {
             scratch.allowed[idx] = false;
             continue;
         }
+        let next_event = phase1_iter.peek().copied();
         match event {
             PlaySoundEvent::Spatial {
                 path,
@@ -144,7 +152,7 @@ pub fn handle_play_sound_events(
                                 && *volume > 0.0
                             {
                                 record_culled_distant_candidate(
-                                    &batch,
+                                    next_event,
                                     idx,
                                     false,
                                     None,
@@ -197,7 +205,7 @@ pub fn handle_play_sound_events(
                                 && *volume > 0.0
                             {
                                 record_culled_distant_candidate(
-                                    &batch,
+                                    next_event,
                                     idx,
                                     true,
                                     (*entity_num >= 0).then_some(*entity_num),
@@ -278,7 +286,7 @@ pub fn handle_play_sound_events(
     );
 
     // Phase 2: dispatch surviving events in original arrival order.
-    for (idx, event) in batch.into_iter().enumerate() {
+    for (idx, event) in scratch.cursor.read(&events).enumerate() {
         if !scratch.allowed[idx] {
             continue;
         }

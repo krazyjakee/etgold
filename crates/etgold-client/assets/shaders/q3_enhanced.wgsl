@@ -350,17 +350,14 @@ var q3_global_scene_texture: texture_2d<f32>;
 var q3_detail_atlas_texture: texture_2d<f32>;
 }
 
-// Shared `64x1` `Rgba16Float` scene-global texture readers (#96). Return safe defaults if only
-// Bevy's 1x1 white fallback texture is bound (e.g. before initial upload).
+// Shared `64x1` `Rgba16Float` scene-global texture readers (#96). Always registered as 64x1 at
+// startup via `register_q3_global_scene_texture`.
 // Col 0: (night, overbright_bits, underwater_medium, fog_volume_count).
 fn q3_scene_header0() -> vec4<f32> {
 @if(BINDLESS)
     let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
 @else
     let scene_tex = q3_global_scene_texture;
-    if textureDimensions(scene_tex).x < 64u {
-        return vec4<f32>(0.0);
-    }
     return textureLoad(scene_tex, vec2<i32>(0, 0), 0);
 }
 
@@ -370,9 +367,6 @@ fn q3_scene_header1() -> vec4<f32> {
     let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
 @else
     let scene_tex = q3_global_scene_texture;
-    if textureDimensions(scene_tex).x < 64u {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
     return textureLoad(scene_tex, vec2<i32>(1, 0), 0);
 }
 
@@ -385,9 +379,6 @@ fn q3_scene_ceiling_bounds() -> vec4<f32> {
     let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
 @else
     let scene_tex = q3_global_scene_texture;
-    if textureDimensions(scene_tex).x < 64u {
-        return vec4<f32>(0.0);
-    }
     let c0 = textureLoad(scene_tex, vec2<i32>(50, 0), 0);
     let c1 = textureLoad(scene_tex, vec2<i32>(51, 0), 0);
     return vec4<f32>(
@@ -398,18 +389,15 @@ fn q3_scene_ceiling_bounds() -> vec4<f32> {
     );
 }
 
-// Unpacks localized BSP fog volume `index` from cols `2 + index * 6 .. +5` (double-f16 world
-// coordinates for 21-bit mantissa precision across +-65504 Quake units).
+// Unpacks localized BSP fog volume remaining texels (`t1`, `t3`, `t4`, `t5`) after coarse AABB
+// rejection on pre-fetched `t0` (`mins_hi`) and `t2` (`maxs_hi`).
 @if(Q3_FOG_VOLUMES)
-fn q3_scene_fog_volume(index: u32) -> Q3FogVolume {
+fn q3_scene_fog_volume(base: i32, t0: vec4<f32>, t2: vec4<f32>) -> Q3FogVolume {
 @if(BINDLESS)
     let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
 @else
     let scene_tex = q3_global_scene_texture;
-    let base = 2 + i32(index) * 6;
-    let t0 = textureLoad(scene_tex, vec2<i32>(base, 0), 0);
     let t1 = textureLoad(scene_tex, vec2<i32>(base + 1, 0), 0);
-    let t2 = textureLoad(scene_tex, vec2<i32>(base + 2, 0), 0);
     let t3 = textureLoad(scene_tex, vec2<i32>(base + 3, 0), 0);
     let t4 = textureLoad(scene_tex, vec2<i32>(base + 4, 0), 0);
     let t5 = textureLoad(scene_tex, vec2<i32>(base + 5, 0), 0);
@@ -673,9 +661,21 @@ fn q3_brush_fog(
     eye_et: vec3<f32>,
     forward_et: vec3<f32>,
 ) -> vec4<f32> {
+@if(BINDLESS)
+    let scene_tex = bindless_textures_2d[q3_indices[q3_slot].global_scene_texture];
+@else
+    let scene_tex = q3_global_scene_texture;
     let n = min(count, 8u);
     for (var i = 0u; i < n; i++) {
-        let v = q3_scene_fog_volume(i);
+        let base = 2 + i32(i) * 6;
+        let t0 = textureLoad(scene_tex, vec2<i32>(base, 0), 0);
+        let t2 = textureLoad(scene_tex, vec2<i32>(base + 2, 0), 0);
+        // Coarse AABB reject on f16 high parts (+-33u covers max f16 half-ULP + 1u margin)
+        // before loading t1/t3/t4/t5.
+        if any(pos_et < t0.xyz - vec3<f32>(33.0)) || any(pos_et > t2.xyz + vec3<f32>(33.0)) {
+            continue;
+        }
+        let v = q3_scene_fog_volume(base, t0, t2);
         if any(pos_et < v.mins.xyz - vec3<f32>(1.0)) || any(pos_et > v.maxs.xyz + vec3<f32>(1.0)) {
             continue;
         }
@@ -1360,7 +1360,13 @@ fn sample_water_waves(
         let perp = vec2<f32>(-d.y, d.x);
         let f = freqs[i];
         // Relaxed distance anti-aliasing preserves mid-range choppy octaves while filtering far shimmer.
+        // Frequencies are monotonically increasing, so once dist_aa drops below 0.02 all higher
+        // octaves are negligible and we exit cleanly with a smooth [0.02, 0.04] fade.
         let dist_aa = 1.0 / (1.0 + cam_dist * f * 0.0038);
+        if dist_aa < 0.02 {
+            break;
+        }
+        let aa_fade = dist_aa * smoothstep(0.02, 0.04, dist_aa);
         // Spatial wave-group envelope breaks infinite wave trains into localized choppy patches.
         let env_p = p_base * (f * 0.32)
             + vec2<f32>(fi * 11.3, fi * 5.7)
@@ -1377,7 +1383,7 @@ fn sample_water_waves(
         let sharp = u * su;
         let dsharp_du = 1.5 * su;
         let gain = mix(1.0, chop_gain, min(fi / 3.0, 1.0));
-        let a = amps[i] * dist_aa * exp_boost * group_env * gain;
+        let a = amps[i] * aa_fade * exp_boost * group_env * gain;
 
         let grad = c * dsharp_du * a;
         slope += d * grad;
@@ -1386,7 +1392,7 @@ fn sample_water_waves(
 
         // Gerstner-style horizontal displacement: shorter octaves ride the orbital motion of longer
         // swells. Scaled by wavelength so the next octave shifts by well under one radian.
-        disp += d * (c * 0.30 / f) * dist_aa;
+        disp += d * (c * 0.30 / f) * aa_fade;
     }
 
     // Fine wind ripples riding the swell near the camera: three short crossing trains whose phase
@@ -2824,11 +2830,12 @@ fn fragment(
     {
         cam_dist = length(view.world_position - in.world_position.xyz);
     }
-    // World-space pixel footprint evaluated in uniform control flow before any `discard`
+    // World-space pixel derivatives evaluated in uniform control flow before any `discard`
     // (`naga` uniformity requirement for `dpdx`/`dpdy` on `MAY_DISCARD` permutations).
+@if(!Q3_CLASSIC)
     let world_dx = dpdx(in.world_position.xyz);
+@if(!Q3_CLASSIC)
     let world_dy = dpdy(in.world_position.xyz);
-    let world_px = max(length(world_dx), length(world_dy));
 
     // BSP vertex colours are consumed here according to the Q3 stage semantics instead of
     // StandardMaterial's unconditional albedo multiply.
@@ -3134,25 +3141,32 @@ fn fragment(
     if night > 0.0
         && ((*q3).flags & (Q3_FLAG_ET_GAMMA_LIGHT | Q3_FLAG_NEEDS_ENV_UV | Q3_FLAG_IS_WATER)) == 0u
     {
-        var glow_gain = vec3<f32>(1.0 + night * Q3_NIGHT_GLOW_BOOST);
-        let is_static_glow = ((*q3).flags & (Q3_FLAG_HAS_WAVE_RGB | Q3_FLAG_HAS_TC_TURB)) == 0u;
-        if is_static_glow && abs(in.world_normal.y) < 0.5 {
-            let window = q3_night_window_variation(
-                uv0,
-                in.world_normal,
-                in.world_position.xyz,
-                time_sec,
-            );
-            glow_gain *= mix(vec3<f32>(1.0), window, night);
-        }
+        let is_emissive = ((*q3).flags & Q3_FLAG_IS_EMISSIVE) != 0u;
+@if(Q3_MULTI_LAYER)
+        let has_night_glow = is_emissive || any(post_light > vec3<f32>(0.0));
+@if(!Q3_MULTI_LAYER)
+        let has_night_glow = is_emissive;
+        if has_night_glow {
+            var glow_gain = vec3<f32>(1.0 + night * Q3_NIGHT_GLOW_BOOST);
+            let is_static_glow = ((*q3).flags & (Q3_FLAG_HAS_WAVE_RGB | Q3_FLAG_HAS_TC_TURB)) == 0u;
+            if is_static_glow && abs(in.world_normal.y) < 0.5 {
+                let window = q3_night_window_variation(
+                    uv0,
+                    in.world_normal,
+                    in.world_position.xyz,
+                    time_sec,
+                );
+                glow_gain *= mix(vec3<f32>(1.0), window, night);
+            }
 @if(Q3_MULTI_LAYER) {
-        post_light *= glow_gain;
+            post_light *= glow_gain;
 }
-        if ((*q3).flags & Q3_FLAG_IS_EMISSIVE) != 0u {
-            pbr_input.material.emissive = vec4<f32>(
-                pbr_input.material.emissive.rgb * glow_gain,
-                pbr_input.material.emissive.a,
-            );
+            if is_emissive {
+                pbr_input.material.emissive = vec4<f32>(
+                    pbr_input.material.emissive.rgb * glow_gain,
+                    pbr_input.material.emissive.a,
+                );
+            }
         }
     }
 }
@@ -3186,25 +3200,29 @@ fn fragment(
     pbr_input.material.base_color = composite;
 
     // Alpha-tested foliage / fences: reject before Visual Lab, gamma and lighting math. Alpha is
-    // final here unless water/glass adjusts it (`BASE_OPAQUE_ALPHA` is applied at the end), so
-    // this is the same test as the trailing `alpha_discard`.
+    // final here unless water/glass adjusts it, so surviving non-water/non-glass `MAY_DISCARD`
+    // fragments commit their discarded/opaque alpha once here and skip the trailing `alpha_discard`.
+@if(MAY_DISCARD)
+    let early_alpha_done = ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u;
 @if(MAY_DISCARD) {
-    if ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u {
-        var test_alpha = pbr_input.material.base_color.a;
+    if early_alpha_done {
+        var discard_input = pbr_input.material.base_color;
         if ((*q3).flags & Q3_FLAG_ALPHA_LT128) != 0u {
             // `alphaFunc LT128`: pass alpha < 0.5 through the Mask(0.5) test.
-            test_alpha = 1.0 - test_alpha - 1e-6;
+            discard_input.a = 1.0 - discard_input.a - 1e-6;
         }
         if ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
-            test_alpha = 1.0;
+            discard_input.a = 1.0;
         }
-        let early_alpha = alpha_discard(
+        pbr_input.material.base_color = alpha_discard(
             pbr_input.material.flags,
             pbr_input.material.alpha_cutoff,
-            vec4<f32>(pbr_input.material.base_color.rgb, test_alpha),
+            discard_input,
         );
     }
 }
+@if(!Q3_CLASSIC)
+    let world_px = sqrt(max(dot(world_dx, world_dx), dot(world_dy, world_dy)));
 
     // #188 Local IBL weight (1 = full sky probe) from this fragment's baked light.
 @if(!Q3_CLASSIC)
@@ -4329,10 +4347,26 @@ fn fragment(
             pbr_input.material.base_color.a,
         );
     }
+@if(MAY_DISCARD) {
+    if !early_alpha_done {
+        var discard_input = pbr_input.material.base_color;
+        if ((*q3).flags & Q3_FLAG_ALPHA_LT128) != 0u {
+            discard_input.a = 1.0 - discard_input.a - 1e-6;
+        }
+        if ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
+            discard_input.a = 1.0;
+        }
+        pbr_input.material.base_color = alpha_discard(
+            pbr_input.material.flags,
+            pbr_input.material.alpha_cutoff,
+            discard_input,
+        );
+    }
+}
+@if(!MAY_DISCARD) {
     if ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
         pbr_input.material.base_color.a = 1.0;
     }
-
     var discard_input = pbr_input.material.base_color;
     if ((*q3).flags & Q3_FLAG_ALPHA_LT128) != 0u {
         discard_input.a = 1.0 - discard_input.a - 1e-6;
@@ -4342,6 +4376,7 @@ fn fragment(
         pbr_input.material.alpha_cutoff,
         discard_input,
     );
+}
 
 @if(!Q3_CLASSIC)
     apply_decals(&pbr_input);

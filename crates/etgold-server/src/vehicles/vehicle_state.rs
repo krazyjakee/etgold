@@ -369,18 +369,29 @@ impl ServerVehicle {
         true
     }
 
-    /// Client numbers of currently exposed occupants (mounted gunners, open passengers).
+    /// Client numbers of currently exposed occupants (mounted gunners, open passengers) stored
+    /// inline without heap allocation.
     #[must_use]
-    pub fn exposed_occupants(&self) -> Vec<i32> {
-        let mut out = Vec::new();
+    pub fn exposed_occupants_inline(&self) -> ([i32; 8], u8) {
+        let mut buf = [0i32; 8];
+        let mut len = 0u8;
         for (idx, seat) in self.spec.seats.iter().enumerate() {
             if seat.exposed
                 && let Some(client_num) = self.occupants.get(idx).copied().flatten()
+                && (len as usize) < buf.len()
             {
-                out.push(client_num);
+                buf[len as usize] = client_num;
+                len += 1;
             }
         }
-        out
+        (buf, len)
+    }
+
+    /// Client numbers of currently exposed occupants (mounted gunners, open passengers).
+    #[must_use]
+    pub fn exposed_occupants(&self) -> Vec<i32> {
+        let (buf, len) = self.exposed_occupants_inline();
+        buf[..usize::from(len)].to_vec()
     }
 
     /// Record the current hull and exposed-occupant positions into the antilag rewind ring.

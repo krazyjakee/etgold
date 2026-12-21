@@ -1,11 +1,90 @@
 use std::cmp::{Ordering, Reverse};
+use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasher, Hasher};
 
 use etgold_bsp::{
     EgwNavMesh, NAV_AREA_LADDER, NAV_AREA_STAIR, NAV_AREA_WALKABLE, NAV_AREA_WATER, NavPoly,
     NavPolyRef,
 };
 use glam::Vec3;
+
+/// Fast non-cryptographic 1-multiply hasher (FxHash) for dense `NavPolyRef` (`(u16, u16)`) keys
+/// inside A* open/closed tables.
+const FX_HASH_K: u64 = 0x517c_c1b7_2722_0a95;
+
+#[derive(Default)]
+struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    #[inline]
+    fn add_word(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(FX_HASH_K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.add_word(word);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+            self.add_word(u64::from(word));
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            let word = u16::from_ne_bytes(bytes[..2].try_into().unwrap());
+            self.add_word(u64::from(word));
+            bytes = &bytes[2..];
+        }
+        if let Some(&b) = bytes.first() {
+            self.add_word(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.add_word(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add_word(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_word(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_word(i as u64);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FxBuildHasher;
+
+impl BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher::default()
+    }
+}
 
 mod nearest;
 
@@ -30,7 +109,7 @@ struct OffMeshEdge {
 /// allocate or rebuild the index on every path request.
 #[derive(Debug, Clone, Default)]
 pub struct OffMeshAdjacencyIndex {
-    adj: HashMap<NavPolyRef, Vec<OffMeshEdge>>,
+    adj: HashMap<NavPolyRef, Vec<OffMeshEdge>, FxBuildHasher>,
 }
 
 impl OffMeshAdjacencyIndex {
@@ -40,7 +119,8 @@ impl OffMeshAdjacencyIndex {
         if nav.offmesh_links.is_empty() {
             return Self::default();
         }
-        let mut adj: HashMap<NavPolyRef, Vec<OffMeshEdge>> = HashMap::new();
+        let mut adj: HashMap<NavPolyRef, Vec<OffMeshEdge>, FxBuildHasher> =
+            HashMap::with_hasher(FxBuildHasher);
         for (link_idx, link) in nav.offmesh_links.iter().enumerate() {
             if let (Some(sp), Some(ep)) = (link.start_poly, link.end_poly) {
                 adj.entry(sp).or_default().push(OffMeshEdge {
@@ -357,13 +437,19 @@ struct ParentEntry {
     via: StepTransition,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct NodeState {
+    g_score: f32,
+    parent: Option<ParentEntry>,
+}
+
 /// Reusable A* open-set and score buffers hoisted across queries to avoid per-query heap and
 /// hash map allocations.
 #[derive(Debug, Clone, Default)]
 pub struct AStarScratch {
     open: BinaryHeap<Reverse<OpenNode>>,
-    g_scores: HashMap<NavPolyRef, f32>,
-    came_from: HashMap<NavPolyRef, ParentEntry>,
+    nodes: HashMap<NavPolyRef, NodeState, FxBuildHasher>,
+    steps_rev: Vec<CorridorStep>,
     // Preserve the cost of an unsuccessful search even when it yields no NavPath.
     expansions: usize,
 }
@@ -378,8 +464,8 @@ impl AStarScratch {
     /// Clear all search state while retaining allocated backing storage.
     pub fn clear(&mut self) {
         self.open.clear();
-        self.g_scores.clear();
-        self.came_from.clear();
+        self.nodes.clear();
+        self.steps_rev.clear();
         self.expansions = 0;
     }
 
@@ -492,11 +578,16 @@ pub fn find_path_with_options_scratch(
     let h_scale = filter.costs.min_admissible_scale();
     scratch.clear();
     let open = &mut scratch.open;
-    let g_scores = &mut scratch.g_scores;
-    let came_from = &mut scratch.came_from;
+    let nodes = &mut scratch.nodes;
 
     let start_h = start_pos.distance(goal_pos) * h_scale;
-    g_scores.insert(start_ref, 0.0);
+    nodes.insert(
+        start_ref,
+        NodeState {
+            g_score: 0.0,
+            parent: None,
+        },
+    );
     open.push(Reverse(OpenNode {
         f_score: start_h,
         g_score: 0.0,
@@ -509,8 +600,8 @@ pub fn find_path_with_options_scratch(
     let mut reached_goal = false;
 
     while let Some(Reverse(current)) = open.pop() {
-        let cur_g = match g_scores.get(&current.poly) {
-            Some(&g) => g,
+        let cur_g = match nodes.get(&current.poly) {
+            Some(state) => state.g_score,
             None => continue,
         };
         if current.g_score > cur_g + 1e-4 {
@@ -559,32 +650,56 @@ pub fn find_path_with_options_scratch(
             let step_cost = step_dist * filter.costs.multiplier(next_poly.area_flags) * terrain;
             let tentative_g = cur_g + step_cost;
 
-            if g_scores
-                .get(&link.target)
-                .is_none_or(|&prev_g| tentative_g + 1e-4 < prev_g)
-            {
+            let improved = match nodes.entry(link.target) {
+                Entry::Vacant(slot) => {
+                    let (portal_left, portal_right) = orient_portal_for_travel(
+                        cur_poly.center,
+                        next_poly.center,
+                        link.portal_left,
+                        link.portal_right,
+                    );
+                    slot.insert(NodeState {
+                        g_score: tentative_g,
+                        parent: Some(ParentEntry {
+                            parent: current.poly,
+                            via: StepTransition::Portal {
+                                left: portal_left,
+                                right: portal_right,
+                            },
+                        }),
+                    });
+                    true
+                }
+                Entry::Occupied(mut slot) => {
+                    if tentative_g + 1e-4 < slot.get().g_score {
+                        let (portal_left, portal_right) = orient_portal_for_travel(
+                            cur_poly.center,
+                            next_poly.center,
+                            link.portal_left,
+                            link.portal_right,
+                        );
+                        *slot.get_mut() = NodeState {
+                            g_score: tentative_g,
+                            parent: Some(ParentEntry {
+                                parent: current.poly,
+                                via: StepTransition::Portal {
+                                    left: portal_left,
+                                    right: portal_right,
+                                },
+                            }),
+                        };
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if improved {
                 let h = next_pos.distance(goal_pos) * h_scale;
                 if h < best_partial_h {
                     best_partial_h = h;
                     best_partial = link.target;
                 }
-                g_scores.insert(link.target, tentative_g);
-                let (portal_left, portal_right) = orient_portal_for_travel(
-                    cur_poly.center,
-                    next_poly.center,
-                    link.portal_left,
-                    link.portal_right,
-                );
-                came_from.insert(
-                    link.target,
-                    ParentEntry {
-                        parent: current.poly,
-                        via: StepTransition::Portal {
-                            left: portal_left,
-                            right: portal_right,
-                        },
-                    },
-                );
                 open.push(Reverse(OpenNode {
                     f_score: tentative_g + h,
                     g_score: tentative_g,
@@ -621,28 +736,38 @@ pub fn find_path_with_options_scratch(
                     + exit_dist * filter.costs.multiplier(next_poly.area_flags);
                 let tentative_g = cur_g + step_cost;
 
-                if g_scores
-                    .get(&edge.target)
-                    .is_none_or(|&prev_g| tentative_g + 1e-4 < prev_g)
-                {
+                let new_state = NodeState {
+                    g_score: tentative_g,
+                    parent: Some(ParentEntry {
+                        parent: current.poly,
+                        via: StepTransition::OffMesh {
+                            link_idx: edge.link_idx,
+                            entry: edge.entry,
+                            exit: edge.exit,
+                            area_flags: edge.area_flags,
+                        },
+                    }),
+                };
+                let improved = match nodes.entry(edge.target) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(new_state);
+                        true
+                    }
+                    Entry::Occupied(mut slot) => {
+                        if tentative_g + 1e-4 < slot.get().g_score {
+                            *slot.get_mut() = new_state;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if improved {
                     let h = next_pos.distance(goal_pos) * h_scale;
                     if h < best_partial_h {
                         best_partial_h = h;
                         best_partial = edge.target;
                     }
-                    g_scores.insert(edge.target, tentative_g);
-                    came_from.insert(
-                        edge.target,
-                        ParentEntry {
-                            parent: current.poly,
-                            via: StepTransition::OffMesh {
-                                link_idx: edge.link_idx,
-                                entry: edge.entry,
-                                exit: edge.exit,
-                                area_flags: edge.area_flags,
-                            },
-                        },
-                    );
                     open.push(Reverse(OpenNode {
                         f_score: tentative_g + h,
                         g_score: tentative_g,
@@ -668,18 +793,19 @@ pub fn find_path_with_options_scratch(
     } else {
         nav.get_poly(end_ref)?.1.center
     };
-    let total_cost = g_scores.get(&end_ref).copied().unwrap_or(0.0);
+    let total_cost = nodes.get(&end_ref).map_or(0.0, |s| s.g_score);
 
     // Reconstruct corridor steps in start -> end order.
-    let mut steps_rev: Vec<CorridorStep> = Vec::new();
+    let steps_rev = &mut scratch.steps_rev;
+    steps_rev.clear();
     let mut cur = end_ref;
     let mut guard = 0usize;
-    let max_steps = g_scores.len().saturating_add(1);
+    let max_steps = nodes.len().saturating_add(1);
     loop {
         let area_flags = nav
             .get_poly(cur)
             .map_or(NAV_AREA_WALKABLE, |(_, p)| p.area_flags);
-        if let Some(&entry) = came_from.get(&cur) {
+        if let Some(entry) = nodes.get(&cur).and_then(|s| s.parent) {
             steps_rev.push(CorridorStep {
                 poly: cur,
                 area_flags,
@@ -702,7 +828,7 @@ pub fn find_path_with_options_scratch(
     steps_rev.reverse();
 
     let corridor: Vec<NavPolyRef> = steps_rev.iter().map(|s| s.poly).collect();
-    let waypoints = smooth_corridor_with_funnel(&steps_rev, start_pos, end_pos);
+    let waypoints = smooth_corridor_with_funnel(steps_rev, start_pos, end_pos);
 
     Some(NavPath {
         waypoints,

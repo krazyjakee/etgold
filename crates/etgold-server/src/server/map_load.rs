@@ -319,6 +319,7 @@ impl super::DedicatedServer {
         self.state.tag_files.clear();
         self.state.sounds.clear();
         self.state.flat_baselines.clear();
+        self.state.flat_baselines_raw.clear();
         self.state.world.replace_map(&descriptor.name, collision);
         let bounds_entity_string = egw_manifest
             .map(|m| m.entity_string.as_str())

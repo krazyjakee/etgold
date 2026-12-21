@@ -10,11 +10,11 @@ use crate::msg::{MsgReader, MsgWriter};
 mod delta;
 mod netfields;
 
-pub(crate) use delta::read_delta_entity_opt;
+pub(crate) use delta::read_delta_entity_after_remove_bit;
 pub use delta::{
-    delta_entity_bit_len, delta_entity_bit_len_raw, read_delta_entity, read_delta_playerstate,
-    read_delta_usercmd_key, write_delta_entity, write_delta_entity_raw, write_delta_playerstate,
-    write_delta_usercmd_key,
+    delta_entity_bit_len, delta_entity_bit_len_raw, read_delta_entity, read_delta_entity_into,
+    read_delta_playerstate, read_delta_usercmd_key, write_delta_entity, write_delta_entity_raw,
+    write_delta_playerstate, write_delta_usercmd_key,
 };
 pub use netfields::{ENTITY_STATE_FIELDS, NetFieldSpec, PLAYER_STATE_FIELDS};
 

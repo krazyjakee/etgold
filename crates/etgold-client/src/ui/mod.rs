@@ -205,6 +205,7 @@ impl Plugin for EtUiPlugin {
             .init_resource::<WizardState>()
             .init_resource::<hd_textures::HdTextures>()
             .init_resource::<vfs_assets::UiVfsImages>()
+            .init_resource::<vfs_assets::UiVfsAsyncState>()
             .init_resource::<fonts::EtVfsFonts>()
             .init_resource::<hud::HudViewport>()
             .add_message::<LimboActionEvent>()
@@ -247,7 +248,8 @@ impl Plugin for EtUiPlugin {
             .add_systems(
                 Update,
                 (
-                    vfs_assets::load_ui_vfs_assets_system,
+                    vfs_assets::load_ui_vfs_assets_system
+                        .run_if(vfs_assets::should_run_load_ui_vfs_assets),
                     hud::update_hud_metrics_system,
                     hud::update_vote_system,
                     hud::update_hud_decor_system,
@@ -422,8 +424,9 @@ pub struct EguiOverlayGateParams<'w> {
 /// or rare gameplay egui overlay is currently visible.
 ///
 /// Returns `false` during pure gameplay (including with the native `bevy_ui` HUD, compass minimap,
-/// compact fireteam box, and overhead fireteam sprites all active) so `EguiPrimaryContextPass`
-/// executes zero systems (#126).
+/// Territory status strip, active capture-zone bar, projected capture markers, compact fireteam
+/// box, and overhead fireteam sprites all active) so `EguiPrimaryContextPass` executes zero
+/// systems (#126).
 #[must_use]
 pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
     let core = &params.core;
@@ -519,29 +522,13 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
         return true;
     }
 
-    // Live match state that still draws specialized egui overlays (Territory mode HUD / capture
-    // markers, shoutcaster overlay, cheat grenade trails, or spectator / wounded / limbo banner).
+    // Live match state that still draws specialized egui overlays (shoutcaster overlay, cheat
+    // grenade trails, or spectator / wounded / limbo banner). Territory HUD, active capture-zone
+    // bar, and projected capture markers are all native `bevy_ui`.
     if core.frame.as_deref().is_some_and(|f| f.active)
         && let Some(session) = core.session.as_deref()
     {
         let state = &session.cgame.state;
-        let draw_2d = core
-            .cvars
-            .as_deref()
-            .is_none_or(|c| c.0.get_i32("cg_draw2D").unwrap_or(1) != 0);
-        if draw_2d {
-            let draw_markers = core.cvars.as_deref().is_none_or(|c| {
-                c.0.get_i32(capture_markers::CG_DRAW_OBJECTIVE_MARKERS)
-                    .unwrap_or(1)
-                    != 0
-            });
-            if state.territory.is_active()
-                || state.active_capture_zone.is_some()
-                || (draw_markers && command_map::guidance::has_guidance(state))
-            {
-                return true;
-            }
-        }
         if state.cast.is_shoutcaster(state.local_client_num) {
             return true;
         }

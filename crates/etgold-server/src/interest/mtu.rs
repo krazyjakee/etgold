@@ -25,12 +25,15 @@ pub const DEFAULT_MTU_PAYLOAD_LIMIT: usize = FRAGMENT_SIZE - 4;
 pub(super) const DELTA_MEASURE_BUFFER_BYTES: usize = 1024;
 
 /// Final Protocol 84 `Snapshot.entities` payload assembled with carry-forward semantics.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct AssembledSnapshotEntities {
     /// Sorted ascending `EntityState` records ready to assign to `Snapshot::entities`:
     /// fresh updates merged with carried-forward `old_snap` records for still-relevant deferred
     /// entities (0-bit delta encoding; no entity blinking) and omitting non-relevant entities.
     pub entities: Vec<EntityState>,
+    /// Optional 1:1 parallel pre-marshaled `[u32; ENTITY_RAW_FIELDS]` array for `entities`
+    /// populated by the live server's raw-field pipeline for zero-marshal `write_snapshot_with_raw`.
+    pub(crate) entities_raw: Vec<[u32; ENTITY_RAW_FIELDS]>,
     /// Sorted, deduplicated enemy entity numbers actually present in `entities`.
     pub visible_enemies: Vec<i32>,
     /// Sorted, deduplicated relevant entity numbers for this observer.
@@ -43,6 +46,18 @@ pub struct AssembledSnapshotEntities {
     pub removed_count: usize,
     /// Wire byte cost accounted for fresh updates + removals.
     pub wire_bytes_used: usize,
+}
+
+impl PartialEq for AssembledSnapshotEntities {
+    fn eq(&self, other: &Self) -> bool {
+        self.entities == other.entities
+            && self.visible_enemies == other.visible_enemies
+            && self.relevant_entity_nums == other.relevant_entity_nums
+            && self.updated_count == other.updated_count
+            && self.carried_forward_count == other.carried_forward_count
+            && self.removed_count == other.removed_count
+            && self.wire_bytes_used == other.wire_bytes_used
+    }
 }
 
 impl AssembledSnapshotEntities {
@@ -237,6 +252,7 @@ pub(super) fn merge_carry_forward_entities_into(
         return AssembledSnapshotEntities {
             updated_count: entities.len(),
             entities,
+            entities_raw: Vec::new(),
             visible_enemies,
             relevant_entity_nums: Vec::new(),
             carried_forward_count: 0,
@@ -245,16 +261,8 @@ pub(super) fn merge_carry_forward_entities_into(
         };
     };
 
-    let old_sorted_buf: Vec<EntityState>;
-    let old_ents: &[EntityState] = if old.entities.windows(2).all(|w| w[0].number < w[1].number) {
-        &old.entities
-    } else {
-        let mut tmp = old.entities.clone();
-        tmp.sort_by_key(|e| e.number);
-        tmp.dedup_by_key(|e| e.number);
-        old_sorted_buf = tmp;
-        &old_sorted_buf
-    };
+    let old_ents: &[EntityState] = &old.entities;
+    debug_assert!(old_ents.windows(2).all(|w| w[0].number < w[1].number));
 
     let fresh_slice = &updated_entities[..fresh_limit];
     let cap = fresh_slice
@@ -318,6 +326,145 @@ pub(super) fn merge_carry_forward_entities_into(
 
     AssembledSnapshotEntities {
         entities,
+        entities_raw: Vec::new(),
+        visible_enemies,
+        relevant_entity_nums: Vec::new(),
+        updated_count,
+        carried_forward_count,
+        removed_count,
+        wire_bytes_used,
+    }
+}
+
+/// Variant of [`merge_carry_forward_entities_into`] that consumes an index-sorted `updated_order`
+/// `(entity_num, slot)` over `updated_entities` + `updated_raws` and simultaneously populates
+/// `entities_raw` alongside `entities` with zero `EntityState::raw_fields()` calls for fresh and
+/// carried-forward entities.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn merge_carry_forward_entities_with_raw_into(
+    updated_order: &[(i32, u32)],
+    updated_entities: &[EntityState],
+    updated_raws: &[[u32; ENTITY_RAW_FIELDS]],
+    relevant_entity_nums: &[i32],
+    emitted_enemies: &[i32],
+    deferred_enemies: &[i32],
+    old_snap: Option<&Snapshot>,
+    old_raw: Option<&[[u32; ENTITY_RAW_FIELDS]]>,
+    max_entities: usize,
+    wire_bytes_used: usize,
+    mut entities: Vec<EntityState>,
+    mut entities_raw: Vec<[u32; ENTITY_RAW_FIELDS]>,
+    mut visible_enemies: Vec<i32>,
+) -> AssembledSnapshotEntities {
+    entities.clear();
+    entities_raw.clear();
+    visible_enemies.clear();
+    let fresh_limit = updated_order.len().min(max_entities);
+    let carry_budget = max_entities.saturating_sub(fresh_limit);
+
+    let Some(old) = old_snap else {
+        entities.reserve(fresh_limit);
+        entities_raw.reserve(fresh_limit);
+        for &(_, slot) in &updated_order[..fresh_limit] {
+            let s = slot as usize;
+            entities.push(updated_entities[s]);
+            entities_raw.push(updated_raws[s]);
+        }
+        visible_enemies.reserve(emitted_enemies.len());
+        let mut ent_idx = 0usize;
+        for &enemy_num in emitted_enemies {
+            while ent_idx < entities.len() && entities[ent_idx].number < enemy_num {
+                ent_idx += 1;
+            }
+            if ent_idx < entities.len() && entities[ent_idx].number == enemy_num {
+                visible_enemies.push(enemy_num);
+            }
+        }
+        return AssembledSnapshotEntities {
+            updated_count: entities.len(),
+            entities,
+            entities_raw,
+            visible_enemies,
+            relevant_entity_nums: Vec::new(),
+            carried_forward_count: 0,
+            removed_count: 0,
+            wire_bytes_used,
+        };
+    };
+
+    let old_ents: &[EntityState] = &old.entities;
+    debug_assert!(old_ents.windows(2).all(|w| w[0].number < w[1].number));
+    let old_raw_valid = old_raw.filter(|r| r.len() == old_ents.len());
+
+    let fresh_slice = &updated_order[..fresh_limit];
+    let cap = fresh_slice
+        .len()
+        .saturating_add(carry_budget.min(old_ents.len()));
+    if entities.capacity() < cap {
+        entities.reserve(cap);
+    }
+    if entities_raw.capacity() < cap {
+        entities_raw.reserve(cap);
+    }
+    let enemy_cap = emitted_enemies.len() + deferred_enemies.len();
+    if visible_enemies.capacity() < enemy_cap {
+        visible_enemies.reserve(enemy_cap);
+    }
+
+    let mut fresh_idx = 0usize;
+    let mut old_idx = 0usize;
+    let mut rel_idx = 0usize;
+    let mut emitted_idx = 0usize;
+    let mut deferred_idx = 0usize;
+    let mut updated_count = 0usize;
+    let mut carried_forward_count = 0usize;
+    let mut removed_count = 0usize;
+
+    while fresh_idx < fresh_slice.len() || old_idx < old_ents.len() {
+        let fresh_num = fresh_slice.get(fresh_idx).map_or(i32::MAX, |&(n, _)| n);
+        let old_num = old_ents.get(old_idx).map_or(i32::MAX, |e| e.number);
+
+        if fresh_num <= old_num {
+            let slot = fresh_slice[fresh_idx].1 as usize;
+            let state = updated_entities[slot];
+            entities.push(state);
+            entities_raw.push(updated_raws[slot]);
+            updated_count += 1;
+            if advance_contains(emitted_enemies, &mut emitted_idx, state.number)
+                || advance_contains(deferred_enemies, &mut deferred_idx, state.number)
+            {
+                visible_enemies.push(state.number);
+            }
+            fresh_idx += 1;
+            if fresh_num == old_num {
+                old_idx += 1;
+            }
+        } else {
+            let old_state = old_ents[old_idx];
+            let carry_raw = old_raw_valid.map(|r| r[old_idx]);
+            old_idx += 1;
+            if advance_contains(relevant_entity_nums, &mut rel_idx, old_state.number)
+                && carried_forward_count < carry_budget
+            {
+                entities.push(old_state);
+                entities_raw.push(carry_raw.unwrap_or_else(|| old_state.raw_fields()));
+                carried_forward_count += 1;
+                if advance_contains(deferred_enemies, &mut deferred_idx, old_state.number)
+                    || advance_contains(emitted_enemies, &mut emitted_idx, old_state.number)
+                {
+                    visible_enemies.push(old_state.number);
+                }
+            } else {
+                removed_count += 1;
+            }
+        }
+    }
+
+    debug_assert!(visible_enemies.windows(2).all(|w| w[0] < w[1]));
+
+    AssembledSnapshotEntities {
+        entities,
+        entities_raw,
         visible_enemies,
         relevant_entity_nums: Vec::new(),
         updated_count,

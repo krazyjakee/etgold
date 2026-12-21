@@ -1,9 +1,9 @@
 //! Map-scoped [`TextureCache`] of decoded diffuse textures (picmip, mip chains, BCn `.dds`
 //! pass-through, and HD mip streaming).
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use etgold_shader::MaterialClass;
 use etgold_vfs::Vfs;
@@ -111,10 +111,12 @@ pub(in crate::render::bsp_loader::texture_cache) struct CachedOptionalImage {
 pub struct TextureCache {
     /// Identical embedded images recur across prop and vehicle LODs. Weak handles let unused
     /// textures drop even when a model is unloaded before the end of the map.
-    pub(crate) embedded: HashMap<
-        ([u8; 32], crate::render::models::GlbTextureRole),
-        std::sync::Weak<bevy::asset::StrongHandle>,
-    >,
+    pub(crate) embedded:
+        HashMap<crate::render::models::EmbeddedKey, std::sync::Weak<bevy::asset::StrongHandle>>,
+    /// Keep worker handles alive until the stock materials adopt them. The average uses
+    /// the original pixels, before compression or picmip.
+    pub(crate) staged_embedded:
+        HashMap<crate::render::models::EmbeddedKey, (Handle<Image>, Option<Vec3>)>,
     pub(in crate::render::bsp_loader::texture_cache) diffuse:
         HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
     pub(super) normals: HashMap<String, CachedImage>,
@@ -196,6 +198,17 @@ pub struct TextureCache {
     /// Cumulative in-memory cold-tail bytes allocated for streamed textures (bounded by
     /// `STREAMING_COLD_TAIL_BUDGET_BYTES` so workers never allocate throwaway clones).
     pub(in crate::render::bsp_loader::texture_cache) cold_tail_bytes: usize,
+    /// Alpha-weighted linear RGB averages of freshly decoded Q3 diffuse textures (keyed by
+    /// normalized shader path), captured during `.egw` off-thread texture staging when
+    /// [`Self::record_diffuse_averages`] is set so `bake_q3_texture_base_color_averages` never
+    /// re-reads PK3s on the main thread.
+    pub(crate) diffuse_averages: HashMap<String, Vec3>,
+    /// Opt-in flag enabling [`Self::diffuse_averages`] capture during `.egw` off-thread Q3
+    /// texture pre-decoding.
+    pub(in crate::render::bsp_loader::texture_cache) record_diffuse_averages: bool,
+    /// Optional read-only parent snapshot shared by parallel texture-decode worker shards so
+    /// workers look up existing entries without cloning the full [`TextureCache`] maps.
+    pub(in crate::render::bsp_loader::texture_cache) parent: Option<Arc<TextureCache>>,
     /// Counts actual VFS texture reads/probes in unit tests so single-read and negative-cache
     /// guarantees can be verified directly.
     #[cfg(test)]
@@ -206,6 +219,7 @@ impl TextureCache {
     /// Clear cached handles (picmip change, `vid_restart`, mod directory switch).
     pub fn clear(&mut self) {
         self.embedded.clear();
+        self.staged_embedded.clear();
         self.diffuse.clear();
         self.normals.clear();
         self.roughness.clear();
@@ -213,6 +227,7 @@ impl TextureCache {
         self.occlusions.clear();
         self.missing_paths.clear();
         self.pending_stream_entries.clear();
+        self.diffuse_averages.clear();
         self.fixed_pbr_vram_bytes = 0;
         self.last_normal_lengths = None;
         self.cold_tail_bytes = 0;
@@ -293,6 +308,8 @@ impl TextureCache {
     /// the VFS may have gained paks (downloads) in between.
     pub fn begin_map_generation(&mut self) {
         self.embedded.clear();
+        self.staged_embedded.clear();
+        self.diffuse_averages.clear();
         self.generation = self.generation.wrapping_add(1);
         self.missing_paths.clear();
         self.pom_height_sources.clear();
@@ -346,7 +363,11 @@ impl TextureCache {
     #[must_use]
     pub fn staging_copy(&self) -> Self {
         let mut copy = self.clone();
+        copy.parent = None;
         copy.evict_in = None;
+        copy.staged_embedded.clear();
+        copy.diffuse_averages.clear();
+        copy.record_diffuse_averages = false;
         // Workers decode textures only; materials (and their lazy POM sources) are main-thread.
         copy.pom_height_sources = Vec::new();
         copy.pending_stream_entries = Vec::new();
@@ -355,11 +376,116 @@ impl TextureCache {
         copy
     }
 
+    /// Creates an empty delta [`TextureCache`] backed by a shared read-only `parent` snapshot:
+    /// lookups check local entries first and fall back to `parent`, while new decodes insert only
+    /// into the local delta maps without cloning the parent's `HashMap`s across parallel workers.
+    #[must_use]
+    pub(in crate::render::bsp_loader) fn delta_child(parent: Arc<Self>) -> Self {
+        Self {
+            embedded: HashMap::new(),
+            staged_embedded: HashMap::new(),
+            diffuse: HashMap::new(),
+            normals: HashMap::new(),
+            roughness: HashMap::new(),
+            heights: HashMap::new(),
+            occlusions: HashMap::new(),
+            missing_paths: HashSet::new(),
+            missing_fallback: parent.missing_fallback.clone(),
+            quality: parent.quality,
+            mip_filter: parent.mip_filter,
+            streaming_enabled: parent.streaming_enabled,
+            static_model_streaming: parent.static_model_streaming,
+            streaming_base_dim: parent.streaming_base_dim,
+            procedural_pbr_max_dim_override: parent.procedural_pbr_max_dim_override,
+            supports_bc_compression: parent.supports_bc_compression,
+            pending_stream_entries: Vec::new(),
+            multiscale_normals: parent.multiscale_normals,
+            sidecar_root: parent.sidecar_root.clone(),
+            sidecar_packs: parent.sidecar_packs.clone(),
+            sidecar_packs_sig: parent.sidecar_packs_sig.clone(),
+            sidecar_hits: 0,
+            fixed_pbr_vram_bytes: 0,
+            last_normal_lengths: None,
+            pom_heights: parent.pom_heights,
+            pom_height_sources: Vec::new(),
+            generation: parent.generation,
+            vfs_id: parent.vfs_id,
+            vfs_sig: parent.vfs_sig,
+            epoch: parent.epoch,
+            evict_in: None,
+            disk_cache_dir: parent.disk_cache_dir.clone(),
+            disk_cache_override: parent.disk_cache_override,
+            cold_tail_bytes: parent.cold_tail_bytes,
+            diffuse_averages: HashMap::new(),
+            record_diffuse_averages: parent.record_diffuse_averages,
+            parent: Some(parent),
+            #[cfg(test)]
+            vfs_texture_reads: 0,
+        }
+    }
+
+    /// Releases the shared read-only parent reference before `Arc::try_unwrap` and batch merge.
+    pub(in crate::render::bsp_loader) fn detach_parent(&mut self) {
+        self.parent = None;
+    }
+
+    /// Enables or disables recording alpha-weighted linear RGB averages of freshly decoded
+    /// diffuse textures in [`Self::diffuse_averages`].
+    pub(in crate::render::bsp_loader) fn set_record_diffuse_averages(&mut self, enabled: bool) {
+        self.record_diffuse_averages = enabled;
+    }
+
+    pub(in crate::render::bsp_loader) fn pending_stream_entries_len(&self) -> usize {
+        self.pending_stream_entries.len()
+    }
+
+    pub(in crate::render::bsp_loader) fn truncate_pending_stream_entries(&mut self, len: usize) {
+        self.pending_stream_entries.truncate(len);
+    }
+
     /// Adopts the entries a map-load worker decoded into its [`Self::staging_copy`] (their
     /// images must have been committed to `Assets<Image>` by `StagedImages::commit`).
     pub fn absorb_staged(&mut self, staged: Self) {
+        self.absorb_staged_batch(std::iter::once(staged));
+    }
+
+    /// Adopts a batch of worker delta caches in one pass, deduplicating `pending_stream_entries`
+    /// in O(1) via a [`HashSet`] and recomputing [`Self::fixed_pbr_vram_bytes`] once at the end.
+    pub(in crate::render::bsp_loader) fn absorb_staged_batch(
+        &mut self,
+        shards: impl IntoIterator<Item = Self>,
+    ) {
+        let mut seen_stream_ids: HashSet<AssetId<Image>> = self
+            .pending_stream_entries
+            .iter()
+            .map(|reg| reg.handle.id())
+            .collect();
+        let mut any_absorbed = false;
+        for staged in shards {
+            if self.absorb_staged_inner(staged, &mut seen_stream_ids) {
+                any_absorbed = true;
+            }
+        }
+        if any_absorbed {
+            self.recompute_fixed_pbr_vram_bytes();
+        }
+    }
+
+    fn absorb_staged_inner(
+        &mut self,
+        staged: Self,
+        seen_stream_ids: &mut HashSet<AssetId<Image>>,
+    ) -> bool {
         if staged.vfs_id != self.vfs_id && (self.vfs_sig == 0 || staged.vfs_sig != self.vfs_sig) {
-            return;
+            return false;
+        }
+        if self.quality == staged.quality && !staged.staged_embedded.is_empty() {
+            for (key, value) in staged.staged_embedded {
+                if let Handle::Strong(strong) = &value.0 {
+                    self.embedded.insert(key, Arc::downgrade(strong));
+                }
+                self.staged_embedded.entry(key).or_insert(value);
+            }
         }
         fn merge<K: std::hash::Hash + Eq, V>(
             dst: &mut HashMap<K, V>,
@@ -369,11 +495,11 @@ impl TextureCache {
         ) {
             for (key, value) in src {
                 match dst.entry(key) {
-                    std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    bevy::platform::collections::hash_map::Entry::Occupied(mut slot) => {
                         let newest = generation(slot.get()).max(generation(&value));
                         touch(slot.get_mut(), newest);
                     }
-                    std::collections::hash_map::Entry::Vacant(slot) => {
+                    bevy::platform::collections::hash_map::Entry::Vacant(slot) => {
                         slot.insert(value);
                     }
                 }
@@ -390,6 +516,7 @@ impl TextureCache {
             sidecar_hits,
             pending_stream_entries,
             cold_tail_bytes,
+            diffuse_averages,
             ..
         } = staged;
         merge(
@@ -415,21 +542,20 @@ impl TextureCache {
             |c, g| c.generation = g,
         );
         self.missing_paths.extend(missing_paths);
+        for (key, avg) in diffuse_averages {
+            self.diffuse_averages.entry(key).or_insert(avg);
+        }
         if self.missing_fallback.is_none() {
             self.missing_fallback = missing_fallback;
         }
         self.sidecar_hits = self.sidecar_hits.max(sidecar_hits);
         self.cold_tail_bytes = self.cold_tail_bytes.max(cold_tail_bytes);
-        self.recompute_fixed_pbr_vram_bytes();
         for reg in pending_stream_entries {
-            if !self
-                .pending_stream_entries
-                .iter()
-                .any(|existing| existing.handle.id() == reg.handle.id())
-            {
+            if seen_stream_ids.insert(reg.handle.id()) {
                 self.pending_stream_entries.push(reg);
             }
         }
+        true
     }
 
     /// Configures mipmap filter mode (`ClassicBox` vs `LinearHighQuality`), HD texture mip

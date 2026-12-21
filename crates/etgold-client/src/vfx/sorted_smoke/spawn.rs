@@ -1,15 +1,17 @@
 //! Deterministic PRNG and per-emitter particle spawning for [`SortedSmokePool`].
 
 use bevy::prelude::*;
-use etgold_physics::ClipMap;
+use etgold_physics::{CONTENTS_SOLID, ClipMap};
 
-use super::pool::{SortedSmokePool, move_marker};
+use super::pool::{MAX_SORTED_SMOKE_PARTICLES, SmokeSimCache, SortedSmokePool, move_marker};
 use super::presets::{
     SmokeParticle, SortedSmokeEmitter, SortedSmokeEmitterKind, StagedParticleSpec,
 };
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::vfx::smoke::{
     COVERT_SMOKE_DEFAULT_RADIUS, SMOKEBOMB_GROWTH_PER_UNIT, SMOKEBOMB_MAX_TRAVEL_RADIUS,
-    SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO, SMOKEBOMB_SMOKE_VELOCITY, SMOKEBOMB_START_SIZE,
+    SMOKEBOMB_MIN_HIT_DIST, SMOKEBOMB_OCCLUSION_TO_TRAVEL_RATIO, SMOKEBOMB_SMOKE_VELOCITY,
+    SMOKEBOMB_START_SIZE,
 };
 
 /// Fast deterministic SplitMix64 PRNG (zero external crate dependency, reproducible under
@@ -87,6 +89,44 @@ impl SortedSmokePool {
         gtf: &GlobalTransform,
         clip: Option<&ClipMap>,
     ) {
+        self.spawn_from_emitter_opt(Some(entity), emitter, gtf, clip);
+    }
+
+    /// Emits a one-shot (`burst_remaining` or `staged`) smoke burst directly into the pool
+    /// without spawning an intermediate ECS emitter entity.
+    pub fn emit_one_shot_burst(
+        &mut self,
+        mut emitter: SortedSmokeEmitter,
+        transform: Transform,
+        light_rgb: Vec3,
+        clip: Option<&ClipMap>,
+    ) {
+        if !emitter.staged.is_empty() {
+            for spec in emitter.staged.drain(..) {
+                self.spawn_staged_opt(None, light_rgb, spec);
+            }
+            return;
+        }
+        let count = emitter
+            .burst_remaining
+            .min(MAX_SORTED_SMOKE_PARTICLES as u32);
+        if count == 0 {
+            return;
+        }
+        emitter.light_rgb = light_rgb;
+        let gtf = GlobalTransform::from(transform);
+        for _ in 0..count {
+            self.spawn_from_emitter_opt(None, &emitter, &gtf, clip);
+        }
+    }
+
+    fn spawn_from_emitter_opt(
+        &mut self,
+        entity: Option<Entity>,
+        emitter: &SortedSmokeEmitter,
+        gtf: &GlobalTransform,
+        clip: Option<&ClipMap>,
+    ) {
         let origin = gtf.translation();
         let (scale_vec, rot, _) = gtf.to_scale_rotation_translation();
         let scale = scale_vec.x.abs().clamp(0.05, 8.0);
@@ -116,7 +156,7 @@ impl SortedSmokePool {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
-                    emitter: Some(entity),
+                    emitter: entity,
                     pos: origin + jitter + along,
                     vel: billow + emitter.drift,
                     accel: Vec3::new(0.0, 2.0, 0.0),
@@ -163,7 +203,7 @@ impl SortedSmokePool {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
-                    emitter: Some(entity),
+                    emitter: entity,
                     pos: origin,
                     vel,
                     accel: Vec3::ZERO,
@@ -197,7 +237,7 @@ impl SortedSmokePool {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
-                    emitter: Some(entity),
+                    emitter: entity,
                     pos: origin + offset,
                     vel,
                     accel: Vec3::new(14.0, 18.0, 6.0),
@@ -239,7 +279,7 @@ impl SortedSmokePool {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
-                    emitter: Some(entity),
+                    emitter: entity,
                     pos: origin + offset,
                     vel: jitter + emitter.drift,
                     accel: Vec3::ZERO,
@@ -274,7 +314,7 @@ impl SortedSmokePool {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
-                    emitter: Some(entity),
+                    emitter: entity,
                     pos: origin + offset,
                     vel,
                     accel: Vec3::new(0.0, 6.0, 0.0),
@@ -307,7 +347,7 @@ impl SortedSmokePool {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
-                    emitter: Some(entity),
+                    emitter: entity,
                     pos: origin + offset + along,
                     vel,
                     accel: Vec3::new(0.0, 10.0, 0.0),
@@ -340,7 +380,7 @@ impl SortedSmokePool {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
-                    emitter: Some(entity),
+                    emitter: entity,
                     pos: origin + offset,
                     vel,
                     accel: Vec3::new(0.0, 44.0, 0.0),
@@ -375,7 +415,7 @@ impl SortedSmokePool {
                     spawn_id,
                     atlas,
                     kind: emitter.kind,
-                    emitter: Some(entity),
+                    emitter: entity,
                     pos: origin + offset,
                     vel,
                     accel: Vec3::new(0.0, 14.0, 0.0),
@@ -402,6 +442,7 @@ impl SortedSmokePool {
             }
             SortedSmokeEmitterKind::StagedBurst => return,
         };
+        let mut sim = SmokeSimCache::default();
         if matches!(particle.kind, SortedSmokeEmitterKind::PyroSmoke)
             && let Some(clip) = clip
         {
@@ -409,8 +450,41 @@ impl SortedSmokePool {
                 return;
             };
             particle.pos = pos;
+            sim.pyro_last_traced_pos = pos;
+            sim.pyro_trace_initialized = true;
+        } else if matches!(particle.kind, SortedSmokeEmitterKind::CovertSmoke { .. })
+            && let Some(clip) = clip
+            && particle.vel.length_squared() > 0.0
+        {
+            // CovertSmoke travels in a straight line at constant velocity with zero drag/accel,
+            // so a single spawn-time ray trace precomputes the exact wall stop point & age
+            // (zero `box_trace` calls per frame during simulation).
+            let max_lifetime =
+                (SMOKEBOMB_MAX_TRAVEL_RADIUS / SMOKEBOMB_SMOKE_VELOCITY).max(particle.lifetime);
+            let end_pos = particle.pos + particle.vel * max_lifetime;
+            if particle.pos.is_finite() && end_pos.is_finite() {
+                let tr = clip.box_trace(
+                    bevy_to_et_pos(particle.pos),
+                    bevy_to_et_pos(end_pos),
+                    glam::Vec3::ZERO,
+                    glam::Vec3::ZERO,
+                    0,
+                    CONTENTS_SOLID,
+                );
+                if tr.start_solid || tr.all_solid {
+                    return;
+                }
+                if tr.fraction < 1.0 {
+                    let hit_age = tr.fraction * max_lifetime;
+                    if hit_age * SMOKEBOMB_SMOKE_VELOCITY < SMOKEBOMB_MIN_HIT_DIST {
+                        return;
+                    }
+                    sim.wall_hit_age = hit_age;
+                    sim.wall_stop_pos = et_to_bevy_pos(tr.end_pos);
+                }
+            }
         }
-        self.push_particle(particle);
+        self.push_particle_with_sim(particle, sim);
     }
 
     /// Spawns one pre-choreographed staged particle (fireball lobe, dirt spear, dust skirt, smoke)
@@ -421,13 +495,22 @@ impl SortedSmokePool {
         light_rgb: Vec3,
         spec: StagedParticleSpec,
     ) {
+        self.spawn_staged_opt(Some(entity), light_rgb, spec);
+    }
+
+    fn spawn_staged_opt(
+        &mut self,
+        entity: Option<Entity>,
+        light_rgb: Vec3,
+        spec: StagedParticleSpec,
+    ) {
         let spawn_id = self.next_spawn_id;
         self.next_spawn_id = self.next_spawn_id.wrapping_add(1);
         self.push_particle(SmokeParticle {
             spawn_id,
             atlas: spec.atlas,
             kind: SortedSmokeEmitterKind::StagedBurst,
-            emitter: Some(entity),
+            emitter: entity,
             pos: spec.pos,
             vel: spec.vel,
             accel: spec.accel,

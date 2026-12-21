@@ -4,6 +4,7 @@ mod foot;
 mod formation;
 mod vehicle;
 
+pub(super) use detour::{HullFootprint, TickHull};
 pub(super) use formation::Formation;
 
 use super::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};

@@ -522,6 +522,13 @@ fn spawn_world_batch(
     }
 }
 
+/// Read-only `.run_if(...)` predicate for [`evict_stale_map_textures_system`]: avoids taking
+/// exclusive `ResMut<TextureCache>` / `ResMut<Q3MaterialAnimations>` locks when no post-load
+/// eviction sweep is scheduled.
+pub fn should_run_evict_stale_map_textures(texture_cache: Res<TextureCache>) -> bool {
+    texture_cache.eviction_pending()
+}
+
 /// Prunes animation entries of dropped materials and runs the scheduled [`TextureCache`]
 /// eviction sweep after a map switch or unload.
 pub fn evict_stale_map_textures_system(

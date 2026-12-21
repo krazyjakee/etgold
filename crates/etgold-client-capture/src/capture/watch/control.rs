@@ -21,8 +21,12 @@ use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use etgold_cgame::is_valid_scene_ident;
-use etgold_cgame::scene_plan::{MAX_SCENE_FOV_DEG, MIN_SCENE_FOV_DEG};
+use etgold_cgame::scene_plan::{
+    MAX_SCENE_FOV_DEG, MIN_SCENE_FOV_DEG, SceneAvalancheState, SceneFogState, ScenePickupState,
+    SceneScenarioTeam, SceneSpanState, SceneTrainPosition, parse_avalanche_state_str,
+    parse_span_state_str, parse_train_position_str, validate_brush_target,
+};
+use etgold_cgame::{MAX_WEATHER_INTENSITY, SceneWeather, SceneWeatherKind, is_valid_scene_ident};
 use etgold_cvar::{CmdArgs, strip_colors};
 use tracing::debug;
 #[cfg(unix)]
@@ -347,6 +351,20 @@ pub(super) enum ControlCommand {
         angles: glam::Vec3,
         fov_deg: Option<f32>,
     },
+    /// `cam pos <x> <y> <z> <pitch> <yaw> <roll> [fov]` (ET Z-up eye + Euler degrees)
+    CamPosAngles {
+        pos: glam::Vec3,
+        angles: glam::Vec3,
+        fov_deg: Option<f32>,
+    },
+    /// `cam cutscene <axis|allies> <secs> [fov]` (scenario ending shot camera)
+    CamCutscene {
+        team: SceneScenarioTeam,
+        elapsed_secs: f32,
+        fov_deg: Option<f32>,
+    },
+    /// `state ...` live event/scenario/brush state mutation or query.
+    State(StateControlCmd),
     /// `reload`
     Reload,
     /// `scene <path>`
@@ -355,6 +373,383 @@ pub(super) enum ControlCommand {
     Quit,
     /// Any other console command (`set <cvar> <value>`, `r_gamma 1.3`, `exec ...`, etc.).
     Console(String),
+}
+
+/// Brush sub-action parsed from `state brush <target> ...`.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum BrushControlAction {
+    Show,
+    Hide,
+    Toggle,
+    Reset,
+    Pos {
+        pos: glam::Vec3,
+        angles: Option<glam::Vec3>,
+    },
+    Offset {
+        offset: glam::Vec3,
+        angles: Option<glam::Vec3>,
+    },
+}
+
+/// Event/scenario/brush mutation parsed from `state ...` on the `--watch` control channel.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum StateControlCmd {
+    List,
+    Reset,
+    Brush {
+        target: String,
+        action: BrushControlAction,
+    },
+    Train(SceneTrainPosition),
+    Avalanche(SceneAvalancheState),
+    Storm(f32),
+    Fog(SceneFogState),
+    Fire(bool),
+    Countdown(f32),
+    Span(SceneSpanState),
+    Pickup(ScenePickupState),
+    Winner(Option<SceneScenarioTeam>),
+    Cutscene {
+        team: SceneScenarioTeam,
+        elapsed_secs: f32,
+    },
+    Weather(Option<SceneWeather>),
+}
+
+fn parse_bool_toggle(raw: &str, label: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Ok(true),
+        "0" | "off" | "false" | "no" => Ok(false),
+        _ => Err(format!(
+            "invalid {label} value '{raw}' (expected on/off or 1/0)"
+        )),
+    }
+}
+
+fn parse_optional_angles(args: &CmdArgs, start: usize) -> Result<Option<glam::Vec3>, String> {
+    if args.argc() == start {
+        return Ok(None);
+    }
+    if args.argc() == start + 3 {
+        let pitch = parse_finite_f32(args.argv(start), "pitch")?;
+        let yaw = parse_finite_f32(args.argv(start + 1), "yaw")?;
+        let roll = parse_finite_f32(args.argv(start + 2), "roll")?;
+        return Ok(Some(glam::Vec3::new(pitch, yaw, roll)));
+    }
+    Err("expected optional [pitch yaw roll] (3 floats)".to_owned())
+}
+
+fn parse_state_command(args: &CmdArgs) -> Result<StateControlCmd, String> {
+    if args.argc() < 2 {
+        return Err(
+            "usage: state list|reset|brush|train|avalanche|storm|fog|fire|countdown|span|pickup|winner|cutscene|weather ..."
+                .to_owned(),
+        );
+    }
+    match args.argv(1).to_ascii_lowercase().as_str() {
+        "list" => {
+            if args.argc() != 2 {
+                return Err("usage: state list".to_owned());
+            }
+            Ok(StateControlCmd::List)
+        }
+        "reset" => {
+            if args.argc() != 2 {
+                return Err("usage: state reset".to_owned());
+            }
+            Ok(StateControlCmd::Reset)
+        }
+        "brush" => {
+            if args.argc() < 4 {
+                return Err("usage: state brush <target|*N> show|hide|toggle|reset | \
+                     pos <x> <y> <z> [pitch yaw roll] | offset <dx> <dy> <dz> [pitch yaw roll]"
+                    .to_owned());
+            }
+            let target = validate_brush_target(args.argv(2))?;
+            let action = match args.argv(3).to_ascii_lowercase().as_str() {
+                "show" | "on" | "1" => {
+                    if args.argc() != 4 {
+                        return Err("usage: state brush <target|*N> show".to_owned());
+                    }
+                    BrushControlAction::Show
+                }
+                "hide" | "off" | "0" => {
+                    if args.argc() != 4 {
+                        return Err("usage: state brush <target|*N> hide".to_owned());
+                    }
+                    BrushControlAction::Hide
+                }
+                "toggle" => {
+                    if args.argc() != 4 {
+                        return Err("usage: state brush <target|*N> toggle".to_owned());
+                    }
+                    BrushControlAction::Toggle
+                }
+                "reset" => {
+                    if args.argc() != 4 {
+                        return Err("usage: state brush <target|*N> reset".to_owned());
+                    }
+                    BrushControlAction::Reset
+                }
+                "pos" => {
+                    if args.argc() != 7 && args.argc() != 10 {
+                        return Err(
+                            "usage: state brush <target|*N> pos <x> <y> <z> [pitch yaw roll]"
+                                .to_owned(),
+                        );
+                    }
+                    let pos = glam::Vec3::new(
+                        parse_finite_f32(args.argv(4), "x")?,
+                        parse_finite_f32(args.argv(5), "y")?,
+                        parse_finite_f32(args.argv(6), "z")?,
+                    );
+                    let angles = parse_optional_angles(args, 7)?;
+                    BrushControlAction::Pos { pos, angles }
+                }
+                "offset" => {
+                    if args.argc() != 7 && args.argc() != 10 {
+                        return Err(
+                            "usage: state brush <target|*N> offset <dx> <dy> <dz> [pitch yaw roll]"
+                                .to_owned(),
+                        );
+                    }
+                    let offset = glam::Vec3::new(
+                        parse_finite_f32(args.argv(4), "dx")?,
+                        parse_finite_f32(args.argv(5), "dy")?,
+                        parse_finite_f32(args.argv(6), "dz")?,
+                    );
+                    let angles = parse_optional_angles(args, 7)?;
+                    BrushControlAction::Offset { offset, angles }
+                }
+                other => {
+                    return Err(format!(
+                        "unknown brush action '{other}' (expected show, hide, toggle, reset, pos, or offset)"
+                    ));
+                }
+            };
+            Ok(StateControlCmd::Brush { target, action })
+        }
+        "train" => {
+            if args.argc() == 4 && args.argv(2).eq_ignore_ascii_case("runout") {
+                let secs = parse_finite_f32(args.argv(3), "secs")?;
+                if !(0.0..=600.0).contains(&secs) {
+                    return Err(format!("train runout secs must be in 0..=600 (got {secs})"));
+                }
+                return Ok(StateControlCmd::Train(SceneTrainPosition::Runout {
+                    elapsed_secs: secs,
+                }));
+            }
+            if args.argc() != 3 {
+                return Err(
+                    "usage: state train <dist|start|cp1|cp2|finish|50%|runout <secs>>".to_owned(),
+                );
+            }
+            Ok(StateControlCmd::Train(parse_train_position_str(
+                args.argv(2),
+            )?))
+        }
+        "avalanche" => {
+            if args.argc() == 4 && args.argv(2).eq_ignore_ascii_case("sliding") {
+                let progress = parse_finite_f32(args.argv(3), "progress")?;
+                if !(0.0..=1.0).contains(&progress) {
+                    return Err(format!(
+                        "avalanche progress must be in 0.0..=1.0 (got {progress})"
+                    ));
+                }
+                return Ok(StateControlCmd::Avalanche(SceneAvalancheState::Sliding {
+                    progress,
+                }));
+            }
+            if args.argc() != 3 {
+                return Err("usage: state avalanche <idle|sliding [0..1]|buried>".to_owned());
+            }
+            Ok(StateControlCmd::Avalanche(parse_avalanche_state_str(
+                args.argv(2),
+            )?))
+        }
+        "storm" => {
+            if args.argc() != 3 {
+                return Err("usage: state storm <on|off|0..1>".to_owned());
+            }
+            let raw = args.argv(2);
+            let strength = if let Ok(b) = parse_bool_toggle(raw, "storm") {
+                if b { 1.0 } else { 0.0 }
+            } else {
+                let v = parse_finite_f32(raw, "storm")?;
+                if !(0.0..=1.0).contains(&v) {
+                    return Err(format!("storm strength must be in 0.0..=1.0 (got {v})"));
+                }
+                v
+            };
+            Ok(StateControlCmd::Storm(strength))
+        }
+        "fog" => {
+            if args.argc() == 3 {
+                let fog = match args.argv(2).to_ascii_lowercase().as_str() {
+                    "default" | "auto" => SceneFogState::Default,
+                    "on" | "scenario" | "storm" => SceneFogState::ScenarioOn,
+                    "off" | "none" | "clear" => SceneFogState::Off,
+                    other => {
+                        return Err(format!(
+                            "invalid fog '{other}' (expected on, off, default, or <near far density r g b>)"
+                        ));
+                    }
+                };
+                return Ok(StateControlCmd::Fog(fog));
+            }
+            if args.argc() == 8 {
+                let arr = [
+                    parse_finite_f32(args.argv(2), "near")?,
+                    parse_finite_f32(args.argv(3), "far")?,
+                    parse_finite_f32(args.argv(4), "density")?,
+                    parse_finite_f32(args.argv(5), "r")?,
+                    parse_finite_f32(args.argv(6), "g")?,
+                    parse_finite_f32(args.argv(7), "b")?,
+                ];
+                return Ok(StateControlCmd::Fog(SceneFogState::Custom(arr)));
+            }
+            Err(
+                "usage: state fog <on|off|default> | state fog <near> <far> <density> <r> <g> <b>"
+                    .to_owned(),
+            )
+        }
+        "fire" | "bonfire" => {
+            if args.argc() != 3 {
+                return Err("usage: state fire <on|off>".to_owned());
+            }
+            Ok(StateControlCmd::Fire(parse_bool_toggle(
+                args.argv(2),
+                "fire",
+            )?))
+        }
+        "countdown" => {
+            if args.argc() != 3 {
+                return Err("usage: state countdown <on|off|secs>".to_owned());
+            }
+            let raw = args.argv(2);
+            let secs = if let Ok(b) = parse_bool_toggle(raw, "countdown") {
+                if b { 35.0 } else { 0.0 }
+            } else {
+                let v = parse_finite_f32(raw, "countdown")?;
+                if !(0.0..=3600.0).contains(&v) {
+                    return Err(format!(
+                        "countdown seconds must be in 0.0..=3600.0 (got {v})"
+                    ));
+                }
+                v
+            };
+            Ok(StateControlCmd::Countdown(secs))
+        }
+        "span" | "bridge" => {
+            if args.argc() == 4 && args.argv(2).eq_ignore_ascii_case("falling") {
+                let secs = parse_finite_f32(args.argv(3), "secs")?;
+                if !(0.0..=60.0).contains(&secs) {
+                    return Err(format!("span falling secs must be in 0..=60 (got {secs})"));
+                }
+                return Ok(StateControlCmd::Span(SceneSpanState::Falling {
+                    elapsed_secs: secs,
+                }));
+            }
+            if args.argc() != 3 {
+                return Err("usage: state span <intact|falling [secs]|collapsed>".to_owned());
+            }
+            Ok(StateControlCmd::Span(parse_span_state_str(args.argv(2))?))
+        }
+        "pickup" => {
+            if args.argc() == 3 {
+                return match args.argv(2).to_ascii_lowercase().as_str() {
+                    "none" | "off" => Ok(StateControlCmd::Pickup(ScenePickupState::None)),
+                    "ready" | "desk" | "hut" => {
+                        Ok(StateControlCmd::Pickup(ScenePickupState::Ready))
+                    }
+                    other => Err(format!(
+                        "invalid pickup '{other}' (expected none, ready, or dropped <x> <y> <z>)"
+                    )),
+                };
+            }
+            if args.argc() == 6 && args.argv(2).eq_ignore_ascii_case("dropped") {
+                let pos = glam::Vec3::new(
+                    parse_finite_f32(args.argv(3), "x")?,
+                    parse_finite_f32(args.argv(4), "y")?,
+                    parse_finite_f32(args.argv(5), "z")?,
+                );
+                return Ok(StateControlCmd::Pickup(ScenePickupState::Dropped(pos)));
+            }
+            Err("usage: state pickup <none|ready|dropped <x> <y> <z>>".to_owned())
+        }
+        "winner" => {
+            if args.argc() != 3 {
+                return Err("usage: state winner <none|axis|allies>".to_owned());
+            }
+            match args.argv(2).to_ascii_lowercase().as_str() {
+                "none" | "off" => Ok(StateControlCmd::Winner(None)),
+                "axis" => Ok(StateControlCmd::Winner(Some(SceneScenarioTeam::Axis))),
+                "allies" => Ok(StateControlCmd::Winner(Some(SceneScenarioTeam::Allies))),
+                other => Err(format!(
+                    "invalid winner '{other}' (expected none, axis, or allies)"
+                )),
+            }
+        }
+        "cutscene" => {
+            if args.argc() != 4 {
+                return Err("usage: state cutscene <axis|allies> <secs>".to_owned());
+            }
+            let team = SceneScenarioTeam::parse(args.argv(2)).ok_or_else(|| {
+                format!(
+                    "invalid cutscene team '{}' (expected axis or allies)",
+                    args.argv(2)
+                )
+            })?;
+            let secs = parse_finite_f32(args.argv(3), "secs")?;
+            if !(0.0..=600.0).contains(&secs) {
+                return Err(format!("cutscene secs must be in 0..=600 (got {secs})"));
+            }
+            Ok(StateControlCmd::Cutscene {
+                team,
+                elapsed_secs: secs,
+            })
+        }
+        "weather" => {
+            if args.argc() == 3 && args.argv(2).eq_ignore_ascii_case("default") {
+                return Ok(StateControlCmd::Weather(None));
+            }
+            if args.argc() != 3 && args.argc() != 4 {
+                return Err("usage: state weather <default|none|rain|snow> [intensity]".to_owned());
+            }
+            let Some(kind) = SceneWeatherKind::parse(args.argv(2)) else {
+                return Err(format!(
+                    "invalid weather kind '{}' (expected default, none, rain, or snow)",
+                    args.argv(2)
+                ));
+            };
+            let intensity = if args.argc() == 4 {
+                let v = parse_finite_f32(args.argv(3), "intensity")?;
+                if !(0.0..=MAX_WEATHER_INTENSITY).contains(&v) {
+                    return Err(format!(
+                        "weather intensity must be in 0.0..={MAX_WEATHER_INTENSITY} (got {v})"
+                    ));
+                }
+                if matches!(kind, SceneWeatherKind::None) {
+                    0.0
+                } else {
+                    v
+                }
+            } else if matches!(kind, SceneWeatherKind::None) {
+                0.0
+            } else {
+                1.0
+            };
+            Ok(StateControlCmd::Weather(Some(SceneWeather {
+                kind,
+                intensity,
+            })))
+        }
+        other => Err(format!(
+            "unknown state subcommand '{other}' \
+             (expected list, reset, brush, train, avalanche, storm, fog, fire, countdown, span, pickup, winner, cutscene, or weather)"
+        )),
+    }
 }
 
 fn parse_finite_f32(raw: &str, label: &str) -> Result<f32, String> {
@@ -446,10 +841,54 @@ pub(super) fn parse_control_command(line: &str) -> Result<ControlCommand, String
                     angles: glam::Vec3::new(pitch, yaw, roll),
                     fov_deg,
                 })
+            } else if args.argv(1).eq_ignore_ascii_case("pos") {
+                if args.argc() != 8 && args.argc() != 9 {
+                    return Err("usage: cam pos <x> <y> <z> <pitch> <yaw> <roll> [fov]".to_owned());
+                }
+                let pos = glam::Vec3::new(
+                    parse_finite_f32(args.argv(2), "x")?,
+                    parse_finite_f32(args.argv(3), "y")?,
+                    parse_finite_f32(args.argv(4), "z")?,
+                );
+                let angles = glam::Vec3::new(
+                    parse_finite_f32(args.argv(5), "pitch")?,
+                    parse_finite_f32(args.argv(6), "yaw")?,
+                    parse_finite_f32(args.argv(7), "roll")?,
+                );
+                let fov_deg = parse_optional_fov((args.argc() == 9).then(|| args.argv(8)))?;
+                Ok(ControlCommand::CamPosAngles {
+                    pos,
+                    angles,
+                    fov_deg,
+                })
+            } else if args.argv(1).eq_ignore_ascii_case("cutscene") {
+                if args.argc() != 4 && args.argc() != 5 {
+                    return Err("usage: cam cutscene <axis|allies> <secs> [fov]".to_owned());
+                }
+                let team = SceneScenarioTeam::parse(args.argv(2)).ok_or_else(|| {
+                    format!(
+                        "invalid cutscene team '{}' (expected axis or allies)",
+                        args.argv(2)
+                    )
+                })?;
+                let elapsed_secs = parse_finite_f32(args.argv(3), "secs")?;
+                if !(0.0..=600.0).contains(&elapsed_secs) {
+                    return Err(format!(
+                        "cutscene secs must be in 0..=600 (got {elapsed_secs})"
+                    ));
+                }
+                let fov_deg = parse_optional_fov((args.argc() == 5).then(|| args.argv(4)))?;
+                Ok(ControlCommand::CamCutscene {
+                    team,
+                    elapsed_secs,
+                    fov_deg,
+                })
             } else {
                 if args.argc() != 7 && args.argc() != 8 {
                     return Err("usage: cam <x> <y> <z> <lx> <ly> <lz> [fov] | \
-                         cam angles <pitch> <yaw> <roll> [fov]"
+                         cam pos <x> <y> <z> <pitch> <yaw> <roll> [fov] | \
+                         cam angles <pitch> <yaw> <roll> [fov] | \
+                         cam cutscene <axis|allies> <secs> [fov]"
                         .to_owned());
                 }
                 let pos = glam::Vec3::new(
@@ -469,6 +908,7 @@ pub(super) fn parse_control_command(line: &str) -> Result<ControlCommand, String
                 Ok(ControlCommand::CamLook { pos, look, fov_deg })
             }
         }
+        "state" => Ok(ControlCommand::State(parse_state_command(&args)?)),
         _ => Ok(ControlCommand::Console(line.trim().to_owned())),
     }
 }

@@ -21,8 +21,8 @@ mod images;
 mod systems;
 
 use systems::{
-    load_damage_overlay_images_system, spawn_damage_overlay_system, update_damage_feedback_system,
-    update_view_overlays_system,
+    DamageOverlayAsyncLoader, load_damage_overlay_images_system, should_load_damage_overlay_images,
+    spawn_damage_overlay_system, update_damage_feedback_system, update_view_overlays_system,
 };
 
 // `cg_hitSounds` bitflags.
@@ -398,6 +398,7 @@ impl Plugin for DamagePlugin {
         }
         app.init_resource::<DamageFeedbackState>()
             .init_resource::<DamageOverlayImages>()
+            .init_resource::<DamageOverlayAsyncLoader>()
             .add_systems(
                 Startup,
                 spawn_damage_overlay_system.after(crate::ui::hud::spawn_hud_system),
@@ -405,7 +406,7 @@ impl Plugin for DamagePlugin {
             .add_systems(
                 Update,
                 (
-                    load_damage_overlay_images_system,
+                    load_damage_overlay_images_system.run_if(should_load_damage_overlay_images),
                     // Gamepad rumble reads `hud.feedback.damage` before this system drains it.
                     update_damage_feedback_system
                         .after(crate::ui::hud::update_hud_crosshair_system)

@@ -43,6 +43,9 @@ const SYNTHETIC_FIRE_CADENCE_MS: u64 = 120;
 pub(super) struct SyntheticSceneState {
     /// Active weather override for the current scene shot.
     weather: Option<SceneWeather>,
+    /// Last weather override actually written into [`SceneWeatherOverride`], so `None` does not
+    /// clobber map-scenario snow managed by `bridge::scenario::sync_scene`.
+    applied_weather: Option<SceneWeather>,
     /// Synthesized Bevy-free bundle for the current shot (`None` when shot has no `[[entity]]`).
     bundle: Option<SyntheticSceneBundle>,
     /// Configstring indices currently installed in `session.cgame.state`.
@@ -84,6 +87,12 @@ impl SyntheticSceneState {
         self.pending_warnings.clear();
         self.seen_warnings.clear();
         self.reset_playback_counters();
+    }
+
+    /// Updates only the weather override without touching synthetic entities (for live `--watch`
+    /// `state weather ...` commands).
+    pub(super) fn set_weather(&mut self, weather: Option<SceneWeather>) {
+        self.weather = weather;
     }
 
     /// Clears all synthetic entities and weather overrides when a `--scene` run completes.
@@ -140,16 +149,20 @@ const fn to_weather_override(weather: SceneWeather) -> (WeatherKind, f32) {
 /// `Update` (after `scene_batch_system`, before `update_atmosphere_system`): syncs the active
 /// `--scene` `[weather]` override into [`SceneWeatherOverride`].
 pub(super) fn sync_scene_weather_system(
-    state: Res<SyntheticSceneState>,
+    mut state: ResMut<SyntheticSceneState>,
     weather_override: Option<ResMut<SceneWeatherOverride>>,
 ) {
     let Some(mut weather_override) = weather_override else {
         return;
     };
+    if state.weather == state.applied_weather {
+        return;
+    }
     let desired = state.weather.map(to_weather_override);
     if weather_override.override_weather != desired {
         weather_override.override_weather = desired;
     }
+    state.applied_weather = state.weather;
 }
 
 #[derive(SystemParam)]

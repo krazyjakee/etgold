@@ -1,6 +1,6 @@
 //! IBSP v47 [`CollisionWorld`] implementation ([`IbspCollisionWorld`]).
 
-use etgold_bsp::{BspMap, BspPlane};
+use etgold_bsp::BspMap;
 use glam::Vec3;
 
 use super::entity_index::LinkedEntityIndex;
@@ -8,13 +8,13 @@ use super::portals::{
     AreaPortalGraph, point_contents_world_and_linked_entities, trace_world_and_linked_entities,
 };
 use super::trait_def::{CollisionWorld, LinkedEntity, MAX_AREA_PORTALS};
-use crate::clipmap::{ClipMap, TraceResult, TransformRotation};
+use crate::clipmap::{ClipMap, ClipPlane, INVALID_CLIP_PLANE, TraceResult, TransformRotation};
 use crate::pmove::PmoveWorld;
 
-/// Internal BSP node for leaf and box-leaf traversal.
+/// Internal BSP node for leaf and box-leaf traversal with its [`ClipPlane`] embedded inline.
 #[derive(Debug, Clone, Copy)]
 struct VisNode {
-    plane_num: Option<usize>,
+    plane: ClipPlane,
     children: [i32; 2],
 }
 
@@ -30,7 +30,6 @@ struct VisLeaf {
 #[derive(Debug, Clone)]
 pub struct IbspCollisionWorld {
     clipmap: ClipMap,
-    planes: Vec<BspPlane>,
     nodes: Vec<VisNode>,
     leaves: Vec<VisLeaf>,
     num_clusters: usize,
@@ -47,7 +46,6 @@ impl IbspCollisionWorld {
     pub fn empty() -> Self {
         Self {
             clipmap: ClipMap::empty(),
-            planes: Vec::new(),
             nodes: Vec::new(),
             leaves: Vec::new(),
             num_clusters: 0,
@@ -75,13 +73,18 @@ impl IbspCollisionWorld {
         vanilla_patch_planes: bool,
     ) -> Self {
         let clipmap = ClipMap::from_bsp_for_server(bsp, vanilla_patch_planes);
-        let planes = bsp.planes.clone();
         let nodes = bsp
             .nodes
             .iter()
-            .map(|n| VisNode {
-                plane_num: usize::try_from(n.plane).ok(),
-                children: n.children,
+            .map(|n| {
+                let plane = usize::try_from(n.plane)
+                    .ok()
+                    .and_then(|p| bsp.planes.get(p))
+                    .map_or(INVALID_CLIP_PLANE, |p| ClipPlane::new(p.normal, p.dist));
+                VisNode {
+                    plane,
+                    children: n.children,
+                }
             })
             .collect();
         let leaves: Vec<VisLeaf> = bsp
@@ -125,7 +128,6 @@ impl IbspCollisionWorld {
 
         Self {
             clipmap,
-            planes,
             nodes,
             leaves,
             num_clusters,
@@ -356,9 +358,10 @@ impl CollisionWorld for IbspCollisionWorld {
             let Some(node) = self.nodes.get(index as usize) else {
                 return 0;
             };
-            let Some(plane) = node.plane_num.and_then(|p| self.planes.get(p)) else {
+            let plane = &node.plane;
+            if plane.plane_type == u8::MAX {
                 return 0;
-            };
+            }
 
             let dist = plane.signed_distance(point);
             index = if dist >= 0.0 {
@@ -372,12 +375,18 @@ impl CollisionWorld for IbspCollisionWorld {
     }
 
     fn box_leafnums(&self, mins: Vec3, maxs: Vec3, max_leaves: usize) -> Vec<usize> {
+        let mut out = Vec::with_capacity(max_leaves.min(self.leaves.len()).min(256));
+        self.box_leafnums_into(mins, maxs, max_leaves, &mut out);
+        out
+    }
+
+    fn box_leafnums_into(&self, mins: Vec3, maxs: Vec3, max_leaves: usize, out: &mut Vec<usize>) {
+        out.clear();
         if max_leaves == 0 || self.nodes.is_empty() || self.leaves.is_empty() {
-            return Vec::new();
+            return;
         }
         let lo = mins.min(maxs);
         let hi = mins.max(maxs);
-        let mut out = Vec::with_capacity(max_leaves.min(self.leaves.len()).min(256));
 
         let mut stack_buf = [0_i32; 64];
         let mut stack_len = 1_usize;
@@ -408,16 +417,26 @@ impl CollisionWorld for IbspCollisionWorld {
             let Some(node) = self.nodes.get(index as usize) else {
                 continue;
             };
-            let Some(plane) = node.plane_num.and_then(|p| self.planes.get(p)) else {
+            let plane = &node.plane;
+            if plane.plane_type == u8::MAX {
                 continue;
+            }
+
+            let (near_dist, far_dist) = if plane.plane_type < 3 {
+                let axis = plane.plane_type as usize;
+                (lo[axis] - plane.dist, hi[axis] - plane.dist)
+            } else {
+                let pos = plane.normal.cmpge(Vec3::ZERO);
+                let far = Vec3::select(pos, hi, lo);
+                let near = Vec3::select(pos, lo, hi);
+                (
+                    plane.normal.dot(near) - plane.dist,
+                    plane.normal.dot(far) - plane.dist,
+                )
             };
 
-            let pos = plane.normal.cmpge(Vec3::ZERO);
-            let far = Vec3::select(pos, hi, lo);
-            let near = Vec3::select(pos, lo, hi);
-
             // Push back child first so front child is popped first (matching `CM_BoxLeafnums_r`).
-            if plane.signed_distance(near) < 0.0 {
+            if near_dist < 0.0 {
                 if overflow.is_empty() && stack_len < stack_buf.len() {
                     stack_buf[stack_len] = node.children[1];
                     stack_len += 1;
@@ -425,7 +444,7 @@ impl CollisionWorld for IbspCollisionWorld {
                     overflow.push(node.children[1]);
                 }
             }
-            if plane.signed_distance(far) >= 0.0 {
+            if far_dist >= 0.0 {
                 if overflow.is_empty() && stack_len < stack_buf.len() {
                     stack_buf[stack_len] = node.children[0];
                     stack_len += 1;
@@ -434,8 +453,6 @@ impl CollisionWorld for IbspCollisionWorld {
                 }
             }
         }
-
-        out
     }
 
     fn leaf_cluster(&self, leaf_num: usize) -> i32 {

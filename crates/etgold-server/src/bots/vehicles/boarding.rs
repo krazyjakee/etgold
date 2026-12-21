@@ -58,6 +58,42 @@ pub fn select_vehicle_to_board(
     vehicles: &[BotVehicleSnapshot],
     max_search_dist: f32,
 ) -> Option<VehicleBoardDecision> {
+    select_vehicle_to_board_iter(
+        bot_origin,
+        bot_team,
+        bot_class,
+        vehicles.iter(),
+        max_search_dist,
+    )
+}
+
+/// Same as [`select_vehicle_to_board`], evaluating only `vehicles[idx]` for `idx` in `indices`
+/// without cloning [`BotVehicleSnapshot`] entries.
+#[must_use]
+pub fn select_vehicle_to_board_indexed(
+    bot_origin: Vec3,
+    bot_team: BotTeam,
+    bot_class: BotClass,
+    vehicles: &[BotVehicleSnapshot],
+    indices: &[usize],
+    max_search_dist: f32,
+) -> Option<VehicleBoardDecision> {
+    select_vehicle_to_board_iter(
+        bot_origin,
+        bot_team,
+        bot_class,
+        indices.iter().filter_map(|&idx| vehicles.get(idx)),
+        max_search_dist,
+    )
+}
+
+fn select_vehicle_to_board_iter<'a>(
+    bot_origin: Vec3,
+    bot_team: BotTeam,
+    bot_class: BotClass,
+    vehicles: impl IntoIterator<Item = &'a BotVehicleSnapshot>,
+    max_search_dist: f32,
+) -> Option<VehicleBoardDecision> {
     let my_team = bot_team.to_entity_team();
     if !matches!(my_team, EntityTeam::Axis | EntityTeam::Allies) {
         return None;
@@ -274,6 +310,42 @@ pub fn select_waiting_ride(
     bot_team: BotTeam,
     travel_goal: Vec3,
     vehicles: &[BotVehicleSnapshot],
+    skip_vehicle: Option<i32>,
+) -> Option<VehicleBoardDecision> {
+    select_waiting_ride_iter(
+        bot_origin,
+        bot_team,
+        travel_goal,
+        vehicles.iter(),
+        skip_vehicle,
+    )
+}
+
+/// Same as [`select_waiting_ride`], evaluating only `vehicles[idx]` for `idx` in `indices`
+/// without cloning [`BotVehicleSnapshot`] entries.
+#[must_use]
+pub fn select_waiting_ride_indexed(
+    bot_origin: Vec3,
+    bot_team: BotTeam,
+    travel_goal: Vec3,
+    vehicles: &[BotVehicleSnapshot],
+    indices: &[usize],
+    skip_vehicle: Option<i32>,
+) -> Option<VehicleBoardDecision> {
+    select_waiting_ride_iter(
+        bot_origin,
+        bot_team,
+        travel_goal,
+        indices.iter().filter_map(|&idx| vehicles.get(idx)),
+        skip_vehicle,
+    )
+}
+
+fn select_waiting_ride_iter<'a>(
+    bot_origin: Vec3,
+    bot_team: BotTeam,
+    travel_goal: Vec3,
+    vehicles: impl IntoIterator<Item = &'a BotVehicleSnapshot>,
     skip_vehicle: Option<i32>,
 ) -> Option<VehicleBoardDecision> {
     let my_team = bot_team.to_entity_team();

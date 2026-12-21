@@ -32,8 +32,10 @@ pub const WP_ARTY: i32 = WeaponId::Artillery.as_i32();
 
 /// `MASK_MISSILESHOT` against the static world (no bodies in the clip map).
 const MASK_ARTY: u32 = CONTENTS_SOLID | CONTENTS_MISSILECLIP;
-/// Trajectory sampling step while searching for the impact (ms).
+/// Fine trajectory sampling step while refining a non-linear impact (ms).
 const IMPACT_STEP_MS: i32 = 16;
+/// Coarse trajectory sampling step for non-linear impact search (ms).
+const COARSE_IMPACT_STEP_MS: i32 = 64;
 /// Longest fall searched for an impact (ms); the stock fall takes 750 ms.
 const IMPACT_SEARCH_MS: i32 = 6000;
 /// Shortest server fall worth bending (ms).
@@ -127,24 +129,57 @@ impl ArtyPath {
 /// Where a shell on `tr` hits the world: `(point, server time in ms)`.
 #[must_use]
 pub fn predict_impact(tr: &Trajectory, clip: &ClipMap) -> Option<(Vec3, i32)> {
-    let mut prev = bg_evaluate_trajectory(tr, tr.tr_time);
-    if !prev.is_finite() {
+    let start = bg_evaluate_trajectory(tr, tr.tr_time);
+    if !start.is_finite() {
         return None;
     }
+
+    // Fast path for stock `TR_LINEAR` artillery shells: one straight trace covers the full search
+    // window instead of hundreds of 16 ms substeps (fall back only if the spawn sits inside solid).
+    if tr.tr_type == TrajectoryType::Linear {
+        let end = bg_evaluate_trajectory(tr, tr.tr_time + IMPACT_SEARCH_MS);
+        if end.is_finite() {
+            let trace = clip.box_trace(start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_ARTY);
+            if !trace.start_solid {
+                return (trace.fraction < 1.0).then(|| {
+                    let hit_ms =
+                        tr.tr_time + (trace.fraction * IMPACT_SEARCH_MS as f32).round() as i32;
+                    (trace.end_pos, hit_ms)
+                });
+            }
+        }
+    }
+
+    let mut prev = start;
     let mut t = tr.tr_time;
     while t - tr.tr_time < IMPACT_SEARCH_MS {
-        let next_t = t + IMPACT_STEP_MS;
-        let cur = bg_evaluate_trajectory(tr, next_t);
-        if !cur.is_finite() {
+        let coarse_next = (t + COARSE_IMPACT_STEP_MS).min(tr.tr_time + IMPACT_SEARCH_MS);
+        let coarse_cur = bg_evaluate_trajectory(tr, coarse_next);
+        if !coarse_cur.is_finite() {
             return None;
         }
-        let trace = clip.box_trace(prev, cur, Vec3::ZERO, Vec3::ZERO, 0, MASK_ARTY);
-        if !trace.start_solid && trace.fraction < 1.0 {
-            let hit_ms = t + (trace.fraction * IMPACT_STEP_MS as f32).round() as i32;
-            return Some((trace.end_pos, hit_ms));
+        let coarse_trace = clip.box_trace(prev, coarse_cur, Vec3::ZERO, Vec3::ZERO, 0, MASK_ARTY);
+        if coarse_trace.start_solid || coarse_trace.fraction < 1.0 {
+            let mut sub_prev = prev;
+            let mut sub_t = t;
+            while sub_t < coarse_next {
+                let sub_next = (sub_t + IMPACT_STEP_MS).min(coarse_next);
+                let sub_cur = bg_evaluate_trajectory(tr, sub_next);
+                if !sub_cur.is_finite() {
+                    return None;
+                }
+                let step_ms = sub_next - sub_t;
+                let trace = clip.box_trace(sub_prev, sub_cur, Vec3::ZERO, Vec3::ZERO, 0, MASK_ARTY);
+                if !trace.start_solid && trace.fraction < 1.0 {
+                    let hit_ms = sub_t + (trace.fraction * step_ms as f32).round() as i32;
+                    return Some((trace.end_pos, hit_ms));
+                }
+                sub_prev = sub_cur;
+                sub_t = sub_next;
+            }
         }
-        prev = cur;
-        t = next_t;
+        prev = coarse_cur;
+        t = coarse_next;
     }
     None
 }
@@ -177,6 +212,8 @@ pub struct ArtyFlights {
     flights: HashMap<i32, Flight>,
     /// Battery bearing (impact -> battery, unit) and last use of each calling client.
     batteries: HashMap<i32, (Vec2, i32)>,
+    /// Reusable scratch buffer of active artillery entity numbers seen during [`Self::update`].
+    seen_scratch: Vec<i32>,
 }
 
 /// What a renderer should do with a falling shell this frame.
@@ -252,16 +289,16 @@ impl ArtyFlights {
     }
 
     /// Tracks the shells in `ents`, building arcs for new ones and dropping finished ones.
-    pub fn update<'a>(
+    pub fn update(
         &mut self,
-        ents: impl IntoIterator<Item = &'a InterpolatedEntity>,
+        ents: &[InterpolatedEntity],
         local: Option<(i32, Vec3)>,
         clip: Option<&ClipMap>,
         now_ms: i32,
     ) {
-        let ents: Vec<&InterpolatedEntity> = ents.into_iter().collect();
-        let mut seen = Vec::new();
-        for ent in &ents {
+        let mut seen = std::mem::take(&mut self.seen_scratch);
+        seen.clear();
+        for ent in ents {
             if !is_falling_arty(ent.e_type, ent.weapon, &ent.state) {
                 continue;
             }
@@ -292,8 +329,10 @@ impl ArtyFlights {
             let caller_pos = match local {
                 Some((num, origin)) if num == caller => Some(origin),
                 _ => ents
-                    .iter()
-                    .find(|e| e.number == caller && e.e_type == ET_PLAYER)
+                    .binary_search_by_key(&caller, |e| e.number)
+                    .ok()
+                    .map(|idx| &ents[idx])
+                    .filter(|e| e.e_type == ET_PLAYER)
                     .map(|e| e.origin),
             };
             let base = self.battery(caller, ent.team_num, impact, caller_pos, now_ms);
@@ -302,6 +341,7 @@ impl ArtyFlights {
             self.flights.insert(ent.number, Flight::Arc(path));
         }
         self.flights.retain(|num, _| seen.contains(num));
+        self.seen_scratch = seen;
         self.batteries
             .retain(|_, (_, last)| now_ms.wrapping_sub(*last) < BATTERY_HOLD_MS);
     }
@@ -310,6 +350,7 @@ impl ArtyFlights {
     pub fn clear(&mut self) {
         self.flights.clear();
         self.batteries.clear();
+        self.seen_scratch.clear();
     }
 }
 
@@ -332,7 +373,7 @@ pub fn update_arty_flights_system(
     if flights.flights.is_empty() && !ents.iter().any(|e| e.weapon == WP_ARTY) {
         return;
     }
-    flights.update(ents.iter(), Some((ps.client_num, ps.origin)), clip, now);
+    flights.update(ents, Some((ps.client_num, ps.origin)), clip, now);
 }
 
 #[cfg(test)]
@@ -424,10 +465,10 @@ mod tests {
             teleported: false,
             state: s,
         };
-        f.update([&ent], None, None, 0);
+        f.update(&[ent], None, None, 0);
         assert_eq!(f.view(40, ET_MISSILE, WP_ARTY, &s, 0.0), ShellView::Plain);
         // Gone from the snapshot: forgotten.
-        f.update([], None, None, 100);
+        f.update(&[], None, None, 100);
         assert_eq!(f.view(40, ET_MISSILE, WP_ARTY, &s, 0.0), ShellView::Pending);
     }
 }

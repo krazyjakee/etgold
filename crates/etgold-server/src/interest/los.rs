@@ -1,6 +1,7 @@
 //! Conservative anti-wallhack line-of-sight visibility, symmetric eye-to-eye ray caching, and
 //! coarse out-of-sight sound quantization.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use etgold_physics::{
@@ -74,6 +75,148 @@ pub(super) fn points_in_pvs(world: &dyn CollisionWorld, p1: Vec3, p2: Vec3) -> b
         return world.in_pvs(p1, p2);
     }
     true
+}
+
+/// Precomputed BSP/EGW leaf `(cluster, area)` for a single 3D point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PointPvs {
+    pub cluster: i32,
+    pub area: i32,
+}
+
+impl Default for PointPvs {
+    fn default() -> Self {
+        Self {
+            cluster: -1,
+            area: -1,
+        }
+    }
+}
+
+impl PointPvs {
+    #[inline]
+    pub(super) fn compute(world: &dyn CollisionWorld, point: Vec3) -> Self {
+        if !point.is_finite() {
+            return Self::default();
+        }
+        let leaf = world.point_leafnum(point);
+        Self {
+            cluster: world.leaf_cluster(leaf),
+            area: world.leaf_area(leaf),
+        }
+    }
+}
+
+/// Precomputed per-tick world PVS capability flags (`num_clusters > 0`, `has_vis_bytes`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct WorldPvsMode {
+    pub has_clusters: bool,
+    pub has_vis: bool,
+}
+
+impl WorldPvsMode {
+    #[inline]
+    pub(super) fn detect(world: &dyn CollisionWorld) -> Self {
+        let has_clusters = world.num_clusters() > 0;
+        let has_vis = has_clusters && world.cluster_pvs(0).is_some();
+        Self {
+            has_clusters,
+            has_vis,
+        }
+    }
+}
+
+/// Precomputed `(cluster, area)` entries for an observer's primary eye and optional chase camera.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ObserverPvs {
+    pub eye: PointPvs,
+    pub chase_eye: Option<PointPvs>,
+    pub chase_pivot: Option<PointPvs>,
+}
+
+/// `O(1)` PVS + area-portal check using a pre-fetched cluster PVS bitset row for `a`, semantically
+/// identical to [`points_in_pvs`] without repeating BSP tree walks or EGW portal scans.
+#[inline]
+pub(super) fn pvs_point_visible_with_row(
+    world: &dyn CollisionWorld,
+    mode: WorldPvsMode,
+    a: PointPvs,
+    a_pvs_row: Option<&[u8]>,
+    b: PointPvs,
+) -> bool {
+    if mode.has_clusters {
+        if mode.has_vis {
+            let Some(mask) = a_pvs_row else {
+                return false;
+            };
+            let Ok(c2) = usize::try_from(b.cluster) else {
+                return false;
+            };
+            if !mask
+                .get(c2 >> 3)
+                .is_some_and(|&byte| (byte & (1_u8 << (c2 & 7))) != 0)
+            {
+                return false;
+            }
+        }
+        return world.areas_connected(a.area, b.area);
+    }
+    if a.area >= 0 && b.area >= 0 {
+        return world.areas_connected(a.area, b.area);
+    }
+    true
+}
+
+/// `O(1)` PVS + area-portal visibility check between two precomputed [`PointPvs`] values.
+#[inline]
+pub(super) fn pvs_points_visible(
+    world: &dyn CollisionWorld,
+    mode: WorldPvsMode,
+    a: PointPvs,
+    b: PointPvs,
+) -> bool {
+    let row = if mode.has_vis {
+        world.cluster_pvs(a.cluster)
+    } else {
+        None
+    };
+    pvs_point_visible_with_row(world, mode, a, row, b)
+}
+
+/// Trace-free base geometry (`origin`, `center`, `head`, `feet`) computed once per entity per
+/// tick so direct LOS rays never require wall-clamped `PrecomputedTargetSamples`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct TargetBaseGeom {
+    pub origin: Vec3,
+    pub center: Vec3,
+    pub head: Vec3,
+    pub feet: Vec3,
+    pub valid: bool,
+}
+
+impl TargetBaseGeom {
+    #[inline]
+    pub(super) fn compute(target: &TrackedEntity) -> Self {
+        let origin = target.world_origin();
+        if !origin.is_finite() {
+            return Self::default();
+        }
+        let (lo, hi) = if target.mins.is_finite() && target.maxs.is_finite() {
+            (target.mins.min(target.maxs), target.mins.max(target.maxs))
+        } else {
+            (Vec3::ZERO, Vec3::ZERO)
+        };
+        let center = origin + (lo + hi) * 0.5;
+        let head = Vec3::new(center.x, center.y, origin.z + hi.z);
+        let feet = Vec3::new(center.x, center.y, origin.z + lo.z);
+        Self {
+            origin,
+            center,
+            head,
+            feet,
+            valid: true,
+        }
+    }
 }
 
 #[inline]
@@ -243,6 +386,20 @@ pub(super) struct PrecomputedObserverPeeks {
 }
 
 impl PrecomputedObserverPeeks {
+    pub(super) fn compute_eye_only(observer: &ObserverView) -> Self {
+        let eye = observer.eye_origin;
+        if !eye.is_finite() {
+            return Self::default();
+        }
+        Self {
+            eye,
+            vel_eye: None,
+            cardinal_peeks: [None; 4],
+            anchor_eye: None,
+            valid: true,
+        }
+    }
+
     pub(super) fn compute(world: &dyn CollisionWorld, observer: &ObserverView) -> Self {
         Self::compute_from_eye(world, observer.eye_origin, observer.velocity, None)
     }
@@ -373,13 +530,148 @@ impl SymmetricRayCache {
     }
 }
 
-/// Shared read-only precomputed per-tick LOS context passed to all worker threads.
-pub(super) struct TickContext<'a> {
-    pub target_samples: &'a [PrecomputedTargetSamples],
-    pub observer_peeks: &'a [PrecomputedObserverPeeks],
-    pub observer_chase_peeks: &'a [Option<PrecomputedObserverPeeks>],
-    pub entity_to_observer: &'a [u32],
-    pub sym_cache: &'a SymmetricRayCache,
+/// Shared read-only precomputed per-tick LOS and PVS context passed to all worker threads.
+pub(crate) struct TickContext<'a> {
+    pub(super) world_pvs_mode: WorldPvsMode,
+    pub(super) entity_pvs: &'a [(PointPvs, PointPvs)],
+    pub(super) entity_base_geom: &'a [TargetBaseGeom],
+    pub(super) target_samples: &'a [OnceLock<PrecomputedTargetSamples>],
+    pub(super) observer_pvs: &'a [ObserverPvs],
+    pub(super) observer_peeks: &'a [PrecomputedObserverPeeks],
+    pub(super) observer_chase_peeks: &'a [Option<PrecomputedObserverPeeks>],
+    pub(super) entity_to_observer: &'a [u32],
+    pub(super) sym_cache: &'a SymmetricRayCache,
+}
+
+/// Evaluate conservative enemy LOS using precomputed `O(1)` PVS `(cluster, area)` entries,
+/// trace-free [`TargetBaseGeom`] for direct rays, thread-safe lazy [`OnceLock`] initialization of
+/// wall-clamped [`PrecomputedTargetSamples`] on first direct-ray miss, precomputed `O(M)`
+/// observer peeks, and optional symmetric eye-to-eye ray caching.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn is_enemy_visible_lazy(
+    world: &dyn CollisionWorld,
+    pvs_mode: WorldPvsMode,
+    observer_peeks: &PrecomputedObserverPeeks,
+    eye_pvs: PointPvs,
+    eye_pvs_row: Option<&[u8]>,
+    anchor_pvs: Option<PointPvs>,
+    target_entity: &TrackedEntity,
+    target_geom: &TargetBaseGeom,
+    target_pvs: (PointPvs, PointPvs),
+    lazy_samples: &OnceLock<PrecomputedTargetSamples>,
+    sym_probe: Option<(
+        &SymmetricRayCache,
+        usize,
+        usize,
+        &[PrecomputedObserverPeeks],
+    )>,
+) -> bool {
+    if !observer_peeks.valid || !target_geom.valid {
+        return false;
+    }
+
+    let eye = observer_peeks.eye;
+    let head_distinct_from_center = target_geom.head.distance_squared(target_geom.center) > 1e-2;
+    let eye_in_pvs =
+        pvs_point_visible_with_row(world, pvs_mode, eye_pvs, eye_pvs_row, target_pvs.0)
+            || pvs_point_visible_with_row(world, pvs_mode, eye_pvs, eye_pvs_row, target_pvs.1);
+
+    if eye_in_pvs {
+        let (sym_eye_clear, other_eye) =
+            if let Some((sym_cache, obs_i, other_i, all_peeks)) = sym_probe {
+                (
+                    sym_cache.test_eye_pair(world, obs_i, other_i, all_peeks),
+                    all_peeks.get(other_i).map(|p| p.eye),
+                )
+            } else {
+                (None, None)
+            };
+        if sym_eye_clear == Some(true) {
+            return true;
+        }
+
+        if ray_reaches(world, eye, target_geom.center) {
+            return true;
+        }
+
+        let head_already_tested_sym = sym_eye_clear.is_some()
+            && other_eye.is_some_and(|oe| oe.distance_squared(target_geom.head) <= 1.0);
+        if head_distinct_from_center
+            && !head_already_tested_sym
+            && ray_reaches(world, eye, target_geom.head)
+        {
+            return true;
+        }
+
+        if target_geom.feet.distance_squared(target_geom.center) > 1e-2
+            && ray_reaches(world, eye, target_geom.feet)
+        {
+            return true;
+        }
+
+        // First direct-ray miss: lazily compute and cache wall-clamped padded corners +
+        // velocity-ahead sample once per tick across all worker threads.
+        let target_samples =
+            lazy_samples.get_or_init(|| PrecomputedTargetSamples::compute(world, target_entity));
+        if !target_samples.valid {
+            return false;
+        }
+
+        for &corner in &target_samples.padded_corners {
+            if corner.distance_squared(target_samples.head) > 1e-2
+                && ray_reaches(world, eye, corner)
+            {
+                return true;
+            }
+        }
+
+        if let Some(vel_pt) = target_samples.vel_ahead
+            && ray_reaches(world, eye, vel_pt)
+        {
+            return true;
+        }
+
+        let primary_peek_target = if head_distinct_from_center {
+            target_geom.head
+        } else {
+            target_geom.center
+        };
+        if let Some(vel_eye) = observer_peeks.vel_eye
+            && ray_reaches(world, vel_eye, primary_peek_target)
+        {
+            return true;
+        }
+
+        for peek_eye in observer_peeks
+            .perpendicular_peeks(target_geom.center)
+            .into_iter()
+            .flatten()
+        {
+            if ray_reaches(world, peek_eye, primary_peek_target) {
+                return true;
+            }
+        }
+    }
+
+    if let Some(anchor) = observer_peeks.anchor_eye {
+        let anchor_in_pvs = if let Some(ap) = anchor_pvs {
+            pvs_points_visible(world, pvs_mode, ap, target_pvs.0)
+                || pvs_points_visible(world, pvs_mode, ap, target_pvs.1)
+        } else {
+            points_in_pvs(world, anchor, target_geom.origin)
+                || points_in_pvs(world, anchor, target_geom.center)
+        };
+        if anchor_in_pvs {
+            if ray_reaches(world, anchor, target_geom.center) {
+                return true;
+            }
+            if head_distinct_from_center && ray_reaches(world, anchor, target_geom.head) {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 /// Evaluate conservative enemy LOS using precomputed `O(N)` target samples, precomputed `O(M)`

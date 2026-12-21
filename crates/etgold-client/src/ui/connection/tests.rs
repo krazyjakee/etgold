@@ -115,7 +115,7 @@ fn loading_backdrop_stays_opaque_on_first_finalizing_frame() {
         })
     };
 
-    let connecting = LoadingView::connecting(&state);
+    let connecting = LoadingView::connecting(&state, None);
     draws_opaque_backdrop(&connecting); // Initial egui sizing pass.
     assert!(draws_opaque_backdrop(&connecting));
     let mut curtain = MapRevealCurtain::default();
@@ -190,4 +190,49 @@ fn pure_status_line_matches_ui_loadpanel() {
     assert_eq!(pure_status_text(None), None);
     let state = ConnectionUiState::default();
     assert!(state.motd.is_empty() && state.pure.is_none());
+}
+
+#[test]
+fn loading_tracks_completed_work_between_download_and_warmup() {
+    use MapLoadStep::*;
+    let mut state = ConnectionUiState {
+        stage: Some(ConnectStage::Loading),
+        ..Default::default()
+    };
+    let mut previous = stage_progress(Some(ConnectStage::Downloading));
+    let end = stage_progress(Some(ConnectStage::WarmingPipelines));
+    for step in [
+        Reading,
+        Terrain,
+        Materials,
+        Geometry,
+        Textures,
+        Scenery {
+            done: 0,
+            total: 222,
+        },
+        Scenery {
+            done: 111,
+            total: 222,
+        },
+        Scenery {
+            done: 222,
+            total: 222,
+        },
+        Upload {
+            bytes: 32,
+            total: 64,
+        },
+        Assembling,
+    ] {
+        let view = LoadingView::connecting(&state, Some(step));
+        assert!(view.progress >= previous && view.progress < end);
+        assert_eq!(view.map_step, Some(step));
+        previous = view.progress;
+    }
+    assert!(map_step_progress(Upload { bytes: 0, total: 0 }).is_finite());
+    state.stage = Some(ConnectStage::WarmingPipelines);
+    let warmup = LoadingView::connecting(&state, Some(Assembling));
+    assert_eq!(warmup.map_step, None);
+    assert_eq!(warmup.progress, end);
 }

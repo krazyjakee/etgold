@@ -60,35 +60,46 @@ fn mdm_rig_row(instance_index: u32) -> i32 {
     return clamp(i32(tag), 0, max_row);
 }
 
-fn mdm_transform_point(row: i32, bone_idx: u32, local_offset: vec3<f32>) -> vec3<f32> {
+struct MdmBoneMat {
+    r0: vec4<f32>,
+    r1: vec4<f32>,
+    r2: vec4<f32>,
+}
+
+fn mdm_load_bone(row: i32, bone_idx: u32) -> MdmBoneMat {
     let b = min(bone_idx, MDM_MAX_BONES - 1u);
     let col = i32(b * 3u);
-    let r0 = textureLoad(mdm_bone_palette, vec2<i32>(col, row), 0);
-    let r1 = textureLoad(mdm_bone_palette, vec2<i32>(col + 1, row), 0);
-    let r2 = textureLoad(mdm_bone_palette, vec2<i32>(col + 2, row), 0);
-    return vec3<f32>(
-        dot(r0.xyz, local_offset) + r0.w,
-        dot(r1.xyz, local_offset) + r1.w,
-        dot(r2.xyz, local_offset) + r2.w,
+    return MdmBoneMat(
+        textureLoad(mdm_bone_palette, vec2<i32>(col, row), 0),
+        textureLoad(mdm_bone_palette, vec2<i32>(col + 1, row), 0),
+        textureLoad(mdm_bone_palette, vec2<i32>(col + 2, row), 0),
     );
 }
 
-fn mdm_transform_vector(row: i32, bone_idx: u32, local_vec: vec3<f32>) -> vec3<f32> {
-    let b = min(bone_idx, MDM_MAX_BONES - 1u);
-    let col = i32(b * 3u);
-    let r0 = textureLoad(mdm_bone_palette, vec2<i32>(col, row), 0);
-    let r1 = textureLoad(mdm_bone_palette, vec2<i32>(col + 1, row), 0);
-    let r2 = textureLoad(mdm_bone_palette, vec2<i32>(col + 2, row), 0);
+fn mdm_mul_point(m: MdmBoneMat, local_offset: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
-        dot(r0.xyz, local_vec),
-        dot(r1.xyz, local_vec),
-        dot(r2.xyz, local_vec),
+        dot(m.r0.xyz, local_offset) + m.r0.w,
+        dot(m.r1.xyz, local_offset) + m.r1.w,
+        dot(m.r2.xyz, local_offset) + m.r2.w,
     );
+}
+
+fn mdm_mul_vector(m: MdmBoneMat, local_vec: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        dot(m.r0.xyz, local_vec),
+        dot(m.r1.xyz, local_vec),
+        dot(m.r2.xyz, local_vec),
+    );
+}
+
+fn mdm_transform_point(row: i32, bone_idx: u32, local_offset: vec3<f32>) -> vec3<f32> {
+    return mdm_mul_point(mdm_load_bone(row, bone_idx), local_offset);
 }
 
 fn mdm_skin_position(
     row: i32,
     packed_bones: u32,
+    bone0: MdmBoneMat,
     weights: vec4<f32>,
     offset_0: vec3<f32>,
     offset_1: vec3<f32>,
@@ -102,8 +113,7 @@ fn mdm_skin_position(
     }
     var pos = vec3<f32>(0.0);
     if weights.x > 0.0 {
-        let b0 = packed_bones & 0xffu;
-        pos += mdm_transform_point(row, b0, offset_0) * weights.x;
+        pos += mdm_mul_point(bone0, offset_0) * weights.x;
     }
     if weights.y > 0.0 {
         let b1 = (packed_bones >> 8u) & 0xffu;
@@ -120,9 +130,8 @@ fn mdm_skin_position(
     return pos;
 }
 
-fn mdm_skin_vector(row: i32, packed_bones: u32, local_vec: vec3<f32>) -> vec3<f32> {
-    let b0 = packed_bones & 0xffu;
-    let rotated = mdm_transform_vector(row, b0, local_vec);
+fn mdm_skin_vector(bone0: MdmBoneMat, local_vec: vec3<f32>) -> vec3<f32> {
+    let rotated = mdm_mul_vector(bone0, local_vec);
     let len_sq = dot(rotated, rotated);
     if len_sq > 1e-8 {
         return rotated * inverseSqrt(len_sq);
@@ -145,9 +154,10 @@ fn vertex(
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
     let row = mdm_rig_row(vertex_in.instance_index);
+    let bone0 = mdm_load_bone(row, packed_bones & 0xffu);
 
 @if(VERTEX_NORMALS) {
-    let skinned_normal = mdm_skin_vector(row, packed_bones, vertex.normal);
+    let skinned_normal = mdm_skin_vector(bone0, vertex.normal);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(
         skinned_normal,
         vertex_in.instance_index,
@@ -158,6 +168,7 @@ fn vertex(
     let skinned_pos = mdm_skin_position(
         row,
         packed_bones,
+        bone0,
         bone_weights,
         offset_0,
         offset_1,
@@ -178,7 +189,7 @@ fn vertex(
     out.uv_b = vertex.uv_b;
 
 @if(VERTEX_TANGENTS) {
-    let skinned_tangent_xyz = mdm_skin_vector(row, packed_bones, vertex.tangent.xyz);
+    let skinned_tangent_xyz = mdm_skin_vector(bone0, vertex.tangent.xyz);
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
         world_from_local,
         vec4<f32>(skinned_tangent_xyz, vertex.tangent.w),
@@ -216,10 +227,12 @@ fn vertex(
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
     let row = mdm_rig_row(vertex_in.instance_index);
+    let bone0 = mdm_load_bone(row, packed_bones & 0xffu);
 
     let skinned_pos = mdm_skin_position(
         row,
         packed_bones,
+        bone0,
         bone_weights,
         offset_0,
         offset_1,
@@ -244,7 +257,7 @@ fn vertex(
 
 @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
 @if(VERTEX_NORMALS) {
-    let skinned_normal = mdm_skin_vector(row, packed_bones, vertex.normal);
+    let skinned_normal = mdm_skin_vector(bone0, vertex.normal);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(
         skinned_normal,
         vertex_in.instance_index,
@@ -252,7 +265,7 @@ fn vertex(
 }
 
 @if(VERTEX_TANGENTS) {
-    let skinned_tangent_xyz = mdm_skin_vector(row, packed_bones, vertex.tangent.xyz);
+    let skinned_tangent_xyz = mdm_skin_vector(bone0, vertex.tangent.xyz);
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
         world_from_local,
         vec4<f32>(skinned_tangent_xyz, vertex.tangent.w),

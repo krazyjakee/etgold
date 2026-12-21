@@ -5,7 +5,7 @@ use glam::Vec3;
 
 use super::{
     ClipBrush, ClipBrushSide, ClipLeaf, ClipMap, ClipMapBackend, ClipModel, ClipNode, ClipPlane,
-    IbspClipData,
+    INVALID_CLIP_PLANE, IbspClipData,
 };
 use crate::patch_collide::PatchCollide;
 
@@ -33,27 +33,34 @@ impl ClipMap {
         let nodes: Vec<ClipNode> = bsp
             .nodes
             .iter()
-            .map(|n| ClipNode {
-                plane_num: usize::try_from(n.plane).unwrap_or(0),
-                children: n.children,
-            })
-            .collect();
-
-        let brush_sides: Vec<ClipBrushSide> = bsp
-            .brush_sides
-            .iter()
-            .map(|bs| {
-                let plane_num = usize::try_from(bs.plane_num).unwrap_or(0);
-                let surface_flags = usize::try_from(bs.shader_num)
-                    .ok()
-                    .and_then(|idx| bsp.shaders.get(idx))
-                    .map_or(0, |s| s.surface_flags as u32);
-                ClipBrushSide {
-                    plane_num,
-                    surface_flags,
+            .map(|n| {
+                let plane_num = usize::try_from(n.plane).unwrap_or(0);
+                let plane = planes.get(plane_num).copied().unwrap_or(INVALID_CLIP_PLANE);
+                ClipNode {
+                    plane,
+                    children: n.children,
                 }
             })
             .collect();
+
+        let mut brush_sides: Vec<ClipBrushSide> = Vec::with_capacity(bsp.brush_sides.len());
+        let mut side_plane_valid: Vec<bool> = Vec::with_capacity(bsp.brush_sides.len());
+        for bs in &bsp.brush_sides {
+            let plane_num = usize::try_from(bs.plane_num).unwrap_or(0);
+            let surface_flags = usize::try_from(bs.shader_num)
+                .ok()
+                .and_then(|idx| bsp.shaders.get(idx))
+                .map_or(0, |s| s.surface_flags as u32);
+            let (plane, valid) = match planes.get(plane_num) {
+                Some(&p) => (p, true),
+                None => (INVALID_CLIP_PLANE, false),
+            };
+            brush_sides.push(ClipBrushSide {
+                plane,
+                surface_flags,
+            });
+            side_plane_valid.push(valid);
+        }
 
         let brushes: Vec<ClipBrush> = bsp
             .brushes
@@ -63,26 +70,41 @@ impl ClipMap {
                     .ok()
                     .and_then(|idx| bsp.shaders.get(idx))
                     .map_or(0, |s| s.content_flags as u32);
-                // Malformed lumps may point past the side array; clamp so every later
-                // `brush_sides[first_side..first_side + num_sides]` slice stays in bounds.
+                // Malformed lumps may point past the side array or reference out-of-range planes;
+                // validate once here so trace-time inner loops need zero plane-table lookups.
                 let first_side = usize::try_from(b.first_side)
                     .unwrap_or(0)
                     .min(brush_sides.len());
                 let num_sides = usize::try_from(b.num_sides)
                     .unwrap_or(0)
                     .min(brush_sides.len().saturating_sub(first_side));
+                let all_planes_valid = side_plane_valid[first_side..first_side + num_sides]
+                    .iter()
+                    .all(|&v| v);
 
-                let (mins, maxs) = compute_brush_axial_bounds(
-                    &brush_sides[first_side..first_side + num_sides],
-                    &planes,
-                );
+                let (first_u32, count_u32, mins, maxs) = if all_planes_valid
+                    && let (Ok(first_u32), Ok(count_u32)) =
+                        (u32::try_from(first_side), u32::try_from(num_sides))
+                {
+                    let (mins, maxs) = compute_brush_axial_bounds(
+                        &brush_sides[first_side..first_side + num_sides],
+                    );
+                    (first_u32, count_u32, mins, maxs)
+                } else {
+                    (
+                        0,
+                        0,
+                        Vec3::splat(f32::NEG_INFINITY),
+                        Vec3::splat(f32::INFINITY),
+                    )
+                };
 
                 ClipBrush {
                     contents,
                     mins,
                     maxs,
-                    first_side,
-                    num_sides,
+                    first_side: first_u32,
+                    num_sides: count_u32,
                 }
             })
             .collect();
@@ -301,7 +323,6 @@ impl ClipMap {
 
         Self {
             backend: ClipMapBackend::Ibsp(Box::new(IbspClipData {
-                planes,
                 nodes,
                 leaves,
                 leaf_brushes,
@@ -320,14 +341,12 @@ impl ClipMap {
 ///
 /// Half-spaces or non-axial synthetic brushes retain `±INFINITY` on unbounded axes so
 /// broadphase checks remain exact and never falsely cull valid collisions.
-fn compute_brush_axial_bounds(sides: &[ClipBrushSide], planes: &[ClipPlane]) -> (Vec3, Vec3) {
+fn compute_brush_axial_bounds(sides: &[ClipBrushSide]) -> (Vec3, Vec3) {
     let mut mins = Vec3::splat(f32::NEG_INFINITY);
     let mut maxs = Vec3::splat(f32::INFINITY);
 
     for side in sides {
-        let Some(plane) = planes.get(side.plane_num) else {
-            continue;
-        };
+        let plane = &side.plane;
         if plane.normal == Vec3::X {
             maxs.x = maxs.x.min(plane.dist);
         } else if plane.normal == -Vec3::X {

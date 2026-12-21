@@ -332,13 +332,27 @@ pub fn sync_limbo_preview_system(
     }
 }
 
+fn limbo_preview_active_or_needs_cleanup(
+    screen: Option<Res<State<UiScreen>>>,
+    overlays: Res<UiOverlays>,
+    preview: Res<LimboPreview>,
+) -> bool {
+    let open = overlays.show_limbo && screen.is_some_and(|s| *s.get() == UiScreen::InGame);
+    (open && preview.wanted.is_some())
+        || preview.camera.is_some()
+        || preview.image.is_some()
+        || preview.root.is_some()
+}
+
 /// Bevy plugin for the limbo character preview.
 pub struct LimboPreviewPlugin;
 
 impl Plugin for LimboPreviewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LimboPreview>()
-            .add_systems(Update, sync_limbo_preview_system);
+        app.init_resource::<LimboPreview>().add_systems(
+            Update,
+            sync_limbo_preview_system.run_if(limbo_preview_active_or_needs_cleanup),
+        );
     }
 }
 

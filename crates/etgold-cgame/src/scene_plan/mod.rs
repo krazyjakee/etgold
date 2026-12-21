@@ -7,6 +7,7 @@
 //! validated with hard caps before any renderer or filesystem action runs.
 
 mod manifest;
+mod state;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -14,6 +15,12 @@ mod validate;
 
 pub use manifest::{
     SceneManifest, SceneManifestEntry, format_scene_shot_toml, vertical_fov_rad_to_et_fov_deg,
+};
+pub use state::{
+    MAX_BRUSH_TARGET_LEN, MAX_SCENE_BRUSH_OVERRIDES, SceneAvalancheState, SceneBrushOverride,
+    SceneEventState, SceneFogState, ScenePickupState, SceneScenarioTeam, SceneSpanState,
+    SceneTrainPosition, parse_avalanche_state_str, parse_cutscene_str, parse_span_state_str,
+    parse_train_position_str, validate_brush_target,
 };
 pub use types::{
     DEFAULT_SETTLE_FRAMES, MAX_CVAR_NAME_LEN, MAX_CVAR_VALUE_LEN, MAX_CVARS_PER_SCOPE,

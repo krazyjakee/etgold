@@ -93,6 +93,56 @@ fn write_ceiling_bounds_cols(dst: &mut [u8], bounds: Vec4) {
     write_f16_rgba(dst, Q3_SCENE_CEILING_COL + 1, [iw_hi, iw_lo, id_hi, id_lo]);
 }
 
+/// Staging buffer for in-place `render_queue.write_texture` uploads into
+/// [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`], avoiding `Assets<Image>::get_mut` re-extraction churn.
+#[derive(Resource, Debug)]
+pub struct Q3GlobalSceneTextureStaging {
+    bytes: Vec<u8>,
+    generation: u64,
+    use_gpu_queue: bool,
+}
+
+impl Default for Q3GlobalSceneTextureStaging {
+    fn default() -> Self {
+        Self {
+            bytes: Q3SharedUniforms::default().encode_scene_texture_bytes(),
+            generation: 0,
+            use_gpu_queue: false,
+        }
+    }
+}
+
+impl Q3GlobalSceneTextureStaging {
+    /// Enables or disables the `RenderApp` `render_queue.write_texture` upload path.
+    pub(crate) fn set_use_gpu_queue(&mut self, enabled: bool) {
+        self.use_gpu_queue = enabled;
+    }
+
+    #[inline]
+    pub(crate) const fn is_gpu_queue_enabled(&self) -> bool {
+        self.use_gpu_queue
+    }
+
+    fn stage_full(&mut self, bytes: Vec<u8>) {
+        self.bytes = bytes;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn patch_ceiling_bounds(&mut self, bounds: Vec4) {
+        let min_len = (Q3_SCENE_CEILING_COL + 2) * SCENE_TEX_BYTES_PER_PIXEL;
+        if self.bytes.len() >= min_len {
+            write_ceiling_bounds_cols(&mut self.bytes, bounds);
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// Latest staged generation and 512-byte texture payload for `ExtractSchedule`.
+    #[must_use]
+    pub(crate) fn staged(&self) -> (u64, &[u8]) {
+        (self.generation, &self.bytes)
+    }
+}
+
 /// Patches the `ceiling_bounds` columns (`50..52`) of [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`] in-place
 /// so `q3_enhanced.wgsl::q3_ceiling_taps` observes recentered `.egw` sky-ceiling bounds on the
 /// exact frame the ceiling texture pixels update, with zero per-material writes.
@@ -104,6 +154,23 @@ pub(crate) fn write_q3_global_scene_ceiling_bounds(images: &mut Assets<Image>, b
     {
         write_ceiling_bounds_cols(bytes, bounds);
     }
+}
+
+/// Queue-aware variant of [`write_q3_global_scene_ceiling_bounds`] that stages cols `50..52` for
+/// `render_queue.write_texture` when `RenderApp` is active instead of mutating `Assets<Image>`.
+pub(crate) fn write_q3_global_scene_ceiling_bounds_staged(
+    images: &mut Assets<Image>,
+    staging: Option<&mut Q3GlobalSceneTextureStaging>,
+    bounds: Vec4,
+) {
+    if images.contains(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE)
+        && let Some(staging) = staging
+        && staging.is_gpu_queue_enabled()
+    {
+        staging.patch_ceiling_bounds(bounds);
+        return;
+    }
+    write_q3_global_scene_ceiling_bounds(images, bounds);
 }
 
 /// Map- / view-global state shared by every [`Q3EnhancedMaterial`] via the single `64×1`
@@ -270,12 +337,23 @@ pub fn register_q3_global_scene_texture(app: &mut App) {
 pub struct Q3SharedUniformSync {
     shared: Q3SharedUniforms,
     /// Set when [`Q3SharedUniforms::night_q`] or [`Q3SharedUniforms::ceiling_bounds`] changed
-    /// since the last [`sync_shared_uniforms`].
+    /// since the last [`sync_shared_uniforms_with_staging`].
     scene_dirty: bool,
     initialized: bool,
     /// Whether `Q3_FLAG_FOG_PASS` materials currently carry `fog_volumes_active = 1`.
     has_fog_volumes_synced: bool,
     scratch: Vec<AssetId<Q3EnhancedMaterial>>,
+}
+
+#[cfg(test)]
+pub(super) fn sync_shared_uniforms(
+    sync: &mut Q3SharedUniformSync,
+    fog: Option<&GlobalFogState>,
+    render_cvars: Option<&RenderCvarState>,
+    materials: &mut Assets<Q3EnhancedMaterial>,
+    images: Option<&mut Assets<Image>>,
+) {
+    sync_shared_uniforms_with_staging(sync, fog, render_cvars, materials, images, None);
 }
 
 /// Refreshes the single shared scene-global texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]) from
@@ -286,12 +364,13 @@ pub struct Q3SharedUniformSync {
 /// calls and zero bind group rebuilds). Per-material `fog_volumes_active` is touched only when a
 /// map transitions between zero and non-zero localized fog volumes so
 /// [`Q3EnhancedKey::FOG_VOLUMES`] keeps non-fog-volume maps on the lean shader permutation.
-pub(super) fn sync_shared_uniforms(
+fn sync_shared_uniforms_with_staging(
     sync: &mut Q3SharedUniformSync,
     fog: Option<&GlobalFogState>,
     render_cvars: Option<&RenderCvarState>,
     materials: &mut Assets<Q3EnhancedMaterial>,
     images: Option<&mut Assets<Image>>,
+    staging: Option<&mut Q3GlobalSceneTextureStaging>,
 ) {
     let mut changed = std::mem::take(&mut sync.scene_dirty);
     // `r_wolffog 0` skips `RB_FogPass`.
@@ -346,7 +425,19 @@ pub(super) fn sync_shared_uniforms(
         && let Some(images) = images
     {
         let bytes = sync.shared.encode_scene_texture_bytes();
-        if let Some(mut image) = images.get_mut(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE) {
+        if !images.contains(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE) {
+            if let Some(st) = staging {
+                st.bytes.clone_from(&bytes);
+            }
+            let _ = images.insert(
+                &Q3_GLOBAL_SCENE_TEXTURE_HANDLE,
+                build_q3_global_scene_image(&sync.shared),
+            );
+        } else if let Some(st) = staging
+            && st.is_gpu_queue_enabled()
+        {
+            st.stage_full(bytes);
+        } else if let Some(mut image) = images.get_mut(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE) {
             image.data = Some(bytes);
         } else {
             let _ = images.insert(
@@ -399,7 +490,10 @@ pub fn update_q3_materials_system(
     fog: Option<Res<GlobalFogState>>,
     render_cvars: Option<Res<RenderCvarState>>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
-    mut images: Option<ResMut<Assets<Image>>>,
+    (mut images, mut scene_staging): (
+        Option<ResMut<Assets<Image>>>,
+        Option<ResMut<Q3GlobalSceneTextureStaging>>,
+    ),
     mut material_events: MessageReader<AssetEvent<Q3EnhancedMaterial>>,
     mut animations: ResMut<Q3MaterialAnimations>,
     mut scratch_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
@@ -437,12 +531,13 @@ pub fn update_q3_materials_system(
         }
     }
     if inputs_changed {
-        sync_shared_uniforms(
+        sync_shared_uniforms_with_staging(
             &mut shared,
             fog.as_deref(),
             render_cvars.as_deref(),
             &mut materials,
             images.as_deref_mut(),
+            scene_staging.as_deref_mut(),
         );
     }
     if shared.shared.has_fog_volumes() && !scratch_ids.is_empty() {

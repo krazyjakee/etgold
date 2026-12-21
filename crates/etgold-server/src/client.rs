@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use etgold_cvar::InfoString;
 use etgold_net::{
-    DownloadMessage, EntityState, EtGoldCapabilities, EtGoldServerMode, EtGoldUserInfo, Gamestate,
-    InlineAreaMask, MAX_MSGLEN, MAX_RELIABLE_COMMANDS, MsgWriter, NATIVE_MAX_GENTITIES, NetError,
-    NetSource, Netchan, PACKET_BACKUP, PACKET_MASK, ProtocolProfile, SemVer, Snapshot, UserCmd,
-    build_server_message_into, parse_userinfo_etgold, satisfies_etgold_min,
+    DownloadMessage, ENTITY_RAW_FIELDS, EntityState, EtGoldCapabilities, EtGoldServerMode,
+    EtGoldUserInfo, Gamestate, InlineAreaMask, MAX_MSGLEN, MAX_RELIABLE_COMMANDS, MsgWriter,
+    NATIVE_MAX_GENTITIES, NetError, NetSource, Netchan, PACKET_BACKUP, PACKET_MASK,
+    ProtocolProfile, SemVer, Snapshot, UserCmd, build_server_message_into,
+    build_server_message_with_raw_into, parse_userinfo_etgold, satisfies_etgold_min,
     truncate_reliable_command,
 };
 
@@ -116,6 +117,8 @@ pub struct ServerClient {
     pub rate_bps: u32,
     /// Outgoing snapshot ring indexed by `message_num & PACKET_MASK` for delta compression.
     pub snapshot_ring: Vec<Option<Snapshot>>,
+    /// Parallel pre-marshaled `[u32; ENTITY_RAW_FIELDS]` ring matching [`Self::snapshot_ring`].
+    pub(crate) snapshot_raw_ring: Vec<Vec<[u32; ENTITY_RAW_FIELDS]>>,
     /// Per-snapshot send timestamps indexed by `message_num & PACKET_MASK` for RTT measurement.
     pub snapshot_sent_at: [(i32, Instant); PACKET_BACKUP],
     /// Active `.pk3` download transfer, if any.
@@ -202,6 +205,7 @@ impl ServerClient {
             next_fragment_send_at: now,
             rate_bps,
             snapshot_ring: vec![None; PACKET_BACKUP],
+            snapshot_raw_ring: vec![Vec::new(); PACKET_BACKUP],
             snapshot_sent_at: [(-1, now); PACKET_BACKUP],
             download: None,
             timing_guard: ClientTimingGuard::new(0),
@@ -488,6 +492,50 @@ impl ServerClient {
             .filter(|s| s.message_num == delta_message)
     }
 
+    /// Split-borrow `interest_state` alongside read-only views of the delta-reference snapshot
+    /// (`delta_message`) and most-recently-sent snapshot (`interest_state.last_sent_snapshot_seq`)
+    /// from [`Self::snapshot_ring`] and [`Self::snapshot_raw_ring`].
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn interest_and_ring_refs(
+        &mut self,
+    ) -> (
+        &mut ClientInterestState,
+        Option<(&Snapshot, &[[u32; ENTITY_RAW_FIELDS]])>,
+        Option<(&[EntityState], &[[u32; ENTITY_RAW_FIELDS]])>,
+    ) {
+        let outgoing_seq = self.netchan.outgoing_sequence;
+        let old_ref = if self.force_no_delta || self.delta_message <= 0 {
+            None
+        } else {
+            let age = outgoing_seq.wrapping_sub(self.delta_message);
+            if age <= 0 || age as usize >= PACKET_BACKUP {
+                None
+            } else {
+                let idx = (self.delta_message as usize) & PACKET_MASK;
+                self.snapshot_ring[idx]
+                    .as_ref()
+                    .filter(|s| s.message_num == self.delta_message)
+                    .map(|s| (s, self.snapshot_raw_ring[idx].as_slice()))
+            }
+        };
+        let last_sent_ref = self.interest_state.last_sent_snapshot_seq.and_then(|seq| {
+            if seq <= 0 {
+                return None;
+            }
+            let idx = (seq as usize) & PACKET_MASK;
+            self.snapshot_ring[idx]
+                .as_ref()
+                .filter(|s| s.message_num == seq)
+                .map(|s| {
+                    (
+                        s.entities.as_slice(),
+                        self.snapshot_raw_ring[idx].as_slice(),
+                    )
+                })
+        });
+        (&mut self.interest_state, old_ref, last_sent_ref)
+    }
+
     /// Look up the delta reference snapshot matching `self.delta_message`, if valid and within
     /// `PACKET_BACKUP`.
     #[must_use]
@@ -505,6 +553,7 @@ impl ServerClient {
     /// be referenced by [`Self::delta_reference_snapshot`]), preserving heap capacity across ticks.
     pub fn take_reusable_snapshot_buffers(&mut self) -> (Vec<EntityState>, InlineAreaMask) {
         let idx = (self.netchan.outgoing_sequence as usize) & PACKET_MASK;
+        self.snapshot_raw_ring[idx].clear();
         match self.snapshot_ring[idx].take() {
             Some(mut old) => {
                 old.entities.clear();
@@ -565,6 +614,7 @@ impl ServerClient {
         if let Some(snap) = snapshot {
             let idx = (outgoing_seq as usize) & PACKET_MASK;
             self.snapshot_ring[idx] = Some(snap);
+            self.snapshot_raw_ring[idx].clear();
             if let Some(ts) = now {
                 self.record_snapshot_sent(outgoing_seq, ts);
             }
@@ -582,6 +632,104 @@ impl ServerClient {
             }
         }
         Ok(writer.as_bytes())
+    }
+
+    /// Build, XOR-scramble, and start paced Netchan transmission using pre-marshaled raw entity
+    /// fields (`write_snapshot_with_raw`), storing `(snap, snap_raw)` in the snapshot ring and
+    /// returning the displaced ring slot's cleared buffers for zero-allocation reuse next tick.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_paced_outbound_datagram_with_raw_into(
+        &mut self,
+        writer: &mut MsgWriter,
+        download: Option<&DownloadMessage>,
+        mut snapshot: Option<(Snapshot, Vec<[u32; ENTITY_RAW_FIELDS]>)>,
+        baselines: &[EntityState],
+        baselines_raw: &[[u32; ENTITY_RAW_FIELDS]],
+        now: Instant,
+        tx_buf: &mut Vec<u8>,
+    ) -> Result<(Vec<EntityState>, Vec<[u32; ENTITY_RAW_FIELDS]>), NetError> {
+        let outgoing_seq = self.netchan.outgoing_sequence;
+        if let Some((ref mut snap, _)) = snapshot {
+            snap.message_num = outgoing_seq;
+        }
+        {
+            let delta_ref_pair =
+                if snapshot.is_some() && !self.force_no_delta && self.delta_message > 0 {
+                    let age = outgoing_seq.wrapping_sub(self.delta_message);
+                    if age > 0 && (age as usize) < PACKET_BACKUP {
+                        let idx = (self.delta_message as usize) & PACKET_MASK;
+                        self.snapshot_ring[idx]
+                            .as_ref()
+                            .filter(|s| s.message_num == self.delta_message)
+                            .map(|s| (s, self.snapshot_raw_ring[idx].as_slice()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+            let can_use_raw = snapshot.as_ref().is_none_or(|(s, sr)| {
+                sr.len() == s.entities.len()
+                    && delta_ref_pair.is_none_or(|(old, or)| or.len() == old.entities.len())
+            });
+            let pending_iter = Self::pending_commands_iter(
+                &self.server_commands,
+                self.reliable_acknowledge,
+                self.reliable_sequence,
+            );
+            let client_cmds: &[Vec<u8>] = &self.client_commands;
+            if can_use_raw {
+                let snap_tuple = snapshot
+                    .as_ref()
+                    .map(|(s, sr)| (s, sr.as_slice(), delta_ref_pair, baselines_raw));
+                let _ = build_server_message_with_raw_into(
+                    writer,
+                    self.last_client_command,
+                    pending_iter,
+                    None,
+                    download,
+                    snap_tuple,
+                    self.challenge,
+                    outgoing_seq,
+                    self.profile,
+                    |seq| client_cmds[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_slice(),
+                )?;
+            } else {
+                let snap_tuple = snapshot
+                    .as_ref()
+                    .map(|(s, _)| (s, delta_ref_pair.map(|(old, _)| old), baselines));
+                let _ = build_server_message_into(
+                    writer,
+                    self.last_client_command,
+                    pending_iter,
+                    None,
+                    download,
+                    snap_tuple,
+                    self.challenge,
+                    outgoing_seq,
+                    self.profile,
+                    |seq| client_cmds[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_slice(),
+                )?;
+            }
+        }
+
+        self.reliable_sent = self.reliable_sequence;
+        let mut evicted_entities = Vec::new();
+        let mut evicted_raw = Vec::new();
+        if let Some((snap, snap_raw)) = snapshot {
+            let idx = (outgoing_seq as usize) & PACKET_MASK;
+            if let Some(mut prev) = self.snapshot_ring[idx].replace(snap) {
+                prev.entities.clear();
+                evicted_entities = prev.entities;
+            }
+            evicted_raw = std::mem::replace(&mut self.snapshot_raw_ring[idx], snap_raw);
+            evicted_raw.clear();
+            self.record_snapshot_sent(outgoing_seq, now);
+            self.force_no_delta = false;
+        }
+        self.netchan.transmit_into(writer.as_bytes(), tx_buf)?;
+        self.advance_rate_budget(tx_buf.len(), now);
+        Ok((evicted_entities, evicted_raw))
     }
 
     /// Build, XOR-scramble, and start paced Netchan transmission into reusable `writer` and
@@ -683,6 +831,9 @@ impl ServerClient {
         self.interest_state.clear();
         self.routed_sounds.clear();
         self.snapshot_ring.fill(None);
+        for raw_slot in &mut self.snapshot_raw_ring {
+            raw_slot.clear();
+        }
         for entry in &mut self.snapshot_sent_at {
             entry.0 = -1;
         }

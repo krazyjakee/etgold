@@ -252,7 +252,7 @@ pub(super) fn load_worker_threads_for_cores(total_cores: usize) -> usize {
 /// Mirrors the sized [`AsyncComputeTaskPool`] when initialized, or derives the same machine count
 /// from `std::thread::available_parallelism` in minimal/headless worlds without touching
 /// `ComputeTaskPool`.
-pub(super) fn load_worker_threads() -> usize {
+pub(in crate::render) fn load_worker_threads() -> usize {
     if let Some(pool) = AsyncComputeTaskPool::try_get() {
         return pool.thread_num().clamp(1, MAX_LOAD_WORKER_THREADS);
     }
@@ -273,7 +273,7 @@ pub(super) fn join_scoped<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T 
 ///
 /// Leaves Bevy's `ComputeTaskPool` 100% free for ECS systems and is safe to nest inside
 /// background map-load scopes without risking executor-ticker deadlocks or panics.
-pub(in crate::render::bsp_loader) fn parallel_map_chunks<T: Send, R: Send>(
+pub(in crate::render) fn parallel_map_chunks<T: Send, R: Send>(
     items: Vec<T>,
     max_workers: usize,
     f: impl Fn(Vec<T>) -> Vec<R> + Sync,

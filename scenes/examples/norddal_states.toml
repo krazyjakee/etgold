@@ -1,0 +1,134 @@
+# Multi-state event inspection scene for Norddal (`norddal`).
+#
+# Renders every key Norddal event state in a SINGLE client launch (zero map reloads):
+#   scripts/scene.sh scenes/examples/norddal_states.toml --sheet
+#
+# Or launch once in persistent watch + control mode to move cameras and toggle states live:
+#   scripts/scene.sh scenes/examples/norddal_states.toml --control /tmp/etgold.sock
+#   scripts/scene_ctl.py --sock /tmp/etgold.sock "state list"
+#   scripts/scene_ctl.py --sock /tmp/etgold.sock \
+#     -c "cam cutscene axis 3.5" -c "state cutscene axis 3.5" -c "state fog off" -c "shot overview_nofog"
+
+map = "norddal"
+preset = "etgold"
+width = 1280
+height = 720
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, s_volume = 0, con_notifytime = 0, con_numNotifies = 0 }
+
+[settle]
+frames = 18
+delay_secs = 0.0
+
+[time]
+fixed_step_ms = 16
+start_ms = 0
+seed = 1940
+
+# 1. Telegraph hut desk (models/norddal/telegraph_set.glb)
+[[shot]]
+name = "telegraph_hut_desk"
+pos = [2060.0, 6620.0, 588.0]
+look = [1995.0, 6731.0, 560.0]
+fov = 90
+
+# 2. Lower bridge office desk + countdown alarm lamp
+[[shot]]
+name = "lower_office_alarm"
+pos = [-90.0, 20.0, 1484.0]
+look = [3.0, 117.0, 1450.0]
+fov = 90
+
+  [shot.state]
+  countdown = 35.0
+
+# 3. Avalanche lookout interior
+[[shot]]
+name = "avalanche_lookout"
+pos = [6720.0, 7360.0, 2496.0]
+look = [6590.0, 7470.0, 2468.0]
+fov = 90
+
+# 4. North road before avalanche
+[[shot]]
+name = "north_road_clear"
+pos = [5632.0, 4100.0, 1880.0]
+look = [5632.0, 5376.0, 1620.0]
+fov = 90
+
+  [shot.state]
+  avalanche = "idle"
+  storm = false
+
+# 5. North road buried by avalanche drift (nd_drift visible)
+[[shot]]
+name = "north_road_buried"
+pos = [5632.0, 4100.0, 1880.0]
+look = [5632.0, 5376.0, 1620.0]
+fov = 90
+
+  [shot.state]
+  avalanche = "buried"
+  storm = false
+
+# 6. North road during blizzard storm + active avalanche slide
+[[shot]]
+name = "north_road_storm"
+pos = [5632.0, 4100.0, 1880.0]
+look = [5632.0, 5376.0, 1620.0]
+fov = 90
+
+  [shot.state]
+  avalanche = "sliding:0.5"
+  storm = 1.0
+
+# 7. Articulated train advanced to East bridgehead checkpoint (cp2)
+[[shot]]
+name = "train_bridgehead"
+pos = [1600.0, -1400.0, 2250.0]
+look = [0.0, 0.0, 1840.0]
+fov = 90
+
+  [shot.state]
+  train = "cp2"
+
+# 8. Axis train exit cutscene valley overview WITH storm fog
+[[shot]]
+name = "exit_overview_storm_fog"
+pos = [0.0, -4800.0, 2500.0]
+angles = [13.0, 90.0, 0.0]
+fov = 90
+
+  [shot.state]
+  cutscene = "axis:3.5"
+  storm = 1.0
+
+# 9. Axis train exit cutscene valley overview WITHOUT fog
+[[shot]]
+name = "exit_overview_clear"
+pos = [0.0, -4800.0, 2500.0]
+angles = [13.0, 90.0, 0.0]
+fov = 90
+
+  [shot.state]
+  cutscene = "axis:3.5"
+  fog = "off"
+
+# 10. Allied bridge collapse cutscene
+[[shot]]
+name = "bridge_collapse"
+pos = [0.0, -3900.0, 1840.0]
+angles = [6.0, 90.0, 0.0]
+fov = 90
+
+  [shot.state]
+  cutscene = "allies:3.2"
+
+# 11. South camp bonfire lit
+[[shot]]
+name = "south_camp_bonfire"
+pos = [8100.0, -10900.0, 790.0]
+look = [8448.0, -10496.0, 694.0]
+fov = 90
+
+  [shot.state]
+  fire = true

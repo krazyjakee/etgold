@@ -86,22 +86,15 @@ pub struct ContactShadowsSettings {
     pub ray_params: Vec4,
     /// `x` = base linear depth bias, `y` = raymarch step count (`<= 10`), `z/w` = reserved.
     pub bias_and_steps: Vec4,
-    /// Camera projection matrix (`clip_from_view`, infinite reverse-Z).
-    pub clip_from_view: Mat4,
-    /// Inverse projection matrix (`view_from_clip`) for view-space reconstruction.
-    pub view_from_clip: Mat4,
 }
 
-/// Resolves [`ContactShadowsSettings`] from an already-resolved [`EffectiveVisualLab`],
-/// optionally reusing `cached_view_from_clip` when the projection matrix is unchanged.
+/// Resolves [`ContactShadowsSettings`] from an already-resolved [`EffectiveVisualLab`].
 #[must_use]
 fn contact_shadows_from_effective(
     eff: EffectiveVisualLab,
     settings: &RenderSettings,
     runtime: &VisualLabRuntimeAssets,
     camera_transform: &GlobalTransform,
-    clip_from_view: Mat4,
-    cached_view_from_clip: Option<Mat4>,
 ) -> Option<ContactShadowsSettings> {
     if !eff.contact_shadows || !runtime.has_sun {
         return None;
@@ -110,19 +103,6 @@ fn contact_shadows_from_effective(
     if !profile.directional_shadows || settings.overrides.shadow_quality == Some(0) {
         return None;
     }
-    if !clip_from_view.is_finite() {
-        return None;
-    }
-    let view_from_clip = match cached_view_from_clip {
-        Some(inv) if inv.is_finite() => inv,
-        _ => {
-            let inv = clip_from_view.inverse();
-            if !inv.is_finite() {
-                return None;
-            }
-            inv
-        }
-    };
 
     let sun_dir_world = runtime.sun_dir_bevy.normalize_or(Vec3::Y);
     let sun_dir_view =
@@ -142,13 +122,10 @@ fn contact_shadows_from_effective(
             0.0,
             0.0,
         ),
-        clip_from_view,
-        view_from_clip,
     })
 }
 
-/// Cached inputs for [`sync_contact_shadows_system`] so unchanged frames skip
-/// `Mat4::inverse()` and `Quat::inverse()`.
+/// Cached inputs for [`sync_contact_shadows_system`] so unchanged frames skip `Quat::inverse()`.
 #[derive(Default)]
 pub struct ContactShadowsSyncCache {
     was_enabled: bool,
@@ -167,8 +144,6 @@ pub fn sync_contact_shadows_system(
     mut cameras: Query<
         (
             Entity,
-            Option<Ref<Camera>>,
-            Option<Ref<Projection>>,
             Option<Ref<GlobalTransform>>,
             Option<&mut ContactShadowsSettings>,
         ),
@@ -189,7 +164,7 @@ pub fn sync_contact_shadows_system(
         && settings.overrides.shadow_quality != Some(0);
 
     if !enabled {
-        for (entity, _, _, _, current) in &mut cameras {
+        for (entity, _, current) in &mut cameras {
             if current.is_some() {
                 commands.entity(entity).remove::<ContactShadowsSettings>();
             }
@@ -210,40 +185,16 @@ pub fn sync_contact_shadows_system(
     cache.was_enabled = true;
     cache.last_sun = Some((runtime.has_sun, sun_dir_world));
 
-    let default_proj = Projection::default();
-    for (entity, camera, projection, transform, current) in &mut cameras {
-        let camera_changed = camera.as_ref().is_some_and(|c| c.is_changed())
-            || projection.as_ref().is_some_and(|p| p.is_changed())
-            || transform.as_ref().is_some_and(|t| t.is_changed());
+    for (entity, transform, current) in &mut cameras {
+        let camera_changed = transform.as_ref().is_some_and(|t| t.is_changed());
         if !global_changed && !camera_changed && current.is_some() {
             continue;
         }
-        let clip_from_view = camera
-            .as_deref()
-            .map(Camera::clip_from_view)
-            .filter(|m| *m != Mat4::IDENTITY && m.is_finite())
-            .unwrap_or_else(|| {
-                projection
-                    .as_deref()
-                    .unwrap_or(&default_proj)
-                    .get_clip_from_view()
-            });
-        let cached_inv = current
-            .as_deref()
-            .filter(|cur| cur.clip_from_view == clip_from_view && cur.view_from_clip.is_finite())
-            .map(|cur| cur.view_from_clip);
         let tf = transform
             .as_deref()
             .copied()
             .unwrap_or(GlobalTransform::IDENTITY);
-        let want = contact_shadows_from_effective(
-            eff,
-            &settings,
-            &runtime,
-            &tf,
-            clip_from_view,
-            cached_inv,
-        );
+        let want = contact_shadows_from_effective(eff, &settings, &runtime, &tf);
         match (want, current) {
             (Some(next), Some(mut cur)) => {
                 if *cur != next {
@@ -577,12 +528,11 @@ mod tests {
             sun_dir_bevy: Vec3::NEG_Z,
             ..Default::default()
         };
-        let proj = Projection::default().get_clip_from_view();
 
         // Yaw +90 deg left: world -Z (sun) lies to the camera's +X (right).
         let cam_tf = GlobalTransform::from_rotation(Quat::from_rotation_y(FRAC_PI_2));
         let eff = cfg.effective(settings.preset, Some("oasis"));
-        let cs = contact_shadows_from_effective(eff, &settings, &runtime, &cam_tf, proj, None)
+        let cs = contact_shadows_from_effective(eff, &settings, &runtime, &cam_tf)
             .expect("contact shadows active");
         let sun_view = cs.sun_dir_view_and_strength.truncate();
         assert!(
@@ -592,13 +542,6 @@ mod tests {
         assert!(cs.sun_dir_view_and_strength.w > 0.0 && cs.sun_dir_view_and_strength.w <= 0.45);
         assert!(cs.bias_and_steps.y <= 10.0 && cs.bias_and_steps.y >= 1.0);
         assert!((cs.ray_params.w - CONTACT_SHADOW_VIEWMODEL_NEAR_DEPTH).abs() < 1e-6);
-        assert!((cs.clip_from_view * cs.view_from_clip).abs_diff_eq(Mat4::IDENTITY, 1e-4));
-
-        // Singular / non-finite projection is rejected cleanly (zero NaN/inf risk).
-        assert!(
-            contact_shadows_from_effective(eff, &settings, &runtime, &cam_tf, Mat4::ZERO, None)
-                .is_none()
-        );
     }
 
     #[test]

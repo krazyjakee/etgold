@@ -1,10 +1,13 @@
 //! Damage feedback systems: overlay spawn, hit sounds / kicks / sector flashes, VFS image
 //! loading, view blood and flash fire.
 
+use std::sync::Arc;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{CGameRenderEvent, HitEventKind};
 
@@ -396,38 +399,54 @@ pub(super) fn update_damage_feedback_system(
     }
 }
 
-/// Loads (or synthesizes fallbacks for) the blood splat, directional blood mist, low-health
-/// vignette, and on-fire overlay textures whenever the mounted VFS changes.
-pub(super) fn load_damage_overlay_images_system(
-    vfs: Option<Res<MapVfsResource>>,
-    mut overlay: ResMut<DamageOverlayImages>,
-    images: Option<ResMut<Assets<Image>>>,
-) {
-    let Some(mut images) = images else {
-        return;
-    };
-    let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
-    if overlay.initialized && source == overlay.source {
-        return;
-    }
-    if !overlay.initialized {
-        overlay.vignette = Some(images.add(procedural_vignette_image()));
-        overlay.hitmarker = Some(images.add(procedural_hitmarker_image()));
-        for sector in DamageSector::ALL {
-            overlay.sectors[sector.index()] =
-                Some(images.add(procedural_sector_flash_image(sector)));
-        }
-        overlay.initialized = true;
-    }
-    overlay.source = source;
-    overlay.blood = [None, None, None, None, None];
-    overlay.fire.clear();
+struct DamageOverlayDecodeOutput {
+    source: Option<u64>,
+    static_art: Option<(Image, Image, [Image; 8])>,
+    blood: [Image; 5],
+    fire: Vec<Image>,
+}
 
+#[derive(Resource, Default)]
+pub(super) struct DamageOverlayAsyncLoader {
+    task: Option<Task<DamageOverlayDecodeOutput>>,
+    in_flight_source: Option<Option<u64>>,
+}
+
+pub(super) fn should_load_damage_overlay_images(
+    vfs: Option<Res<MapVfsResource>>,
+    overlay: Res<DamageOverlayImages>,
+    images: Option<Res<Assets<Image>>>,
+    loader: Res<DamageOverlayAsyncLoader>,
+) -> bool {
+    if images.is_none() {
+        return false;
+    }
+    if loader.task.is_some() {
+        return true;
+    }
+    let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
+    !overlay.initialized || source != overlay.source
+}
+
+fn decode_damage_overlay_off_thread(
+    vfs: Option<Arc<etgold_vfs::Vfs>>,
+    source: Option<u64>,
+    build_static: bool,
+) -> DamageOverlayDecodeOutput {
+    let static_art = build_static.then(|| {
+        (
+            procedural_vignette_image(),
+            procedural_hitmarker_image(),
+            std::array::from_fn(|i| procedural_sector_flash_image(DamageSector::ALL[i])),
+        )
+    });
+    let mut blood_opt: [Option<Image>; 5] = [None, None, None, None, None];
+    let mut fire = Vec::new();
     if let Some(vfs) = vfs {
-        for (slot, path) in overlay.blood.iter_mut().zip(VIEW_BLOOD_IMAGES) {
-            *slot = crate::ui::vfs_assets::resolve_image_path(path, |p| vfs.vfs.exists(p))
-                .and_then(|resolved| {
-                    let bytes = vfs.vfs.read_bytes(&resolved).ok()?;
+        for (slot, path) in blood_opt.iter_mut().zip(VIEW_BLOOD_IMAGES) {
+            *slot = crate::ui::vfs_assets::resolve_image_path(path, |p| vfs.exists(p)).and_then(
+                |resolved| {
+                    let bytes = vfs.read_bytes(&resolved).ok()?;
                     let rgba = crate::ui::vfs_assets::decode_rgba(&bytes, &resolved)?;
                     let (w, h) = (rgba.width(), rgba.height());
                     let mut raw = rgba.into_raw();
@@ -444,18 +463,17 @@ pub(super) fn load_damage_overlay_images_system(
                         RenderAssetUsages::RENDER_WORLD,
                     );
                     image.sampler = ImageSampler::linear();
-                    Some(images.add(image))
-                });
+                    Some(image)
+                },
+            );
         }
         for i in 0..16 {
             let path = view_flash_fire_image(i);
-            let Some(rgba) =
-                crate::ui::vfs_assets::resolve_image_path(&path, |p| vfs.vfs.exists(p)).and_then(
-                    |resolved| {
-                        let bytes = vfs.vfs.read_bytes(&resolved).ok()?;
-                        crate::ui::vfs_assets::decode_rgba(&bytes, &resolved)
-                    },
-                )
+            let Some(rgba) = crate::ui::vfs_assets::resolve_image_path(&path, |p| vfs.exists(p))
+                .and_then(|resolved| {
+                    let bytes = vfs.read_bytes(&resolved).ok()?;
+                    crate::ui::vfs_assets::decode_rgba(&bytes, &resolved)
+                })
             else {
                 break;
             };
@@ -472,15 +490,87 @@ pub(super) fn load_damage_overlay_images_system(
                 RenderAssetUsages::RENDER_WORLD,
             );
             image.sampler = ImageSampler::linear();
-            overlay.fire.push(images.add(image));
+            fire.push(image);
         }
     }
-
     // Fill any missing `viewBloodBlend` frames with crisp organic procedural blood splatters.
-    for (idx, slot) in overlay.blood.iter_mut().enumerate() {
-        if slot.is_none() {
-            *slot = Some(images.add(procedural_view_blood_image(idx)));
+    let blood = std::array::from_fn(|idx| {
+        blood_opt[idx]
+            .take()
+            .unwrap_or_else(|| procedural_view_blood_image(idx))
+    });
+    DamageOverlayDecodeOutput {
+        source,
+        static_art,
+        blood,
+        fire,
+    }
+}
+
+fn commit_damage_overlay_output(
+    out: DamageOverlayDecodeOutput,
+    overlay: &mut DamageOverlayImages,
+    images: &mut Assets<Image>,
+) {
+    if let Some((vignette, hitmarker, sectors)) = out.static_art {
+        overlay.vignette = Some(images.add(vignette));
+        overlay.hitmarker = Some(images.add(hitmarker));
+        for (slot, img) in overlay.sectors.iter_mut().zip(sectors) {
+            *slot = Some(images.add(img));
         }
+        overlay.initialized = true;
+    }
+    overlay.source = out.source;
+    for (slot, img) in overlay.blood.iter_mut().zip(out.blood) {
+        *slot = Some(images.add(img));
+    }
+    overlay.fire.clear();
+    for img in out.fire {
+        overlay.fire.push(images.add(img));
+    }
+}
+
+/// Loads (or synthesizes fallbacks for) the blood splat, directional blood mist, low-health
+/// vignette, and on-fire overlay textures off-thread whenever the mounted VFS changes.
+pub(super) fn load_damage_overlay_images_system(
+    vfs: Option<Res<MapVfsResource>>,
+    mut overlay: ResMut<DamageOverlayImages>,
+    images: Option<ResMut<Assets<Image>>>,
+    mut loader: ResMut<DamageOverlayAsyncLoader>,
+) {
+    let Some(mut images) = images else {
+        return;
+    };
+    let source = vfs.as_ref().map(|v| v.vfs.active_layer_signature());
+    if let Some(task) = loader.task.as_mut() {
+        if let Some(out) = bevy::tasks::futures::check_ready(task) {
+            loader.task = None;
+            loader.in_flight_source = None;
+            if out.source == source {
+                commit_damage_overlay_output(out, &mut overlay, &mut images);
+                return;
+            }
+        } else if loader.in_flight_source == Some(source) {
+            return;
+        } else {
+            loader.task = None;
+            loader.in_flight_source = None;
+        }
+    }
+    if overlay.initialized && source == overlay.source {
+        return;
+    }
+    let build_static = !overlay.initialized;
+    let vfs_arc = vfs.as_ref().map(|v| Arc::clone(&v.vfs));
+    if let Some(pool) = AsyncComputeTaskPool::try_get() {
+        loader.in_flight_source = Some(source);
+        loader.task =
+            Some(pool.spawn(async move {
+                decode_damage_overlay_off_thread(vfs_arc, source, build_static)
+            }));
+    } else {
+        let out = decode_damage_overlay_off_thread(vfs_arc, source, build_static);
+        commit_damage_overlay_output(out, &mut overlay, &mut images);
     }
 }
 

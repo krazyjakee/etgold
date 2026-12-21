@@ -1,5 +1,7 @@
 //! Synchronous terrain tile mesh builders, placeholder eviction meshes, and billboard quads.
 
+use std::sync::Arc;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -62,7 +64,7 @@ pub fn build_terrain_tile_mesh_in_world(
     data: &EgwHeightfieldTileData,
     cdlod_level: u32,
     skirt_depth: f32,
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
 ) -> Mesh {
     build_terrain_tile_mesh_with_cutout(tile, data, cdlod_level, skirt_depth, world_tiles, None)
 }
@@ -76,7 +78,7 @@ pub fn build_terrain_tile_mesh_with_cutout(
     data: &EgwHeightfieldTileData,
     cdlod_level: u32,
     skirt_depth: f32,
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
     cutout_mask: Option<&EgwHeightfieldCutoutMask>,
 ) -> Mesh {
     build_terrain_tile_mesh_shared(
@@ -100,7 +102,7 @@ pub(super) fn build_styled_terrain_tile_mesh(
     data: &EgwHeightfieldTileData,
     cdlod_level: u32,
     style: TerrainTileStyle,
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
     cutout_mask: Option<&EgwHeightfieldCutoutMask>,
 ) -> Mesh {
     build_terrain_tile_mesh_shared(

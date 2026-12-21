@@ -111,6 +111,7 @@ impl Plugin for EtBridgePlugin {
             .init_resource::<MasterRefresh>()
             .init_resource::<auto_actions::AutoActionState>()
             .init_resource::<world::ZoomOverlayState>()
+            .init_resource::<scenario::ScenarioSceneActive>()
             .init_resource::<OfflinePlayer>()
             // Live-entity models share templates through the render cache; also present in
             // headless apps that run the bridge without the full render plugin.
@@ -130,11 +131,24 @@ impl Plugin for EtBridgePlugin {
             .add_systems(
                 Update,
                 (
-                    handle_vfs_path_confirmed_system,
-                    sync_graphics_preset_system.before(crate::render::sync_graphics_cvars_system),
-                    sync_visual_preset_cvar_system.before(sync_graphics_preset_system),
-                    handle_browser_and_match_actions_system.before(CmdSystems::Execute),
+                    handle_vfs_path_confirmed_system.run_if(on_message::<EtDataPathConfirmedEvent>),
+                    sync_graphics_preset_system
+                        .before(crate::render::sync_graphics_cvars_system)
+                        .run_if(on_message::<GraphicsPresetChangedEvent>),
+                    sync_visual_preset_cvar_system
+                        .before(sync_graphics_preset_system)
+                        .run_if(resource_exists_and_changed::<CvarStore>),
+                    handle_browser_and_match_actions_system
+                        .before(CmdSystems::Execute)
+                        .run_if(
+                            on_message::<ServerBrowserActionEvent>
+                                .or_eager(on_message::<LimboActionEvent>)
+                                .or_eager(on_message::<VoteActionEvent>)
+                                .or_eager(on_message::<ChatSubmitEvent>),
+                        ),
                     sync_limbo_server_game_system,
+                    cgame_cmds::sync_cgame_spawn_points_system
+                        .run_if(resource_changed::<ClientGameSession>),
                     // Same frame as the renderer's map load and `MapCollision` refresh, so a
                     // map resident from an earlier load is never taken for the requested one.
                     net_loop::finish_loading_system
@@ -151,11 +165,12 @@ impl Plugin for EtBridgePlugin {
             .add_systems(
                 Update,
                 (
-                    handle_bridge_local_commands_system,
-                    handle_scene_shot_command_system,
-                    cgame_cmds::handle_cgame_commands_system,
+                    handle_bridge_local_commands_system.run_if(on_message::<LocalCommandEvent>),
+                    handle_scene_shot_command_system.run_if(on_message::<LocalCommandEvent>),
+                    cgame_cmds::handle_cgame_commands_system
+                        .run_if(on_message::<LocalCommandEvent>),
                     crate::ui::scoreboard::request_scores_system,
-                    forward_commands_to_server_system,
+                    forward_commands_to_server_system.run_if(on_message::<ForwardToServerCommand>),
                 )
                     .chain()
                     .after(CmdSystems::Execute),
@@ -170,7 +185,7 @@ impl Plugin for EtBridgePlugin {
                     net_loop::route_cgame_output_system,
                     viewmodels::sync_view_models_system,
                     world::sync_live_entities_system,
-                    scenario::sync_scene,
+                    scenario::sync_scene.run_if(scenario::should_sync_scene),
                     world::spin_offline_brushes_system,
                     world::sync_live_camera_system,
                 )

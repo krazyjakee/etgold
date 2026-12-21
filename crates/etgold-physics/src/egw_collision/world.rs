@@ -275,11 +275,59 @@ impl EgwCollisionWorld {
         maxs: Vec3,
         mut visit: impl FnMut([Vec3; 3], u32),
     ) {
-        if !mins.is_finite() || !maxs.is_finite() {
+        if !mins.is_finite()
+            || !maxs.is_finite()
+            || self.heightfields.is_empty()
+            || mins.x > maxs.x
+            || mins.y > maxs.y
+            || mins.z > maxs.z
+        {
             return;
         }
-        for hf in &self.heightfields {
-            hf.for_each_triangle_in_box(mins, maxs, &mut visit);
+        let Some((c0, c1, r0, r1)) = self.grid.cell_range(mins.x, mins.y, maxs.x, maxs.y) else {
+            return;
+        };
+        if c0 == c1 && r0 == r1 {
+            let cell_idx = r0 * self.grid.cols + c0;
+            for &raw_t in self.grid.tile_slice(cell_idx) {
+                if let Some(hf) = self.heightfields.get(raw_t as usize) {
+                    hf.for_each_triangle_in_box(mins, maxs, &mut visit);
+                }
+            }
+            return;
+        }
+
+        let num_tiles = self.heightfields.len();
+        let mut stack_seen = [0_u64; 4];
+        let mut heap_seen = if num_tiles > 256 {
+            vec![false; num_tiles]
+        } else {
+            Vec::new()
+        };
+        for r in r0..=r1 {
+            let row_base = r * self.grid.cols;
+            for c in c0..=c1 {
+                for &raw_t in self.grid.tile_slice(row_base + c) {
+                    let t_idx = raw_t as usize;
+                    let Some(hf) = self.heightfields.get(t_idx) else {
+                        continue;
+                    };
+                    if num_tiles <= 256 {
+                        let word = &mut stack_seen[t_idx >> 6];
+                        let bit = 1_u64 << (t_idx & 63);
+                        if (*word & bit) != 0 {
+                            continue;
+                        }
+                        *word |= bit;
+                    } else {
+                        if heap_seen[t_idx] {
+                            continue;
+                        }
+                        heap_seen[t_idx] = true;
+                    }
+                    hf.for_each_triangle_in_box(mins, maxs, &mut visit);
+                }
+            }
         }
     }
 }
@@ -484,6 +532,10 @@ impl CollisionWorld for EgwCollisionWorld {
 
     fn box_leafnums(&self, mins: Vec3, maxs: Vec3, max_leaves: usize) -> Vec<usize> {
         self.box_leafnums_internal(mins, maxs, max_leaves)
+    }
+
+    fn box_leafnums_into(&self, mins: Vec3, maxs: Vec3, max_leaves: usize, out: &mut Vec<usize>) {
+        self.box_leafnums_into_internal(mins, maxs, max_leaves, out);
     }
 
     fn leaf_cluster(&self, _leaf_num: usize) -> i32 {

@@ -122,17 +122,21 @@ impl TextureCache {
             .flatten();
 
         let has_normal = self.normals.contains_key(&base_key)
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|p| p.normals.contains_key(&base_key))
             || disk_dir.is_some_and(|dir| {
                 let key = self.normal_disk_cache_key(None, &base_key, material_class);
                 disk_cache_entry_exists(dir, &key)
             });
+        let r_key = roughness_key(base_key.clone(), base_roughness, metallic, material_class);
         let has_rough = !want_rough
-            || self.roughness.contains_key(&roughness_key(
-                base_key.clone(),
-                base_roughness,
-                metallic,
-                material_class,
-            ))
+            || self.roughness.contains_key(&r_key)
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|p| p.roughness.contains_key(&r_key))
             || disk_dir.is_some_and(|dir| {
                 let key = self.roughness_disk_cache_key(
                     None,
@@ -145,6 +149,10 @@ impl TextureCache {
             });
         let has_height = !want_height
             || self.heights.contains_key(&base_key)
+            || self
+                .parent
+                .as_deref()
+                .is_some_and(|p| p.heights.contains_key(&base_key))
             || disk_dir.is_some_and(|dir| {
                 let key = self.height_disk_cache_key(None, &base_key);
                 disk_cache_entry_exists(dir, &key)
@@ -186,6 +194,29 @@ impl TextureCache {
                 .flatten();
             if let Some(reg) = reg {
                 self.pending_stream_entries.push(reg);
+            }
+            return Some(handle);
+        }
+        if let Some(parent_cached) = self
+            .parent
+            .as_deref()
+            .and_then(|p| p.normals.get(&base_key))
+        {
+            let handle = parent_cached.handle.clone();
+            let reg = self
+                .streaming_enabled
+                .then(|| parent_cached.stream_reg.clone())
+                .flatten();
+            let touched = (parent_cached.generation != generation).then(|| {
+                let mut entry = parent_cached.clone();
+                entry.generation = generation;
+                entry
+            });
+            if let Some(reg) = reg {
+                self.pending_stream_entries.push(reg);
+            }
+            if let Some(entry) = touched {
+                self.normals.insert(base_key, entry);
             }
             return Some(handle);
         }
@@ -289,7 +320,14 @@ impl TextureCache {
                     &owned_pyramid
                 }
             };
-            if self.multiscale_normals && want_height && !self.heights.contains_key(&base_key) {
+            if self.multiscale_normals
+                && want_height
+                && !self.heights.contains_key(&base_key)
+                && !self
+                    .parent
+                    .as_deref()
+                    .is_some_and(|p| p.heights.contains_key(&base_key))
+            {
                 let height_cache_key = self
                     .disk_cache_dir
                     .as_ref()
@@ -419,6 +457,29 @@ impl TextureCache {
             }
             return Some(handle);
         }
+        if let Some(parent_cached) = self
+            .parent
+            .as_deref()
+            .and_then(|p| p.heights.get(&base_key))
+        {
+            let handle = parent_cached.handle.clone();
+            let reg = self
+                .streaming_enabled
+                .then(|| parent_cached.stream_reg.clone())
+                .flatten();
+            let touched = (parent_cached.generation != generation).then(|| {
+                let mut entry = parent_cached.clone();
+                entry.generation = generation;
+                entry
+            });
+            if let Some(reg) = reg {
+                self.pending_stream_entries.push(reg);
+            }
+            if let Some(entry) = touched {
+                self.heights.insert(base_key, entry);
+            }
+            return Some(handle);
+        }
 
         let height_cache_key = self
             .disk_cache_dir
@@ -541,6 +602,30 @@ impl TextureCache {
                 .flatten();
             if let Some(reg) = reg {
                 self.pending_stream_entries.push(reg);
+            }
+            return Some((handle, has_m));
+        }
+        if let Some(parent_cached) = self
+            .parent
+            .as_deref()
+            .and_then(|p| p.roughness.get(&cache_key))
+        {
+            let handle = parent_cached.handle.clone();
+            let has_m = parent_cached.has_authored_metallic;
+            let reg = self
+                .streaming_enabled
+                .then(|| parent_cached.stream_reg.clone())
+                .flatten();
+            let touched = (parent_cached.generation != generation).then(|| {
+                let mut entry = parent_cached.clone();
+                entry.generation = generation;
+                entry
+            });
+            if let Some(reg) = reg {
+                self.pending_stream_entries.push(reg);
+            }
+            if let Some(entry) = touched {
+                self.roughness.insert(cache_key, entry);
             }
             return Some((handle, has_m));
         }

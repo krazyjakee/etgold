@@ -19,6 +19,7 @@ use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::ecs::system::SystemParam;
+use bevy::math::Affine3A;
 use bevy::post_process::bloom::bloom;
 use bevy::prelude::*;
 use bevy::render::extract_component::{
@@ -168,12 +169,12 @@ struct HeatCandidate {
 }
 
 /// Projects one 3D [`HeatCandidate`] into screen-space plume parameters `(score, plume_uv,
-/// plume_depth)` for `camera_tf` and `projection`, returning `None` if behind the camera,
-/// out of range, or off-screen.
+/// plume_depth)` for `view_from_world` (`camera_tf.affine().inverse()`) and `clip_from_view`,
+/// returning `None` if behind the camera, out of range, or off-screen.
 #[must_use]
 fn project_heat_plume(
     candidate: HeatCandidate,
-    camera_tf: &GlobalTransform,
+    view_from_world: Affine3A,
     clip_from_view: Mat4,
     aspect: f32,
 ) -> Option<(f32, Vec4, Vec4)> {
@@ -181,7 +182,7 @@ fn project_heat_plume(
         return None;
     }
     let anchor = candidate.pos + Vec3::Y * (candidate.world_height * 0.45);
-    let view_pos = camera_tf.affine().inverse().transform_point3(anchor);
+    let view_pos = view_from_world.transform_point3(anchor);
     // Bevy camera looks down `-Z`; reject sources behind or inside the near plane.
     let linear_depth = -view_pos.z;
     if !linear_depth.is_finite() || linear_depth < 24.0 || linear_depth > MAX_THERMAL_PLUME_DIST {
@@ -235,14 +236,18 @@ fn project_heat_plume(
 /// Computes the screen-space Y UV (`0..1`, top-down) where the camera's world horizontal plane
 /// intersects the viewport, used to center distant desert horizon shimmer.
 #[must_use]
-fn camera_horizon_uv_y(camera_tf: &GlobalTransform, clip_from_view: Mat4) -> f32 {
+fn camera_horizon_uv_y(
+    camera_tf: &GlobalTransform,
+    view_from_world: Affine3A,
+    clip_from_view: Mat4,
+) -> f32 {
     let forward = *camera_tf.forward();
     let horiz = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
     if horiz == Vec3::ZERO {
         return 0.5;
     }
     let far_world = camera_tf.translation() + horiz * 1000.0;
-    let view_pos = camera_tf.affine().inverse().transform_point3(far_world);
+    let view_pos = view_from_world.transform_point3(far_world);
     if view_pos.z >= -1.0 {
         return 0.5;
     }
@@ -458,6 +463,7 @@ pub fn sync_thermal_shimmer_system(
             continue;
         }
         let (near_plane, aspect) = projection_near_and_aspect(projection, clip_from_view);
+        let view_from_world = cam_tf.affine().inverse();
 
         // Project top-K most prominent visible plumes (combat/entity heat + PVS-visible static fire
         // lights).
@@ -466,7 +472,8 @@ pub fn sync_thermal_shimmer_system(
         let mut count = 0usize;
 
         let mut push_candidate = |cand: HeatCandidate| {
-            let Some((score, uv, depth)) = project_heat_plume(cand, cam_tf, clip_from_view, aspect)
+            let Some((score, uv, depth)) =
+                project_heat_plume(cand, view_from_world, clip_from_view, aspect)
             else {
                 return;
             };
@@ -534,7 +541,7 @@ pub fn sync_thermal_shimmer_system(
             plume_uv[i] = ranked[i].1;
             plume_depth[i] = ranked[i].2;
         }
-        let horizon_y = camera_horizon_uv_y(cam_tf, clip_from_view);
+        let horizon_y = camera_horizon_uv_y(cam_tf, view_from_world, clip_from_view);
 
         let next = ThermalShimmerPost {
             params: Vec4::new(t, count as f32, horizon_strength, near_plane),
@@ -848,6 +855,7 @@ mod tests {
     #[test]
     fn project_heat_plume_rejects_behind_camera_and_projects_in_front() {
         let cam_tf = GlobalTransform::from_translation(Vec3::ZERO);
+        let view_from_world = cam_tf.affine().inverse();
         let proj = PerspectiveProjection {
             fov: std::f32::consts::FRAC_PI_2,
             aspect_ratio: 16.0 / 9.0,
@@ -864,7 +872,10 @@ mod tests {
             strength: 0.9,
             speed: 1.0,
         };
-        assert!(project_heat_plume(behind, &cam_tf, clip_from_view, proj.aspect_ratio).is_none());
+        assert!(
+            project_heat_plume(behind, view_from_world, clip_from_view, proj.aspect_ratio)
+                .is_none()
+        );
 
         let ahead = HeatCandidate {
             pos: Vec3::new(0.0, -36.0, -240.0),
@@ -874,7 +885,7 @@ mod tests {
             speed: 1.2,
         };
         let (score, uv, depth) =
-            project_heat_plume(ahead, &cam_tf, clip_from_view, proj.aspect_ratio)
+            project_heat_plume(ahead, view_from_world, clip_from_view, proj.aspect_ratio)
                 .expect("plume in front of camera projects");
         assert!(score > 0.0);
         assert!((uv.x - 0.5).abs() < 0.05);

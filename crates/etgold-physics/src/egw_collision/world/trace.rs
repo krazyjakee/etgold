@@ -187,95 +187,160 @@ impl EgwCollisionWorld {
                 };
                 if let Some((c0, c1, r0, r1)) = self.grid.cell_range(qmin.x, qmin.y, qmax.x, qmax.y)
                 {
-                    EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
-                        let cc = checks.begin_trace(
-                            self.brushes.len(),
-                            self.heightfields.len(),
-                            self.bsp_prefabs.len(),
-                        );
-                        'cells: for r in r0..=r1 {
-                            let row_base = r * self.grid.cols;
-                            for c in c0..=c1 {
-                                let cell_idx = row_base + c;
-                                for &raw_b in self.grid.brush_slice(cell_idx) {
-                                    let b_idx = raw_b as usize;
-                                    let Some(brush) = self.brushes.get(b_idx) else {
-                                        continue;
-                                    };
-                                    if (brush.contents & tw.brush_mask) == 0
-                                        || !checks.mark_brush(b_idx, cc)
-                                    {
-                                        continue;
-                                    }
-                                    test_box_in_brush(brush, &self.brush_sides, &tw, &mut trace);
-                                    if trace.all_solid {
-                                        break 'cells;
-                                    }
-                                }
+                    if c0 == c1 && r0 == r1 {
+                        let cell_idx = r0 * self.grid.cols + c0;
+                        for &raw_b in self.grid.brush_slice(cell_idx) {
+                            let Some(brush) = self.brushes.get(raw_b as usize) else {
+                                continue;
+                            };
+                            if (brush.contents & tw.brush_mask) == 0 {
+                                continue;
+                            }
+                            test_box_in_brush(brush, &self.brush_sides, &tw, &mut trace);
+                            if trace.all_solid {
+                                break;
+                            }
+                        }
 
-                                if (CONTENTS_SOLID & tw.brush_mask) != 0 {
-                                    for &raw_t in self.grid.tile_slice(cell_idx) {
-                                        let t_idx = raw_t as usize;
-                                        let Some(tile) = self.heightfields.get(t_idx) else {
+                        if !trace.all_solid && (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                            for &raw_t in self.grid.tile_slice(cell_idx) {
+                                let Some(tile) = self.heightfields.get(raw_t as usize) else {
+                                    continue;
+                                };
+                                tile.position_test(&tw, &mut trace);
+                                if trace.all_solid {
+                                    break;
+                                }
+                            }
+                        }
+
+                        if !trace.all_solid
+                            && let Some(pq) = &mut prefab_query
+                        {
+                            for &raw_p in self.grid.prefab_slice(cell_idx) {
+                                let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) else {
+                                    continue;
+                                };
+                                if let Some(candidate) = prefab.trace_with_query(pq)
+                                    && merge_prefab_candidate(candidate, &mut trace, pq)
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
+                            let cc = checks.begin_trace(
+                                self.brushes.len(),
+                                self.heightfields.len(),
+                                self.bsp_prefabs.len(),
+                            );
+                            'cells: for r in r0..=r1 {
+                                let row_base = r * self.grid.cols;
+                                for c in c0..=c1 {
+                                    let cell_idx = row_base + c;
+                                    for &raw_b in self.grid.brush_slice(cell_idx) {
+                                        let b_idx = raw_b as usize;
+                                        let Some(brush) = self.brushes.get(b_idx) else {
                                             continue;
                                         };
-                                        if !checks.mark_tile(t_idx, cc) {
+                                        if (brush.contents & tw.brush_mask) == 0
+                                            || !checks.mark_brush(b_idx, cc)
+                                        {
                                             continue;
                                         }
-                                        tile.position_test(&tw, &mut trace);
+                                        test_box_in_brush(
+                                            brush,
+                                            &self.brush_sides,
+                                            &tw,
+                                            &mut trace,
+                                        );
                                         if trace.all_solid {
                                             break 'cells;
                                         }
                                     }
-                                }
 
-                                if let Some(pq) = &mut prefab_query {
-                                    for &raw_p in self.grid.prefab_slice(cell_idx) {
-                                        let p_idx = raw_p as usize;
-                                        let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
-                                            continue;
-                                        };
-                                        if !checks.mark_prefab(p_idx, cc) {
-                                            continue;
+                                    if (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                                        for &raw_t in self.grid.tile_slice(cell_idx) {
+                                            let t_idx = raw_t as usize;
+                                            let Some(tile) = self.heightfields.get(t_idx) else {
+                                                continue;
+                                            };
+                                            if !checks.mark_tile(t_idx, cc) {
+                                                continue;
+                                            }
+                                            tile.position_test(&tw, &mut trace);
+                                            if trace.all_solid {
+                                                break 'cells;
+                                            }
                                         }
-                                        if let Some(candidate) = prefab.trace_with_query(pq)
-                                            && merge_prefab_candidate(candidate, &mut trace, pq)
-                                        {
-                                            break 'cells;
+                                    }
+
+                                    if let Some(pq) = &mut prefab_query {
+                                        for &raw_p in self.grid.prefab_slice(cell_idx) {
+                                            let p_idx = raw_p as usize;
+                                            let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
+                                                continue;
+                                            };
+                                            if !checks.mark_prefab(p_idx, cc) {
+                                                continue;
+                                            }
+                                            if let Some(candidate) = prefab.trace_with_query(pq)
+                                                && merge_prefab_candidate(candidate, &mut trace, pq)
+                                            {
+                                                break 'cells;
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    });
+                        });
+                    }
                 }
             } else if self.grid.cols > 0 && self.grid.rows > 0 {
                 let dda_half_ext = prefab_query.as_ref().map_or(tw.half_ext, |pq| {
                     tw.half_ext
                         .max(pq.dda_half_ext(self.grid.has_rotated_prefabs))
                 });
-                EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
-                    let cc = checks.begin_trace(
-                        self.brushes.len(),
-                        self.heightfields.len(),
-                        self.bsp_prefabs.len(),
-                    );
+                let sweep_min = tw.start.min(tw.end) - dda_half_ext;
+                let sweep_max = tw.start.max(tw.end) + dda_half_ext;
+                if let Some((c0, c1, r0, r1)) =
                     self.grid
-                        .dda_traverse(&tw, dda_half_ext, trace.fraction, |cell_idx| {
-                            for &raw_b in self.grid.brush_slice(cell_idx) {
-                                let b_idx = raw_b as usize;
-                                let Some(brush) = self.brushes.get(b_idx) else {
+                        .cell_range(sweep_min.x, sweep_min.y, sweep_max.x, sweep_max.y)
+                {
+                    if c0 == c1 && r0 == r1 {
+                        let cell_idx = r0 * self.grid.cols + c0;
+                        let mut abort = false;
+                        for &raw_b in self.grid.brush_slice(cell_idx) {
+                            let Some(brush) = self.brushes.get(raw_b as usize) else {
+                                continue;
+                            };
+                            if (brush.contents & tw.brush_mask) == 0 {
+                                continue;
+                            }
+                            let old_frac = trace.fraction;
+                            trace_through_brush(brush, &self.brush_sides, &tw, &mut trace);
+                            if trace.fraction == 0.0 {
+                                abort = true;
+                                break;
+                            }
+                            if trace.fraction < old_frac
+                                && let Some(pq) = &mut prefab_query
+                            {
+                                pq.tighten(trace.fraction);
+                            }
+                        }
+
+                        if !abort && (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                            for &raw_t in self.grid.tile_slice(cell_idx) {
+                                let Some(tile) = self.heightfields.get(raw_t as usize) else {
                                     continue;
                                 };
-                                if (brush.contents & tw.brush_mask) == 0
-                                    || !checks.mark_brush(b_idx, cc)
-                                {
-                                    continue;
-                                }
                                 let old_frac = trace.fraction;
-                                trace_through_brush(brush, &self.brush_sides, &tw, &mut trace);
+                                tile.trace(&tw, &mut trace);
                                 if trace.fraction == 0.0 {
-                                    return -1.0;
+                                    abort = true;
+                                    break;
                                 }
                                 if trace.fraction < old_frac
                                     && let Some(pq) = &mut prefab_query
@@ -283,49 +348,100 @@ impl EgwCollisionWorld {
                                     pq.tighten(trace.fraction);
                                 }
                             }
+                        }
 
-                            if (CONTENTS_SOLID & tw.brush_mask) != 0 {
-                                for &raw_t in self.grid.tile_slice(cell_idx) {
-                                    let t_idx = raw_t as usize;
-                                    let Some(tile) = self.heightfields.get(t_idx) else {
-                                        continue;
-                                    };
-                                    if !checks.mark_tile(t_idx, cc) {
-                                        continue;
-                                    }
-                                    let old_frac = trace.fraction;
-                                    tile.trace(&tw, &mut trace);
-                                    if trace.fraction == 0.0 {
-                                        return -1.0;
-                                    }
-                                    if trace.fraction < old_frac
-                                        && let Some(pq) = &mut prefab_query
-                                    {
-                                        pq.tighten(trace.fraction);
-                                    }
+                        if !abort && let Some(pq) = &mut prefab_query {
+                            for &raw_p in self.grid.prefab_slice(cell_idx) {
+                                let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) else {
+                                    continue;
+                                };
+                                if let Some(candidate) = prefab.trace_with_query(pq)
+                                    && merge_prefab_candidate(candidate, &mut trace, pq)
+                                {
+                                    break;
                                 }
                             }
-
-                            if let Some(pq) = &mut prefab_query {
-                                for &raw_p in self.grid.prefab_slice(cell_idx) {
-                                    let p_idx = raw_p as usize;
-                                    let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
-                                        continue;
-                                    };
-                                    if !checks.mark_prefab(p_idx, cc) {
-                                        continue;
+                        }
+                    } else {
+                        EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
+                            let cc = checks.begin_trace(
+                                self.brushes.len(),
+                                self.heightfields.len(),
+                                self.bsp_prefabs.len(),
+                            );
+                            self.grid
+                                .dda_traverse(&tw, dda_half_ext, trace.fraction, |cell_idx| {
+                                    for &raw_b in self.grid.brush_slice(cell_idx) {
+                                        let b_idx = raw_b as usize;
+                                        let Some(brush) = self.brushes.get(b_idx) else {
+                                            continue;
+                                        };
+                                        if (brush.contents & tw.brush_mask) == 0
+                                            || !checks.mark_brush(b_idx, cc)
+                                        {
+                                            continue;
+                                        }
+                                        let old_frac = trace.fraction;
+                                        trace_through_brush(
+                                            brush,
+                                            &self.brush_sides,
+                                            &tw,
+                                            &mut trace,
+                                        );
+                                        if trace.fraction == 0.0 {
+                                            return -1.0;
+                                        }
+                                        if trace.fraction < old_frac
+                                            && let Some(pq) = &mut prefab_query
+                                        {
+                                            pq.tighten(trace.fraction);
+                                        }
                                     }
-                                    if let Some(candidate) = prefab.trace_with_query(pq)
-                                        && merge_prefab_candidate(candidate, &mut trace, pq)
-                                    {
-                                        return -1.0;
-                                    }
-                                }
-                            }
 
-                            trace.fraction
+                                    if (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                                        for &raw_t in self.grid.tile_slice(cell_idx) {
+                                            let t_idx = raw_t as usize;
+                                            let Some(tile) = self.heightfields.get(t_idx) else {
+                                                continue;
+                                            };
+                                            if !checks.mark_tile(t_idx, cc) {
+                                                continue;
+                                            }
+                                            let old_frac = trace.fraction;
+                                            tile.trace(&tw, &mut trace);
+                                            if trace.fraction == 0.0 {
+                                                return -1.0;
+                                            }
+                                            if trace.fraction < old_frac
+                                                && let Some(pq) = &mut prefab_query
+                                            {
+                                                pq.tighten(trace.fraction);
+                                            }
+                                        }
+                                    }
+
+                                    if let Some(pq) = &mut prefab_query {
+                                        for &raw_p in self.grid.prefab_slice(cell_idx) {
+                                            let p_idx = raw_p as usize;
+                                            let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
+                                                continue;
+                                            };
+                                            if !checks.mark_prefab(p_idx, cc) {
+                                                continue;
+                                            }
+                                            if let Some(candidate) = prefab.trace_with_query(pq)
+                                                && merge_prefab_candidate(candidate, &mut trace, pq)
+                                            {
+                                                return -1.0;
+                                            }
+                                        }
+                                    }
+
+                                    trace.fraction
+                                });
                         });
-                });
+                    }
+                }
             }
 
             if !self.grid.unbounded_brushes.is_empty() && !trace.all_solid && trace.fraction > 0.0 {
@@ -501,98 +617,122 @@ impl EgwCollisionWorld {
                 tw.half_ext
                     .max(pq.dda_half_ext(self.grid.has_rotated_prefabs))
             });
-            EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
-                let cc = checks.begin_trace(
-                    self.brushes.len(),
-                    self.heightfields.len(),
-                    self.bsp_prefabs.len(),
-                );
+            let sweep_min = tw.start.min(tw.end) - dda_half_ext;
+            let sweep_max = tw.start.max(tw.end) + dda_half_ext;
+            if let Some((c0, c1, r0, r1)) =
                 self.grid
-                    .dda_traverse(&tw, dda_half_ext, clear_fraction, |cell_idx| {
-                        for &raw_b in self.grid.brush_slice(cell_idx) {
-                            let b_idx = raw_b as usize;
-                            let Some(brush) = self.brushes.get(b_idx) else {
+                    .cell_range(sweep_min.x, sweep_min.y, sweep_max.x, sweep_max.y)
+            {
+                if c0 == c1 && r0 == r1 {
+                    let cell_idx = r0 * self.grid.cols + c0;
+                    for &raw_b in self.grid.brush_slice(cell_idx) {
+                        let Some(brush) = self.brushes.get(raw_b as usize) else {
+                            continue;
+                        };
+                        if (brush.contents & tw.brush_mask) == 0 {
+                            continue;
+                        }
+                        let mut tmp = TraceResult::clear(end);
+                        trace_through_brush(brush, &self.brush_sides, &tw, &mut tmp);
+                        if tmp.all_solid || tmp.start_solid {
+                            opaque_blocked = true;
+                            break;
+                        }
+                        if tmp.fraction < clear_fraction {
+                            let is_translucent = (tmp.contents & translucent_contents) != 0
+                                || (tmp.surface_flags & translucent_surface_flags) != 0;
+                            if !is_translucent {
+                                opaque_blocked = true;
+                                break;
+                            }
+                            saw_translucent = true;
+                        }
+                    }
+
+                    if !opaque_blocked && (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                        for &raw_t in self.grid.tile_slice(cell_idx) {
+                            let Some(tile) = self.heightfields.get(raw_t as usize) else {
                                 continue;
                             };
-                            if (brush.contents & tw.brush_mask) == 0
-                                || !checks.mark_brush(b_idx, cc)
-                            {
-                                continue;
-                            }
+                            let tile_opaque = (CONTENTS_SOLID & translucent_contents) == 0
+                                && (tile.all_surface_flags & translucent_surface_flags) == 0;
                             let mut tmp = TraceResult::clear(end);
-                            trace_through_brush(brush, &self.brush_sides, &tw, &mut tmp);
-                            if tmp.all_solid || tmp.start_solid {
-                                opaque_blocked = true;
-                                return -1.0;
-                            }
-                            if tmp.fraction < clear_fraction {
-                                let is_translucent = (tmp.contents & translucent_contents) != 0
-                                    || (tmp.surface_flags & translucent_surface_flags) != 0;
-                                if !is_translucent {
+                            if tile_opaque {
+                                tile.trace_early_exit(&tw, &mut tmp, clear_fraction);
+                                if tmp.all_solid || tmp.start_solid || tmp.fraction < clear_fraction
+                                {
                                     opaque_blocked = true;
-                                    return -1.0;
+                                    break;
                                 }
-                                saw_translucent = true;
+                            } else {
+                                tile.trace(&tw, &mut tmp);
+                                if tmp.all_solid || tmp.start_solid {
+                                    opaque_blocked = true;
+                                    break;
+                                }
+                                if tmp.fraction < clear_fraction {
+                                    if (tmp.surface_flags & translucent_surface_flags) == 0 {
+                                        opaque_blocked = true;
+                                        break;
+                                    }
+                                    saw_translucent = true;
+                                }
                             }
                         }
+                    }
 
-                        if (CONTENTS_SOLID & tw.brush_mask) != 0 {
-                            for &raw_t in self.grid.tile_slice(cell_idx) {
-                                let t_idx = raw_t as usize;
-                                let Some(tile) = self.heightfields.get(t_idx) else {
-                                    continue;
-                                };
-                                if !checks.mark_tile(t_idx, cc) {
-                                    continue;
+                    if !opaque_blocked && let Some(pq) = &mut prefab_query {
+                        for &raw_p in self.grid.prefab_slice(cell_idx) {
+                            let Some(prefab) = self.bsp_prefabs.get(raw_p as usize) else {
+                                continue;
+                            };
+                            if let Some(cand) = prefab.trace_with_query(pq) {
+                                if cand.all_solid || cand.start_solid {
+                                    opaque_blocked = true;
+                                    break;
                                 }
-                                let tile_opaque = (CONTENTS_SOLID & translucent_contents) == 0
-                                    && (tile.all_surface_flags & translucent_surface_flags) == 0;
-                                let mut tmp = TraceResult::clear(end);
-                                if tile_opaque {
-                                    tile.trace_early_exit(&tw, &mut tmp, clear_fraction);
-                                    if tmp.all_solid
-                                        || tmp.start_solid
-                                        || tmp.fraction < clear_fraction
-                                    {
+                                if cand.fraction < clear_fraction {
+                                    let is_translucent = (cand.contents & translucent_contents)
+                                        != 0
+                                        || (cand.surface_flags & translucent_surface_flags) != 0;
+                                    if !is_translucent {
                                         opaque_blocked = true;
-                                        return -1.0;
+                                        break;
                                     }
-                                } else {
-                                    tile.trace(&tw, &mut tmp);
+                                    saw_translucent = true;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
+                        let cc = checks.begin_trace(
+                            self.brushes.len(),
+                            self.heightfields.len(),
+                            self.bsp_prefabs.len(),
+                        );
+                        self.grid
+                            .dda_traverse(&tw, dda_half_ext, clear_fraction, |cell_idx| {
+                                for &raw_b in self.grid.brush_slice(cell_idx) {
+                                    let b_idx = raw_b as usize;
+                                    let Some(brush) = self.brushes.get(b_idx) else {
+                                        continue;
+                                    };
+                                    if (brush.contents & tw.brush_mask) == 0
+                                        || !checks.mark_brush(b_idx, cc)
+                                    {
+                                        continue;
+                                    }
+                                    let mut tmp = TraceResult::clear(end);
+                                    trace_through_brush(brush, &self.brush_sides, &tw, &mut tmp);
                                     if tmp.all_solid || tmp.start_solid {
                                         opaque_blocked = true;
                                         return -1.0;
                                     }
                                     if tmp.fraction < clear_fraction {
-                                        if (tmp.surface_flags & translucent_surface_flags) == 0 {
-                                            opaque_blocked = true;
-                                            return -1.0;
-                                        }
-                                        saw_translucent = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        if let Some(pq) = &mut prefab_query {
-                            for &raw_p in self.grid.prefab_slice(cell_idx) {
-                                let p_idx = raw_p as usize;
-                                let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
-                                    continue;
-                                };
-                                if !checks.mark_prefab(p_idx, cc) {
-                                    continue;
-                                }
-                                if let Some(cand) = prefab.trace_with_query(pq) {
-                                    if cand.all_solid || cand.start_solid {
-                                        opaque_blocked = true;
-                                        return -1.0;
-                                    }
-                                    if cand.fraction < clear_fraction {
-                                        let is_translucent = (cand.contents & translucent_contents)
+                                        let is_translucent = (tmp.contents & translucent_contents)
                                             != 0
-                                            || (cand.surface_flags & translucent_surface_flags)
-                                                != 0;
+                                            || (tmp.surface_flags & translucent_surface_flags) != 0;
                                         if !is_translucent {
                                             opaque_blocked = true;
                                             return -1.0;
@@ -600,12 +740,84 @@ impl EgwCollisionWorld {
                                         saw_translucent = true;
                                     }
                                 }
-                            }
-                        }
 
-                        clear_fraction
+                                if (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                                    for &raw_t in self.grid.tile_slice(cell_idx) {
+                                        let t_idx = raw_t as usize;
+                                        let Some(tile) = self.heightfields.get(t_idx) else {
+                                            continue;
+                                        };
+                                        if !checks.mark_tile(t_idx, cc) {
+                                            continue;
+                                        }
+                                        let tile_opaque = (CONTENTS_SOLID & translucent_contents)
+                                            == 0
+                                            && (tile.all_surface_flags & translucent_surface_flags)
+                                                == 0;
+                                        let mut tmp = TraceResult::clear(end);
+                                        if tile_opaque {
+                                            tile.trace_early_exit(&tw, &mut tmp, clear_fraction);
+                                            if tmp.all_solid
+                                                || tmp.start_solid
+                                                || tmp.fraction < clear_fraction
+                                            {
+                                                opaque_blocked = true;
+                                                return -1.0;
+                                            }
+                                        } else {
+                                            tile.trace(&tw, &mut tmp);
+                                            if tmp.all_solid || tmp.start_solid {
+                                                opaque_blocked = true;
+                                                return -1.0;
+                                            }
+                                            if tmp.fraction < clear_fraction {
+                                                if (tmp.surface_flags & translucent_surface_flags)
+                                                    == 0
+                                                {
+                                                    opaque_blocked = true;
+                                                    return -1.0;
+                                                }
+                                                saw_translucent = true;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if let Some(pq) = &mut prefab_query {
+                                    for &raw_p in self.grid.prefab_slice(cell_idx) {
+                                        let p_idx = raw_p as usize;
+                                        let Some(prefab) = self.bsp_prefabs.get(p_idx) else {
+                                            continue;
+                                        };
+                                        if !checks.mark_prefab(p_idx, cc) {
+                                            continue;
+                                        }
+                                        if let Some(cand) = prefab.trace_with_query(pq) {
+                                            if cand.all_solid || cand.start_solid {
+                                                opaque_blocked = true;
+                                                return -1.0;
+                                            }
+                                            if cand.fraction < clear_fraction {
+                                                let is_translucent =
+                                                    (cand.contents & translucent_contents) != 0
+                                                        || (cand.surface_flags
+                                                            & translucent_surface_flags)
+                                                            != 0;
+                                                if !is_translucent {
+                                                    opaque_blocked = true;
+                                                    return -1.0;
+                                                }
+                                                saw_translucent = true;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                clear_fraction
+                            });
                     });
-            });
+                }
+            }
         }
 
         if !opaque_blocked && !self.grid.unbounded_brushes.is_empty() {

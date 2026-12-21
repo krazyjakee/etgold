@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::time::Instant;
 
 use etgold_cvar::{CmdArgs, CvarRegistry};
-use etgold_net::{EntityState, EtGoldServerMode};
+use etgold_net::{ENTITY_RAW_FIELDS, EntityState, EtGoldServerMode, ZERO_ENTITY_RAW_FIELDS};
 use etgold_vfs::Vfs;
 
 use crate::bots::BotCvarOverrides;
@@ -161,6 +161,9 @@ pub(in crate::server) struct ServerState {
     pub(in crate::server) active_bot_count: usize,
     /// Flat `entity_num`-indexed baseline table for zero-clone `write_snapshot_with_slice`.
     pub(in crate::server) flat_baselines: Vec<EntityState>,
+    /// Pre-marshaled `[u32; ENTITY_RAW_FIELDS]` mirror of [`Self::flat_baselines`] built once on
+    /// map load for zero-marshal `write_snapshot_with_raw` and MTU bit-length accounting.
+    pub(in crate::server) flat_baselines_raw: Vec<[u32; ENTITY_RAW_FIELDS]>,
     /// Cached formatted `getinfo`/`getstatus` OOB replies.
     pub(in crate::server) oob_cache: OobReplyCache,
     /// Lazily spawned background writer offloading `FS_APPEND_SYNC` disk appends.
@@ -263,14 +266,19 @@ impl ServerState {
         let baselines = self.world.baselines();
         let Some((&max_key, _)) = baselines.last_key_value() else {
             self.flat_baselines.clear();
+            self.flat_baselines_raw.clear();
             return;
         };
         let len = (usize::from(max_key) + 1).min(NATIVE_MAX_GENTITIES);
         self.flat_baselines.clear();
         self.flat_baselines.resize(len, EntityState::default());
+        self.flat_baselines_raw.clear();
+        self.flat_baselines_raw.resize(len, ZERO_ENTITY_RAW_FIELDS);
         for (&num, &ent) in baselines {
-            if let Some(slot) = self.flat_baselines.get_mut(usize::from(num)) {
+            let idx = usize::from(num);
+            if let Some(slot) = self.flat_baselines.get_mut(idx) {
                 *slot = ent;
+                ent.raw_fields_into(&mut self.flat_baselines_raw[idx]);
             }
         }
     }

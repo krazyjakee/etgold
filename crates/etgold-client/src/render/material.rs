@@ -73,7 +73,7 @@ pub use extension::{
 pub use fog_volumes::fog_image_alpha;
 use fog_volumes::q3_fog_volume_uniforms;
 pub use lightmap_debug::{LightmapDebugState, sync_lightmap_debug_system};
-pub use model_cache::{LightgridVariantKey, ModelMaterialCache};
+pub use model_cache::{LightgridVariantKey, ModelMaterialCache, register_lightgrid_table_texture};
 use stages::{
     MAX_ANIM_MAP_FREQ, anim_map_frame_f64, blend_scales_destination, build_stage_ext,
     depth_bias_from_shader, has_alpha_blend_overlay_after_additive_base, is_inverse_filter,
@@ -85,10 +85,12 @@ pub use stages::{
     map_alpha_mode, plan_stage_layers, primary_diffuse_stage, shader_uses_lightmap,
     stage_color_mod, stage_gpu_waves, stage_texture_frames,
 };
-pub(crate) use sync::write_q3_global_scene_ceiling_bounds;
 pub use sync::{
-    Q3SharedUniforms, build_q3_global_scene_image, register_q3_global_scene_texture,
-    update_q3_materials_system,
+    Q3GlobalSceneTextureStaging, Q3SharedUniforms, build_q3_global_scene_image,
+    register_q3_global_scene_texture, update_q3_materials_system,
+};
+pub(crate) use sync::{
+    write_q3_global_scene_ceiling_bounds, write_q3_global_scene_ceiling_bounds_staged,
 };
 pub(crate) use textures::MultiscaleLuma;
 pub use textures::{

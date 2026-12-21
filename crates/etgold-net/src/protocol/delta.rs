@@ -137,6 +137,15 @@ pub fn write_delta_entity_raw(
         )));
     }
 
+    if from_raw == to_raw {
+        if !force {
+            return Ok(());
+        }
+        writer.write_bits_bitstream(to_number, entity_num_bits)?;
+        writer.write_zero_bits(2)?; // not removed, no delta
+        return Ok(());
+    }
+
     let mut lc = 0usize;
     for i in (0..fields.len()).rev() {
         if from_raw[i] != to_raw[i] {
@@ -145,27 +154,22 @@ pub fn write_delta_entity_raw(
         }
     }
 
-    if lc == 0 {
-        if !force {
-            return Ok(());
-        }
-        writer.write_bits_bitstream(to_number, entity_num_bits)?;
-        writer.write_bit(false)?; // not removed
-        writer.write_bit(false)?; // no delta
-        return Ok(());
-    }
-
     writer.write_bits_bitstream(to_number, entity_num_bits)?;
     writer.write_bit(false)?; // not removed
     writer.write_bit(true)?; // has delta
     writer.write_byte_huff(lc as u8)?;
 
+    let mut zero_run = 0usize;
     for (i, field) in fields[..lc].iter().enumerate() {
         let fv = from_raw[i];
         let tv = to_raw[i];
         if fv == tv {
-            writer.write_bit(false)?;
+            zero_run += 1;
             continue;
+        }
+        if zero_run != 0 {
+            writer.write_zero_bits(zero_run)?;
+            zero_run = 0;
         }
         writer.write_bit(true)?;
         if field.bits == 0 {
@@ -189,6 +193,7 @@ pub fn write_delta_entity_raw(
             writer.write_bits_bitstream(tv as i32, field.bits)?;
         }
     }
+    debug_assert_eq!(zero_run, 0);
 
     Ok(())
 }
@@ -253,6 +258,14 @@ pub fn delta_entity_bit_len_raw(
         return None;
     }
 
+    if from_raw == to_raw {
+        if !force {
+            return Some(0);
+        }
+        let huff = msg_huffman_codec();
+        return Some(huff_bits_len(huff, to_number, entity_num_bits) + 2);
+    }
+
     let huff = msg_huffman_codec();
 
     let mut lc = 0usize;
@@ -261,13 +274,6 @@ pub fn delta_entity_bit_len_raw(
             lc = i + 1;
             break;
         }
-    }
-
-    if lc == 0 {
-        if !force {
-            return Some(0);
-        }
-        return Some(huff_bits_len(huff, to_number, entity_num_bits) + 2);
     }
 
     let mut bits = huff_bits_len(huff, to_number, entity_num_bits) + 2 + huff.bit_len(lc as u8);
@@ -361,6 +367,82 @@ fn huff_bits_len(huff: &StaticHuffCodec, value: i32, bits: i32) -> usize {
     total
 }
 
+/// Apply delta-compressed `entityState_t` fields into `out` after the entity number and a `false`
+/// remove bit have already been consumed from `reader`.
+pub(crate) fn read_delta_entity_after_remove_bit(
+    reader: &mut MsgReader<'_>,
+    out: &mut EntityState,
+    profile: ProtocolProfile,
+) -> Result<(), NetError> {
+    // Check delta bit.
+    if !reader.read_bit()? {
+        return Ok(());
+    }
+
+    let fields = profile.entity_state_fields();
+    let lc = usize::from(reader.read_byte_huff()?);
+    if lc > fields.len() {
+        return Err(NetError::Protocol(format!(
+            "invalid entityState field count {lc} (max {})",
+            fields.len()
+        )));
+    }
+
+    let mut i = 0usize;
+    while let Some(skip) = reader.scan_next_one_bit(lc - i)? {
+        i += skip;
+        let field = &fields[i];
+        if field.bits == 0 {
+            if !reader.read_bit()? {
+                out.set_field_raw(i, 0.0f32.to_bits());
+            } else if !reader.read_bit()? {
+                let trunc = reader.read_bits_bitstream(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
+                out.set_field_raw(i, (trunc as f32).to_bits());
+            } else {
+                let bits = reader.read_bits_bitstream(32)? as u32;
+                out.set_field_raw(i, bits);
+            }
+        } else if !reader.read_bit()? {
+            out.set_field_raw(i, 0);
+        } else {
+            let val = reader.read_bits_bitstream(field.bits)? as u32;
+            out.set_field_raw(i, val);
+        }
+        i += 1;
+    }
+
+    Ok(())
+}
+
+/// Read a delta-compressed `entityState_t` (`MSG_ReadDeltaEntity`) directly into `out` after
+/// `number` has already been read from `reader`.
+///
+/// Returns `Ok(true)` if the entity is present (writing the decoded state into `out`), or
+/// `Ok(false)` when the wire remove bit is set (leaving `out` untouched).
+pub fn read_delta_entity_into(
+    reader: &mut MsgReader<'_>,
+    from: &EntityState,
+    number: i32,
+    profile: ProtocolProfile,
+    out: &mut EntityState,
+) -> Result<bool, NetError> {
+    if number < 0 || number >= profile.max_gentities() as i32 {
+        return Err(NetError::Protocol(format!(
+            "read_delta_entity: bad entity number {number}"
+        )));
+    }
+
+    // Check remove bit.
+    if reader.read_bit()? {
+        return Ok(false);
+    }
+
+    *out = *from;
+    out.number = number;
+    read_delta_entity_after_remove_bit(reader, out, profile)?;
+    Ok(true)
+}
+
 /// Read a delta-compressed `entityState_t` (`MSG_ReadDeltaEntity`) after `number` has already been
 /// read from `reader`.
 ///
@@ -382,47 +464,9 @@ pub(crate) fn read_delta_entity_opt(
         return Ok(None);
     }
 
-    // Check delta bit.
-    if !reader.read_bit()? {
-        let mut unchanged = *from;
-        unchanged.number = number;
-        return Ok(Some(unchanged));
-    }
-
-    let fields = profile.entity_state_fields();
-    let lc = usize::from(reader.read_byte_huff()?);
-    if lc > fields.len() {
-        return Err(NetError::Protocol(format!(
-            "invalid entityState field count {lc} (max {})",
-            fields.len()
-        )));
-    }
-
     let mut to = *from;
     to.number = number;
-
-    for (i, field) in fields[..lc].iter().enumerate() {
-        if !reader.read_bit()? {
-            continue;
-        }
-        if field.bits == 0 {
-            if !reader.read_bit()? {
-                to.set_field_raw(i, 0.0f32.to_bits());
-            } else if !reader.read_bit()? {
-                let trunc = reader.read_bits_bitstream(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
-                to.set_field_raw(i, (trunc as f32).to_bits());
-            } else {
-                let bits = reader.read_bits_bitstream(32)? as u32;
-                to.set_field_raw(i, bits);
-            }
-        } else if !reader.read_bit()? {
-            to.set_field_raw(i, 0);
-        } else {
-            let val = reader.read_bits_bitstream(field.bits)? as u32;
-            to.set_field_raw(i, val);
-        }
-    }
-
+    read_delta_entity_after_remove_bit(reader, &mut to, profile)?;
     Ok(Some(to))
 }
 
@@ -459,21 +503,28 @@ pub fn write_delta_playerstate(
     let from_raw = from.raw_fields();
     let to_raw = to.raw_fields();
     let mut lc = 0usize;
-    for i in (0..fields.len()).rev() {
-        if from_raw[i] != to_raw[i] {
-            lc = i + 1;
-            break;
+    if from_raw != to_raw {
+        for i in (0..fields.len()).rev() {
+            if from_raw[i] != to_raw[i] {
+                lc = i + 1;
+                break;
+            }
         }
     }
 
     writer.write_byte_huff(lc as u8)?;
 
+    let mut zero_run = 0usize;
     for (i, field) in fields[..lc].iter().enumerate() {
         let fv = from_raw[i];
         let tv = to_raw[i];
         if fv == tv {
-            writer.write_bit(false)?;
+            zero_run += 1;
             continue;
+        }
+        if zero_run != 0 {
+            writer.write_zero_bits(zero_run)?;
+            zero_run = 0;
         }
         writer.write_bit(true)?;
         if field.bits == 0 {
@@ -489,6 +540,7 @@ pub fn write_delta_playerstate(
             writer.write_bits_bitstream(tv as i32, field.bits)?;
         }
     }
+    debug_assert_eq!(zero_run, 0);
 
     // Infrequent arrays: stats, persistant, holdable, powerups.
     let stats_bits = diff_mask_i16(&from.stats, &to.stats);
@@ -563,10 +615,10 @@ pub fn read_delta_playerstate(
         )));
     }
 
-    for (i, field) in fields[..lc].iter().enumerate() {
-        if !reader.read_bit()? {
-            continue;
-        }
+    let mut i = 0usize;
+    while let Some(skip) = reader.scan_next_one_bit(lc - i)? {
+        i += skip;
+        let field = &fields[i];
         if field.bits == 0 {
             if !reader.read_bit()? {
                 let trunc = reader.read_bits_bitstream(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
@@ -579,6 +631,7 @@ pub fn read_delta_playerstate(
             let val = reader.read_bits_bitstream(field.bits)? as u32;
             to.set_field_raw(i, val);
         }
+        i += 1;
     }
 
     // Infrequent arrays.

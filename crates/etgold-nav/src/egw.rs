@@ -16,7 +16,7 @@ use glam::Vec3;
 
 use crate::config::{
     BakeDeadline, CellSpan, DEFAULT_NAV_TILE_SIZE, MASK_HAZARD_CONTENTS, MASK_WALKABLE_SOLID,
-    MAX_LAYERS_PER_COLUMN, NavBakeConfig, TileGridSpec,
+    MAX_LAYERS_PER_COLUMN, NavBakeConfig, SpanColumns, TileGridSpec,
 };
 use crate::grid::{SpanLinkMode, connect_span_neighbors};
 use crate::offmesh::{collect_egw_ladder_offmesh_links, collect_step_and_drop_offmesh_links};
@@ -135,9 +135,12 @@ pub fn bake_egw_navmesh_with_cutouts_and_road_surface(
         index_brushes_by_tile(bake_manifest, &grid, config.agent_radius + grid.cell_size);
     let door_volumes = collect_doorway_volumes(bake_manifest);
 
-    let mut columns: Vec<Vec<CellSpan>> = Vec::with_capacity(total_cells);
+    let mut columns =
+        SpanColumns::with_capacity(total_cells, total_cells.min(config.budget.max_total_spans));
     let mut total_spans = 0usize;
     let mut col_idx = 0usize;
+    let mut resume_zs: Vec<f32> = Vec::with_capacity(16);
+    let mut col_spans: Vec<CellSpan> = Vec::with_capacity(MAX_LAYERS_PER_COLUMN);
     for gy in 0..global_rows {
         let ty = gy / grid.cells_per_tile;
         let wy = grid.origin_xy[1] + (gy as f32 + 0.5) * grid.cell_size;
@@ -149,8 +152,8 @@ pub fn bake_egw_navmesh_with_cutouts_and_road_surface(
             let tx = gx / grid.cells_per_tile;
             let wx = grid.origin_xy[0] + (gx as f32 + 0.5) * grid.cell_size;
             let brushes_in_tile = &tile_brushes[ty * grid.cols + tx];
-            let mut spans = if total_spans >= config.budget.max_total_spans {
-                Vec::new()
+            if total_spans >= config.budget.max_total_spans {
+                columns.push_empty_column();
             } else {
                 sample_column(
                     &world,
@@ -163,12 +166,14 @@ pub fn bake_egw_navmesh_with_cutouts_and_road_surface(
                     grid.min_z,
                     grid.max_z,
                     config,
-                )
-            };
-            let room = config.budget.max_total_spans.saturating_sub(total_spans);
-            spans.truncate(room);
-            total_spans += spans.len();
-            columns.push(spans);
+                    &mut resume_zs,
+                    &mut col_spans,
+                );
+                let room = config.budget.max_total_spans.saturating_sub(total_spans);
+                col_spans.truncate(room);
+                total_spans += col_spans.len();
+                columns.push_column_drain(&mut col_spans);
+            }
         }
     }
 
@@ -615,15 +620,17 @@ fn sample_column(
     min_world_z: f32,
     max_world_z: f32,
     config: &NavBakeConfig,
-) -> Vec<CellSpan> {
-    let mut spans: Vec<CellSpan> = Vec::new();
+    resume_zs: &mut Vec<f32>,
+    spans: &mut Vec<CellSpan>,
+) {
+    spans.clear();
+    resume_zs.clear();
     let hull_r = config.agent_radius;
     let step_h = config.max_step_height;
     let top_z = max_world_z + config.agent_height + 32.0;
     let bot_z = min_world_z - 32.0;
 
     let mut has_column_brush = false;
-    let mut resume_zs: Vec<f32> = Vec::new();
     for &b_idx in tile_brush_indices {
         let b = &manifest.collision_brushes[b_idx];
         let bx0 = b.mins[0].min(b.maxs[0]);
@@ -742,7 +749,7 @@ fn sample_column(
             if !has_column_brush {
                 break;
             }
-            if let Some(next_z) = find_next_air_z(world, wx, wy, floor_z, bot_z, &resume_zs, config)
+            if let Some(next_z) = find_next_air_z(world, wx, wy, floor_z, bot_z, resume_zs, config)
             {
                 probe_z = next_z;
             } else {
@@ -752,7 +759,7 @@ fn sample_column(
             if !has_column_brush {
                 break;
             }
-            if let Some(next_z) = find_next_air_z(world, wx, wy, probe_z, bot_z, &resume_zs, config)
+            if let Some(next_z) = find_next_air_z(world, wx, wy, probe_z, bot_z, resume_zs, config)
             {
                 probe_z = next_z;
             } else {
@@ -762,7 +769,6 @@ fn sample_column(
     }
 
     spans.sort_by(|a, b| a.z.total_cmp(&b.z));
-    spans
 }
 
 fn find_next_air_z(

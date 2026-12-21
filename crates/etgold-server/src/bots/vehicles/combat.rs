@@ -310,6 +310,46 @@ pub fn find_vehicle_repair_directive(
     vehicles: &[BotVehicleSnapshot],
     max_search_dist: f32,
 ) -> Option<VehicleRepairDirective> {
+    find_vehicle_repair_directive_iter(
+        bot_origin,
+        bot_team,
+        bot_class,
+        threat_origin,
+        vehicles.iter(),
+        max_search_dist,
+    )
+}
+
+/// Same as [`find_vehicle_repair_directive`], evaluating only `vehicles[idx]` for `idx` in
+/// `indices` without cloning [`BotVehicleSnapshot`] entries.
+#[must_use]
+pub fn find_vehicle_repair_directive_indexed(
+    bot_origin: Vec3,
+    bot_team: BotTeam,
+    bot_class: BotClass,
+    threat_origin: Option<Vec3>,
+    vehicles: &[BotVehicleSnapshot],
+    indices: &[usize],
+    max_search_dist: f32,
+) -> Option<VehicleRepairDirective> {
+    find_vehicle_repair_directive_iter(
+        bot_origin,
+        bot_team,
+        bot_class,
+        threat_origin,
+        indices.iter().filter_map(|&idx| vehicles.get(idx)),
+        max_search_dist,
+    )
+}
+
+fn find_vehicle_repair_directive_iter<'a>(
+    bot_origin: Vec3,
+    bot_team: BotTeam,
+    bot_class: BotClass,
+    threat_origin: Option<Vec3>,
+    vehicles: impl IntoIterator<Item = &'a BotVehicleSnapshot>,
+    max_search_dist: f32,
+) -> Option<VehicleRepairDirective> {
     if bot_class != BotClass::Engineer {
         return None;
     }

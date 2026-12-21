@@ -46,6 +46,14 @@ const SORTED_SMOKE_HEADER_BYTES: u64 = 16;
 /// Stride in bytes of one packed `SortedSmokeParticle` record in the storage buffer.
 const SORTED_SMOKE_PARTICLE_STRIDE_BYTES: u64 = SORTED_SMOKE_PARTICLE_VEC4S as u64 * 16;
 
+/// Extra cubic clearance (Quake units) probed around an open-air `PyroSmoke` puff so subsequent
+/// drift and camera rotations inside that sphere reuse `[0; 4]` with zero `box_trace` calls.
+const PYRO_CLIP_CLEARANCE_PAD: f32 = 16.0;
+
+/// Minimum interval (seconds, <=30 Hz) between wall-adjacent `PyroSmoke` clip-plane recomputations
+/// driven purely by camera basis rotation.
+const PYRO_CLIP_THROTTLE_SECS: f64 = 1.0 / 30.0;
+
 #[inline]
 pub(super) const fn smoke_buffer_capacity_bytes(quad_capacity: usize) -> u64 {
     SORTED_SMOKE_HEADER_BYTES + (quad_capacity as u64) * SORTED_SMOKE_PARTICLE_STRIDE_BYTES
@@ -317,6 +325,33 @@ pub(super) fn marker_clip_planes(
     })
 }
 
+/// Like [`marker_clip_planes`], first probing a padded cubic clearance volume around `center` so
+/// open-air puffs return `([0; 4], clear_radius)` and skip future traces while drifting or
+/// rotating inside that clearance radius.
+fn marker_clip_planes_with_clearance(
+    clip: &etgold_physics::ClipMap,
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+) -> ([u32; 4], f32) {
+    let start = bevy_to_et_pos(center);
+    let corner_radius = (right + up).length().max(1e-4);
+    let padded_radius = corner_radius + PYRO_CLIP_CLEARANCE_PAD;
+    let pad_extents = glam::Vec3::splat(padded_radius);
+    let padded_probe = clip.box_trace(
+        start,
+        start,
+        -pad_extents,
+        pad_extents,
+        0,
+        etgold_physics::CONTENTS_SOLID,
+    );
+    if !padded_probe.start_solid && !padded_probe.all_solid && padded_probe.fraction >= 1.0 {
+        return ([0; 4], padded_radius);
+    }
+    (marker_clip_planes(clip, center, right, up), 0.0)
+}
+
 /// `PostUpdate` (after camera transform propagation and `sync_soft_particle_depth_system`):
 /// sorts all active smoke particles back-to-front along the main camera's view-Z axis, uploads
 /// compact 64-byte particle records into each atlas's GPU storage buffer without touching the
@@ -328,6 +363,10 @@ pub fn build_sorted_smoke_meshes_system(
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut materials: Option<ResMut<Assets<SortedSmokeMaterial>>>,
+    (time, clock): (
+        Option<Res<Time>>,
+        Option<Res<crate::render::PresentationClock>>,
+    ),
     soft_depth: Option<Res<SoftParticleDepth>>,
     collision: Option<Res<MapCollision>>,
     cameras: Query<
@@ -373,6 +412,11 @@ pub fn build_sorted_smoke_meshes_system(
         });
 
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
+    let now_secs = match (clock.as_deref(), time.as_deref()) {
+        (Some(c), _) if c.is_deterministic() => Some(c.elapsed_secs_f64()),
+        (_, Some(t)) => Some(t.elapsed_secs_f64()),
+        _ => None,
+    };
     let depth_img = soft_depth.as_deref().and_then(|d| d.image.clone());
     let soft_enabled = if depth_img.is_some() { 1.0 } else { 0.0 };
 
@@ -489,22 +533,36 @@ pub fn build_sorted_smoke_meshes_system(
                 let (s, c) = roll.sin_cos();
                 let right = (cam_right * c + cam_up * s) * half;
                 let up = (cam_up * c - cam_right * s) * (half * eff_stretch);
-                let tol = (half * 0.03).clamp(0.25, 2.0);
-                let tol_sq = tol * tol;
+                let corner_radius = (right + up).length();
+                let pos_tol = (half * 0.06).clamp(0.5, 3.0);
+                let pos_tol_sq = pos_tol * pos_tol;
+                let basis_tol = (half * 0.08).clamp(0.75, 4.0);
+                let basis_tol_sq = basis_tol * basis_tol;
                 let cache = &mut pool.clip_caches[p_idx];
-                if cache.valid
-                    && cache.pos.distance_squared(p.pos) <= tol_sq
-                    && cache.right.distance_squared(right) <= tol_sq
-                    && cache.up.distance_squared(up) <= tol_sq
-                {
+                let in_clear_sphere = cache.valid
+                    && cache.clear_radius > 0.0
+                    && cache.pos.distance(p.pos) + corner_radius <= cache.clear_radius;
+                let pos_close = cache.valid && cache.pos.distance_squared(p.pos) <= pos_tol_sq;
+                let basis_close = pos_close
+                    && cache.right.distance_squared(right) <= basis_tol_sq
+                    && cache.up.distance_squared(up) <= basis_tol_sq;
+                let throttled_rotation = pos_close
+                    && now_secs.is_some_and(|now| {
+                        now >= cache.last_eval_secs
+                            && now - cache.last_eval_secs < PYRO_CLIP_THROTTLE_SECS
+                    });
+                if in_clear_sphere || basis_close || throttled_rotation {
                     cache.clip_planes
                 } else {
-                    let computed = marker_clip_planes(clip, p.pos, right, up);
+                    let (computed, clear_radius) =
+                        marker_clip_planes_with_clearance(clip, p.pos, right, up);
                     cache.valid = true;
                     cache.pos = p.pos;
                     cache.right = right;
                     cache.up = up;
                     cache.clip_planes = computed;
+                    cache.clear_radius = clear_radius;
+                    cache.last_eval_secs = now_secs.unwrap_or(0.0);
                     computed
                 }
             } else {

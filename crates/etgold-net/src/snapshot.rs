@@ -15,5 +15,11 @@ pub use gamestate::{
 pub(crate) use gamestate::{SharedServerEvent, SharedServerMessage, resolve_systeminfo_profile};
 pub use history::{InlineAreaMask, Snapshot, SnapshotHistory};
 pub(crate) use parse::parse_server_message_shared;
-pub use parse::{parse_download, parse_gamestate, parse_packet_entities, parse_server_message};
-pub use write::{write_download_block, write_gamestate, write_snapshot, write_snapshot_with_slice};
+pub use parse::{
+    parse_download, parse_gamestate, parse_packet_entities, parse_packet_entities_into,
+    parse_server_message,
+};
+pub use write::{
+    write_download_block, write_gamestate, write_snapshot, write_snapshot_with_raw,
+    write_snapshot_with_slice,
+};

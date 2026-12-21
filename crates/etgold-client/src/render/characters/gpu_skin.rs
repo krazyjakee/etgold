@@ -21,10 +21,15 @@ use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
 };
 use bevy::prelude::*;
+use bevy::render::render_asset::{RenderAssets, prepare_assets};
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-    TextureDimension, TextureFormat, TextureUsages, VertexAttribute,
+    AsBindGroup, Extent3d, Origin3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect, TextureDimension, TextureFormat,
+    TextureUsages, VertexAttribute,
 };
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::GpuImage;
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderRef;
 use etgold_models::mdm::{
     MDM_MAX_GPU_BONES, MdmGpuVertexSkin, discrete_lod_vertex_counts, pack_vertex_gpu_skin,
@@ -71,9 +76,10 @@ pub const MDM_PALETTE_TEX_HEIGHT: u32 = 256;
 pub const MDM_MAX_GPU_RIG_SLOTS: usize = (MDM_PALETTE_TEX_HEIGHT as usize) - 1;
 /// Byte size of one `Rgba32Float` texel (`4 × f32`).
 const RGBA32F_BYTES: usize = 16;
+/// Byte size of one row in [`MDM_BONE_PALETTE_TEXTURE_HANDLE`] (`400 × 16 B = 6400 B`).
+const MDM_PALETTE_ROW_BYTES: usize = (MDM_PALETTE_TEX_WIDTH as usize) * RGBA32F_BYTES;
 /// Total byte length of [`MDM_BONE_PALETTE_TEXTURE_HANDLE`].
-pub const MDM_PALETTE_BYTES_LEN: usize =
-    (MDM_PALETTE_TEX_WIDTH as usize) * (MDM_PALETTE_TEX_HEIGHT as usize) * RGBA32F_BYTES;
+pub const MDM_PALETTE_BYTES_LEN: usize = MDM_PALETTE_ROW_BYTES * (MDM_PALETTE_TEX_HEIGHT as usize);
 
 /// Packed 4-bone indices (`b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)`) at `@location(8)`.
 pub const ATTRIBUTE_MDM_BONE_INDICES: MeshVertexAttribute = MeshVertexAttribute::new(
@@ -610,18 +616,36 @@ pub struct MdmBonePaletteAtlas {
     cpu_bytes: Vec<u8>,
     scene_lighting: [Vec4; 2],
     dirty: bool,
+    /// Per-row dirty bitset (`4 × 64 = 256` rows) so only modified rig rows are uploaded via
+    /// `render_queue.write_texture`.
+    dirty_rows: [u64; 4],
+    /// When `RenderApp` is active, flush dirty rows via `render_queue.write_texture` instead of
+    /// mutating `Assets<Image>` (eliminates full-atlas clones and bind-group churn).
+    use_gpu_queue: bool,
+    staged_generation: u64,
+    /// `(start_row, row_count, byte_offset_into_staged_bytes)` for the latest frame's dirty spans.
+    staged_runs: Vec<(u32, u32, usize)>,
+    staged_bytes: Vec<u8>,
     material_epoch: u64,
     materials: HashMap<MdmMaterialCacheKey, Handle<MdmSkinnedMaterial>>,
 }
 
 impl MdmBonePaletteAtlas {
+    #[inline]
+    fn mark_row_dirty(&mut self, row: usize) {
+        if row < MDM_PALETTE_TEX_HEIGHT as usize {
+            self.dirty_rows[row >> 6] |= 1u64 << (row & 63);
+            self.dirty = true;
+        }
+    }
+
     fn ensure_cpu_bytes(&mut self) {
         if self.cpu_bytes.len() == MDM_PALETTE_BYTES_LEN {
             return;
         }
         self.cpu_bytes = vec![0u8; MDM_PALETTE_BYTES_LEN];
         init_identity_row(&mut self.cpu_bytes, 0);
-        self.dirty = true;
+        self.mark_row_dirty(0);
     }
 
     /// Number of currently allocated rig slots (`1..=255`).
@@ -659,7 +683,7 @@ impl MdmBonePaletteAtlas {
         self.slot_owners[idx] = Some(root);
         self.entity_slots.insert(root, slot);
         init_identity_row(&mut self.cpu_bytes, idx);
-        self.dirty = true;
+        self.mark_row_dirty(idx);
         Some(slot)
     }
 
@@ -678,7 +702,7 @@ impl MdmBonePaletteAtlas {
             write_rgba32f_texel(&mut self.cpu_bytes, row, col + 1, rows[1]);
             write_rgba32f_texel(&mut self.cpu_bytes, row, col + 2, rows[2]);
         }
-        self.dirty = true;
+        self.mark_row_dirty(row);
     }
 
     /// Scene-wide lighting in the unused tail of the identity row. Sky RGB + haze strength,
@@ -692,7 +716,7 @@ impl MdmBonePaletteAtlas {
         self.scene_lighting = [sky, sun];
         write_rgba32f_texel(&mut self.cpu_bytes, 0, MDM_LIGHT_TEXEL_BASE + 4, sky);
         write_rgba32f_texel(&mut self.cpu_bytes, 0, MDM_LIGHT_TEXEL_BASE + 5, sun);
-        self.dirty = true;
+        self.mark_row_dirty(0);
     }
 
     /// Write per-rig BSP lightgrid irradiance into texels `384..387` of `slot`.
@@ -733,7 +757,7 @@ impl MdmBonePaletteAtlas {
         write_rgba32f_texel(&mut self.cpu_bytes, row, MDM_LIGHT_TEXEL_BASE, t0);
         write_rgba32f_texel(&mut self.cpu_bytes, row, MDM_LIGHT_TEXEL_BASE + 1, t1);
         write_rgba32f_texel(&mut self.cpu_bytes, row, MDM_LIGHT_TEXEL_BASE + 2, t2);
-        self.dirty = true;
+        self.mark_row_dirty(row);
     }
 
     /// Write per-rig `SkyCeilingMap` shelter factor (`0.0` = under roof, `1.0` = open sky) into
@@ -749,7 +773,7 @@ impl MdmBonePaletteAtlas {
             _ => Vec4::new(1.0, 0.0, 0.0, 0.0),
         };
         write_rgba32f_texel(&mut self.cpu_bytes, row, MDM_LIGHT_TEXEL_BASE + 3, texel);
-        self.dirty = true;
+        self.mark_row_dirty(row);
     }
 
     /// Reclaim slots whose owning character root entity was despawned.
@@ -812,13 +836,64 @@ impl MdmBonePaletteAtlas {
         self.dirty
     }
 
+    fn stage_dirty_rows(&mut self) {
+        self.staged_runs.clear();
+        self.staged_bytes.clear();
+        let mut run_start: Option<u32> = None;
+        for row in 0..MDM_PALETTE_TEX_HEIGHT {
+            let r = row as usize;
+            let is_dirty = (self.dirty_rows[r >> 6] & (1u64 << (r & 63))) != 0;
+            match (run_start, is_dirty) {
+                (None, true) => run_start = Some(row),
+                (Some(start), false) => {
+                    let count = row - start;
+                    let byte_off = self.staged_bytes.len();
+                    let src_start = (start as usize) * MDM_PALETTE_ROW_BYTES;
+                    let src_end = (row as usize) * MDM_PALETTE_ROW_BYTES;
+                    self.staged_bytes
+                        .extend_from_slice(&self.cpu_bytes[src_start..src_end]);
+                    self.staged_runs.push((start, count, byte_off));
+                    run_start = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(start) = run_start {
+            let count = MDM_PALETTE_TEX_HEIGHT - start;
+            let byte_off = self.staged_bytes.len();
+            let src_start = (start as usize) * MDM_PALETTE_ROW_BYTES;
+            let src_end = (MDM_PALETTE_TEX_HEIGHT as usize) * MDM_PALETTE_ROW_BYTES;
+            self.staged_bytes
+                .extend_from_slice(&self.cpu_bytes[src_start..src_end]);
+            self.staged_runs.push((start, count, byte_off));
+        }
+        self.dirty_rows = [0; 4];
+        self.dirty = false;
+        if !self.staged_runs.is_empty() {
+            self.staged_generation = self.staged_generation.wrapping_add(1);
+        }
+    }
+
     /// Flush dirty bone-palette / lightgrid edits into [`MDM_BONE_PALETTE_TEXTURE_HANDLE`] once
-    /// per frame (in-place copy when the GPU image already exists).
+    /// per frame (staging only dirty rows for `render_queue.write_texture` once the GPU image is
+    /// registered, or copying into `Assets<Image>` in headless tests).
     pub fn flush_to_image(&mut self, images: &mut Assets<Image>) {
         if !self.dirty || self.cpu_bytes.len() != MDM_PALETTE_BYTES_LEN {
             return;
         }
+        if !images.contains(&MDM_BONE_PALETTE_TEXTURE_HANDLE) {
+            self.dirty = false;
+            self.dirty_rows = [0; 4];
+            let image = build_mdm_bone_palette_image(self.cpu_bytes.clone());
+            let _ = images.insert(&MDM_BONE_PALETTE_TEXTURE_HANDLE, image);
+            return;
+        }
+        if self.use_gpu_queue {
+            self.stage_dirty_rows();
+            return;
+        }
         self.dirty = false;
+        self.dirty_rows = [0; 4];
         if let Some(mut image) = images.get_mut(&MDM_BONE_PALETTE_TEXTURE_HANDLE)
             && let Some(data) = image.data.as_mut()
             && data.len() == MDM_PALETTE_BYTES_LEN
@@ -942,6 +1017,102 @@ pub fn register_mdm_skinned_shader(app: &mut App) {
     );
 }
 
+/// Render-world staging buffer for in-place `render_queue.write_texture` row uploads into
+/// [`MDM_BONE_PALETTE_TEXTURE_HANDLE`].
+#[derive(Resource, Default)]
+struct PendingMdmBonePaletteUpload {
+    last_extracted_generation: u64,
+    runs: Vec<(u32, u32, usize)>,
+    bytes: Vec<u8>,
+}
+
+fn extract_mdm_bone_palette_uploads(
+    atlas: Extract<Option<Res<MdmBonePaletteAtlas>>>,
+    mut pending: ResMut<PendingMdmBonePaletteUpload>,
+) {
+    let Some(atlas) = atlas.as_deref() else {
+        return;
+    };
+    if atlas.staged_generation == pending.last_extracted_generation {
+        return;
+    }
+    pending.last_extracted_generation = atlas.staged_generation;
+    if pending.runs.is_empty() {
+        pending.bytes.clear();
+        pending.bytes.extend_from_slice(&atlas.staged_bytes);
+        pending.runs.extend_from_slice(&atlas.staged_runs);
+    } else if pending.bytes.len() + atlas.staged_bytes.len() >= MDM_PALETTE_BYTES_LEN
+        && atlas.cpu_bytes.len() == MDM_PALETTE_BYTES_LEN
+    {
+        // If `GpuImage` was not ready for several frames, coalesce into one full upload.
+        pending.runs.clear();
+        pending.bytes.clear();
+        pending.bytes.extend_from_slice(&atlas.cpu_bytes);
+        pending.runs.push((0, MDM_PALETTE_TEX_HEIGHT, 0));
+    } else {
+        let base = pending.bytes.len();
+        pending.bytes.extend_from_slice(&atlas.staged_bytes);
+        for &(start_row, row_count, off) in &atlas.staged_runs {
+            pending.runs.push((start_row, row_count, base + off));
+        }
+    }
+}
+
+fn upload_mdm_bone_palette_texture(
+    mut pending: ResMut<PendingMdmBonePaletteUpload>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+    render_queue: Res<RenderQueue>,
+) {
+    if pending.runs.is_empty() {
+        return;
+    }
+    let Some(gpu_image) = gpu_images.get(MDM_BONE_PALETTE_TEXTURE_HANDLE.id()) else {
+        return;
+    };
+    if gpu_image.texture_descriptor.size.width == MDM_PALETTE_TEX_WIDTH
+        && gpu_image
+            .texture_descriptor
+            .usage
+            .contains(TextureUsages::COPY_DST)
+    {
+        let tex_h = gpu_image.texture_descriptor.size.height;
+        for &(start_row, row_count, byte_off) in &pending.runs {
+            if row_count == 0 || start_row.saturating_add(row_count) > tex_h {
+                continue;
+            }
+            let byte_len = (row_count as usize) * MDM_PALETTE_ROW_BYTES;
+            let Some(slice) = pending.bytes.get(byte_off..byte_off + byte_len) else {
+                continue;
+            };
+            render_queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture: &gpu_image.texture,
+                    mip_level: 0,
+                    origin: Origin3d {
+                        x: 0,
+                        y: start_row,
+                        z: 0,
+                    },
+                    aspect: TextureAspect::All,
+                },
+                slice,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(MDM_PALETTE_ROW_BYTES as u32),
+                    rows_per_image: Some(row_count),
+                },
+                Extent3d {
+                    width: MDM_PALETTE_TEX_WIDTH,
+                    height: row_count,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+    pending.runs.clear();
+    pending.bytes.clear();
+}
+
 /// Registers the embedded `mdm_skinned.wgsl` shader, [`MdmSkinnedMaterial`] render pipeline,
 /// shared [`MdmBonePaletteAtlas`] texture, and per-rig lightgrid sync system.
 #[derive(Debug, Default)]
@@ -968,5 +1139,19 @@ impl Plugin for MdmGpuSkinningPlugin {
                 .after(update_dynamic_lightgrid_system)
                 .after(sync_visual_lab_materials_system),
         );
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_resource::<PendingMdmBonePaletteUpload>()
+                .add_systems(ExtractSchedule, extract_mdm_bone_palette_uploads)
+                .add_systems(
+                    Render,
+                    upload_mdm_bone_palette_texture
+                        .in_set(RenderSystems::PrepareAssets)
+                        .after(prepare_assets::<GpuImage>),
+                );
+            if let Some(mut atlas) = app.world_mut().get_resource_mut::<MdmBonePaletteAtlas>() {
+                atlas.use_gpu_queue = true;
+            }
+        }
     }
 }

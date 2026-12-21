@@ -30,6 +30,7 @@ pub(in crate::capture) struct ScenePlanDiff {
     pub time_changed: bool,
     pub weather_changed: bool,
     pub entities_changed: bool,
+    pub state_changed: bool,
     pub shots_changed: bool,
 }
 
@@ -141,6 +142,7 @@ pub(in crate::capture) fn diff_scene_plans(
     diff.time_changed = old.time != new.time;
     diff.weather_changed = old.weather != new.weather;
     diff.entities_changed = old.entities != new.entities;
+    diff.state_changed = old.state != new.state;
     diff.shots_changed = old.shots != new.shots;
     Ok(diff)
 }

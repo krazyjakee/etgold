@@ -12,7 +12,7 @@ use super::super::materials::{
     TerrainGpuContext, TileMaterial, build_egw_detail_texture, build_egw_image, load_egw_materials,
     load_egw_rgba_image, resolve_tile_material, resolve_water_textures,
 };
-use super::super::prefabs::load_glb_textured_parts;
+use super::super::prefabs::{load_glb_textured_parts, upload_prepared_vista_glb_parts};
 use super::super::terrain_mesh::{build_styled_terrain_tile_mesh, empty_placeholder_mesh};
 use super::super::{
     EgwTerrainTileEntity, EgwWorldAssets, EgwWorldEntity, EgwWorldRenderState, MAX_CDLOD_LEVEL,
@@ -124,7 +124,7 @@ pub(super) fn spawn_skybox_vista(
     map_name: &str,
     sun_illuminance_scale: f32,
     ambient_brightness: f32,
-    prepared: Option<&mut PreparedEgwAssets>,
+    mut prepared: Option<&mut PreparedEgwAssets>,
     vfs_res: Option<&crate::render::MapVfsResource>,
     companion: &mut EgwSpawnCompanionState,
     meshes: &mut Assets<Mesh>,
@@ -133,6 +133,7 @@ pub(super) fn spawn_skybox_vista(
     mut sky_ocean_materials: Option<&mut Assets<crate::render::sky::SkyOceanMaterial>>,
 ) -> usize {
     let mut vista_parts_spawned = 0usize;
+    let mut prepared_vista = prepared.as_deref_mut().and_then(|p| p.vista_glb.take());
     let loaded_skybox = prepared.and_then(|p| p.skybox_3d.take()).or_else(|| {
         vfs_res.and_then(
             |vfs| match EgwSkybox3d::load_from_vfs(&vfs.vfs, map_name)? {
@@ -158,8 +159,15 @@ pub(super) fn spawn_skybox_vista(
         if !vista.model_path.is_empty()
             && let Some(vfs) = vfs_res
         {
-            let parts =
-                load_glb_textured_parts(&vfs.vfs, &vista.model_path, meshes, materials, images);
+            let parts = match prepared_vista
+                .take()
+                .filter(|v| v.model_path == vista.model_path)
+            {
+                Some(pre) => upload_prepared_vista_glb_parts(pre, meshes, materials, images),
+                None => {
+                    load_glb_textured_parts(&vfs.vfs, &vista.model_path, meshes, materials, images)
+                }
+            };
             let portal_bevy = crate::render::coords::et_to_bevy_pos(vista.portal_origin);
             let world_bevy = crate::render::coords::et_to_bevy_pos(vista.world_origin);
             let vista_scale = vista.scale.max(1e-4);
@@ -448,11 +456,7 @@ pub(super) fn spawn_terrain_tiles(
 
     // Share `Arc<EgwHeightfieldTileData>` across the renderer & async CDLOD rebuild queue so
     // streaming never clones heightfield samples.
-    state.tile_data_arcs = egw
-        .tiles
-        .iter()
-        .map(|(_, data)| Arc::new(data.clone()))
-        .collect();
+    state.tile_data_arcs = egw.tiles.iter().map(|(_, data)| Arc::clone(data)).collect();
 
     let spawn_anchor_et = egw_initial_spawn_anchor(&egw.manifest);
     let initial_resident: HashSet<usize> = lod::select_initial_resident_tiles(

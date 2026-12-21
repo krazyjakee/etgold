@@ -6,8 +6,8 @@ use bevy_hanabi::{
     EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
 };
 
-use super::pools::{BurstArchetype, BurstEmitter, TransientVfxRings};
-use super::spawn::{spawn_sorted_smoke_burst, spawn_tinted_burst};
+use super::pools::{BubbleEmitter, BurstArchetype, BurstEmitter, TransientVfxRings};
+use super::spawn::{SmokeBurstCtx, spawn_sorted_smoke_burst, spawn_tinted_burst};
 use super::*;
 use crate::bridge::ClientGameSession;
 use crate::render::coords::et_to_bevy_pos;
@@ -47,6 +47,7 @@ fn drip_drift(vel: Vec3) -> Vec3 {
 pub(super) fn emit_water_splash(
     commands: &mut Commands,
     bursts: &mut BurstEmitter<'_, '_, '_>,
+    bubble_emitter: &mut BubbleEmitter<'_, '_, '_>,
     presets: &VfxEffectPresets,
     decor_seq: &mut u32,
     pos: Vec3,
@@ -120,7 +121,7 @@ pub(super) fn emit_water_splash(
             let ring = (3.0 + 13.0 * h2) * (0.6 + 0.4 * k);
             let depth = 6.0 + h3 * (12.0 + 26.0 * k);
             let at = pos + Vec3::new(angle.cos() * ring, -depth, angle.sin() * ring);
-            spawn_bubble(
+            bubble_emitter.emit(
                 commands,
                 presets,
                 at,
@@ -142,6 +143,7 @@ pub(super) fn emit_water_splash(
 pub(super) fn emit_bullet_water_splash(
     commands: &mut Commands,
     bursts: &mut BurstEmitter<'_, '_, '_>,
+    bubble_emitter: &mut BubbleEmitter<'_, '_, '_>,
     presets: &VfxEffectPresets,
     decor_seq: &mut u32,
     pos: Vec3,
@@ -217,7 +219,7 @@ pub(super) fn emit_bullet_water_splash(
         let ring = (1.5 + 4.5 * h2) * s.min(1.5);
         let depth = 4.0 + h3 * 10.0;
         let at = pos + (right * angle.cos() + forward * angle.sin()) * ring - up * depth;
-        spawn_bubble(
+        bubble_emitter.emit(
             commands,
             presets,
             at,
@@ -292,6 +294,62 @@ pub(super) fn emit_water_blast_plume(
     );
 }
 
+/// [`SpawnVfxEvent::BoatWakeSpray`]: crisp directional sea spray and fine mist kicked outward
+/// off a moving boat's bow cheeks or stern propeller wash.
+pub(super) fn emit_boat_wake_spray(
+    commands: &mut Commands,
+    bursts: &mut BurstEmitter<'_, '_, '_>,
+    presets: &VfxEffectPresets,
+    pos: Vec3,
+    vel: Vec3,
+    outward: Vec3,
+    intensity: f32,
+) {
+    if !pos.is_finite() {
+        return;
+    }
+    let k = if intensity.is_finite() {
+        intensity.clamp(0.1, 1.5)
+    } else {
+        0.4
+    };
+    let out_dir = if outward.is_finite() {
+        Vec3::new(outward.x, 0.0, outward.z).normalize_or_zero()
+    } else {
+        Vec3::ZERO
+    };
+    let travel = if vel.is_finite() {
+        Vec3::new(vel.x, 0.0, vel.z)
+    } else {
+        Vec3::ZERO
+    };
+    // Lean droplets outward away from the hull cheek and slightly aft with boat motion so spray
+    // arcs cleanly into the air without blowing back across the cockpit.
+    let lean = (out_dir * (0.55 + 0.25 * k) + (travel / 900.0).clamp_length_max(0.28))
+        .clamp_length_max(0.85);
+    let spray_rot = Quat::from_rotation_arc(Vec3::Y, (Vec3::Y + lean).normalize_or(Vec3::Y));
+    let surface = Transform::from_translation(pos + Vec3::Y * 1.5);
+
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterSpray,
+        presets.fx.water_spray.clone(),
+        3.5 + 7.5 * k,
+        256,
+        surface
+            .with_rotation(spray_rot)
+            .with_scale(Vec3::splat(0.28 + 0.26 * k)),
+    );
+    bursts.emit(
+        commands,
+        BurstArchetype::WaterMist,
+        presets.fx.water_mist.clone(),
+        1.0 + 2.0 * k,
+        64,
+        surface.with_scale(Vec3::splat(0.40 + 0.34 * k)),
+    );
+}
+
 /// Parameters for [`emit_underwater_explosion`].
 pub(super) struct UnderwaterBlast {
     pub(super) pos: Vec3,
@@ -307,6 +365,8 @@ pub(super) struct UnderwaterBlast {
 pub(super) fn emit_underwater_explosion(
     commands: &mut Commands,
     bursts: &mut BurstEmitter<'_, '_, '_>,
+    smoke_ctx: &mut SmokeBurstCtx<'_>,
+    bubble_emitter: &mut BubbleEmitter<'_, '_, '_>,
     rings: &mut TransientVfxRings,
     presets: &VfxEffectPresets,
     eff_quality: VfxQuality,
@@ -358,6 +418,7 @@ pub(super) fn emit_underwater_explosion(
     if !staged_water.is_empty() {
         spawn_sorted_smoke_burst(
             commands,
+            smoke_ctx,
             &mut rings.tinted,
             SortedSmokeEmitter::staged_burst(staged_water),
             Transform::from_translation(blast.pos),
@@ -394,6 +455,7 @@ pub(super) fn emit_underwater_explosion(
     let foam_count = scaled_burst_count(14.0 + 8.0 * kind_scale, bursts.quality, 48).round() as u32;
     spawn_sorted_smoke_burst(
         commands,
+        smoke_ctx,
         &mut rings.tinted,
         SortedSmokeEmitter::smoke_puff_burst(
             foam_count,
@@ -426,7 +488,7 @@ pub(super) fn emit_underwater_explosion(
             y,
             blast.pos.z + angle.sin() * ring,
         );
-        spawn_bubble(
+        bubble_emitter.emit(
             commands,
             presets,
             at,
@@ -541,7 +603,8 @@ pub fn follow_player_vfx_system(
     for (follow, mut tf, props) in &mut followers {
         let (origin, velocity) = if follow.entity_num == ps.client_num {
             (ps.origin, ps.velocity)
-        } else if let Some(ent) = entities.iter().find(|e| e.number == follow.entity_num) {
+        } else if let Ok(idx) = entities.binary_search_by_key(&follow.entity_num, |e| e.number) {
+            let ent = &entities[idx];
             (ent.origin, ent.velocity)
         } else {
             continue;

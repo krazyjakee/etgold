@@ -3,8 +3,8 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bevy::asset::AssetId;
 use bevy::prelude::{Color, Image, Vec3};
@@ -270,7 +270,7 @@ fn predecode_shared_stage_textures(
     }
     let next_idx = AtomicUsize::new(0);
     let count = shared.len();
-    let base_textures = &*textures;
+    let parent_tex = Arc::new(std::mem::take(textures));
     let base_images = &*images;
     let run_worker = |local_tex: &mut TextureCache, local_img: &mut StagedImages| {
         loop {
@@ -290,19 +290,22 @@ fn predecode_shared_stage_textures(
         }
     };
     let run_worker_ref = &run_worker;
+    let parent_ref = &parent_tex;
     let shards: Vec<(TextureCache, StagedImages)> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(active_workers.saturating_sub(1));
         for _ in 1..active_workers {
             handles.push(scope.spawn(move || {
-                let mut local_tex = base_textures.staging_copy();
+                let mut local_tex = TextureCache::delta_child(Arc::clone(parent_ref));
                 let mut local_img = base_images.fork();
                 run_worker_ref(&mut local_tex, &mut local_img);
+                local_tex.detach_parent();
                 (local_tex, local_img)
             }));
         }
-        let mut local_tex = base_textures.staging_copy();
+        let mut local_tex = TextureCache::delta_child(Arc::clone(parent_ref));
         let mut local_img = base_images.fork();
         run_worker_ref(&mut local_tex, &mut local_img);
+        local_tex.detach_parent();
         let mut out = Vec::with_capacity(active_workers);
         out.push((local_tex, local_img));
         for handle in handles {
@@ -310,11 +313,19 @@ fn predecode_shared_stage_textures(
         }
         out
     });
-    for (local_tex, mut local_img) in shards {
-        textures.absorb_staged(local_tex);
+    let mut base = Arc::try_unwrap(parent_tex).unwrap_or_else(|arc| (*arc).clone());
+    let mut shards_tex = Vec::with_capacity(shards.len());
+    let mut shards_img = Vec::with_capacity(shards.len());
+    for (local_tex, local_img) in shards {
+        shards_tex.push(local_tex);
+        shards_img.push(local_img);
+    }
+    base.absorb_staged_batch(shards_tex);
+    for mut local_img in shards_img {
         local_img.pending.retain(|(h, _)| !only_cache_holds(h));
         images.extend(local_img);
     }
+    *textures = base;
 }
 
 /// Decodes / generates every map, model, and `.script` remap-target texture (diffuse, `animMap`
@@ -425,7 +436,7 @@ pub(super) fn decode_map_textures(
     let next_group = AtomicUsize::new(0);
     let active_workers = workers.min(group_count + 1);
     let base_sidecar_hits = textures.sidecar_hits;
-    let base_textures = &*textures;
+    let parent_tex = Arc::new(std::mem::take(textures));
     let base_images = &*images;
     let mut sky_farbox = None;
 
@@ -478,20 +489,22 @@ pub(super) fn decode_map_textures(
             }
         };
     let run_texture_worker_ref = &run_texture_worker;
+    let parent_ref = &parent_tex;
     let shards: Vec<(TextureCache, StagedImages, Vec<(usize, AssetId<Image>)>)> =
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(active_workers.saturating_sub(1));
             for _ in 1..active_workers {
                 handles.push(scope.spawn(move || {
-                    let mut local_tex = base_textures.staging_copy();
+                    let mut local_tex = TextureCache::delta_child(Arc::clone(parent_ref));
                     let mut local_img = base_images.fork();
                     let mut local_glass = Vec::new();
                     run_texture_worker_ref(&mut local_tex, &mut local_img, &mut local_glass);
+                    local_tex.detach_parent();
                     (local_tex, local_img, local_glass)
                 }));
             }
             // Calling thread prefetches the sky farbox first, then joins the dynamic texture queue.
-            let mut local_tex = base_textures.staging_copy();
+            let mut local_tex = TextureCache::delta_child(Arc::clone(parent_ref));
             let mut local_img = base_images.fork();
             let mut local_glass = Vec::new();
             sky_farbox = crate::render::sky::prefetch_sky_farbox(
@@ -502,6 +515,7 @@ pub(super) fn decode_map_textures(
                 &mut local_img,
             );
             run_texture_worker_ref(&mut local_tex, &mut local_img, &mut local_glass);
+            local_tex.detach_parent();
             let mut out = Vec::with_capacity(active_workers);
             out.push((local_tex, local_img, local_glass));
             for handle in handles {
@@ -510,20 +524,145 @@ pub(super) fn decode_map_textures(
             out
         });
 
+    let mut base = Arc::try_unwrap(parent_tex).unwrap_or_else(|arc| (*arc).clone());
     let mut added_sidecar_hits = 0usize;
-    for (local_tex, mut local_img, local_glass) in shards {
-        added_sidecar_hits += local_tex.sidecar_hits.saturating_sub(base_sidecar_hits);
-        textures.absorb_staged(local_tex);
-        // Drop duplicate images from secondary/sky shards whose handles were not adopted by
-        // `textures` (or the sky farbox) so they are not uploaded as orphans.
-        local_img.pending.retain(|(h, _)| !only_cache_holds(h));
-        images.extend(local_img);
+    let mut shards_tex = Vec::with_capacity(shards.len());
+    let mut shards_img = Vec::with_capacity(shards.len());
+    for (local_tex, local_img, local_glass) in shards {
+        added_sidecar_hits += local_tex.sidecar_hits;
+        shards_tex.push(local_tex);
+        shards_img.push(local_img);
         for (shader_idx, img_id) in local_glass {
             glass_diffuse_ids.entry(shader_idx).or_insert(img_id);
         }
     }
-    textures.sidecar_hits = base_sidecar_hits + added_sidecar_hits;
+    base.absorb_staged_batch(shards_tex);
+    // Drop duplicate images from secondary/sky shards whose handles were not adopted by
+    // `textures` (or the sky farbox) so they are not uploaded as orphans.
+    for mut local_img in shards_img {
+        local_img.pending.retain(|(h, _)| !only_cache_holds(h));
+        images.extend(local_img);
+    }
+    base.sidecar_hits = base_sidecar_hits + added_sidecar_hits;
+    *textures = base;
     (sky_farbox, glass_diffuse_ids)
+}
+
+/// Parallel two-pass pre-decode of model / `.egwsurf` Q3 shader textures using delta
+/// [`TextureCache`] shards (respecting `textures.static_model_streaming()` and
+/// `textures.record_diffuse_averages`).
+pub(super) fn decode_model_shader_batch_parallel(
+    vfs: &Vfs,
+    shaders: &ShaderLibrary,
+    settings: &RenderSettings,
+    shader_names: &BTreeSet<String>,
+    textures: &mut TextureCache,
+    images: &mut StagedImages,
+) {
+    if shader_names.is_empty() {
+        return;
+    }
+    let _ = textures.missing_fallback(images);
+    let workers = load_worker_threads();
+    if workers <= 1 || shader_names.len() == 1 {
+        for name in shader_names {
+            crate::render::models::prewarm_model_shader_textures(
+                name, vfs, shaders, settings, textures, images,
+            );
+        }
+        return;
+    }
+    let allow_stream = textures.static_model_streaming();
+    let mut diffuse_group: HashMap<String, usize> = HashMap::new();
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    let mut stage_scan: Vec<(usize, Cow<'_, ShaderDef>, bool)> = Vec::new();
+    for name in shader_names {
+        let def = shaders.get_or_default_cow(name);
+        let key = shader_texture_group_key(Some(&def));
+        let group_idx = *diffuse_group.entry(key).or_insert_with(|| {
+            let idx = groups.len();
+            groups.push(Vec::new());
+            idx
+        });
+        groups[group_idx].push(name.as_str());
+        stage_scan.push((group_idx, def, allow_stream));
+    }
+    let shared_stage = collect_shared_stage_textures(
+        stage_scan
+            .iter()
+            .map(|(group_idx, def, stream)| (*group_idx, &**def, *stream)),
+    );
+    drop(stage_scan);
+    predecode_shared_stage_textures(vfs, &shared_stage, workers, textures, images);
+
+    let group_slots: Vec<Mutex<Option<Vec<&str>>>> =
+        groups.into_iter().map(|g| Mutex::new(Some(g))).collect();
+    let group_count = group_slots.len();
+    let next_group = AtomicUsize::new(0);
+    let active_workers = workers.min(group_count);
+    let base_sidecar_hits = textures.sidecar_hits;
+    let parent_tex = Arc::new(std::mem::take(textures));
+    let base_images = &*images;
+    let run_worker = |local_tex: &mut TextureCache, local_img: &mut StagedImages| {
+        loop {
+            let idx = next_group.fetch_add(1, Ordering::Relaxed);
+            if idx >= group_count {
+                break;
+            }
+            let group = group_slots[idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            let Some(names) = group else {
+                continue;
+            };
+            for name in names {
+                crate::render::models::prewarm_model_shader_textures(
+                    name, vfs, shaders, settings, local_tex, local_img,
+                );
+            }
+        }
+    };
+    let run_worker_ref = &run_worker;
+    let parent_ref = &parent_tex;
+    let shards: Vec<(TextureCache, StagedImages)> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(active_workers.saturating_sub(1));
+        for _ in 1..active_workers {
+            handles.push(scope.spawn(move || {
+                let mut local_tex = TextureCache::delta_child(Arc::clone(parent_ref));
+                let mut local_img = base_images.fork();
+                run_worker_ref(&mut local_tex, &mut local_img);
+                local_tex.detach_parent();
+                (local_tex, local_img)
+            }));
+        }
+        let mut local_tex = TextureCache::delta_child(Arc::clone(parent_ref));
+        let mut local_img = base_images.fork();
+        run_worker_ref(&mut local_tex, &mut local_img);
+        local_tex.detach_parent();
+        let mut out = Vec::with_capacity(active_workers);
+        out.push((local_tex, local_img));
+        for handle in handles {
+            out.push(join_scoped(handle));
+        }
+        out
+    });
+    let mut base = Arc::try_unwrap(parent_tex).unwrap_or_else(|arc| (*arc).clone());
+    let mut added_sidecar_hits = 0usize;
+    let mut shards_tex = Vec::with_capacity(shards.len());
+    let mut shards_img = Vec::with_capacity(shards.len());
+    for (local_tex, local_img) in shards {
+        added_sidecar_hits += local_tex.sidecar_hits;
+        shards_tex.push(local_tex);
+        shards_img.push(local_img);
+    }
+    base.absorb_staged_batch(shards_tex);
+    for mut local_img in shards_img {
+        local_img.pending.retain(|(h, _)| !only_cache_holds(h));
+        images.extend(local_img);
+    }
+    base.sidecar_hits = base_sidecar_hits + added_sidecar_hits;
+    *textures = base;
 }
 
 /// Extracts sunlit stained/tinted-glass interior sunlight projections, reusing already staged

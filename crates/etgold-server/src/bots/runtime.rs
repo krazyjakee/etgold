@@ -43,24 +43,25 @@ use super::classic_modes::{
 };
 use super::combat::BotAimController;
 use super::lifecycle::{BotClass, BotConfig};
-use super::locomotion::{BotDifficulty, BotMoveSkill};
+use super::locomotion::{BotDifficulty, BotMoveSkill, LocalObstacle};
 use super::mg42::BotMg42Director;
 use super::mod_compat::{EtModKind, ModBotCompat};
 use super::objectives::{
-    BotObjectiveAssignment, EgwObjectiveAssignment, EgwObjectiveDirector, EgwObjectiveMap,
-    TerritoryStrategicDirector,
+    BotObjectiveAssignment, BotStrategicProfile, EgwObjectiveAssignment, EgwObjectiveDirector,
+    EgwObjectiveMap, TerritoryStrategicDirector,
 };
 use super::path::BotTeam;
-use super::perception::{BotPerception, SensoryEvent, WorldHazard};
+use super::perception::{BotPerception, SensoryEvent, VisibleCandidate, WorldHazard};
 use super::scheduler::{
-    BotBudgetConfig, BotScheduler, BotSpatialGrid, BotVoiceThrottle, SectorPathCache, SpatialEntry,
-    TeamBlackboard,
+    BotBudgetConfig, BotScheduler, BotSpatialGrid, BotTickPlan, BotVoiceThrottle, SectorPathCache,
+    SpatialEntry, TeamBlackboard,
 };
 use super::squad::{
     BotFireteamState, DEFAULT_FIRETEAM_ORDER_DURATION_MS, FireteamOrder, HumanSquadRequest,
     VoiceChatLimiter, WorldPickup, parse_human_chat_request, parse_human_voice_macro,
 };
-use super::vehicles::{BotVehicleSnapshot, VehicleDriverState};
+use super::traversal::{BreakableObstacle, DoorAccessSpec};
+use super::vehicles::VehicleDriverState;
 use super::weapon_restrictions::{RestrictedHeavyCounts, WeaponRestrictions};
 use crate::territory::{ExpandedFireteamManager, TerritoryEngine};
 use vfs_load::{CachedOffMeshIndex, compute_team_roster_and_heavy, parse_fireteam_order_text};
@@ -211,6 +212,12 @@ struct BotBrainState {
     last_detour_ms: i32,
     /// Level time (ms) of the last proactive wall lookahead probe.
     last_proactive_wall_ms: i32,
+    /// Cached Medic patient approach LOS/walk check (rate-limited to 200 ms per patient).
+    medic_approach_ms: i32,
+    medic_approach_patient: i32,
+    medic_approach_los_blocked: bool,
+    medic_approach_walk_checked: bool,
+    medic_approach_walk_clear: bool,
 }
 
 impl Default for BotBrainState {
@@ -259,6 +266,11 @@ impl Default for BotBrainState {
             foot_goal_ms: i32::MIN / 2,
             last_detour_ms: i32::MIN / 2,
             last_proactive_wall_ms: i32::MIN / 2,
+            medic_approach_ms: i32::MIN / 2,
+            medic_approach_patient: -1,
+            medic_approach_los_blocked: false,
+            medic_approach_walk_checked: false,
+            medic_approach_walk_clear: true,
         }
     }
 }
@@ -351,12 +363,25 @@ pub struct BotRuntime {
     spatial_scratch: Vec<SpatialEntry>,
     active_bots_scratch: Vec<usize>,
     player_by_slot_scratch: SlotIndexMap,
+    tick_plan_scratch: BotTickPlan,
     los_requests_scratch: Vec<(usize, usize)>,
+    los_granted_scratch: Vec<(usize, usize)>,
+    perception_cands_flat_scratch: Vec<VisibleCandidate>,
+    perception_spans_scratch: Vec<(usize, usize, usize)>,
+    strategic_profiles_scratch: Vec<BotStrategicProfile>,
+    extra_commands_scratch: HashMap<usize, Vec<String>>,
+    local_obstacles_scratch: Vec<LocalObstacle>,
+    mg42_enemies_scratch: Vec<Vec3>,
+    tick_hulls_scratch: Vec<step::TickHull>,
+    detour_hulls_scratch: Vec<step::HullFootprint>,
+    tick_classic_breakables_scratch: Vec<BreakableObstacle>,
+    tick_classic_pure_breakables_scratch: Vec<(Vec3, Vec3)>,
+    tick_classic_doors_scratch: Vec<DoorAccessSpec>,
     max_hazard_radius: f32,
     max_vehicle_hull_radius: f32,
     foot_hazards_scratch: Vec<WorldHazard>,
     foot_pickups_scratch: Vec<WorldPickup>,
-    foot_vehicles_scratch: Vec<BotVehicleSnapshot>,
+    foot_vehicle_indices_scratch: Vec<usize>,
     tick_scratch: TickAllyScratch,
     offmesh_index: Option<CachedOffMeshIndex>,
     bridge_gate_cache: Option<CachedBridgePolys>,
@@ -408,12 +433,25 @@ impl BotRuntime {
             spatial_scratch: Vec::with_capacity(64),
             active_bots_scratch: Vec::with_capacity(crate::config::NATIVE_MAX_CLIENTS),
             player_by_slot_scratch: SlotIndexMap::default(),
+            tick_plan_scratch: BotTickPlan::default(),
             los_requests_scratch: Vec::with_capacity(crate::config::NATIVE_MAX_CLIENTS),
+            los_granted_scratch: Vec::with_capacity(crate::config::NATIVE_MAX_CLIENTS),
+            perception_cands_flat_scratch: Vec::with_capacity(128),
+            perception_spans_scratch: Vec::with_capacity(64),
+            strategic_profiles_scratch: Vec::with_capacity(crate::config::NATIVE_MAX_CLIENTS),
+            extra_commands_scratch: HashMap::new(),
+            local_obstacles_scratch: Vec::with_capacity(16),
+            mg42_enemies_scratch: Vec::with_capacity(16),
+            tick_hulls_scratch: Vec::with_capacity(32),
+            detour_hulls_scratch: Vec::with_capacity(16),
+            tick_classic_breakables_scratch: Vec::with_capacity(16),
+            tick_classic_pure_breakables_scratch: Vec::with_capacity(16),
+            tick_classic_doors_scratch: Vec::with_capacity(16),
             max_hazard_radius: 0.0,
             max_vehicle_hull_radius: 0.0,
             foot_hazards_scratch: Vec::with_capacity(16),
             foot_pickups_scratch: Vec::with_capacity(16),
-            foot_vehicles_scratch: Vec::with_capacity(8),
+            foot_vehicle_indices_scratch: Vec::with_capacity(8),
             tick_scratch: TickAllyScratch::default(),
             offmesh_index: None,
             bridge_gate_cache: None,
@@ -878,10 +916,11 @@ impl BotRuntime {
         }
 
         self.scheduler.config.sv_fps = ctx.sv_fps.clamp(10, 120);
-        let plan = self
-            .scheduler
-            .begin_tick(ctx.tick, ctx.human_count, &active_bots);
+        let mut plan = std::mem::take(&mut self.tick_plan_scratch);
+        self.scheduler
+            .begin_tick_into(ctx.tick, ctx.human_count, &active_bots, &mut plan);
         if plan.hibernating {
+            self.tick_plan_scratch = plan;
             self.active_bots_scratch = active_bots;
             self.sensory_events.clear();
             self.pending_human_requests.clear();
@@ -905,6 +944,8 @@ impl BotRuntime {
 
         self.reconcile_observations(ctx, &active_bots, &player_by_slot);
         self.rebuild_spatial_grid(ctx);
+        self.rebuild_tick_hulls(ctx);
+        self.rebuild_classic_world_cache();
 
         let mut fireteams_changed = false;
         if plan.run_strategic {
@@ -928,7 +969,8 @@ impl BotRuntime {
             }
         }
 
-        let mut extra_commands: HashMap<usize, Vec<String>> = HashMap::new();
+        let mut extra_commands = std::mem::take(&mut self.extra_commands_scratch);
+        extra_commands.clear();
         self.process_human_requests(ctx, &player_by_slot, &mut extra_commands);
         self.run_perception_pass(
             ctx,
@@ -974,6 +1016,8 @@ impl BotRuntime {
             .map(|brain| self.sensory_sequence.wrapping_sub(brain.sensory_cursor))
             .max()
             .unwrap_or(0);
+        self.tick_plan_scratch = plan;
+        self.extra_commands_scratch = extra_commands;
         self.active_bots_scratch = active_bots;
         self.player_by_slot_scratch = player_by_slot;
         let consumed = self.sensory_events.len().saturating_sub(unread as usize);

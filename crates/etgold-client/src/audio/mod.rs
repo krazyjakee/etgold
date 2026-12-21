@@ -32,7 +32,8 @@ use bevy_seedling::prelude::{
     DefaultSpatialScale, FirewheelConfig, RegisterNode, SeedlingPlugins, SeedlingSystems,
 };
 
-use crate::cmd::CmdSystems;
+use crate::cmd::{CmdSystems, LocalCommandEvent};
+use crate::ui::CvarStore;
 
 pub use announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerState};
 pub use buses::{
@@ -94,7 +95,6 @@ impl Plugin for EtAudioPlugin {
         .init_resource::<distant::DistantAudio>()
         .init_resource::<ChannelSounds>()
         .init_resource::<BufferedSoundScripts>()
-        .init_resource::<SoundEntityOrigins>()
         .init_resource::<SoundScripts>()
         .init_resource::<ScriptSpeakers>()
         .init_resource::<VoiceChatLists>()
@@ -103,6 +103,7 @@ impl Plugin for EtAudioPlugin {
         .init_resource::<PendingUiAudio>()
         .init_resource::<AnnouncerState>()
         .init_resource::<runtime::ObjectiveRadio>()
+        .init_resource::<runtime::WeaponScriptsLoadState>()
         .init_resource::<AudioRng>()
         .init_resource::<reverb::EnclosureCache>()
         .init_resource::<reverb::ReverbState>()
@@ -123,41 +124,82 @@ impl Plugin for EtAudioPlugin {
         .add_systems(
             Update,
             (
-                (
-                    playback::attach_spatial_listener_to_camera,
-                    settings::sync_volume_cvars,
-                    settings::sync_voice_alias_cvars,
-                    settings::update_focus_mute,
-                    settings::apply_output_device,
-                    runtime::clear_sound_cache_on_vfs_change,
-                    runtime::load_voice_lists,
-                    runtime::run_announcer,
-                    runtime::handle_say_player_class.after(CmdSystems::Execute),
-                ),
-                (
-                    runtime::load_map_audio_scripts,
-                    runtime::load_weapon_scripts,
-                    runtime::play_announcer_events,
-                    runtime::flush_pending_ui_audio,
-                    runtime::track_play_sound_bus_energy
-                        .run_if(resource_exists::<AudioBusEnergyTracker>),
-                    playback::handle_clear_looping_sounds,
-                    playback::update_sound_entity_origins,
-                    playback::follow_entity_sounds,
-                    playback::handle_play_sound_events,
-                    runtime::handle_voice_chats,
-                    playback::play_buffered_sound_scripts,
-                    runtime::tick_script_speakers,
-                    runtime::drive_music.after(CmdSystems::Execute),
-                    buses::sync_bus_volumes,
-                )
-                    .chain(),
-            )
-                .chain(),
+                playback::attach_spatial_listener_to_camera,
+                settings::sync_volume_cvars.run_if(resource_exists_and_changed::<CvarStore>),
+                settings::sync_voice_alias_cvars.run_if(resource_exists_and_changed::<CvarStore>),
+                settings::update_focus_mute,
+                settings::apply_output_device
+                    .after(CmdSystems::Execute)
+                    .run_if(
+                        resource_exists_and_changed::<CvarStore>
+                            .or_eager(on_message::<LocalCommandEvent>),
+                    ),
+                runtime::clear_sound_cache_on_vfs_change,
+                runtime::load_voice_lists.run_if(resource_exists_and_changed::<AudioVfs>),
+                runtime::run_announcer,
+                runtime::handle_say_player_class
+                    .after(CmdSystems::Execute)
+                    .run_if(on_message::<LocalCommandEvent>),
+                runtime::load_map_audio_scripts.after(runtime::clear_sound_cache_on_vfs_change),
+                runtime::load_weapon_scripts
+                    .after(runtime::clear_sound_cache_on_vfs_change)
+                    .run_if(runtime::weapon_scripts_need_sync),
+                runtime::play_announcer_events
+                    .after(runtime::run_announcer)
+                    .run_if(on_message::<AnnouncerEvent>),
+                runtime::flush_pending_ui_audio.run_if(|p: Res<PendingUiAudio>| !p.is_empty()),
+            ),
         )
         .add_systems(
             Update,
-            vehicle_horn::play_vehicle_horns.before(playback::handle_play_sound_events),
+            (
+                vehicle_horn::play_vehicle_horns.before(playback::handle_play_sound_events),
+                runtime::track_play_sound_bus_energy
+                    .after(runtime::play_announcer_events)
+                    .after(runtime::flush_pending_ui_audio)
+                    .after(vehicle_horn::play_vehicle_horns)
+                    .run_if(
+                        resource_exists::<AudioBusEnergyTracker>
+                            .and_then(on_message::<PlaySoundEvent>),
+                    ),
+                playback::handle_clear_looping_sounds.run_if(on_message::<ClearLoopingSoundsEvent>),
+                playback::follow_entity_sounds.after(playback::handle_clear_looping_sounds),
+                playback::handle_play_sound_events
+                    .after(runtime::clear_sound_cache_on_vfs_change)
+                    .after(runtime::load_map_audio_scripts)
+                    .after(runtime::load_voice_lists)
+                    .after(runtime::play_announcer_events)
+                    .after(runtime::flush_pending_ui_audio)
+                    .after(playback::handle_clear_looping_sounds)
+                    .after(playback::follow_entity_sounds),
+                runtime::handle_voice_chats
+                    .after(runtime::clear_sound_cache_on_vfs_change)
+                    .after(runtime::load_voice_lists)
+                    .after(settings::sync_voice_alias_cvars)
+                    .after(playback::handle_clear_looping_sounds)
+                    .after(playback::handle_play_sound_events)
+                    .run_if(on_message::<VoiceChatEvent>),
+                playback::play_buffered_sound_scripts
+                    .after(runtime::clear_sound_cache_on_vfs_change)
+                    .after(runtime::load_map_audio_scripts)
+                    .after(playback::handle_play_sound_events)
+                    .after(runtime::handle_voice_chats)
+                    .run_if(|b: Res<BufferedSoundScripts>| !b.is_empty()),
+                runtime::tick_script_speakers
+                    .after(runtime::clear_sound_cache_on_vfs_change)
+                    .after(runtime::load_map_audio_scripts),
+                runtime::drive_music
+                    .after(CmdSystems::Execute)
+                    .after(runtime::clear_sound_cache_on_vfs_change),
+                buses::sync_bus_volumes
+                    .after(settings::sync_volume_cvars)
+                    .after(settings::update_focus_mute)
+                    .after(runtime::drive_music)
+                    .run_if(
+                        resource_changed::<AudioBusVolumes>
+                            .or_eager(resource_changed::<AudioMixGains>),
+                    ),
+            ),
         )
         .add_systems(
             Last,

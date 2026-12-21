@@ -90,10 +90,14 @@ pub struct ClientInterestState {
     pub visible_enemies: Vec<i32>,
     pub(super) tick_counter: u64,
     pub(super) occluded_los_cache: HashMap<i32, OccludedLosCacheEntry>,
-    /// Entities (sorted ascending) of the latest snapshot assembled for this client: what it
-    /// holds, or will hold once in-flight snapshots arrive, newer than its acknowledged delta
-    /// base. Throttled entities are carried forward from here so they never roll back.
+    /// Entities (sorted ascending) of the latest snapshot assembled for this client when no
+    /// external `ServerClient::snapshot_ring` is supplied (standalone tests / single-observer API).
+    /// On the live server, [`Self::last_sent_snapshot_seq`] references `snapshot_ring` directly so
+    /// zero bytes are copied per tick.
     pub(super) last_sent_entities: Vec<EntityState>,
+    /// Netchan sequence number of the latest snapshot stored in `ServerClient::snapshot_ring` for
+    /// zero-copy consistency carry-forward (guarded by `ring[idx].message_num == seq`).
+    pub(crate) last_sent_snapshot_seq: Option<i32>,
     /// Per-entity send-cadence tracks mirroring client-side `RemoteMotionTracks` extra
     /// interpolation delay for sparsely updated distant players and vehicles.
     pub(super) cadence_tracks: HashMap<i32, EntityCadenceTrack>,
@@ -211,6 +215,7 @@ impl ClientInterestState {
         self.visible_enemies.clear();
         self.occluded_los_cache.clear();
         self.last_sent_entities.clear();
+        self.last_sent_snapshot_seq = None;
         self.cadence_tracks.clear();
         self.tick_counter = 0;
     }

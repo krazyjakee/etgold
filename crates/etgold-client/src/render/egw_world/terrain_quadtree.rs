@@ -15,6 +15,8 @@
 //! same split distance [`TerrainTileQuadtree::select_visible`] uses, so a patch is always fully
 //! morphed onto its parent's grid before it merges and unmorphed wherever it meets finer patches.
 
+use std::sync::Arc;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -520,7 +522,7 @@ pub fn build_tile_terrain_data_image(
     tile: &EgwHeightfieldTile,
     data: &EgwHeightfieldTileData,
     sun: &EgwSunLight,
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
 ) -> Image {
     let grid = WorldTileGrid::build(world_tiles);
     let hint_tile = world_tiles.iter().position(|(t, _)| std::ptr::eq(t, tile));
@@ -534,7 +536,7 @@ pub fn build_tile_terrain_data_image_indexed(
     tile: &EgwHeightfieldTile,
     data: &EgwHeightfieldTileData,
     sun: &EgwSunLight,
-    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    world_tiles: &[(EgwHeightfieldTile, Arc<EgwHeightfieldTileData>)],
     grid: &WorldTileGrid,
     hint_tile: Option<usize>,
 ) -> Image {
@@ -637,7 +639,7 @@ mod tests {
         origin: [f32; 2],
         size: f32,
         res: u32,
-    ) -> (EgwHeightfieldTile, EgwHeightfieldTileData) {
+    ) -> (EgwHeightfieldTile, Arc<EgwHeightfieldTileData>) {
         let min_z = 0.0;
         let max_z = 1000.0;
         let mut samples = Vec::with_capacity((res * res) as usize);
@@ -663,13 +665,13 @@ mod tests {
                 material_layers: Vec::new(),
                 layer_surface_flags: Vec::new(),
             },
-            EgwHeightfieldTileData {
+            Arc::new(EgwHeightfieldTileData {
                 width: res,
                 height: res,
                 min_z,
                 max_z,
                 samples,
-            },
+            }),
         )
     }
 
