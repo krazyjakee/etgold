@@ -81,6 +81,7 @@ pub fn write_compass_bearing(out: &mut String, yaw_deg: f32) {
     let _ = write!(out, "{} {:03}°", CARDINALS[octant], deg);
 }
 
+#[cfg(test)]
 /// Formats a Q3 view yaw into a binocular compass bearing string (e.g. `"NE 045°"`).
 #[must_use]
 pub fn format_compass_bearing(yaw_deg: f32) -> String {

@@ -144,7 +144,7 @@ fn set_display(node: &mut Mut<'_, Node>, visible: bool) {
     } else {
         Display::None
     };
-    if (**node).display != target {
+    if node.display != target {
         node.display = target;
     }
 }

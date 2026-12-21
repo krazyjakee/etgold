@@ -452,8 +452,9 @@ pub(super) fn sync_scene_event_state_system(mut p: EventStateSyncParams<'_, '_>)
 
     // 1. Restore any previously modified brushes to their clean map baselines before re-applying.
     if was_dirty && !p.state.modified_brushes.is_empty() {
-        for entity in p.state.modified_brushes.drain() {
-            if let Some(&(base_tf, base_vis)) = p.state.baselines.get(&entity)
+        let state = &mut *p.state;
+        for entity in state.modified_brushes.drain() {
+            if let Some(&(base_tf, base_vis)) = state.baselines.get(&entity)
                 && let Ok((_, _, mut tf, mut vis)) = p.brushes.get_mut(entity)
             {
                 tf.set_if_neq(base_tf);

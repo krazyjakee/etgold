@@ -337,7 +337,7 @@ pub fn register_q3_global_scene_texture(app: &mut App) {
 pub struct Q3SharedUniformSync {
     shared: Q3SharedUniforms,
     /// Set when [`Q3SharedUniforms::night_q`] or [`Q3SharedUniforms::ceiling_bounds`] changed
-    /// since the last [`sync_shared_uniforms`].
+    /// since the last [`sync_shared_uniforms_with_staging`].
     scene_dirty: bool,
     initialized: bool,
     /// Whether `Q3_FLAG_FOG_PASS` materials currently carry `fog_volumes_active = 1`.
@@ -345,14 +345,7 @@ pub struct Q3SharedUniformSync {
     scratch: Vec<AssetId<Q3EnhancedMaterial>>,
 }
 
-/// Refreshes the single shared scene-global texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]) from
-/// fog / render cvar / night state.
-///
-/// Water transitions, swimming depth updates, night fades, overbright adjustments, and wetness
-/// updates write only the 512-byte shared `Rgba16Float` texture in-place (zero material `get_mut`
-/// calls and zero bind group rebuilds). Per-material `fog_volumes_active` is touched only when a
-/// map transitions between zero and non-zero localized fog volumes so
-/// [`Q3EnhancedKey::FOG_VOLUMES`] keeps non-fog-volume maps on the lean shader permutation.
+#[cfg(test)]
 pub(super) fn sync_shared_uniforms(
     sync: &mut Q3SharedUniformSync,
     fog: Option<&GlobalFogState>,
@@ -363,6 +356,14 @@ pub(super) fn sync_shared_uniforms(
     sync_shared_uniforms_with_staging(sync, fog, render_cvars, materials, images, None);
 }
 
+/// Refreshes the single shared scene-global texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]) from
+/// fog / render cvar / night state.
+///
+/// Water transitions, swimming depth updates, night fades, overbright adjustments, and wetness
+/// updates write only the 512-byte shared `Rgba16Float` texture in-place (zero material `get_mut`
+/// calls and zero bind group rebuilds). Per-material `fog_volumes_active` is touched only when a
+/// map transitions between zero and non-zero localized fog volumes so
+/// [`Q3EnhancedKey::FOG_VOLUMES`] keeps non-fog-volume maps on the lean shader permutation.
 fn sync_shared_uniforms_with_staging(
     sync: &mut Q3SharedUniformSync,
     fog: Option<&GlobalFogState>,

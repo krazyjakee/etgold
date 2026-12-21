@@ -234,7 +234,7 @@ fn set_display(node: &mut Mut<'_, Node>, visible: bool) {
     } else {
         Display::None
     };
-    if (**node).display != target {
+    if node.display != target {
         node.display = target;
     }
 }
@@ -441,7 +441,7 @@ struct CaptureMarkerUiQueries<'w, 's> {
 /// Projects nearby territory and mission objectives into native `bevy_ui` badge nodes after
 /// camera and transform propagation (zero `bevy_egui` work during gameplay).
 #[allow(clippy::too_many_lines)]
-pub(crate) fn update_capture_markers_system(
+fn update_capture_markers_system(
     params: CaptureMarkerReadParams<'_, '_>,
     entities: Option<Res<CaptureMarkerEntities>>,
     mut ui: CaptureMarkerUiQueries<'_, '_>,

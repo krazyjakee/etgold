@@ -1385,7 +1385,7 @@ fn maybe_load_active_crosshair(
         return;
     }
     ensure_crosshair_loaded(&vfs.vfs, slot, images, ui_images);
-    if let (Some(state), Some(cvar_gen)) = (async_state.as_deref_mut(), cvar_gen) {
+    if let (Some(state), Some(cvar_gen)) = (async_state, cvar_gen) {
         state.verified_crosshair = Some((sig, cvar_gen));
     }
 }

@@ -574,7 +574,7 @@ fn reversing_breaks_the_strip_immediately_in_both_directions() {
     assert_eq!(breaks, [3, 6]);
     for split in breaks {
         let first = (split * 7) as u16;
-        for triangle in bufs.indices.chunks_exact(3) {
+        for triangle in bufs.indices.as_chunks::<3>().0 {
             assert!(triangle.iter().all(|&i| i < first) || triangle.iter().all(|&i| i >= first));
         }
     }

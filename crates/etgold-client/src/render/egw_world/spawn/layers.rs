@@ -972,13 +972,7 @@ pub(super) fn spawn_instances_and_layers(
     drop(models);
 
     let prefabs = spawn_bsp_prefabs(
-        commands,
-        manifest,
-        prepared.as_deref_mut(),
-        vfs_res,
-        meshes,
-        materials,
-        images,
+        commands, manifest, prepared, vfs_res, meshes, materials, images,
     );
 
     SpawnedLayerStats {

@@ -218,7 +218,7 @@ fn set_display(node: &mut Mut<'_, Node>, visible: bool) {
     } else {
         Display::None
     };
-    if (**node).display != target {
+    if node.display != target {
         node.display = target;
     }
 }
@@ -905,15 +905,13 @@ pub(super) fn update_territory_hud_system(
         .and_then(|(team, _)| territory_capture(state, team))
         .or(native_zone.as_ref());
 
-    if !draw_territory {
-        if let Ok(mut vis) = ui.vis.get_mut(entities.strip_root) {
-            vis.set_if_neq(Visibility::Hidden);
-        }
+    if !draw_territory && let Ok(mut vis) = ui.vis.get_mut(entities.strip_root) {
+        vis.set_if_neq(Visibility::Hidden);
     }
-    if active_zone.is_none() {
-        if let Ok(mut vis) = ui.vis.get_mut(entities.cap_root) {
-            vis.set_if_neq(Visibility::Hidden);
-        }
+    if active_zone.is_none()
+        && let Ok(mut vis) = ui.vis.get_mut(entities.cap_root)
+    {
+        vis.set_if_neq(Visibility::Hidden);
     }
     if !draw_territory && active_zone.is_none() {
         return;
