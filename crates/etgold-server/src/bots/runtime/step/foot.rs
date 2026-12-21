@@ -65,8 +65,15 @@ impl BotRuntime {
             .brains
             .get(&slot)
             .and_then(|b| b.perception.best_target());
-        // Reach the bank before starting a job that can halt movement or force a crouch.
-        let class_action = if obs.alive && obs.water_level < 2 {
+        let runner = self
+            .brains
+            .get(&slot)
+            .and_then(|b| b.objective_assignment.as_ref())
+            .is_some_and(|a| a.directive.is_runner(ctx.carryable_tasks));
+        // Reach the bank or finish the carry before taking on another job.
+        let class_action = if runner && obs.deployed_heavy {
+            ClassAction::UndeployAndStand
+        } else if obs.alive && obs.water_level < 2 && !runner {
             self.evaluate_class_brain(
                 slot,
                 obs,
@@ -172,8 +179,10 @@ impl BotRuntime {
                 .filter(|&(_, until)| ctx.level_time_ms < until)
                 .map(|(ent, _)| ent)
         });
-        let check_nearby_vehicles =
-            obs.alive && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none();
+        let check_nearby_vehicles = obs.alive
+            && !ctx.vehicles.is_empty()
+            && self.mg42.job_gun(slot).is_none()
+            && (!runner || goal_far);
         self.foot_vehicles_scratch.clear();
         if check_nearby_vehicles {
             let veh_search_r = HUMAN_VEHICLE_BOARD_DIST.max(WAITING_RIDE_SEARCH_DIST)
@@ -279,7 +288,8 @@ impl BotRuntime {
         let scenario = obs
             .scenario_goal
             .filter(|_| obs.alive && self.manager.match_phase() == BotMatchPhase::Active);
-        let committed = scenario.is_some()
+        let committed = runner
+            || scenario.is_some()
             || classic_decision.is_some_and(|d| {
                 matches!(
                     d.action,
@@ -446,6 +456,26 @@ impl BotRuntime {
                 goal_override = Some(t_goal);
             } else if let Some(o_goal) = objective_goal {
                 goal_override = Some(o_goal);
+                // A path can finish at a snapped polygon just outside pickup
+                // range. Walk the last few steps to the actual touch point.
+                if runner
+                    && ctx.navmesh.is_some()
+                    && obs.water_level < 2
+                    && !obs.on_ladder
+                    && obs.origin.distance(o_goal) <= FOOT_DIRECT_PATH_DIST
+                    && let Some(agent) = self.manager.agent_mut(slot)
+                    && agent.locomotion.next_waypoint().is_none()
+                    && agent.locomotion.current_waypoint().is_none_or(|wp| {
+                        wp.pos != o_goal && wp.offmesh_link.is_none() && !wp.is_offmesh_exit
+                    })
+                    && direct_walk_clear(ctx.world, obs.origin, o_goal)
+                {
+                    self.scheduler.remove_bot(slot);
+                    agent.goal = Some(o_goal);
+                    agent
+                        .locomotion
+                        .set_path(direct_fallback_path(obs.origin, o_goal, dyn_gen));
+                }
             } else if let Some(c_dec) = classic_decision {
                 let classic_step = self.apply_classic_traversal_decision(
                     slot,

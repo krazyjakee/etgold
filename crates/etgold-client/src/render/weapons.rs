@@ -242,6 +242,39 @@ impl WeaponAssets {
             .as_deref()
             .or(self.file.pickup_model.as_deref())
     }
+
+    /// A mounted weapon script may reference a mesh its pack doesn't ship. Resolve once
+    /// so prewarming, rifle clearance, both hands and attachment tags all use the same mesh.
+    fn resolve_held_model(&mut self, weapon: i32, mut loadable: impl FnMut(&str) -> bool) {
+        let Some(requested) = self.third_person_model() else {
+            return;
+        };
+        if loadable(requested) {
+            return;
+        }
+
+        // Prefer a model authored for the hand socket over the pickup. Extended mod slots
+        // have no stock model of their own, so only consider their script's pickup.
+        let stock = WeaponId::from_i32(weapon)
+            .map(|id| id.def().worldmodel_path)
+            .filter(|path| !path.is_empty());
+        let pickup = self.file.pickup_model.as_deref();
+        let replacement = [stock, pickup]
+            .into_iter()
+            .flatten()
+            .find(|path| !path.eq_ignore_ascii_case(requested) && loadable(path));
+        tracing::warn!(
+            weapon,
+            requested,
+            ?stock,
+            ?pickup,
+            ?replacement,
+            "third-person weapon model unavailable"
+        );
+        if let Some(path) = replacement {
+            self.file.third_person.model = Some(path.to_owned());
+        }
+    }
 }
 
 /// Weapon definitions plus shared model / skin / static-mesh caches.
@@ -545,7 +578,9 @@ impl WeaponAssetCache {
                     .ok()
             })
             .unwrap_or_default();
-        let assets = Arc::new(WeaponAssets { file, anims });
+        let mut assets = WeaponAssets { file, anims };
+        assets.resolve_held_model(weapon, |path| self.model(vfs, path).is_some());
+        let assets = Arc::new(assets);
         self.weapons.insert(weapon, Arc::clone(&assets));
         assets
     }

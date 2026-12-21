@@ -1871,6 +1871,17 @@ fn norddal_mounted_rider_escorts_and_seat_predicts_with_coach() {
         4
     );
     assert!(host.mg42_tracked_entities()[0].full_rate);
+
+    // Skip to the runout, then advance another frame. The gun stays at the same
+    // local offset even on a large camera cut.
+    host.world_ents.scenario.as_mut().unwrap().ending = Some((EntityTeam::Axis, 16000));
+    let expected = host.mg42_entity_states()[0].origin - host.world_ents.doors[1].cur_origin;
+    for now in [17000, 18500] {
+        assert!(host.scenario_film(now, &mut bridge));
+        let coach = &host.world_ents.doors[1];
+        let offset = host.mg42_entity_states()[0].origin - coach.cur_origin;
+        assert!(offset.distance(expected) < 0.1);
+    }
 }
 
 #[test]

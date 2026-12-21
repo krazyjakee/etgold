@@ -362,6 +362,24 @@ pub(super) fn find_wall_detour(
         return Some(vec![p, beyond]);
     }
 
+    // Adjacent trunks can block both sideways sweeps while leaving a diagonal
+    // gap ahead. Try two grounded legs through the gap before backing out.
+    let contact = blocked.fraction * ahead;
+    if blocked.fraction < 1.0 && contact >= TURN_SPACING {
+        for side in [dir.perp(), -dir.perp()] {
+            let diagonal = (dir + side).normalize_or_zero();
+            let length = TURN_SPACING * std::f32::consts::SQRT_2;
+            let Some(turn) = walk_far(world, origin, diagonal, length) else {
+                continue;
+            };
+            let remaining = (target - turn).truncate();
+            let probe = remaining.length().min(clear_dist - TURN_SPACING);
+            if let Some(exit) = walk_far(world, turn, remaining.normalize_or_zero(), probe) {
+                return Some(vec![turn, exit]);
+            }
+        }
+    }
+
     // Both tangents hit side walls (e.g. inside an HQ garage bay or sandbagged corner): back away
     // along the blocking surface normal (or opposite travel direction) until either the way toward
     // the target opens up or a side sweep clears the enclosure.

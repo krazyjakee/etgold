@@ -50,6 +50,33 @@ fn fallback_uses_weapon_table_models() {
 }
 
 #[test]
+fn held_weapon_prefers_script_then_stock_then_matching_pickup() {
+    let weapon = WeaponId::Sten;
+    let stock = weapon.def().worldmodel_path;
+    let custom = "models/custom/held_sten.md3";
+    let pickup = "models/weapons2/sten/sten.md3";
+    let view = "models/custom/view_sten.md3";
+    let mut assets = WeaponAssets::default();
+    assets.file.first_person.model = Some(view.into());
+    assets.file.third_person.model = Some(custom.into());
+    assets.file.pickup_model = Some(pickup.into());
+
+    for (available, expected) in [
+        (&[custom, stock, pickup][..], custom),
+        (&[stock, pickup][..], stock),
+        (&[pickup][..], pickup),
+        // Keep the unresolved path for the existing error marker when no world mesh loads.
+        (&[view][..], custom),
+    ] {
+        let mut resolved = assets.clone();
+        resolved.resolve_held_model(weapon.as_i32(), |path| available.contains(&path));
+        assert_eq!(resolved.third_person_model(), Some(expected));
+        assert_eq!(resolved.file.first_person.model.as_deref(), Some(view));
+        assert_eq!(resolved.file.pickup_model.as_deref(), Some(pickup));
+    }
+}
+
+#[test]
 fn held_weapon_rules() {
     assert!(held_weapon_hidden(0, 0));
     assert!(!held_weapon_hidden(3, 0));
