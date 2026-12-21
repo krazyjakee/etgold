@@ -431,3 +431,19 @@ Test from the client:
    mirror object` (ratio, size or wrapper limits), and repack the mirror.
 
 To turn mirrors off, run `set cl_mirrorFallback 0` or `set cl_mirrorURLs ""`.
+
+## 6. Publishing the optional HD texture pack
+
+The installer uses a separate HTTPS URL and pins both the exact byte count and SHA-256.
+Keep `packs/z_etgold_hd_v1.pk3` at 344,220,801 bytes for v0.2.3 and v0.3.0. Replacing
+that object broke downloads for v0.2.0 through v0.2.2, which expect 540,418,257 bytes.
+Players seeing 515.4 MiB in the wizard can skip the pack, update ETGold, then install it
+from Options → System → Graphics.
+
+For each new pack, upload the raw PK3 to
+`https://mirror.etgold.app/packs/<lowercase-sha256>/z_etgold_hd_v1.pk3` and retain all
+previous objects. Verify the public download's byte count and SHA-256 before tagging.
+Set `HOSTED_PACK_BYTES` and `HOSTED_PACK_SHA256` in
+`crates/etgold-client/src/ui/hd_textures/state.rs` to the new values. Leave
+`LEGACY_PACK_SHA256` unchanged. The client derives the URL from the digest and keeps
+the same local filename.

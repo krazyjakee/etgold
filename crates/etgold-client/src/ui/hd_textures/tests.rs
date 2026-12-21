@@ -76,7 +76,6 @@ fn release_input_parser_validates_url_size_sha256_and_local_http() {
         Some(&valid_sha),
         None,
         None,
-        None,
     )
     .expect("valid local release");
     assert_eq!(parsed.0.bytes, 4096);
@@ -84,15 +83,13 @@ fn release_input_parser_validates_url_size_sha256_and_local_http() {
     assert!(parsed.1);
 
     assert!(
-        parse_release_inputs(Some("  "), Some("4096"), Some(&valid_sha), None, None, None)
-            .is_none()
+        parse_release_inputs(Some("  "), Some("4096"), Some(&valid_sha), None, None).is_none()
     );
     assert!(
         parse_release_inputs(
             Some("https://mirror.etgold.app/hd.pk3"),
             Some("0"),
             Some(&valid_sha),
-            None,
             None,
             None,
         )
@@ -105,8 +102,51 @@ fn release_input_parser_validates_url_size_sha256_and_local_http() {
             Some("not-hex"),
             None,
             None,
-            None,
         )
         .is_none()
     );
+}
+
+#[test]
+fn hosted_pack_versions_keep_distinct_urls() {
+    let legacy = "9acb4de2bf15e0657584c0c2ad85850ded9ac430f28e8f5f2689edef8c55937b";
+    let next = "ab".repeat(32);
+    let url = |hash: &str| {
+        parse_release_inputs(None, None, None, Some(123), Some(hash))
+            .expect("hosted release")
+            .0
+            .url
+    };
+    assert_eq!(
+        url(legacy),
+        "https://mirror.etgold.app/packs/z_etgold_hd_v1.pk3"
+    );
+    assert_eq!(
+        url(&next),
+        format!("https://mirror.etgold.app/packs/{next}/{PAK_FILENAME}")
+    );
+}
+
+#[test]
+fn mirror_version_mismatch_is_distinct_from_a_short_stream() {
+    use std::io::ErrorKind;
+    use std::sync::atomic::AtomicBool;
+
+    let expected = 540_418_257;
+    let mismatch = installer::check_pack_length(Some(344_220_801), expected).unwrap_err();
+    assert_eq!(mismatch.kind(), ErrorKind::InvalidData);
+    assert!(installer::check_pack_length(Some(expected), expected).is_ok());
+    assert!(installer::check_pack_length(None, expected).is_ok());
+
+    let home = TempHome::new("short-stream");
+    let short = installer::copy_exact(
+        &b"abc"[..],
+        &home.0.join(PAK_FILENAME),
+        4,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(short.kind(), ErrorKind::UnexpectedEof);
+    assert!(short.to_string().contains("3 of 4 bytes"));
 }

@@ -10,9 +10,8 @@ use etgold_net::ConnectionState;
 use zip::ZipArchive;
 
 use super::state::{
-    ENV_DOWNLOAD_URL, ENV_PACK_BYTES, ENV_PACK_SHA256, HOSTED_DOWNLOAD_URL, HOSTED_PACK_BYTES,
-    HOSTED_PACK_SHA256, PAK_FILENAME, PackEdit, PackRelease, PackStatus, lock_pack, missing_ok,
-    pack_root, pack_status, read_release_from_env,
+    PAK_FILENAME, PackEdit, PackRelease, PackStatus, lock_pack, missing_ok, pack_root, pack_status,
+    read_release_from_env,
 };
 use crate::bridge::ClientGameSession;
 use crate::render::TextureCache;
@@ -71,14 +70,7 @@ impl HdTextures {
         if self.is_busy() {
             return;
         }
-        let Some((release, allow_local_http)) = read_release_from_env(
-            ENV_DOWNLOAD_URL,
-            ENV_PACK_BYTES,
-            ENV_PACK_SHA256,
-            HOSTED_DOWNLOAD_URL,
-            HOSTED_PACK_BYTES,
-            HOSTED_PACK_SHA256,
-        ) else {
+        let Some((release, allow_local_http)) = read_release_from_env() else {
             self.error = Some("HD texture pack download URL is not configured yet.".to_owned());
             return;
         };
@@ -158,7 +150,22 @@ fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
-fn copy_exact(
+pub(super) fn check_pack_length(advertised: Option<u64>, expected: u64) -> io::Result<()> {
+    if let Some(bytes) = advertised
+        && bytes != expected
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "The mirror offers {bytes} bytes, but this build expects {expected}. \
+                 Check for an ETGold update or skip the pack for now."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn copy_exact(
     mut input: impl Read,
     path: &Path,
     size: u64,
@@ -182,7 +189,10 @@ fn copy_exact(
         progress(bytes);
     }
     if bytes != size {
-        return Err(io::Error::other("Incomplete texture archive."));
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("Download ended after {bytes} of {size} bytes. Please retry."),
+        ));
     }
     output.sync_all()
 }
@@ -244,13 +254,24 @@ fn download_and_verify(
         .timeout_recv_body(Some(Duration::from_secs(3600)))
         .build()
         .new_agent();
-    let mut response = agent.get(&release.url).call().map_err(io::Error::other)?;
+    let mut response = agent
+        .get(&release.url)
+        .header("Accept-Encoding", "identity")
+        .call()
+        .map_err(io::Error::other)?;
     if !response.status().is_success() {
         return Err(io::Error::other(format!(
             "Texture pack host returned {}",
             response.status()
         )));
     }
+    // A complete response for another release can be hundreds of MiB. Reject it up front.
+    let advertised = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    check_pack_length(advertised, release.bytes)?;
     let pak_path = staging.join(pak_filename);
     let mut last_update = Instant::now();
     let total = release.bytes;

@@ -8,13 +8,21 @@ pub(super) const PACK_DIR_NAME: &str = "etgold-hd";
 pub(super) const PBR_PACK_DIR_NAME: &str = "etgold-pbr";
 pub(super) const PAK_FILENAME: &str = "z_etgold_hd_v1.pk3";
 
-/// Hosted HTTPS URL for the unified `z_etgold_hd_v1.pk3` (HD diffuse + PBR sidecars) on ETGold's
-/// Cloudflare R2 mirror. Override with `ETGOLD_HD_PACK_URL` at runtime for local/staging testing.
-pub(super) const HOSTED_DOWNLOAD_URL: Option<&str> =
-    Some("https://mirror.etgold.app/packs/z_etgold_hd_v1.pk3");
-pub(super) const HOSTED_PACK_BYTES: Option<u64> = Some(344_220_801);
-pub(super) const HOSTED_PACK_SHA256: Option<&str> =
-    Some("9acb4de2bf15e0657584c0c2ad85850ded9ac430f28e8f5f2689edef8c55937b");
+// v0.2.3 and v0.3.0 already pin this object. Never replace it on the mirror.
+const LEGACY_PACK_SHA256: &str =
+    "9acb4de2bf15e0657584c0c2ad85850ded9ac430f28e8f5f2689edef8c55937b";
+
+// Update only these two values for a new pack. See docs/mirror-hosting.md.
+const HOSTED_PACK_BYTES: Option<u64> = Some(344_220_801);
+const HOSTED_PACK_SHA256: &str = LEGACY_PACK_SHA256;
+
+pub(super) fn hosted_download_url(sha256: &str) -> String {
+    if sha256 == LEGACY_PACK_SHA256 {
+        format!("https://mirror.etgold.app/packs/{PAK_FILENAME}")
+    } else {
+        format!("https://mirror.etgold.app/packs/{sha256}/{PAK_FILENAME}")
+    }
+}
 
 pub(super) const ENV_DOWNLOAD_URL: &str = "ETGOLD_HD_PACK_URL";
 pub(super) const ENV_PACK_BYTES: &str = "ETGOLD_HD_PACK_BYTES";
@@ -33,7 +41,6 @@ pub(super) fn parse_release_inputs(
     env_url: Option<&str>,
     env_bytes: Option<&str>,
     env_sha256: Option<&str>,
-    hosted_url: Option<&str>,
     hosted_bytes: Option<u64>,
     hosted_sha256: Option<&str>,
 ) -> Option<(PackRelease, bool)> {
@@ -44,7 +51,7 @@ pub(super) fn parse_release_inputs(
     let allow_local_http = env_url_trimmed
         .as_deref()
         .is_some_and(is_local_dev_http_url);
-    let url = env_url_trimmed.or_else(|| hosted_url.map(str::to_owned))?;
+    let url = env_url_trimmed.or_else(|| hosted_sha256.map(hosted_download_url))?;
 
     let bytes = env_bytes
         .and_then(|value| value.trim().parse::<u64>().ok())
@@ -59,37 +66,21 @@ pub(super) fn parse_release_inputs(
     Some((PackRelease { url, bytes, sha256 }, allow_local_http))
 }
 
-pub(super) fn read_release_from_env(
-    url_var: &str,
-    bytes_var: &str,
-    sha256_var: &str,
-    hosted_url: Option<&str>,
-    hosted_bytes: Option<u64>,
-    hosted_sha256: Option<&str>,
-) -> Option<(PackRelease, bool)> {
-    let env_url = std::env::var(url_var).ok();
-    let env_bytes = std::env::var(bytes_var).ok();
-    let env_sha256 = std::env::var(sha256_var).ok();
+pub(super) fn read_release_from_env() -> Option<(PackRelease, bool)> {
+    let env_url = std::env::var(ENV_DOWNLOAD_URL).ok();
+    let env_bytes = std::env::var(ENV_PACK_BYTES).ok();
+    let env_sha256 = std::env::var(ENV_PACK_SHA256).ok();
     parse_release_inputs(
         env_url.as_deref(),
         env_bytes.as_deref(),
         env_sha256.as_deref(),
-        hosted_url,
-        hosted_bytes,
-        hosted_sha256,
+        HOSTED_PACK_BYTES,
+        Some(HOSTED_PACK_SHA256),
     )
 }
 
 pub(super) fn configured_release() -> Option<PackRelease> {
-    read_release_from_env(
-        ENV_DOWNLOAD_URL,
-        ENV_PACK_BYTES,
-        ENV_PACK_SHA256,
-        HOSTED_DOWNLOAD_URL,
-        HOSTED_PACK_BYTES,
-        HOSTED_PACK_SHA256,
-    )
-    .map(|(release, _)| release)
+    read_release_from_env().map(|(release, _)| release)
 }
 
 pub(crate) fn has_configured_release() -> bool {

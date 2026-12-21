@@ -556,14 +556,14 @@ impl PredictionState {
         // `cg.physicsTime`); boxes such as players use their interpolated origin.
         // `cg_pmove.trace` is `CG_TraceCapsule` (world + entities, capsule), except spectators
         // use `CG_TraceCapsule_World` (world only); `CompositeWorld` sweeps capsules.
-        // Mover collider collection and `CompositeColliderIndex::sync` are deferred until the
-        // first command in the loop that actually runs `pmove`, skipping both on pure-playback
-        // frames and ET:Legacy `saved_prediction_ok` frames with no new commands.
+        // Defer mover collider merging and `CompositeColliderIndex::sync` until the first command
+        // that actually runs `pmove`, skipping the work on pure-playback frames and ET:Legacy
+        // `saved_prediction_ok` frames with no new commands.
         let spectator = matches!(
             net_pm_type_to_physics(authoritative_ps.pm_type),
             PmType::Spectator | PmType::Noclip
         );
-        let mut collider_ready = false;
+        let mut collider_index_prepared = false;
         let mut use_own_collider_index = false;
 
         let mut cfg = self.pmove_config;
@@ -779,69 +779,78 @@ impl PredictionState {
                 if etgold_physics::pm_debug::level() > 0 {
                     etgold_physics::pm_debug::clear();
                 }
-                if !collider_ready {
-                    collider_ready = true;
-                    let use_mover_colliders = !spectator
-                        && !frame.entities.is_empty()
-                        && self.update_mover_cache(
-                            frame.entities,
-                            frame.physics_time,
-                            authoritative_ps.client_num,
-                        );
-                    if !spectator && (use_mover_colliders || pre_synced_index.is_none()) {
-                        let colliders: &[DynamicEntityCollider] = if use_mover_colliders {
-                            self.mover_colliders_scratch.clear();
-                            self.mover_colliders_scratch
-                                .reserve(dynamic_colliders.len() + self.cached_movers.len());
-                            for &c in dynamic_colliders {
-                                let num = match c {
-                                    DynamicEntityCollider::TempBox { entity_num, .. }
-                                    | DynamicEntityCollider::InlineModel { entity_num, .. }
-                                    | DynamicEntityCollider::OrientedBox { entity_num, .. } => {
-                                        entity_num
-                                    }
-                                };
-                                let shadowed = if let Ok(u) = usize::try_from(num)
-                                    && u < NATIVE_MAX_GENTITIES
-                                {
-                                    (self.cached_mover_mask[u >> 6] & (1u64 << (u & 63))) != 0
-                                } else if self.cached_mover_has_extra {
-                                    self.cached_movers.iter().any(|m| match *m {
-                                        DynamicEntityCollider::InlineModel {
-                                            entity_num, ..
-                                        }
-                                        | DynamicEntityCollider::TempBox { entity_num, .. }
+                pm_state.forced_weapon_select = None;
+                if !collider_index_prepared {
+                    collider_index_prepared = true;
+                    if !spectator {
+                        let use_mover_colliders = !frame.entities.is_empty()
+                            && self.update_mover_cache(
+                                frame.entities,
+                                frame.physics_time,
+                                authoritative_ps.client_num,
+                            );
+                        if use_mover_colliders || pre_synced_index.is_none() {
+                            let mut mover_colliders =
+                                std::mem::take(&mut self.mover_colliders_scratch);
+                            if use_mover_colliders {
+                                mover_colliders.clear();
+                                mover_colliders
+                                    .reserve(dynamic_colliders.len() + self.cached_movers.len());
+                                for &c in dynamic_colliders {
+                                    let num = match c {
+                                        DynamicEntityCollider::TempBox { entity_num, .. }
+                                        | DynamicEntityCollider::InlineModel { entity_num, .. }
                                         | DynamicEntityCollider::OrientedBox {
                                             entity_num, ..
-                                        } => entity_num == num,
-                                    })
-                                } else {
-                                    false
-                                };
-                                if !shadowed {
-                                    self.mover_colliders_scratch.push(c);
+                                        } => entity_num,
+                                    };
+                                    let shadowed = if let Ok(u) = usize::try_from(num)
+                                        && u < NATIVE_MAX_GENTITIES
+                                    {
+                                        (self.cached_mover_mask[u >> 6] & (1u64 << (u & 63))) != 0
+                                    } else if self.cached_mover_has_extra {
+                                        self.cached_movers.iter().any(|m| match *m {
+                                            DynamicEntityCollider::InlineModel {
+                                                entity_num,
+                                                ..
+                                            }
+                                            | DynamicEntityCollider::TempBox {
+                                                entity_num, ..
+                                            }
+                                            | DynamicEntityCollider::OrientedBox {
+                                                entity_num,
+                                                ..
+                                            } => entity_num == num,
+                                        })
+                                    } else {
+                                        false
+                                    };
+                                    if !shadowed {
+                                        mover_colliders.push(c);
+                                    }
                                 }
+                                mover_colliders.extend_from_slice(&self.cached_movers);
                             }
-                            self.mover_colliders_scratch
-                                .extend_from_slice(&self.cached_movers);
-                            &self.mover_colliders_scratch[..]
-                        } else {
-                            dynamic_colliders
-                        };
-                        self.collider_index.sync(clipmap, colliders);
-                        use_own_collider_index = true;
+                            let colliders = if use_mover_colliders {
+                                &mover_colliders[..]
+                            } else {
+                                dynamic_colliders
+                            };
+                            self.collider_index.sync(clipmap, colliders);
+                            self.mover_colliders_scratch = mover_colliders;
+                            use_own_collider_index = true;
+                        }
                     }
                 }
-                static EMPTY_COLLIDER_INDEX: CompositeColliderIndex = CompositeColliderIndex::new();
                 let active_collider_index: &CompositeColliderIndex = if spectator {
-                    &EMPTY_COLLIDER_INDEX
+                    static EMPTY: CompositeColliderIndex = CompositeColliderIndex::new();
+                    &EMPTY
                 } else if use_own_collider_index {
                     &self.collider_index
                 } else {
-                    pre_synced_index.expect("pre_synced_index is_some when !use_own_collider_index")
+                    pre_synced_index.expect("checked is_some when !use_own_collider_index")
                 };
                 let world = CompositeWorld::with_collider_index(clipmap, active_collider_index);
-                pm_state.forced_weapon_select = None;
                 pmove(&mut pm_state, &input, &world, &cfg);
                 if let Some(forced) = pm_state.forced_weapon_select {
                     self.forced_weapon_select = Some(forced);

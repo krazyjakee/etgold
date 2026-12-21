@@ -2809,10 +2809,12 @@ name = "etgold-client-capture"
 version = "0.3.6"
 dependencies = [
  "bevy",
+ "etgold-bsp",
  "etgold-cgame",
  "etgold-client-lib",
  "etgold-cvar",
  "etgold-models",
+ "etgold-net",
  "etgold-vfs",
  "glam 0.33.12",
  "tracing",
