@@ -1226,7 +1226,7 @@ pub(super) fn load_egw_world_for_render(
     };
     let vista_glb = skybox_3d
         .as_ref()
-        .map(|sky| sky.model_path.trim())
+        .map(|sky| sky.model.trim())
         .filter(|path| !path.is_empty())
         .and_then(|path| prepare_vista_glb_off_thread(vfs, path));
     let probe_grid = probes::load_egw_probe_grid(vfs, &manifest, map_name);

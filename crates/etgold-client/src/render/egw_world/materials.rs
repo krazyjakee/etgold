@@ -100,7 +100,10 @@ pub(super) struct TerrainGpuContext<'a> {
     pub(super) coarse_mix: f32,
 }
 
-pub(super) fn load_egw_rgba_image(vfs: &etgold_vfs::Vfs, path: &str) -> Option<image::RgbaImage> {
+pub(in crate::render) fn load_egw_rgba_image(
+    vfs: &etgold_vfs::Vfs,
+    path: &str,
+) -> Option<image::RgbaImage> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return None;

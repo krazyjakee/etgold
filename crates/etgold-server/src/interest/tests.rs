@@ -1065,7 +1065,9 @@ fn los_raycast_budget_stays_within_twelve_rays_and_exploits_symmetry() {
     assert_eq!(open_res[0].visible_enemies, vec![1]);
     assert_eq!(open_res[1].visible_enemies, vec![0]);
     assert_eq!(
-        open_traces, 17,
+        // Four cardinal peek clamps per observer. A clear eye ray skips all target clamps.
+        open_traces,
+        4 * open_observers.len() + 1,
         "symmetric eye-to-eye cache should use exactly 1 ray for both observers"
     );
 }

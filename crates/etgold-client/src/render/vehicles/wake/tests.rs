@@ -160,7 +160,7 @@ fn boat_wake_trail_grows_expands_kelvin_width_and_keeps_bow_wings_outside_hull()
     }
 
     assert!(
-        track.nodes.len() >= 10 && track.nodes.len() <= MAX_WAKE_NODES,
+        track.nodes.len() >= 10 && track.nodes.len() <= mesh::MAX_WAKE_NODES,
         "expected growing trail nodes, got {}",
         track.nodes.len()
     );

@@ -439,9 +439,9 @@ impl Plugin for EtVfxPlugin {
                         .before(particles::handle_spawn_vfx_events)
                         .run_if(
                             resource_exists_and_changed::<crate::render::RenderSettings>
-                                .or(resource_exists_and_changed::<CvarStore>)
-                                .or(resource_changed::<VfxQuality>)
-                                .or(resource_changed::<ParticleQualityBudget>),
+                                .or_eager(resource_exists_and_changed::<CvarStore>)
+                                .or_eager(resource_changed::<VfxQuality>)
+                                .or_eager(resource_changed::<ParticleQualityBudget>),
                         ),
                     gore::sync_gore_settings_system.before(particles::handle_spawn_vfx_events),
                     sprites::sync_vfx_sprite_textures_system

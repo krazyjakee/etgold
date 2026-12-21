@@ -26,11 +26,7 @@ use bevy::shader::ShaderRef;
 use etgold_physics::ClipMap;
 use etgold_physics::contents::CONTENTS_WATER;
 
-pub use mesh::{
-    BoatWakeHullDims, BoatWakeStepOutcome, BoatWakeTrack, LiveBoatSample, MAX_WAKE_NODES,
-    WAKE_MIN_SPEED, WAKE_SURFACE_LIFT, WAKE_TELEPORT_DIST, WakeNode, WakeRibbonBuffers,
-    empty_wake_mesh,
-};
+use mesh::{BoatWakeHullDims, BoatWakeTrack, LiveBoatSample, WakeRibbonBuffers, empty_wake_mesh};
 
 use super::assets::ClientVehicleDefs;
 use super::spawn::VehicleVisualRoot;
@@ -504,8 +500,8 @@ fn sync_wake_visual(
         }
     };
 
-    if let Some(mesh) = meshes.get_mut(&mesh_handle)
-        && let Some(aabb) = buffers.write_to_mesh(mesh)
+    if let Some(mut mesh) = meshes.get_mut(&mesh_handle)
+        && let Some(aabb) = buffers.write_to_mesh(&mut mesh)
         && let Ok((mut tf, mut vis, mut cur_aabb)) = ribbons.get_mut(entity)
     {
         if tf.translation != wake.track.anchor_pos {

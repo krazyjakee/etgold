@@ -142,9 +142,9 @@ impl Plugin for EtBridgePlugin {
                         .before(CmdSystems::Execute)
                         .run_if(
                             on_message::<ServerBrowserActionEvent>
-                                .or(on_message::<LimboActionEvent>)
-                                .or(on_message::<VoteActionEvent>)
-                                .or(on_message::<ChatSubmitEvent>),
+                                .or_eager(on_message::<LimboActionEvent>)
+                                .or_eager(on_message::<VoteActionEvent>)
+                                .or_eager(on_message::<ChatSubmitEvent>),
                         ),
                     sync_limbo_server_game_system,
                     cgame_cmds::sync_cgame_spawn_points_system

@@ -132,7 +132,7 @@ impl Plugin for EtAudioPlugin {
                     .after(CmdSystems::Execute)
                     .run_if(
                         resource_exists_and_changed::<CvarStore>
-                            .or(on_message::<LocalCommandEvent>),
+                            .or_eager(on_message::<LocalCommandEvent>),
                     ),
                 runtime::clear_sound_cache_on_vfs_change,
                 runtime::load_voice_lists.run_if(resource_exists_and_changed::<AudioVfs>),
@@ -159,7 +159,8 @@ impl Plugin for EtAudioPlugin {
                     .after(runtime::flush_pending_ui_audio)
                     .after(vehicle_horn::play_vehicle_horns)
                     .run_if(
-                        resource_exists::<AudioBusEnergyTracker>.and(on_message::<PlaySoundEvent>),
+                        resource_exists::<AudioBusEnergyTracker>
+                            .and_then(on_message::<PlaySoundEvent>),
                     ),
                 playback::handle_clear_looping_sounds.run_if(on_message::<ClearLoopingSoundsEvent>),
                 playback::follow_entity_sounds.after(playback::handle_clear_looping_sounds),
@@ -195,7 +196,8 @@ impl Plugin for EtAudioPlugin {
                     .after(settings::update_focus_mute)
                     .after(runtime::drive_music)
                     .run_if(
-                        resource_changed::<AudioBusVolumes>.or(resource_changed::<AudioMixGains>),
+                        resource_changed::<AudioBusVolumes>
+                            .or_eager(resource_changed::<AudioMixGains>),
                     ),
             ),
         )
