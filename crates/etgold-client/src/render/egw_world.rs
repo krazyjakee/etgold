@@ -931,42 +931,40 @@ pub(super) fn load_egw_world_for_render(
                     Ok(data) => {
                         let mut entry =
                             etgold_physics::EgwHeightfieldData::new(tile.clone(), data.clone());
-                        let cutout_mask =
-                            load_tile_cutout_mask(vfs, map_name, &tile, &data).map(|mask| {
-                                entry = entry.with_cutout_mask(mask.clone());
-                                Arc::new(mask)
-                            });
-                        let layer_flags = manifest_ref.resolve_tile_layer_surface_flags(&tile);
+                        let cutout_mask = load_tile_cutout_mask(vfs, map_name, &tile, &data);
+                        if let Some(mask) = &cutout_mask {
+                            entry = entry.with_cutout_mask(mask.clone());
+                        }
                         let splat = tile
                             .splat_path
                             .as_deref()
-                            .and_then(|splat_path| load_egw_rgba_image(vfs, splat_path))
-                            .map(|splat| {
-                                if !layer_flags.is_empty() {
-                                    let active_layers = if tile.material_layers.is_empty() {
-                                        manifest_ref
-                                            .materials
-                                            .len()
-                                            .max(layer_flags.len())
-                                            .clamp(1, 4)
-                                    } else {
-                                        tile.material_layers.len().clamp(1, 4)
-                                    };
-                                    entry = entry.with_rgba_splat(
-                                        splat.width(),
-                                        splat.height(),
-                                        splat.as_raw(),
-                                        active_layers,
-                                    );
-                                }
-                                Arc::new(splat)
-                            });
+                            .and_then(|path| load_egw_rgba_image(vfs, path));
+                        let layer_flags = manifest_ref.resolve_tile_layer_surface_flags(&tile);
+                        if let Some(image) = &splat
+                            && !layer_flags.is_empty()
+                        {
+                            let active_layers = if tile.material_layers.is_empty() {
+                                manifest_ref
+                                    .materials
+                                    .len()
+                                    .max(layer_flags.len())
+                                    .clamp(1, 4)
+                            } else {
+                                tile.material_layers.len().clamp(1, 4)
+                            };
+                            entry = entry.with_rgba_splat(
+                                image.width(),
+                                image.height(),
+                                image.as_raw(),
+                                active_layers,
+                            );
+                        }
                         local.push(DecodedTile {
                             tile,
                             data: Arc::new(data),
                             collider: entry,
-                            cutout_mask,
-                            splat,
+                            cutout_mask: cutout_mask.map(Arc::new),
+                            splat: splat.map(Arc::new),
                         });
                     }
                     Err(err) => {

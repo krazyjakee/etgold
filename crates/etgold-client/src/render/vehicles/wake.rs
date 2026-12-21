@@ -514,7 +514,7 @@ fn sync_wake_visual(
     if wake_mats
         .get(&mat_handle)
         .is_some_and(|mat| mat.params != uniform)
-        && let Some(mat) = wake_mats.get_mut(&mat_handle)
+        && let Some(mut mat) = wake_mats.get_mut(&mat_handle)
     {
         mat.params = uniform;
     }
