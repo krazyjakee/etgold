@@ -28,7 +28,7 @@ pub const DEFAULT_MAX_PATH_QUERIES_PER_TICK: usize = 8;
 pub const DEFAULT_MAX_EXPANSIONS_PER_QUERY: usize = 6_144;
 /// Default hard cap on `CollisionWorld` LOS raycasts across all bots per server tick.
 pub const DEFAULT_MAX_LOS_TRACES_PER_TICK: usize = 64;
-/// Default hard cap on proactive wall-detour collision traces across all bots per server tick.
+/// Default hard cap on wall-detour collision traces across all bots per server tick.
 pub const DEFAULT_MAX_DETOUR_TRACES_PER_TICK: usize = 128;
 /// Default capacity of the stuck-position telemetry ring buffer.
 pub const DEFAULT_STUCK_LOG_CAPACITY: usize = 64;
@@ -119,7 +119,7 @@ pub struct BotBudgetConfig {
     pub max_expansions_per_query: usize,
     /// Hard upper bound on `CollisionWorld` LOS raycasts issued in one tick.
     pub max_los_traces_per_tick: usize,
-    /// Hard upper bound on proactive wall-detour collision traces issued across all bots per tick.
+    /// Hard upper bound on wall-detour collision traces issued across all bots per tick.
     pub max_detour_traces_per_tick: usize,
     /// When `true` (`bot_sleep_when_empty`), hibernate bot AI whenever zero human players are
     /// connected.
@@ -477,7 +477,7 @@ impl BotScheduler {
             .saturating_sub(self.los_traces_this_tick)
     }
 
-    /// Remaining proactive wall-detour traces available in the current tick.
+    /// Remaining wall-detour traces available in the current tick.
     #[inline]
     #[must_use]
     pub fn remaining_detour_traces(&self) -> usize {
@@ -489,7 +489,7 @@ impl BotScheduler {
             .saturating_sub(self.detour_traces_this_tick)
     }
 
-    /// Record `used` proactive wall-detour collision traces against the current tick's budget.
+    /// Record `used` wall-detour collision traces against the current tick's budget.
     #[inline]
     pub fn record_detour_traces(&mut self, used: usize) {
         self.detour_traces_this_tick = self.detour_traces_this_tick.saturating_add(used);

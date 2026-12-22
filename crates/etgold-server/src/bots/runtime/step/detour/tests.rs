@@ -220,6 +220,11 @@ fn grounded_probes_climb_a_step_and_detour_around_a_rock() {
     ));
     let world = etgold_physics::EgwCollisionWorld::from_manifest(&map, vec![]);
     assert!(!direct_walk_clear(&world, origin, goal));
+    // A forward sweep, one backoff step, and one 64-unit tangent consume
+    // seven traces. A second tangent or forward search must wait.
+    let mut budget = 7;
+    assert!(find_wall_detour_budgeted(&world, origin, goal, Some(&mut budget)).is_none());
+    assert_eq!(budget, 0);
     let points = find_wall_detour(&world, origin, goal).expect("route around rock");
     assert!(points[0].y.abs() > 40.0);
     assert!(points.last().unwrap().x > 130.0);

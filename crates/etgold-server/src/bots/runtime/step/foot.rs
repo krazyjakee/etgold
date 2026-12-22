@@ -821,7 +821,8 @@ impl BotRuntime {
                 );
                 if self.try_wall_detour(slot, obs, ctx, ignore_vehicle) {
                     // Walking around the obstacle; a re-run of A* would return the same path.
-                } else if ctx.navmesh.is_some()
+                } else if !precise_approach
+                    && ctx.navmesh.is_some()
                     && let Some(goal) = goal_override.or_else(|| self.manager.agent(slot)?.goal)
                 {
                     let filter = PathFilter::infantry(agent_team, obs.disguised_covert);

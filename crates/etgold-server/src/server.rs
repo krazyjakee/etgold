@@ -230,6 +230,7 @@ pub struct DedicatedServer {
     tracked_entities_scratch: Vec<TrackedEntity>,
     bot_bridge_scratch: bots_bridge::BotBridgeScratch,
     frame_count: u64,
+    last_slow_tick: Option<Instant>,
     shutting_down: bool,
 }
 
@@ -547,6 +548,7 @@ impl DedicatedServer {
             tracked_entities_scratch: Vec::with_capacity(256),
             bot_bridge_scratch: bots_bridge::BotBridgeScratch::with_player_capacity(max_slots),
             frame_count: 0,
+            last_slow_tick: None,
             shutting_down: false,
         })
     }
@@ -781,6 +783,7 @@ impl DedicatedServer {
             return Ok(());
         }
 
+        let tick_start = Instant::now();
         self.sync_runtime_cvars_if_dirty();
         self.poll_network(now);
         self.process_pending_drops(now);
@@ -832,7 +835,9 @@ impl DedicatedServer {
                 self.perform_map_restart(now)?;
             }
         }
+        let bots_start = Instant::now();
         self.tick_bots(dt_ms, now);
+        let game_start = Instant::now();
         self.hosts
             .active_mut()
             .run_frame(self.state.level_time_ms, &mut self.state)?;
@@ -860,6 +865,7 @@ impl DedicatedServer {
         self.expire_zombies_and_timeouts(now);
         self.sync_quicdl_policy();
 
+        let snapshots_start = Instant::now();
         // Fetch entity snapshots ONCE per tick:
         // - In Native mode, `tracked_entities()` feeds both demo recording and `InterestEngine`
         //   without double-serializing via `snapshot_entities_with_meta()` (falling back only if
@@ -914,6 +920,29 @@ impl DedicatedServer {
             let _ = self.transport.send_to(&pkt, target);
         }
 
+        let elapsed = tick_start.elapsed();
+        let budget = Duration::from_secs(1) / self.state.config.sv_fps.max(1);
+        if elapsed > budget
+            && self
+                .last_slow_tick
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
+        {
+            self.last_slow_tick = Some(tick_start);
+            let ai = self.bot_runtime.scheduler.telemetry();
+            tracing::warn!(
+                map = self.map_name(),
+                bots = self.bot_runtime.manager.bot_count(),
+                tick_ms = elapsed.as_secs_f64() * 1000.,
+                budget_ms = budget.as_secs_f64() * 1000.,
+                input_ms = (bots_start - tick_start).as_secs_f64() * 1000.,
+                bots_ms = (game_start - bots_start).as_secs_f64() * 1000.,
+                game_ms = (snapshots_start - game_start).as_secs_f64() * 1000.,
+                snapshots_ms = snapshots_start.elapsed().as_secs_f64() * 1000.,
+                path_queue = ai.path_queue_depth,
+                expansions = ai.astar_expansions_used,
+                "server tick exceeded frame budget"
+            );
+        }
         self.frame_count = self.frame_count.wrapping_add(1);
         Ok(())
     }

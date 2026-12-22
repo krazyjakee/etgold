@@ -250,6 +250,7 @@ const MAX_BACKOFF_FOLLOW: f32 = 512.0;
 /// Returns `None` when the way ahead is not blocked by world geometry (the bot is stuck for
 /// another reason) or no opening was found within [`MAX_FOLLOW`] on either side (or via backing
 /// out of a U-shaped bay / L-shaped corner).
+#[cfg(test)]
 pub(super) fn find_wall_detour(
     world: &dyn CollisionWorld,
     origin: Vec3,
@@ -258,7 +259,7 @@ pub(super) fn find_wall_detour(
     find_wall_detour_budgeted(world, origin, target, None)
 }
 
-/// Budgeted variant of [`find_wall_detour`]. When `trace_budget` is `Some`, decrements the
+/// Find a wall detour. When `trace_budget` is `Some`, decrements the
 /// remaining trace budget for probes performed and aborts early if the tick budget is exhausted.
 pub(super) fn find_wall_detour_budgeted(
     world: &dyn CollisionWorld,
@@ -314,10 +315,10 @@ pub(super) fn find_wall_detour_budgeted(
     if blocked.plane_normal.z >= etgold_nav::DEFAULT_MIN_WALK_NORMAL || blocked.fraction >= 1.0 {
         let walk_traces = ((ahead / STEP).ceil() as usize).saturating_mul(2);
         if let Some(budget) = trace_budget.as_deref_mut() {
-            if *budget == 0 {
+            if *budget < walk_traces {
                 return None;
             }
-            *budget = budget.saturating_sub(walk_traces);
+            *budget -= walk_traces;
         }
         if walk_far(world, origin, dir, ahead).is_some() {
             return None;
@@ -346,7 +347,10 @@ pub(super) fn find_wall_detour_budgeted(
         origin
     } else {
         if let Some(budget) = trace_budget.as_deref_mut() {
-            *budget = budget.saturating_sub(2);
+            if *budget < 2 {
+                return None;
+            }
+            *budget -= 2;
         }
         walk(world, origin, n, 6.0).unwrap_or(origin)
     };
@@ -357,6 +361,7 @@ pub(super) fn find_wall_detour_budgeted(
         .as_deref()
         .map_or(256, |b| ((*b / 2).min(256)) as i32);
     let mut steps_left = initial_steps;
+    let turn_steps = (TURN_SPACING / STEP).ceil() as i32;
     let probe_tangents = |from: Vec3,
                           max_follow: f32,
                           clearance: f32,
@@ -366,7 +371,8 @@ pub(super) fn find_wall_detour_budgeted(
         for side in [tangent, -tangent] {
             let mut p = from;
             let mut walked = 0.0;
-            while walked < max_follow {
+            while walked < max_follow && *steps_left >= turn_steps {
+                *steps_left -= turn_steps;
                 let Some(next) = walk_far(world, p, side, TURN_SPACING) else {
                     break;
                 };
@@ -459,11 +465,11 @@ pub(super) fn find_wall_detour_budgeted(
         let mut b = start;
         let mut backed = 0.0;
         let mut escaped = None;
-        while backed < MAX_BACKOFF && steps_left > 0 {
+        while backed < MAX_BACKOFF && steps_left >= turn_steps {
+            steps_left -= turn_steps;
             let Some(next_b) = walk_far(world, b, back_dir, TURN_SPACING) else {
                 break;
             };
-            steps_left -= (TURN_SPACING / STEP).ceil() as i32;
             b = next_b;
             backed += TURN_SPACING;
             let to_t = Vec2::new(target.x - b.x, target.y - b.y);
@@ -471,7 +477,11 @@ pub(super) fn find_wall_detour_budgeted(
             if d_t >= 1.0 {
                 let fwd_dir = to_t / d_t;
                 let probe_dist = d_t.min(clear_dist + backed);
-                steps_left -= (probe_dist / STEP).ceil() as i32;
+                let steps = (probe_dist / STEP).ceil() as i32;
+                if steps > steps_left {
+                    break;
+                }
+                steps_left -= steps;
                 if let Some(beyond) = walk_far(world, b, fwd_dir, probe_dist) {
                     escaped = Some(vec![b, beyond]);
                     break;
@@ -1041,7 +1051,16 @@ impl BotRuntime {
                 find_bank_exit(ctx.world, obs.origin, wp.pos).map(|exit| vec![exit])
             }
             2.. => None,
-            _ => find_wall_detour(ctx.world, obs.origin, wp.pos),
+            // Several bots can stall at the same doorway on the same tick.
+            // Charge recovery probes to the same budget as proactive probes.
+            _ => {
+                let available = self.scheduler.remaining_detour_traces();
+                let mut left = available;
+                let path =
+                    find_wall_detour_budgeted(ctx.world, obs.origin, wp.pos, Some(&mut left));
+                self.scheduler.record_detour_traces(available - left);
+                path
+            }
         };
         let Some(points) = points else {
             return false;

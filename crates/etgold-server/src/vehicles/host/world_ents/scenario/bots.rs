@@ -139,6 +139,15 @@ impl Scenario {
         for path in &self.cfg.approaches {
             let entering = goal_id == Some(path.goal.as_str());
             let exit = path.goal == "exit";
+            // Spawn rows straddle the first point. Funnel the rear rows toward the
+            // doorway too, and retire the entire route once clear. Otherwise a previous
+            // segment inside the search radius can pull a bot back into the shelter.
+            if exit && let [.., prev, last] = path.points.as_slice() {
+                let outward = (*last - *prev).normalize_or_zero();
+                if (a.pos - *last).dot(outward) >= -36. {
+                    continue;
+                }
+            }
             // Project onto each leg, so crossing the midpoint between widely spaced
             // waypoints never sends an actor back to the point it just left.
             let forward = entering || exit;
@@ -172,10 +181,10 @@ impl Scenario {
                     }
                     continue;
                 }
-                if along < -36. && !entering {
+                if along < -36. && !(entering || exit && i == 0) {
                     continue;
                 }
-                let target = if along < -36. || d > 96. {
+                let target = if !exit && (along < -36. || d > 96.) {
                     from
                 } else if along >= length - 36. {
                     let next = if forward {
@@ -322,6 +331,44 @@ mod tests {
     use super::super::{TrainControl, fixture, track::*};
     use super::*;
     const OFFICE: Vec3 = Vec3::new(0., 32., 1434.);
+
+    #[test]
+    fn spawn_routes_lead_every_row_out_and_release_beyond_the_door() {
+        let s = fixture();
+        for path in s.cfg.approaches.iter().filter(|p| p.goal == "exit") {
+            let start = path.points[0];
+            let end = *path.points.last().unwrap();
+            let forward = (end - start).normalize();
+            let side = Vec3::Z.cross(forward);
+            let goal = route(HUT);
+            let at = |pos| {
+                s.next_leg(
+                    Actor {
+                        id: 1,
+                        team: Allies,
+                        pos,
+                        activate: false,
+                    },
+                    goal,
+                )
+            };
+            // The six-by-four grids in greybox.py and railway.py. The cellar's
+            // wide mouth runs perpendicular to the two shelter doorways.
+            let cellar = forward.y.abs() > 0.9;
+            for x in 0..6 {
+                for y in 0..4 {
+                    let dx = (x as f32 - 2.5) * if cellar { 70. } else { 80. };
+                    let dy = (y as f32 - 1.5) * if cellar { 60. } else { 80. };
+                    let pos = start + Vec3::new(dx, dy, if cellar { 0. } else { 4. });
+                    let next = at(pos);
+                    assert!(next.direct && (next.target - pos).dot(forward) > 0.);
+                }
+            }
+            let pos = start + forward * 200. + side * 115.;
+            assert!((at(pos).target - pos).dot(forward) > 0.);
+            assert!(!at(end + forward * 64.).direct);
+        }
+    }
 
     #[test]
     fn long_approach_legs_lead_forward_and_reverse_on_exit() {
