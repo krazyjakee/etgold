@@ -463,6 +463,50 @@ fn command_map_and_et_clouds_loaders_build_mipmaps_and_expected_formats() {
 }
 
 #[test]
+fn official_vote_previews_are_available_before_map_download() {
+    let (root, res, _) = temp_ui_vfs("vote-previews");
+    let mut assets = Assets::<Image>::default();
+    let mut ui = UiVfsImages::default();
+    for map in ["ironvalley", "norddal", "dublonisland"] {
+        let path = format!("maps/{map}.egw");
+        let key = ensure_levelshot_loaded(&res.vfs, &path, &mut assets, &mut ui).unwrap();
+        assert_eq!(key, format!("levelshots/{map}"));
+        let preview = ui.get(&key).unwrap();
+        assert!(assets.get(&preview.egui_handle).is_some());
+    }
+    assert!(ensure_levelshot_loaded(&res.vfs, "unknown", &mut assets, &mut ui).is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn inactive_map_preview_overrides_bundled_art_without_activating_the_map() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let (root, _, glow) = temp_ui_vfs("inactive-preview");
+    let base = root.join("base");
+    let home = root.join("home");
+    let cache = home.join("etmain/dlcache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let file = std::fs::File::create(cache.join("norddal.pk3")).unwrap();
+    let mut pak = zip::ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    pak.start_file("maps/norddal.egw", opts).unwrap();
+    pak.write_all(b"map").unwrap();
+    pak.start_file("levelshots/norddal.png", opts).unwrap();
+    pak.write_all(&std::fs::read(base.join("etmain/gfx/glow.png")).unwrap())
+        .unwrap();
+    pak.finish().unwrap();
+
+    let mut vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&base, &home, "etmain")).unwrap();
+    vfs.set_unpure_server_scope(&[], Some("ironvalley"));
+    assert!(vfs.read_bytes("levelshots/norddal.png").is_err());
+    assert_eq!(read_levelshot(&vfs, "levelshots/norddal"), Some(glow));
+    assert!(vfs.read_bytes("maps/norddal.egw").is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn levelshot_cache_evicts_lru_entries_beyond_cap() {
     let root = std::env::temp_dir().join(format!("etgold-levelshot-lru-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

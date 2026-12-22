@@ -1,9 +1,8 @@
 //! Runtime loading of stock W:ET HUD / menu art (`gfx/hud/*`, `gfx/2d/*`, `ui/assets/*`, ...)
 //! and `fonts/*.dat` glyph atlases straight from the user's mounted VFS.
 //!
-//! Nothing here is bundled: every image is read from the user's own `pak0.pk3` (or a mod
-//! override) when a [`MapVfsResource`] is mounted. Missing files simply leave the slot empty
-//! and the procedural `bevy_ui` / egui fallback visible.
+//! Stock art comes from the user's mounted game files. The three official ETGold map
+//! previews are also bundled so the vote menu can show maps before their first download.
 
 use std::collections::VecDeque;
 use std::sync::LazyLock;
@@ -199,6 +198,33 @@ impl UiVfsImages {
     }
 }
 
+fn read_levelshot(vfs: &Vfs, key: &str) -> Option<RgbaImage> {
+    // Keep active mod overrides first. Other maps' PK3s are normally out of scope
+    // during intermission. Read only their preview without activating the archive.
+    read_and_decode_vfs_image(vfs, key)
+        .or_else(|| {
+            candidate_image_paths(key).into_iter().find_map(|path| {
+                let bytes = vfs.read_discoverable_bytes(&path).ok()?;
+                decode_rgba(&bytes, &path)
+            })
+        })
+        .or_else(|| {
+            let png: &[u8] = match key {
+                "levelshots/dublonisland" => {
+                    include_bytes!("../../../../maps/dublonisland/src/levelshots/dublonisland.png")
+                }
+                "levelshots/ironvalley" => {
+                    include_bytes!("../../../../maps/ironvalley/src/levelshots/ironvalley.png")
+                }
+                "levelshots/norddal" => {
+                    include_bytes!("../../../../maps/norddal/src/levelshots/norddal.png")
+                }
+                _ => return None,
+            };
+            decode_rgba(png, &format!("{key}.png"))
+        })
+}
+
 /// Lazily loads and caches a map preview levelshot (`levelshots/<map>`, falling back to
 /// `levelshots/<map>_cc`) in [`UiVfsImages`], returning the cache key if available.
 ///
@@ -209,13 +235,7 @@ pub fn ensure_levelshot_loaded(
     images: &mut Assets<Image>,
     ui_images: &mut UiVfsImages,
 ) -> Option<String> {
-    let clean = map_name
-        .trim()
-        .trim_end_matches(".bsp")
-        .to_ascii_lowercase();
-    if clean.is_empty() || clean.contains(['/', '\\', '.']) {
-        return None;
-    }
+    let clean = etgold_vfs::sanitize_map_stem(map_name)?;
     for candidate in [
         format!("levelshots/{clean}"),
         format!("levelshots/{clean}_cc"),
@@ -227,7 +247,10 @@ pub fn ensure_levelshot_loaded(
         if ui_images.is_known_missing(&candidate) {
             continue;
         }
-        if let Some(loaded) = load_vfs_image(vfs, &candidate, images) {
+        if let Some(rgba) = read_levelshot(vfs, &candidate) {
+            // The lazy egui pass only sees active files. Keep the decoded preview
+            // available to both renderers even when it came from outside that scope.
+            let loaded = upload_rgba(images, rgba, false);
             ui_images.insert_levelshot(&candidate, loaded, images);
             return Some(candidate);
         }
