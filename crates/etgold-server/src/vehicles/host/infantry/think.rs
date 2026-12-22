@@ -259,6 +259,14 @@ impl NativeVehicleGameHost {
                 }
             }
             if let Some(p) = self.players.get_mut(&client_num) {
+                // Seated commands skip pmove, including its release of the spawn latch.
+                if !attack_down
+                    && cmd.wbuttons & buttons::WBUTTON_RELOAD == 0
+                    && p.pm_ps.weapon == i32::from(cmd.weapon)
+                {
+                    p.pm_ps.pm_flags.remove(PmFlags::RESPAWNED);
+                    p.wire_ps.pm_flags &= !(PmFlags::RESPAWNED.bits() as i32);
+                }
                 p.last_aim_angles = aim_angles;
                 p.last_cmd_time = cmd.server_time;
                 p.pm_ps.command_time = cmd.server_time;
@@ -397,7 +405,7 @@ impl NativeVehicleGameHost {
                     }
                 }
                 Some(SeatRole::Passenger)
-                    if seat_spec.is_some_and(|s| s.can_fire_personal_weapon) =>
+                    if seat_spec.is_some_and(|s| s.uses_personal_weapon()) =>
                 {
                     let requested = sanitize_weapon(i32::from(cmd.weapon));
                     let mut switched = false;

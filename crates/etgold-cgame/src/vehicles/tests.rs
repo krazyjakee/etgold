@@ -1035,8 +1035,11 @@ fn seat_can_aim_follows_seat_weapons_not_vehicle_names() {
     let mut custom = truck.clone();
     custom.seats[1].can_fire_personal_weapon = false;
     assert!(!seat_can_aim(&custom, 1), "enclosed passenger");
-    custom.seats[1].role = SeatRole::Gunner;
     custom.seats[1].weapon_slot = Some("top_mg".to_owned());
+    assert!(seat_can_aim(&custom, 1), "passenger with mounted weapon");
+    custom.seats[1].can_fire_personal_weapon = true;
+    assert!(!custom.seats[1].uses_personal_weapon());
+    custom.seats[1].role = SeatRole::Gunner;
     assert!(seat_can_aim(&custom, 1), "mounted weapon slot");
 }
 

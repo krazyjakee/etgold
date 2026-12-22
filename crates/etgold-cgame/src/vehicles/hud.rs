@@ -257,7 +257,7 @@ pub fn build_vehicle_hud_with_registry(
         top_mg_overheated: net.mg_overheated,
         destroyed: net.destroyed,
         respawn_remaining_secs,
-        can_fire_personal_weapon: local_seat.can_fire_personal_weapon,
+        can_fire_personal_weapon: local_seat.uses_personal_weapon(),
         allows_chase_camera: local_seat.role.is_driver() && spec.can_toggle_driver_camera(),
         seats,
     })

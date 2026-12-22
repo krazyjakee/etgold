@@ -2,11 +2,13 @@
 mod weapon_drops;
 
 use etgold_net::{PlayerVehicleSeat, encode_player_vehicle_seat};
+use etgold_physics::weapon::{ANIM_TOGGLEBIT, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO};
 use etgold_physics::{
     CONTENTS_LAVA, CONTENTS_SLIME, CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_WATER,
     SeatRole, angle_vectors, find_clear_exit_origin_with_spec, normalize_deg_360,
     shortest_deg_delta, vehicle_seat_world_transform_with_spec,
 };
+use etgold_physics::{EntityFlags, WeaponState};
 use glam::Vec3;
 
 use super::NativeVehicleGameHost;
@@ -43,6 +45,31 @@ fn seat_aim_limits(vehicle: &ServerVehicle, seat_idx: u8) -> Option<SeatAimLimit
             .spec
             .seat_yaw_reference_deg(&vehicle.move_state, seat_idx),
     })
+}
+
+// Seated commands bypass infantry pmove. Its zoom flag and switch/reload animation
+// would otherwise stay latched and make cgame reject weapalt indefinitely.
+fn stop_infantry_zoom(player: &mut NativePlayer) {
+    let pm = &mut player.pm_ps;
+    let wire = &mut player.wire_ps;
+    pm.eflags.remove(EntityFlags::ZOOMING);
+    wire.e_flags &= !(EntityFlags::ZOOMING.bits() as i32);
+    if matches!(
+        pm.weap_anim & !ANIM_TOGGLEBIT,
+        WEAP_ALTSWITCHFROM | WEAP_ALTSWITCHTO
+    ) || pm.weaponstate == WeaponState::Reloading as i32
+    {
+        pm.weap_anim = (pm.weap_anim & ANIM_TOGGLEBIT) ^ ANIM_TOGGLEBIT; // WEAP_IDLE1
+        pm.weaponstate = WeaponState::Ready as i32;
+        pm.next_weapon = pm.weapon;
+        pm.weapon_time = 0;
+        pm.weapon_delay = 0;
+        wire.weap_anim = pm.weap_anim;
+        wire.weaponstate = pm.weaponstate;
+        wire.next_weapon = pm.next_weapon;
+        wire.weapon_time = 0;
+        wire.weapon_delay = 0;
+    }
 }
 
 fn apply_seat_aim_limits_and_sync(player: &mut NativePlayer, limits: Option<SeatAimLimits>) {
@@ -169,6 +196,7 @@ impl NativeVehicleGameHost {
                 player.wire_ps.origin = pose.origin;
                 player.wire_ps.velocity = velocity;
             }
+            stop_infantry_zoom(player);
             apply_seat_aim_limits_and_sync(player, seat_limits);
             player.pm_ps.bob_cycle = 0;
             player.wire_ps.bob_cycle = 0;
@@ -284,6 +312,7 @@ impl NativeVehicleGameHost {
                 player.pm_ps.origin = pose.origin;
                 player.wire_ps.origin = pose.origin;
             }
+            stop_infantry_zoom(player);
             apply_seat_aim_limits_and_sync(player, seat_limits);
             player.pm_ps.bob_cycle = 0;
             player.wire_ps.bob_cycle = 0;

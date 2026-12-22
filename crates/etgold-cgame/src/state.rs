@@ -434,14 +434,14 @@ impl CGameRuntime {
         if let Some(seated) = self.prediction.seated_vehicle() {
             let spec = &seated.spec;
             let seat_spec = spec.seats.get(usize::from(seated.seat_index));
-            if name == "weapalt" && seated.role.is_driver() {
-                if spec.can_toggle_driver_camera() {
+            if name == "weapalt" && !seat_spec.is_some_and(|s| s.uses_personal_weapon()) {
+                if seated.role.is_driver() && spec.can_toggle_driver_camera() {
                     self.vehicle_driver_first_person = !self.vehicle_driver_first_person;
                 }
                 return Some(out);
             }
             if name == "weaponbank"
-                && seat_spec.is_some_and(|s| !s.can_fire_personal_weapon)
+                && seat_spec.is_some_and(|s| !s.uses_personal_weapon())
                 && let Ok(slot) = args.argv(1).parse::<usize>()
                 && (1..=spec.seats.len()).contains(&slot)
             {

@@ -61,7 +61,10 @@ impl ViewState {
 
     /// `CG_Zoom`: enter / leave binocular (`EF_ZOOMING`) and scope zoom.
     pub fn update_zoom(&mut self, input: &ViewInput<'_>, third_person: bool) {
-        if third_person {
+        if input.seat_hides_weapon {
+            self.weapzoom = WeapZoom::default();
+        }
+        if third_person || input.seat_hides_weapon {
             self.clear_zoom();
             return;
         }

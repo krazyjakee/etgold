@@ -20,6 +20,7 @@ fn view_input<'a>(ps: &'a PlayerState, snap: &'a PlayerState, time: i32) -> View
         frametime_ms: 16,
         origin: ps.origin,
         weapon_select: ps.weapon,
+        seat_hides_weapon: false,
         demo_playback: false,
         viewlock_target: None,
         viewangles_override: None,
@@ -162,6 +163,24 @@ fn binoculars_zoom_only_while_zooming() {
     assert!(out.binoculars);
     let (expected, _) = hor_plus_fov(20.0, 640.0, 480.0);
     assert!((out.fov_x - expected).abs() < 1e-3);
+}
+
+#[test]
+fn mounted_seat_suspends_personal_scope_and_binoculars() {
+    let mut view = ViewState::default();
+    let mut ps = moving_ps(0);
+    ps.weapon = WeaponId::K43Scope.as_i32();
+    assert!(view.calc_view(&view_input(&ps, &ps, 1000), None).scoped);
+    for flags in [0, EntityFlags::ZOOMING.bits() as i32] {
+        ps.e_flags = flags;
+        let mut input = view_input(&ps, &ps, 1500);
+        input.seat_hides_weapon = true;
+        let out = view.calc_view(&input, None);
+        assert!(!out.scoped && !out.binoculars);
+        assert_eq!(out.zoom_sensitivity, 1.0);
+    }
+    ps.e_flags = 0;
+    assert!(view.calc_view(&view_input(&ps, &ps, 2000), None).scoped);
 }
 
 #[test]

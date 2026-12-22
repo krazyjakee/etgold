@@ -866,6 +866,57 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
 }
 
 #[test]
+fn secondary_passenger_can_lower_scope_and_fire_after_changing_seats() {
+    use etgold_physics::bg_classes::{WP_GARAND, WP_GARAND_SCOPE};
+    use etgold_physics::weapon::{ANIM_TOGGLEBIT, WEAP_ALTSWITCHTO};
+    use etgold_physics::{EntityFlags, WeaponState};
+
+    let mut bridge = TestBridge::new(vehicle_test_world());
+    let mut host = test_host();
+    host.init(0, 42, false, &mut bridge).expect("init");
+    for cid in [0, 2, 1, 3, 5] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    let clip = weapon_slot(weapon_entry(WP_GARAND).clip_index);
+    let player = host.players.get_mut(&5).unwrap();
+    let pm = &mut player.pm_ps;
+    for id in [WP_GARAND, WP_GARAND_SCOPE] {
+        pm.weapons[(id >> 5) as usize] |= 1 << (id & 31);
+    }
+    pm.ammoclip[clip] = 3;
+    pm.weapon = WP_GARAND_SCOPE;
+    pm.weap_anim = WEAP_ALTSWITCHTO;
+    pm.weaponstate = WeaponState::Raising as i32;
+    pm.eflags.insert(EntityFlags::ZOOMING);
+    player.wire_ps.weapon = pm.weapon;
+    player.wire_ps.weap_anim = pm.weap_anim;
+    player.wire_ps.e_flags |= EntityFlags::ZOOMING.bits() as i32;
+    for (cid, index) in [(1, 0), (3, 1), (5, 2)] {
+        let seat = host
+            .try_enter_nearest_vehicle(cid, bridge.collision_world())
+            .unwrap();
+        assert_eq!(seat.seat_index, index);
+    }
+    let ps = host.client_player_state(5);
+    assert_eq!(ps.e_flags & EntityFlags::ZOOMING.bits() as i32, 0);
+    assert_ne!(ps.weap_anim & !ANIM_TOGGLEBIT, WEAP_ALTSWITCHTO);
+    let mut cmd = UserCmd {
+        server_time: 100,
+        weapon: WP_GARAND as u8,
+        ..Default::default()
+    };
+    host.last_frame_time = 100;
+    think(&mut host, &mut bridge, 5, cmd);
+    assert_eq!(host.client_player_state(5).weapon, WP_GARAND);
+    assert_eq!(host.switch_seat(5, Some(3)), Some(3));
+    cmd.buttons = buttons::BUTTON_ATTACK;
+    cmd.server_time = 400;
+    host.last_frame_time = 400;
+    think(&mut host, &mut bridge, 5, cmd);
+    assert_eq!(host.client_player_state(5).ammoclip[clip], 2);
+}
+
+#[test]
 fn seated_truck_passenger_fires_their_own_weapon() {
     let ents = r#"
 { "classname" "team_CTF_redspawn" "origin" "-400 0 24" "angle" "0" }

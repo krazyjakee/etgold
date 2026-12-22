@@ -128,7 +128,7 @@ pub fn seat_can_aim(spec: &DynamicVehicleSpec, seat_index: u8) -> bool {
         SeatRole::Driver => false,
         SeatRole::DriverGunner => mounted || spec.main_cannon_damage > 0,
         SeatRole::Gunner => mounted || spec.top_mg_damage > 0,
-        SeatRole::Passenger => seat.can_fire_personal_weapon,
+        SeatRole::Passenger => mounted || seat.uses_personal_weapon(),
     }
 }
 

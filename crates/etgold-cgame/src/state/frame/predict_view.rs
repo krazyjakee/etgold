@@ -98,6 +98,24 @@ impl CGameRuntime {
         let view_world = CompositeWorld::with_collider_index(clipmap, &self.dynamic_collider_index);
         self.crouch_eye_in_water = mortar_crouch_eye_in_water(snap_ps, &view_world);
 
+        let seated = self.prediction.seated_vehicle().cloned();
+        // Only seats with `can_fire_personal_weapon = true` (e.g. open truck bed passengers) use
+        // their personal weapon from the seat. Also hide personal weapons if the playerstate is
+        // seated even when the vehicle entity is temporarily absent from the snapshot.
+        let seat_hides_weapon = seated.as_ref().map_or_else(
+            || etgold_net::decode_player_vehicle_seat(predicted_ps).is_some(),
+            |s| {
+                s.spec
+                    .seats
+                    .get(usize::from(s.seat_index))
+                    .is_none_or(|seat| !seat.uses_personal_weapon())
+            },
+        );
+        if seat_hides_weapon {
+            self.weapon_selection
+                .release_binoc_zoom(&mut out.console_commands);
+        }
+
         // Weapon selection bookkeeping and event-driven auto-switching.
         let ctx = WeaponSelectContext {
             ps: predicted_ps,
@@ -296,6 +314,7 @@ impl CGameRuntime {
             frametime_ms: step.frametime_ms,
             origin: view_origin,
             weapon_select: self.weapon_selection.weapon_select,
+            seat_hides_weapon,
             demo_playback: self.demo_playback,
             viewlock_target,
             viewangles_override,
@@ -304,7 +323,6 @@ impl CGameRuntime {
 
         // Share the effective seat camera with the HUD and vehicle audio. A tank optic
         // preference must never put a driver back inside an enclosed cab or wheelhouse.
-        let seated = self.prediction.seated_vehicle().cloned();
         let mut vehicle_optic_zoom = false;
         // First-person Native mounted MG seat (`SeatRole::Gunner`, e.g. the tank cupola MG):
         // W:ET's `EF_MOUNTEDTANK` gunner view (`CG_CalcFov`: `fov_x = 75`).
@@ -338,18 +356,6 @@ impl CGameRuntime {
         } else {
             self.vehicle_driver_first_person = false;
         }
-        // Only seats with `can_fire_personal_weapon = true` (e.g. open truck bed passengers) use
-        // their personal weapon from the seat. Also hide personal weapons if the playerstate is
-        // seated even when the vehicle entity is temporarily absent from the snapshot.
-        let seat_hides_weapon = seated.as_ref().map_or_else(
-            || etgold_net::decode_player_vehicle_seat(predicted_ps).is_some(),
-            |s| {
-                s.spec
-                    .seats
-                    .get(usize::from(s.seat_index))
-                    .is_none_or(|seat| !seat.can_fire_personal_weapon)
-            },
-        );
         // Crew inside an armoured hull (e.g. Tank driver) are not visible from outside.
         let seat_hides_body = seated.as_ref().is_some_and(|s| {
             s.spec

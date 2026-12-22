@@ -387,7 +387,7 @@ impl PredictionState {
                             .seat_yaw_reference_deg(&seated.state, seated.seat_index);
                         (base_yaw, lo, hi)
                     });
-                let can_use_weapon = seat_spec.is_some_and(|s| s.can_fire_personal_weapon);
+                let can_use_weapon = seat_spec.is_some_and(|s| s.uses_personal_weapon());
                 if seated.predicted
                     && let Some((predicted_angles, predicted_delta)) =
                         self.vehicle_predictor.last_predicted_view()

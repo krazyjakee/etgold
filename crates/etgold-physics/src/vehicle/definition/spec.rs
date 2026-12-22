@@ -52,6 +52,16 @@ pub struct DynamicSeatSpec {
     pub exit_local_offset: Vec3,
 }
 
+impl DynamicSeatSpec {
+    /// Match the server's input routing. A mounted slot takes priority over personal fire.
+    #[must_use]
+    pub fn uses_personal_weapon(&self) -> bool {
+        self.role == SeatRole::Passenger
+            && self.weapon_slot.is_none()
+            && self.can_fire_personal_weapon
+    }
+}
+
 /// Resolved runtime specification for a mounted vehicle weapon slot (`main_cannon`, `top_mg`, or
 /// `[[weapons.custom]]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

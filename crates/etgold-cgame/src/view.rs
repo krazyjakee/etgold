@@ -188,6 +188,8 @@ pub struct ViewInput<'a> {
     pub origin: Vec3,
     /// `cg.weaponSelect` (the snapshot weapon is used while following).
     pub weapon_select: i32,
+    /// Vehicle seats without personal weapons use their own camera and optics.
+    pub seat_hides_weapon: bool,
     /// `cg.demoPlayback`.
     pub demo_playback: bool,
     /// Lerp origin of `ps.viewlocked_entNum` (medic to look at, mounted gun), if visible.
