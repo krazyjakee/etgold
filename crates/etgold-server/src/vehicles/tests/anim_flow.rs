@@ -153,6 +153,9 @@ fn players_send_scripted_locomotion_death_and_revive_animation() {
     assert_eq!(anim_name(&host, es.torso_anim), "stand_mg");
     let ps = host.client_player_state(0);
     assert_eq!((ps.legs_anim, ps.torso_anim), (es.legs_anim, es.torso_anim));
+    assert_eq!(es.ground_entity_num, ps.ground_entity_num);
+    assert_eq!(es.pos.tr_delta, ps.velocity);
+    assert!(es.pos.tr_delta.truncate().length() > 5.0);
 
     let strafe = UserCmd {
         right_move: 127,

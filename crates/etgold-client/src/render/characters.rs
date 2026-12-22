@@ -415,6 +415,8 @@ pub struct CharacterAnimState {
     pub char_path: String,
     /// Client number (`commands[client % n]` script selection).
     pub client_num: i32,
+    /// Remote Native infantry can need a local stride even with a networked torso clip.
+    pub(crate) native_remote: bool,
     /// `entityState_t::legsAnim` (with toggle bit).
     pub legs_anim: i32,
     /// `entityState_t::torsoAnim` (with toggle bit).
@@ -484,6 +486,7 @@ impl CharacterAnimState {
         Self {
             char_path: char_path.into(),
             client_num,
+            native_remote: false,
             legs_anim: 0,
             torso_anim: 0,
             view_angles: glam::Vec3::ZERO,

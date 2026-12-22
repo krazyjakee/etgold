@@ -1,14 +1,19 @@
 //! Player clip selection, Native locomotion fallback and stationary corpse poses.
 
 use etgold_cgame::WeaponId;
-use etgold_cgame::bg_public::{EF_CROUCHING, EF_PRONE};
+use etgold_cgame::bg_public::{
+    EF_AAGUN_ACTIVE, EF_CROUCHING, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE,
+};
 use etgold_models::animscript::{cond, event, movetype};
-use etgold_models::{AnimConditions, AnimScript, BodyPart, CharacterAnimations, LerpPart};
+use etgold_models::{
+    ANIM_TOGGLEBIT, AnimConditions, AnimScript, BodyPart, CharacterAnimations, LerpPart,
+};
 
 use super::{CharacterAnimState, EF_DEAD};
 
 /// Stock two-handed stance for weapons absent from a character's script.
 const WP_MP40: i32 = WeaponId::Mp40.as_i32();
+const MIN_STRIDE_SPEED: f32 = 5.0;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PlayerClips {
@@ -67,28 +72,42 @@ impl PlayerClips {
             };
             return local_clips(anims, script, weapon, state.client_num, EF_CROUCHING, 0.0);
         }
-        if state.legs_anim == 0
-            && state.torso_anim == 0
-            && state.e_flags & EF_DEAD == 0
-            && !state.corpse
-            && !state.vehicle_seated
-        {
-            return local_clips(
-                anims,
-                script,
-                state.weapon,
-                state.client_num,
-                state.e_flags,
-                state.smoothed_velocity.truncate().length(),
-            );
-        }
+        let legs = anims.get(state.legs_anim);
         let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
+        let idle = legs.is_none_or(|a| a.movetype & idle_bits != 0);
+        if state.e_flags & EF_DEAD == 0 && !state.corpse && !state.vehicle_seated {
+            let speed = state.smoothed_velocity.truncate().length();
+            let unscripted = state.legs_anim == 0 && state.torso_anim == 0;
+            // Native can send a torso action while the legs still point at default_animation
+            // or a standing pose. Resolve before distance LOD can freeze that pose. Leave
+            // other server clips (including one-shot jumps and landings) in control.
+            let needs_stride = state.native_remote
+                && state.on_ground == Some(true)
+                && state.e_flags & (EF_MG42_ACTIVE | EF_MOUNTEDTANK | EF_AAGUN_ACTIVE) == 0
+                && speed > MIN_STRIDE_SPEED
+                && (idle
+                    || state.legs_anim & !ANIM_TOGGLEBIT == 0
+                    || legs.is_some_and(|a| a.movetype & (1 << movetype::IDLEPRONE) != 0));
+            if unscripted || needs_stride {
+                let mut clips = local_clips(
+                    anims,
+                    script,
+                    state.weapon,
+                    state.client_num,
+                    state.e_flags,
+                    speed,
+                );
+                if state.torso_anim & !ANIM_TOGGLEBIT != 0 && anims.get(state.torso_anim).is_some()
+                {
+                    clips.torso = state.torso_anim;
+                }
+                return clips;
+            }
+        }
         Self {
             legs: state.legs_anim,
             torso: state.torso_anim,
-            idle: anims
-                .get(state.legs_anim)
-                .is_none_or(|a| a.movetype & idle_bits != 0),
+            idle,
         }
     }
 }
@@ -147,7 +166,7 @@ pub(super) fn local_clips(
             .or_else(|| anims.index_of("idle"))
             .unwrap_or(0) as i32
     };
-    if speed > 5.0 {
+    if speed > MIN_STRIDE_SPEED {
         // A single frame or a one-shot clip would leave the legs stuck as long as the
         // player keeps moving. Try other gaits, then named clips if the script is absent.
         let loops = |&idx: &usize| {
@@ -191,7 +210,7 @@ pub(super) fn local_clips(
 
 #[cfg(test)]
 mod tests {
-    use etgold_models::{ANIM_TOGGLEBIT, AnimGroup};
+    use etgold_models::AnimGroup;
 
     use super::*;
 
@@ -265,6 +284,61 @@ mod tests {
         let stopped = PlayerClips::resolve(&state, &anims, None);
         assert!(stopped.idle);
         assert_eq!((stopped.legs, stopped.torso), (1, 1));
+    }
+
+    #[test]
+    fn native_runner_recovers_a_stride_without_restarting_the_torso() {
+        let mut anims = animations();
+        anims.animations[1].movetype = 1 << movetype::IDLE;
+        let mut state = CharacterAnimState::new("player.char", 83);
+        state.native_remote = true;
+        state.set_on_ground(Some(true));
+        state.velocity = glam::Vec3::X * 250.0;
+        state.torso_anim = ANIM_TOGGLEBIT | 4;
+        let mut frames = std::collections::HashSet::new();
+        for (i, now) in (0..1000).step_by(16).enumerate() {
+            state.legs_anim = [0, ANIM_TOGGLEBIT, ANIM_TOGGLEBIT | 1, 300][i % 4];
+            state.update_smoothed_velocity(16.0);
+            let clips = PlayerClips::resolve(&state, &anims, None);
+            assert!(!clips.idle);
+            assert_eq!((clips.legs, clips.torso), (2, state.torso_anim));
+            state
+                .legs
+                .run(&anims, clips.legs, now, LerpPart::Legs, Some(250.0), None);
+            frames.insert(state.legs.frame);
+        }
+        assert_eq!(frames.len(), 8);
+
+        state.legs_anim = ANIM_TOGGLEBIT | 1;
+        state.velocity = glam::Vec3::ZERO;
+        state.update_smoothed_velocity(300.0);
+        let stopped = PlayerClips::resolve(&state, &anims, None);
+        assert!(stopped.idle);
+        assert_eq!(stopped.legs, state.legs_anim);
+    }
+
+    #[test]
+    fn native_stride_recovery_respects_server_actions_and_other_profiles() {
+        let anims = animations();
+        let mut state = CharacterAnimState::new("player.char", 7);
+        state.velocity = glam::Vec3::X * 250.0;
+        state.update_smoothed_velocity(16.0);
+        state.torso_anim = 1;
+        for (native, grounded, flags, legs) in [
+            (false, true, 0, 0),
+            (true, false, 0, 0),
+            (true, true, EF_MG42_ACTIVE, 0),
+            (true, true, EF_DEAD, 0),
+            (true, true, 0, ANIM_TOGGLEBIT | 3),
+            (true, true, 0, 6),
+        ] {
+            state.native_remote = native;
+            state.set_on_ground(Some(grounded));
+            state.e_flags = flags;
+            state.legs_anim = legs;
+            let clips = PlayerClips::resolve(&state, &anims, None);
+            assert_eq!((clips.legs, clips.torso), (legs, state.torso_anim));
+        }
     }
 
     #[test]

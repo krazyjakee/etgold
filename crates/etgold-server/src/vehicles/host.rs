@@ -1091,6 +1091,8 @@ impl NativeVehicleGameHost {
         es.pos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
         es.pos.tr_base = player.wire_ps.origin;
         es.pos.tr_delta = player.wire_ps.velocity;
+        // Remote animation needs the same grounded/airborne distinction as the view body.
+        es.ground_entity_num = player.wire_ps.ground_entity_num;
         es.apos.tr_type = TrajectoryType::Interpolate;
         es.apos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
         es.apos.tr_base = player.wire_ps.viewangles;
