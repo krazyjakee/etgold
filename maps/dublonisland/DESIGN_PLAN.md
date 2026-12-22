@@ -133,11 +133,9 @@ Every dynamic event uses **zero custom map scripts**—built entirely from ETGol
    - A four-second warning gives players time to reach either ramp. The moving water submerges players without applying impact damage.
    - The `ev4_flood_water` mover raises the water 64 u at 18 u/s. Its surface starts 4 u below the floor and stops 60 u above it. Both entrances and the approach galleries remain dry. Players can wade across the hall throughout the rise.
 5. **🪨 Event #5 — Roro IJA Underground HQ Total Cave-In (`roro_hq_collapse`):**
-   - Planting dynamite on the central concrete bunker support columns inside Roro's underground command war room triggers a **5-second seismic rumble & dust-cloud warning** (`target_speaker` + `target_delay (5.0s)`):
-     - `roro_cavein_kill` (`trigger_hurt`, Start Off + Once, `dmg 999`, `spawnflags 8` No Protection) **instantly crushes every player still trapped inside the subterranean war room**;
-     - `roro_cavein_rubble` (`func_static`, Start Invisible) toggles solid & visible, permanently sealing the collapsed chamber with giant basalt boulders and shattered concrete slabs while exposing a blasted hillside trench shortcut above it!
+   - After a five-second evacuation warning, the roof falls in three sections, starting at the demolished columns. The moving slabs crush trapped players. Once settled they seal the chamber and are safe to touch.
 6. **🗼 Event #6 — 4th Fleet Citadel Cave-In & Falling Steel Radio Mast Bridge (`citadel_bunker_collapse`):**
-   - Three seconds after the bunker falls, `ev6_mast_fall` exposes the rubble and starts the hinged mast. The generator computes the angle from the road height to the north balcony rail. The mast takes two seconds to fall and stays down as a ramp to the second floor of Fleet HQ.
+   - Three seconds after the bunker falls, `ev6_mast_fall` starts the hinged mast as three sections of the passage roof begin to fall. The falling rubble uses the same impact-only damage as Roro. The generator computes the angle from the road height to the north balcony rail. The mast takes two seconds to fall and stays down as a ramp to the second floor of Fleet HQ.
 7. **🚂 Event #7 — Naval Hospital Narrow-Gauge Ordnance Rail Chain (`hospital_munitions_dump`):**
    - Blowing the cliff munitions bunker beside the Rock-Crushing Platform ignites four loaded narrow-gauge ordnance minecarts (`target_delay` `0.4s / 0.8s / 1.2s / 1.6s` → `func_explosive`), culminating in a massive blast that **blows the rear wall off the Northeast Shoreline Concrete Pillbox**, opening an uncontested boat beachhead directly onto Kuchua's north shore!
 

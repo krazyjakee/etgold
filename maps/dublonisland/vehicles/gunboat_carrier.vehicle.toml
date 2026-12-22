@@ -69,10 +69,10 @@ flamethrower = 0.5
 label = "Helmsman"
 role = "driver"
 attach_tag = "tag_seat_driver"
-local_offset = [-108.0, 0.0, 46.0]
+local_offset = [-118.0, 0.0, 57.0]
 # Lookout at the forward edge of the open bridge, clear of the crew and bow.
-eye_offset = [32.0, 0.0, 72.0]
-exposed = false
+eye_offset = [42.0, 0.0, 61.0]
+exposed = true
 attached_to_turret = false
 can_fire_personal_weapon = false
 pitch_min_deg = -35.0

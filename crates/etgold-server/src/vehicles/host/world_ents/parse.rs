@@ -157,6 +157,8 @@ pub(super) struct DoorDef {
     pub distance_deg: f32,
     /// Crush damage dealt when blocked (`0` = no damage).
     pub dmg: i32,
+    /// Optional world-space dust burst when the mover reaches its second position.
+    pub impact_dust: Option<Vec3>,
     /// Optional team restriction (`allowteams` or `team` `"axis"` / `"allies"`).
     pub allow_team: Option<EntityTeam>,
     /// Key-locked (`key == -1`, `key > 0`, or `locked == 1`): only openable via trigger graph.
@@ -638,6 +640,10 @@ pub(in crate::vehicles) fn parse_world_entities(
                     lip,
                     distance_deg,
                     dmg,
+                    impact_dust: ent
+                        .get("impact_dust")
+                        .and_then(|v| parse_vec3(v))
+                        .filter(|v| v.is_finite()),
                     allow_team,
                     locked,
                     group,

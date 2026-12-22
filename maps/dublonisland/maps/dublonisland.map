@@ -8763,20 +8763,58 @@
 ( -1432 6800 112 ) ( -1432 7504 112 ) ( -1112 6800 -48 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
-( -1832 2472 64 ) ( -1832 2728 64 ) ( -1832 2472 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1768 2472 64 ) ( -1768 2472 80 ) ( -1768 2728 64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1832 2472 64 ) ( -1832 2472 80 ) ( -1768 2472 64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1832 2728 64 ) ( -1768 2728 64 ) ( -1832 2728 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1832 2472 64 ) ( -1768 2472 64 ) ( -1832 2728 64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1832 2472 80 ) ( -1832 2728 80 ) ( -1768 2472 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 1952 -224 ) ( -2312 2150 -224 ) ( -2312 1952 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1768 1952 -224 ) ( -1768 1952 80 ) ( -1768 2150 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 1952 -224 ) ( -2312 1952 80 ) ( -1768 1952 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2150 -224 ) ( -1768 2150 -224 ) ( -2312 2150 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 1952 -224 ) ( -1768 1952 -224 ) ( -2312 2150 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 1952 16 ) ( -2312 2150 80 ) ( -1768 1952 16 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 1952 -192 ) ( -2312 2150 -192 ) ( -1768 1952 164 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
-( -1432 2472 64 ) ( -1432 2728 64 ) ( -1432 2472 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1368 2472 64 ) ( -1368 2472 80 ) ( -1368 2728 64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1432 2472 64 ) ( -1432 2472 80 ) ( -1368 2472 64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1432 2728 64 ) ( -1368 2728 64 ) ( -1432 2728 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1432 2472 64 ) ( -1368 2472 64 ) ( -1432 2728 64 ) textures/castle_wall/castle_c17 0 0 0 1 1
-( -1432 2472 80 ) ( -1432 2728 80 ) ( -1368 2472 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2150 -224 ) ( -2312 2728 -224 ) ( -2312 2150 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1768 2150 -224 ) ( -1768 2150 80 ) ( -1768 2728 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2150 -224 ) ( -2312 2150 80 ) ( -1768 2150 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2728 -224 ) ( -1768 2728 -224 ) ( -2312 2728 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2150 -224 ) ( -1768 2150 -224 ) ( -2312 2728 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2150 80 ) ( -2312 2728 80 ) ( -1768 2150 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2150 -192 ) ( -2312 2728 -192 ) ( -1768 2150 164 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+{
+( -2312 2728 -224 ) ( -2312 3272 -224 ) ( -2312 2728 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1768 2728 -224 ) ( -1768 2728 80 ) ( -1768 3272 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2728 -224 ) ( -2312 2728 80 ) ( -1768 2728 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 3272 -224 ) ( -1768 3272 -224 ) ( -2312 3272 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2728 -224 ) ( -1768 2728 -224 ) ( -2312 3272 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2728 80 ) ( -2312 3272 -192 ) ( -1768 2728 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -2312 2728 -192 ) ( -2312 3272 -192 ) ( -1768 2728 164 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+{
+( -1432 1952 -224 ) ( -1432 2150 -224 ) ( -1432 1952 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -888 1952 -224 ) ( -888 1952 80 ) ( -888 2150 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 1952 -224 ) ( -1432 1952 80 ) ( -888 1952 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2150 -224 ) ( -888 2150 -224 ) ( -1432 2150 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 1952 -224 ) ( -888 1952 -224 ) ( -1432 2150 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 1952 16 ) ( -1432 2150 80 ) ( -888 1952 16 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 1952 164 ) ( -1432 2150 164 ) ( -888 1952 -192 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+{
+( -1432 2150 -224 ) ( -1432 2728 -224 ) ( -1432 2150 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -888 2150 -224 ) ( -888 2150 80 ) ( -888 2728 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2150 -224 ) ( -1432 2150 80 ) ( -888 2150 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2728 -224 ) ( -888 2728 -224 ) ( -1432 2728 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2150 -224 ) ( -888 2150 -224 ) ( -1432 2728 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2150 80 ) ( -1432 2728 80 ) ( -888 2150 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2150 164 ) ( -1432 2728 164 ) ( -888 2150 -192 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+{
+( -1432 2728 -224 ) ( -1432 3272 -224 ) ( -1432 2728 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -888 2728 -224 ) ( -888 2728 80 ) ( -888 3272 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2728 -224 ) ( -1432 2728 80 ) ( -888 2728 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 3272 -224 ) ( -888 3272 -224 ) ( -1432 3272 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2728 -224 ) ( -888 2728 -224 ) ( -1432 3272 -224 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2728 80 ) ( -1432 3272 -192 ) ( -888 2728 80 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -1432 2728 164 ) ( -1432 3272 164 ) ( -888 2728 -192 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 {
 ( -1832 2472 80 ) ( -1832 2728 80 ) ( -1832 2472 120 ) textures/props/bags_m01 0 0 0 1 1
@@ -17657,8 +17695,8 @@
 "model" "models/dublonisland/props/ijn_pillbox.glb"
 "lod1_model" "models/dublonisland/props/ijn_pillbox_lod1.glb"
 "lod1_dist" "3072"
-"origin" "-1350 10250 128.01"
-"angle" "225"
+"origin" "-1870 10190 128.01"
+"angle" "290"
 "gameplay_occluder" "1"
 }
 {
@@ -17666,8 +17704,8 @@
 "model" "models/dublonisland/props/ijn_pillbox.glb"
 "lod1_model" "models/dublonisland/props/ijn_pillbox_lod1.glb"
 "lod1_dist" "3072"
-"origin" "-1850 10250 128.01"
-"angle" "315"
+"origin" "-1330 10190 128.01"
+"angle" "250"
 "gameplay_occluder" "1"
 }
 {
@@ -21332,35 +21370,129 @@
 {
 "classname" "target_delay"
 "targetname" "ev5_roro_delay"
-"wait" "5.0"
-"target" "ev5_roro_crush"
-"origin" "-13400 5600 496"
+"target" "ev5_roro_crush_0"
+"wait" "5"
+"origin" "-13405 5600 480"
 }
 {
-"classname" "trigger_hurt"
-"targetname" "ev5_roro_crush"
+"classname" "target_speaker"
+"targetname" "ev5_roro_crush_0"
+"origin" "-13400 5350 396"
+"noise" "sound/world/debris1.wav"
+}
+{
+"classname" "func_door"
+"targetname" "ev5_roro_crush_0"
+"angle" "-2"
+"spawnflags" "20"
+"lip" "0"
+"wait" "-1"
 "dmg" "999"
-"spawnflags" "11"
+"speed" "212.90"
+"impact_dust" "-13400 5350 396"
 {
-( -13700 5360 384 ) ( -13700 5840 384 ) ( -13700 5360 512 ) textures/common/trigger 0 0 0 1 1
-( -13100 5360 384 ) ( -13100 5360 512 ) ( -13100 5840 384 ) textures/common/trigger 0 0 0 1 1
-( -13700 5360 384 ) ( -13700 5360 512 ) ( -13100 5360 384 ) textures/common/trigger 0 0 0 1 1
-( -13700 5840 384 ) ( -13100 5840 384 ) ( -13700 5840 512 ) textures/common/trigger 0 0 0 1 1
-( -13700 5360 384 ) ( -13100 5360 384 ) ( -13700 5840 384 ) textures/common/trigger 0 0 0 1 1
-( -13700 5360 512 ) ( -13700 5840 512 ) ( -13100 5360 512 ) textures/common/trigger 0 0 0 1 1
+( -13494 5380 516 ) ( -13494 5820 516 ) ( -13494 5380 648 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13316 5380 516 ) ( -13316 5380 648 ) ( -13316 5820 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13494 5380 516 ) ( -13494 5380 648 ) ( -13316 5380 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13494 5820 516 ) ( -13316 5820 516 ) ( -13494 5820 648 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13494 5380 516 ) ( -13316 5380 516 ) ( -13494 5820 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13494 5380 626 ) ( -13494 5820 648 ) ( -13316 5380 626 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -13480 5364 516 ) ( -13480 5380 516 ) ( -13480 5364 592 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13348 5364 516 ) ( -13348 5364 592 ) ( -13348 5380 516 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13480 5364 516 ) ( -13480 5364 592 ) ( -13348 5364 516 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13480 5380 516 ) ( -13348 5380 516 ) ( -13480 5380 592 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13480 5364 516 ) ( -13348 5364 516 ) ( -13480 5380 516 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13480 5364 546 ) ( -13480 5380 568 ) ( -13348 5364 570 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+{
+( -13458 5820 516 ) ( -13458 5836 516 ) ( -13458 5820 604 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13334 5820 516 ) ( -13334 5820 604 ) ( -13334 5836 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13458 5820 516 ) ( -13458 5820 604 ) ( -13334 5820 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13458 5836 516 ) ( -13334 5836 516 ) ( -13458 5836 604 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13458 5820 516 ) ( -13334 5820 516 ) ( -13458 5836 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13458 5820 604 ) ( -13458 5836 572 ) ( -13334 5820 558 ) textures/rubble/debri_m01 0 0 0 1 1
 }
 }
 {
-"classname" "func_static"
-"targetname" "ev5_roro_crush"
-"spawnflags" "1"
+"classname" "target_delay"
+"targetname" "ev5_roro_delay"
+"target" "ev5_roro_crush_1"
+"wait" "5.18"
+"origin" "-13587 5602 480"
+}
 {
-( -13680 5380 384 ) ( -13680 5820 384 ) ( -13680 5380 508 ) textures/rubble/debri_m01 0 0 0 1 1
-( -13120 5380 384 ) ( -13120 5380 508 ) ( -13120 5820 384 ) textures/rubble/debri_m01 0 0 0 1 1
-( -13680 5380 384 ) ( -13680 5380 508 ) ( -13120 5380 384 ) textures/rubble/debri_m01 0 0 0 1 1
-( -13680 5820 384 ) ( -13120 5820 384 ) ( -13680 5820 508 ) textures/rubble/debri_m01 0 0 0 1 1
-( -13680 5380 384 ) ( -13120 5380 384 ) ( -13680 5820 384 ) textures/rubble/debri_m01 0 0 0 1 1
-( -13680 5380 508 ) ( -13680 5820 508 ) ( -13120 5380 508 ) textures/rubble/debri_m01 0 0 0 1 1
+"classname" "target_speaker"
+"targetname" "ev5_roro_crush_1"
+"origin" "-13712 5600 396"
+"noise" "sound/world/debris2.wav"
+}
+{
+"classname" "func_door"
+"targetname" "ev5_roro_crush_1"
+"angle" "-2"
+"spawnflags" "20"
+"lip" "0"
+"wait" "-1"
+"dmg" "999"
+"speed" "240"
+"impact_dust" "-13712 5600 396"
+{
+( -13680 5392 516 ) ( -13680 5812 516 ) ( -13680 5392 648 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13494 5392 516 ) ( -13494 5392 648 ) ( -13494 5812 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13680 5392 516 ) ( -13680 5392 648 ) ( -13494 5392 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13680 5812 516 ) ( -13494 5812 516 ) ( -13680 5812 648 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13680 5392 516 ) ( -13494 5392 516 ) ( -13680 5812 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13680 5392 648 ) ( -13680 5812 626 ) ( -13494 5392 648 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -13694 5424 516 ) ( -13694 5792 516 ) ( -13694 5424 586 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13680 5424 516 ) ( -13680 5424 586 ) ( -13680 5792 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13694 5424 516 ) ( -13694 5424 586 ) ( -13680 5424 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13694 5792 516 ) ( -13680 5792 516 ) ( -13694 5792 586 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13694 5424 516 ) ( -13680 5424 516 ) ( -13694 5792 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13694 5424 570 ) ( -13694 5792 538 ) ( -13680 5424 586 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+}
+{
+"classname" "target_delay"
+"targetname" "ev5_roro_delay"
+"target" "ev5_roro_crush_2"
+"wait" "5.36"
+"origin" "-13218 5597 480"
+}
+{
+"classname" "target_speaker"
+"targetname" "ev5_roro_crush_2"
+"origin" "-13084 5600 396"
+"noise" "sound/world/debris3.wav"
+}
+{
+"classname" "func_door"
+"targetname" "ev5_roro_crush_2"
+"angle" "-2"
+"spawnflags" "20"
+"lip" "0"
+"wait" "-1"
+"dmg" "999"
+"speed" "194.12"
+"impact_dust" "-13084 5600 396"
+{
+( -13316 5386 516 ) ( -13316 5808 516 ) ( -13316 5386 648 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13120 5386 516 ) ( -13120 5386 648 ) ( -13120 5808 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13316 5386 516 ) ( -13316 5386 648 ) ( -13120 5386 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13316 5808 516 ) ( -13120 5808 516 ) ( -13316 5808 648 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13316 5386 516 ) ( -13120 5386 516 ) ( -13316 5808 516 ) textures/rubble/debri_m01 0 0 0 1 1
+( -13316 5386 626 ) ( -13316 5808 648 ) ( -13120 5386 626 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -13120 5402 516 ) ( -13120 5772 516 ) ( -13120 5402 606 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13102 5402 516 ) ( -13102 5402 606 ) ( -13102 5772 516 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13120 5402 516 ) ( -13120 5402 606 ) ( -13102 5402 516 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13120 5772 516 ) ( -13102 5772 516 ) ( -13120 5772 606 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13120 5402 516 ) ( -13102 5402 516 ) ( -13120 5772 516 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -13120 5402 564 ) ( -13120 5772 606 ) ( -13102 5402 544 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 }
 // Event #6: Citadel Cave-In & Falling Radio Mast
@@ -21378,16 +21510,163 @@
 "origin" "-3600 15000 624"
 }
 {
-"classname" "func_static"
-"targetname" "ev6_mast_fall"
-"spawnflags" "1"
+"classname" "target_delay"
+"targetname" "ev6_citadel_exec"
+"target" "ev6_citadel_crush_0"
+"wait" "3"
+"origin" "-3600 15004 608"
+}
 {
-( -3760 14800 512 ) ( -3760 15200 512 ) ( -3760 14800 636 ) textures/rubble/debri_m01 0 0 0 1 1
-( -3440 14800 512 ) ( -3440 14800 636 ) ( -3440 15200 512 ) textures/rubble/debri_m01 0 0 0 1 1
-( -3760 14800 512 ) ( -3760 14800 636 ) ( -3440 14800 512 ) textures/rubble/debri_m01 0 0 0 1 1
-( -3760 15200 512 ) ( -3440 15200 512 ) ( -3760 15200 636 ) textures/rubble/debri_m01 0 0 0 1 1
-( -3760 14800 512 ) ( -3440 14800 512 ) ( -3760 15200 512 ) textures/rubble/debri_m01 0 0 0 1 1
-( -3760 14800 636 ) ( -3760 15200 636 ) ( -3440 14800 636 ) textures/rubble/debri_m01 0 0 0 1 1
+"classname" "target_speaker"
+"targetname" "ev6_citadel_crush_0"
+"origin" "-3600 14920 524"
+"noise" "sound/world/debris1.wav"
+}
+{
+"classname" "func_door"
+"targetname" "ev6_citadel_crush_0"
+"angle" "-2"
+"spawnflags" "20"
+"lip" "0"
+"wait" "-1"
+"dmg" "999"
+"speed" "270.97"
+"impact_dust" "-3600 14920 524"
+{
+( -3694 14944 680 ) ( -3694 15064 680 ) ( -3694 14944 848 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3506 14944 680 ) ( -3506 14944 848 ) ( -3506 15064 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14944 680 ) ( -3694 14944 848 ) ( -3506 14944 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 15064 680 ) ( -3506 15064 680 ) ( -3694 15064 848 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14944 680 ) ( -3506 14944 680 ) ( -3694 15064 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14944 826 ) ( -3694 15064 848 ) ( -3506 14944 826 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -3708 14976 680 ) ( -3708 15044 680 ) ( -3708 14976 750 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14976 680 ) ( -3694 14976 750 ) ( -3694 15044 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 14976 680 ) ( -3708 14976 750 ) ( -3694 14976 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 15044 680 ) ( -3694 15044 680 ) ( -3708 15044 750 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 14976 680 ) ( -3694 14976 680 ) ( -3708 15044 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 14976 734 ) ( -3708 15044 702 ) ( -3694 14976 750 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -3506 14960 680 ) ( -3506 15028 680 ) ( -3506 14960 770 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3488 14960 680 ) ( -3488 14960 770 ) ( -3488 15028 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 14960 680 ) ( -3506 14960 770 ) ( -3488 14960 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 15028 680 ) ( -3488 15028 680 ) ( -3506 15028 770 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 14960 680 ) ( -3488 14960 680 ) ( -3506 15028 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 14960 728 ) ( -3506 15028 770 ) ( -3488 14960 708 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+}
+{
+"classname" "target_delay"
+"targetname" "ev6_citadel_exec"
+"target" "ev6_citadel_crush_1"
+"wait" "3.18"
+"origin" "-3600 15124 608"
+}
+{
+"classname" "target_speaker"
+"targetname" "ev6_citadel_crush_1"
+"origin" "-3600 15216 524"
+"noise" "sound/world/debris2.wav"
+}
+{
+"classname" "func_door"
+"targetname" "ev6_citadel_crush_1"
+"angle" "-2"
+"spawnflags" "20"
+"lip" "0"
+"wait" "-1"
+"dmg" "999"
+"speed" "305.45"
+"impact_dust" "-3600 15216 524"
+{
+( -3694 15064 680 ) ( -3694 15184 680 ) ( -3694 15064 848 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3506 15064 680 ) ( -3506 15064 848 ) ( -3506 15184 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 15064 680 ) ( -3694 15064 848 ) ( -3506 15064 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 15184 680 ) ( -3506 15184 680 ) ( -3694 15184 848 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 15064 680 ) ( -3506 15064 680 ) ( -3694 15184 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 15064 848 ) ( -3694 15184 826 ) ( -3506 15064 848 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -3658 15184 680 ) ( -3658 15200 680 ) ( -3658 15184 768 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3524 15184 680 ) ( -3524 15184 768 ) ( -3524 15200 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3658 15184 680 ) ( -3658 15184 768 ) ( -3524 15184 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3658 15200 680 ) ( -3524 15200 680 ) ( -3658 15200 768 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3658 15184 680 ) ( -3524 15184 680 ) ( -3658 15200 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3658 15184 768 ) ( -3658 15200 736 ) ( -3524 15184 722 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -3708 15096 680 ) ( -3708 15164 680 ) ( -3708 15096 750 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 15096 680 ) ( -3694 15096 750 ) ( -3694 15164 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 15096 680 ) ( -3708 15096 750 ) ( -3694 15096 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 15164 680 ) ( -3694 15164 680 ) ( -3708 15164 750 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 15096 680 ) ( -3694 15096 680 ) ( -3708 15164 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 15096 734 ) ( -3708 15164 702 ) ( -3694 15096 750 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -3506 15080 680 ) ( -3506 15148 680 ) ( -3506 15080 770 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3488 15080 680 ) ( -3488 15080 770 ) ( -3488 15148 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 15080 680 ) ( -3506 15080 770 ) ( -3488 15080 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 15148 680 ) ( -3488 15148 680 ) ( -3506 15148 770 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 15080 680 ) ( -3488 15080 680 ) ( -3506 15148 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 15080 728 ) ( -3506 15148 770 ) ( -3488 15080 708 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+}
+{
+"classname" "target_delay"
+"targetname" "ev6_citadel_exec"
+"target" "ev6_citadel_crush_2"
+"wait" "3.36"
+"origin" "-3600 14880 608"
+}
+{
+"classname" "target_speaker"
+"targetname" "ev6_citadel_crush_2"
+"origin" "-3600 14784 524"
+"noise" "sound/world/debris3.wav"
+}
+{
+"classname" "func_door"
+"targetname" "ev6_citadel_crush_2"
+"angle" "-2"
+"spawnflags" "20"
+"lip" "0"
+"wait" "-1"
+"dmg" "999"
+"speed" "247.06"
+"impact_dust" "-3600 14784 524"
+{
+( -3694 14816 680 ) ( -3694 14944 680 ) ( -3694 14816 848 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3506 14816 680 ) ( -3506 14816 848 ) ( -3506 14944 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14816 680 ) ( -3694 14816 848 ) ( -3506 14816 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14944 680 ) ( -3506 14944 680 ) ( -3694 14944 848 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14816 680 ) ( -3506 14816 680 ) ( -3694 14944 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14816 826 ) ( -3694 14944 848 ) ( -3506 14816 826 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -3680 14800 680 ) ( -3680 14816 680 ) ( -3680 14800 756 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3538 14800 680 ) ( -3538 14800 756 ) ( -3538 14816 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3680 14800 680 ) ( -3680 14800 756 ) ( -3538 14800 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3680 14816 680 ) ( -3538 14816 680 ) ( -3680 14816 756 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3680 14800 680 ) ( -3538 14800 680 ) ( -3680 14816 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3680 14800 710 ) ( -3680 14816 732 ) ( -3538 14800 734 ) textures/castle_wall/castle_c17 0 0 0 1 1
+}
+{
+( -3708 14848 680 ) ( -3708 14924 680 ) ( -3708 14848 750 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3694 14848 680 ) ( -3694 14848 750 ) ( -3694 14924 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 14848 680 ) ( -3708 14848 750 ) ( -3694 14848 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 14924 680 ) ( -3694 14924 680 ) ( -3708 14924 750 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 14848 680 ) ( -3694 14848 680 ) ( -3708 14924 680 ) textures/rubble/debri_m01 0 0 0 1 1
+( -3708 14848 734 ) ( -3708 14924 702 ) ( -3694 14848 750 ) textures/rubble/debri_m01 0 0 0 1 1
+}
+{
+( -3506 14832 680 ) ( -3506 14908 680 ) ( -3506 14832 770 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3488 14832 680 ) ( -3488 14832 770 ) ( -3488 14908 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 14832 680 ) ( -3506 14832 770 ) ( -3488 14832 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 14908 680 ) ( -3488 14908 680 ) ( -3506 14908 770 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 14832 680 ) ( -3488 14832 680 ) ( -3506 14908 680 ) textures/castle_wall/castle_c17 0 0 0 1 1
+( -3506 14832 728 ) ( -3506 14908 770 ) ( -3488 14832 708 ) textures/castle_wall/castle_c17 0 0 0 1 1
 }
 }
 // 4th Fleet Radio Mast: topples south onto the HQ balcony
@@ -23149,17 +23428,19 @@
 }
 {
 "classname" "misc_mg42"
-"origin" "-1840 10200 152.01"
-"angle" "270"
-"harc" "60"
-"varc" "45"
+"origin" "-1853.93 10145.83 167.01"
+"angle" "290"
+"harc" "45"
+"varc" "16"
+"spawnflags" "2"
 }
 {
 "classname" "misc_mg42"
-"origin" "-1360 10200 152.01"
-"angle" "270"
-"harc" "60"
-"varc" "45"
+"origin" "-1346.07 10145.83 167.01"
+"angle" "250"
+"harc" "45"
+"varc" "16"
+"spawnflags" "2"
 }
 {
 "classname" "misc_mg42"

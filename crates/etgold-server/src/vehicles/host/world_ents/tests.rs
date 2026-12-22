@@ -656,6 +656,53 @@ fn func_door_rotating_angles_team_lock_and_cursor_hints() {
 }
 
 #[test]
+fn falling_roof_crushes_during_travel_and_is_safe_to_touch_after_landing() {
+    let ents = r#"
+    { "classname" "func_door" "model" "*1" "targetname" "roof" "angle" "-2"
+      "spawnflags" "20" "lip" "0" "speed" "256" "wait" "-1" "dmg" "999"
+      "impact_dust" "72 0 8" }
+    "#;
+    let world = world_with_models(
+        vec![box_brush([-128., -128., -64.], [128., 128., 0.])],
+        vec![inline_box_model([-64., -64., 128.], [64., 64., 256.])],
+        ents,
+    );
+    let mut bridge = MiniBridge::new(world);
+    let mut host = host_with_pool();
+    host.world_ents_init(ents, 0, &mut bridge);
+    host.players
+        .insert(0, player(Vec3::Z * 24., EntityTeam::Axis, 0.));
+    host.fire_target("roof", None, 0, bridge.collision_world());
+    host.world_ents_frame(100, &mut bridge);
+    assert_eq!(host.players[&0].health, 100);
+    host.world_ents_frame(300, &mut bridge);
+    assert!(host.players[&0].health <= 0);
+    let dust_count = |host: &NativeVehicleGameHost| {
+        host.ordnance
+            .temp_events
+            .iter()
+            .filter(|e| {
+                e.state.e_type == crate::vehicles::ordnance::ET_EVENTS + super::movers::EV_DUST
+                    && e.state.origin == Vec3::new(72., 0., 8.)
+            })
+            .count()
+    };
+    assert_eq!(dust_count(&host), 0);
+    host.world_ents_frame(500, &mut bridge);
+    assert_eq!(host.world_ents.doors[0].state, MoverState::Pos2);
+
+    let touching = Vec3::new(64. - STAND_MINS.x, 0., 24.);
+    host.players
+        .insert(1, player(touching, EntityTeam::Allies, 0.));
+    for time in [550, 1000, 5000] {
+        host.world_ents_frame(time, &mut bridge);
+        assert_eq!(host.players[&1].health, 100);
+        assert_eq!(dust_count(&host), 1);
+        assert_eq!(host.world_ents.doors[0].state, MoverState::Pos2);
+    }
+}
+
+#[test]
 fn mover_push_pushes_clear_player_and_reverses_when_blocked() {
     let ents = r#"
 {
@@ -1401,15 +1448,50 @@ fn dublon_announced_changes_follow_the_objective_chains() {
             "{id}"
         );
         host.objectives_frame(now, &mut bridge);
-        for elapsed in (0..=5000).step_by(50) {
+        let end = if id == "roro_hq_collapse" { 6500 } else { 5000 };
+        for elapsed in (0..=end).step_by(50) {
             host.world_ents_frame(now + elapsed, &mut bridge);
             assert_eq!(burning(&host), id != "oil_tank_inferno" || elapsed >= 2500);
             match id {
                 "aa_battery_sabotage" => {
                     assert_eq!(rubble(&host, "ev3_landslide"), elapsed >= 800);
                 }
-                "roro_hq_collapse" => {
-                    assert_eq!(rubble(&host, "ev5_roro_crush"), elapsed >= 5000);
+                "roro_hq_collapse" | "citadel_bunker_collapse" => {
+                    let (prefix, warning) = if id == "roro_hq_collapse" {
+                        ("ev5_roro_crush", 5000)
+                    } else {
+                        ("ev6_citadel_crush", 3000)
+                    };
+                    let slabs: Vec<_> = host
+                        .world_ents
+                        .doors
+                        .iter()
+                        .filter(|d| d.def.targetname.starts_with(prefix))
+                        .collect();
+                    assert_eq!(slabs.len(), 3);
+                    assert!(
+                        !host
+                            .world_ents
+                            .hurts
+                            .iter()
+                            .any(|h| { h.def.targetname.starts_with(prefix) })
+                    );
+                    if elapsed < warning {
+                        assert!(slabs.iter().all(|d| d.state == MoverState::Pos1));
+                    } else if elapsed == warning + 100 {
+                        assert!(slabs.iter().any(|d| d.state == MoverState::Pos1));
+                        assert!(
+                            slabs.iter().any(|d| {
+                                d.cur_origin.z < d.pos1.z && d.cur_origin.z > d.pos2.z
+                            })
+                        );
+                    } else if elapsed >= warning + 1200 {
+                        assert!(
+                            slabs
+                                .iter()
+                                .all(|d| { d.state == MoverState::Pos2 && !d.allows_touch() })
+                        );
+                    }
                 }
                 "hospital_munitions_dump" => {
                     let wall = host
@@ -1423,7 +1505,7 @@ fn dublon_announced_changes_follow_the_objective_chains() {
                 _ => {}
             }
         }
-        now += 5050;
+        now += end + 50;
     }
     let booms: Vec<_> = host
         .world_ents

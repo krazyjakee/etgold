@@ -21,7 +21,11 @@ use crate::vehicles::combat::{DamageCause, GIB_HEALTH};
 use crate::vehicles::host::NativeVehicleGameHost;
 use crate::vehicles::host::infantry::STAT_DEAD_YAW;
 use crate::vehicles::ordnance::means_of_death::MOD_CRUSH;
+use crate::vehicles::ordnance::{dir_to_byte, temp_event_state};
 use crate::vehicles::{HINT_NONE, aabb_overlaps};
+
+/// Native `EV_DUST` produces a short plume without explosion damage.
+pub(super) const EV_DUST: i32 = 109;
 
 /// `CH_DOOR_DIST`: distance within which `+activate` and `HINT_DOOR*` interact with a door.
 const CH_DOOR_DIST: f32 = 96.0;
@@ -851,6 +855,10 @@ impl NativeVehicleGameHost {
                         d.cur_angles = d.angles2;
                         d.state = MoverState::Pos2;
                         d.move_duration_ms = 0;
+                        if let Some(origin) = d.def.impact_dust {
+                            let dust = temp_event_state(0, origin, EV_DUST, dir_to_byte(Vec3::Z));
+                            let _ = self.ordnance.spawn_temp_event(dust, now);
+                        }
                         let toggle = d.def.spawnflags & DOOR_TOGGLE != 0;
                         if !toggle && d.def.wait_s >= 0.0 {
                             let wait_ms = (d.def.wait_s * 1_000.0).round() as i32;

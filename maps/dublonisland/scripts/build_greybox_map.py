@@ -1177,11 +1177,20 @@ def build_map() -> str:
                                              (y + 96, y + 800, 80, -192)):
                 world_brushes.append(box_brush(x0, start, -224, x1, end, 80, TEX_STONE,
                                                top_plane=(south, north, south), side_slope=side))
+    # Carry the first bay down to the seabed on both sides of the south head.
+    # The inner 128 u stays level beside the sandbags. Bevel the outside down
+    # to -192 too, so a swimmer approaching across the bank hits no vertical lip.
+    for x0, x1, side in ((-2312, -1768, (-192, 164)), (-1432, -888, (164, -192))):
+        for start, end, south, north in ((1952, 2150, 16, 80), (2150, 2728, 80, 80),
+                                        (2728, 3272, 80, -192)):
+            world_brushes.append(box_brush(x0, start, -224, x1, end, 80, TEX_STONE,
+                                           top_plane=(south, north, south), side_slope=side))
     # Passing bays & waist-high sandbag cover along the Causeway — split into non-overlapping West/East wings!
     # (Zero overlapping Z=80 top faces with the center concrete roadbed -> ZERO bridge Z-fighting!)
     for py in (2600, 3400, 3936, 7664, 8200, 9000):
-        world_brushes.append(box_brush(-1832, py - 128, 64, -1768, py + 128, 80, TEX_STONE))
-        world_brushes.append(box_brush(-1432, py - 128, 64, -1368, py + 128, 80, TEX_STONE))
+        if py != 2600:  # already supported by the slipways
+            world_brushes.append(box_brush(-1832, py - 128, 64, -1768, py + 128, 80, TEX_STONE))
+            world_brushes.append(box_brush(-1432, py - 128, 64, -1368, py + 128, 80, TEX_STONE))
         world_brushes.append(box_brush(-1832, py - 128, 80, -1808, py + 128, 120, TEX_SANDBAG))
         world_brushes.append(box_brush(-1392, py - 128, 80, -1368, py + 128, 120, TEX_SANDBAG))
 
@@ -1489,18 +1498,27 @@ def build_map() -> str:
 
     # Coastal IJN Concrete Pillboxes guarding strategic landing beaches, piers & approaches
     # (All verified on dry shoreline bluffs with pz >= 20 u — never submerged on seabed!)
+    # Leave room between the rear doors and wing walls. Aim the +X slits
+    # down the causeway, converging near the north end of the vehicle lane.
+    gatehouse_pillboxes = [(-1870, 10190, 290), (-1330, 10190, 250)]
+    shelf_guns = []
     pillboxes = [
         (-5700, -16200, 270),   # Seaplane East Shoreline bluff
         (4850, -5570, 225),     # Dublon Harbor Seawall west flank
         (5560, -5180, 315),     # Dublon Harbor Seawall east flank
-        (-1350, 10250, 225),    # 4th Fleet Gatehouse east casemate
-        (-1850, 10250, 315),    # 4th Fleet Gatehouse west casemate
+        *gatehouse_pillboxes,
         (-16900, 4400, 180),    # West Submarine Cove dry shoreline bluff
         (8900, 14000, 225),     # Hospital Pier dry shoreline bluff
         (-4900, 13800, 270),    # Axis North Pier dry shoreline bluff
     ]
     for px, py, pyaw in pillboxes:
-        pz = footprint_max_z(px, py, 72, 72, 64.0)
+        armed = (px, py, pyaw) in gatehouse_pillboxes
+        radius = 102 if armed else 72  # enclose the rotated 144 u square
+        pz = footprint_max_z(px, py, radius, radius, 64.0)
+        if armed:
+            # build_military.pillbox_boxes: floor +6, front shelf at X=40..54.
+            a = math.radians(pyaw)
+            shelf_guns.append((px + 47 * math.cos(a), py + 47 * math.sin(a), pz + 6, pyaw))
         assert pz >= 20.0, f"Pillbox at ({px}, {py}) would be submerged/wet at z={pz:.1f}"
         add_prop("models/dublonisland/props/ijn_pillbox.glb", px, py, pz, yaw=pyaw, lod1_dist=3072)
 
@@ -2230,31 +2248,72 @@ def build_map() -> str:
         brushes=[box_brush(-4928, 1056, water_top - rise - lip, -4672, 2344, water_top,
                            "textures/common/caulk", top_tex=TEX_WATER)],
     ))
-    # Event #5: Roro IJA Underground HQ Total Cave-In (5s rumble -> instant kill + rubble collapse)
-    entities.append(entity_block({"classname": "target_relay", "targetname": "ev5_roro_relay", "target": "ev5_roro_delay", "origin": f"-13400 5600 {fmt(z_roro + 96)}"}, comment="Event #5: Roro Underground HQ Cave-In"))
-    entities.append(entity_block({"classname": "target_delay", "targetname": "ev5_roro_delay", "wait": "5.0", "target": "ev5_roro_crush", "origin": f"-13400 5600 {fmt(z_roro + 112)}"}))
-    entities.append(
-        entity_block(
-            {"classname": "trigger_hurt", "targetname": "ev5_roro_crush", "dmg": "999", "spawnflags": "11"},  # Start Off (1) + Once (2) + No Protection (8)
-            brushes=[box_brush(-13700, 5360, z_roro, -13100, 5840, z_roro + 128, TEX_TRIGGER)],
-        )
-    )
-    entities.append(
-        entity_block(
-            {"classname": "func_static", "targetname": "ev5_roro_crush", "spawnflags": "1"},
-            brushes=[box_brush(-13680, 5380, z_roro, -13120, 5820, z_roro + 124, TEX_RUBBLE)],
-        )
-    )
+    def cave_in(delay, prefix, warning, floor, clearance, sections):
+        # Drop independently from just behind the ceiling. Each mover spans
+        # its travel (lip 0), so even sloping debris finishes flush with the
+        # floor. Only moving crushers deal damage. No lingering hurt volume.
+        travel = clearance + 4
+        bottom = floor + travel
+        west = min(section[0] for section in sections)
+        east = max(section[2] for section in sections)
+        south_edge = min(section[1] for section in sections)
+        north_edge = max(section[3] for section in sections)
+        # Dust vents at the exposed edges, outside the settled brush.
+        for i, (x0, y0, x1, y1, vent_x, vent_y) in enumerate(sections):
+            target = f"{prefix}_{i}"
+            vent = f"{vent_x} {vent_y} {fmt(floor + 12)}"
+            entities.append(entity_block({
+                "classname": "target_delay", "targetname": delay, "target": target,
+                "wait": fmt(warning + i * 0.18),
+                "origin": f"{fmt((x0 + x1) / 2)} {fmt((y0 + y1) / 2)} {fmt(floor + 96)}",
+            }))
+            entities.append(entity_block({
+                "classname": "target_speaker", "targetname": target, "origin": vent,
+                "noise": f"sound/world/debris{i + 1}.wav",
+            }))
+            # Break up the exposed faces with pitched slabs and shorter
+            # fragments. Alternate the high end of the broken roof.
+            top = bottom + travel
+            low = top - 22
+            south, north = (top, low) if i % 2 else (low, top)
+            brushes = [
+                box_brush(x0, y0, bottom, x1, y1, top, TEX_RUBBLE,
+                          top_plane=(south, north, south)),
+            ]
+            if y0 == south_edge:
+                brushes.append(box_brush(x0 + 14, y0 - 16, bottom, x1 - 32, y0, bottom + 76,
+                                         TEX_STONE, top_plane=(bottom + 30, bottom + 52, bottom + 54)))
+            if y1 == north_edge:
+                brushes.append(box_brush(x0 + 36, y1, bottom, x1 - 18, y1 + 16, bottom + 88,
+                                         TEX_RUBBLE, top_plane=(bottom + 88, bottom + 56, bottom + 42)))
+            if x0 == west:
+                brushes.append(box_brush(x0 - 14, y0 + 32, bottom, x0, y1 - 20, bottom + 70,
+                                         TEX_RUBBLE, top_plane=(bottom + 54, bottom + 22, bottom + 70)))
+            if x1 == east:
+                brushes.append(box_brush(x1, y0 + 16, bottom, x1 + 18, y1 - 36, bottom + 90,
+                                         TEX_STONE, top_plane=(bottom + 48, bottom + 90, bottom + 28)))
+            entities.append(entity_block({
+                "classname": "func_door", "targetname": target, "angle": "-2",
+                "spawnflags": "20", "lip": "0", "wait": "-1", "dmg": "999",
+                "speed": fmt(travel / (0.62, 0.55, 0.68)[i]), "impact_dust": vent,
+            }, brushes=brushes))
 
-    # Event #6: 4th Fleet Citadel Cave-In & Toppling Steel Radio Mast Bridge
+    # Event #5: Roro war room, starting at the demolished columns.
+    entities.append(entity_block({"classname": "target_relay", "targetname": "ev5_roro_relay", "target": "ev5_roro_delay", "origin": f"-13400 5600 {fmt(z_roro + 96)}"}, comment="Event #5: Roro Underground HQ Cave-In"))
+    cave_in("ev5_roro_delay", "ev5_roro_crush", 5, z_roro, 128, [
+        (-13494, 5380, -13316, 5820, -13400, 5350),
+        (-13680, 5392, -13494, 5812, -13712, 5600),
+        (-13316, 5386, -13120, 5808, -13084, 5600),
+    ])
+
+    # Event #6: the Citadel passage caves in as the radio mast starts falling.
     entities.append(entity_block({"classname": "target_relay", "targetname": "ev6_citadel_relay", "target": "ev6_citadel_exec", "origin": f"-3600 15000 {fmt(z_t4 + 96)}"}, comment="Event #6: Citadel Cave-In & Falling Radio Mast"))
     entities.append(entity_block({"classname": "target_delay", "targetname": "ev6_citadel_exec", "wait": "3.0", "target": "ev6_mast_fall", "origin": f"-3600 15000 {fmt(z_t4 + 112)}"}))
-    entities.append(
-        entity_block(
-            {"classname": "func_static", "targetname": "ev6_mast_fall", "spawnflags": "1"},
-            brushes=[box_brush(-3760, 14800, z_t4, -3440, 15200, z_t4 + 124, TEX_RUBBLE)],
-        )
-    )
+    cave_in("ev6_citadel_exec", "ev6_citadel_crush", 3, z_t4, 164, [
+        (-3694, 14944, -3506, 15064, -3600, 14920),
+        (-3694, 15064, -3506, 15184, -3600, 15216),
+        (-3694, 14816, -3506, 14944, -3600, 14784),
+    ])
     # Roll about X takes the upright mast due south. Aim between the north
     # balcony posts, just over the 34 u rail. The buried pivot keeps the
     # start of the fallen walkway within a single step of the approach road.
@@ -2391,7 +2450,7 @@ def build_map() -> str:
         entities.append(entity_block(props))
 
     # ------------------------------------------------------------------
-    # 10. FIXED MG42 EMPLACEMENTS (38 — CLEAR OF WALLS/ROADS, FLOOR Z + 24!) & CABINET PAIRS (20 PAIRS)
+    # 10. FIXED MG42 EMPLACEMENTS (38) & CABINET PAIRS (20 PAIRS)
     # ------------------------------------------------------------------
     # Tuple: (x, y, explicit_floor_z_or_None_for_terrain, yaw)
     mg_sites: list[tuple[float, float, float | None, float]] = [
@@ -2417,23 +2476,29 @@ def build_map() -> str:
         # Roro HQ & West Submarine Cove
         (-11600, 5400, None, 270), (-12400, 5400, None, 0),
         (-17600, 4200, 64.0, 180),
-        # 4th Fleet Gatehouse (flanking clear of gatehouse box!), HQ 2nd-floor SOUTH front balcony, Citadel & Naval Hospital
-        (-1840, 10200, None, 270), (-1360, 10200, None, 270),
+        # 4th Fleet Gatehouse shelves, HQ 2nd-floor SOUTH front balcony, Citadel & Naval Hospital
+        *shelf_guns,
         (-2280, 12996, z_hq_actual + 144.0, 270), (-1720, 12996, z_hq_actual + 144.0, 270),
         (-4200, 17000, None, 270), (-4800, 17000, None, 270),
         (9800, 14380, None, 270), (11000, 14380, None, 270),
         (15190, 17810, z_pb + 16.0, 225),
     ]
-    for mx, my, floor_z, ma in mg_sites:
+    for site in mg_sites:
+        mx, my, floor_z, ma = site
+        shelf = site in shelf_guns
         fz = floor_z if floor_z is not None else ground_z(mx, my, 64.0)
+        # Center shelf fire in the 48..66 u slit. The server raises the gun
+        # 24 u above the map origin, including when the tripod is omitted.
+        origin_z = fz + (57 if shelf else 48) - 24
         entities.append(
             entity_block(
                 {
                     "classname": "misc_mg42",
-                    "origin": f"{fmt(mx)} {fmt(my)} {fmt(fz + 24.0)}",
+                    "origin": f"{fmt(mx)} {fmt(my)} {fmt(origin_z)}",
                     "angle": fmt(ma),
-                    "harc": "60",
-                    "varc": "45",
+                    "harc": "45" if shelf else "60",
+                    "varc": "16" if shelf else "45",
+                    **({"spawnflags": "2"} if shelf else {}),  # shelf replaces tripod
                 }
             )
         )

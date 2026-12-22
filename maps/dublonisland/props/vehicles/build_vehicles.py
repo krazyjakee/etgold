@@ -311,6 +311,30 @@ def build_dinghy(c: VM) -> None:
 # =============================================================================================
 # 2. Troop launch (Daihatsu-style)
 # =============================================================================================
+# Match the driver anchors in vehicles/*.vehicle.toml. The seated pose puts
+# soles 19 u and pelvis 7 u below the anchor on the 32/38 u stern decks.
+LAUNCH_DRIVER = (-108.0, 0.0, 51.0)
+GUNBOAT_DRIVER = (-118.0, 0.0, 57.0)
+
+
+def build_helm(c: VM, fit: Acc, driver):
+    x, y, z = driver
+    floor = z - 19
+    obox(fit, (x - 8, y - 10, floor), (x + 5, y + 10, z - 7))
+    # Keep the column between the driver's feet and the rim at hand height.
+    hub = Vector((x + 18, y, z + 7))
+    fit.cyl((x + 23, y, floor), hub, 1.8, seg=seg(c, 10, 6))
+
+    def rim(angle):
+        return hub + Vector((0, 7 * math.cos(angle), 7 * math.sin(angle)))
+
+    step = math.tau / seg(c, 16, 8)
+    for k in range(seg(c, 16, 8)):
+        fit.prism(rim(k * step), rim((k + 1) * step), 1.2)
+    for k in range(3):
+        fit.prism(hub, rim(k * math.tau / 3), 0.8)
+
+
 def launch_section(x):
     # flat bottom with hard chine, slight flare; bottom rises toward the blunt bow
     if x <= 80:
@@ -358,17 +382,7 @@ def build_launch(c: VM) -> None:
             fit.cyl((hinge_x, s * (bw - 8), 22), (hinge_x, s * (bw - 2), 22), 2.0, seg=8)
             fit.prism((top_x - 2, s * (bw - 4), 58), (104, s * 40, 52), 1.0)
     # helm: steering pedestal & wheel, coaming, engine hatch, exhaust stack
-    fit.cyl((-90, 0, 32), (-90, 0, 46), 2.0, seg=8)
-    wheel_c = Vector((-88.0, 0.0, 48.0))
-    wseg = seg(c, 16, 8)
-    for k in range(wseg):
-        a0, a1 = 2 * math.pi * k / wseg, 2 * math.pi * (k + 1) / wseg
-        fit.prism(wheel_c + Vector((0, 8 * math.cos(a0), 8 * math.sin(a0))),
-                  wheel_c + Vector((0, 8 * math.cos(a1), 8 * math.sin(a1))), 1.2)
-    for k in range(3):
-        a = k * 2 * math.pi / 3
-        fit.prism(wheel_c, wheel_c + Vector((0, 8 * math.cos(a), 8 * math.sin(a))), 0.8)
-    obox(fit, (-100, -6, 32), (-94, 6, 36))  # helmsman's seat box
+    build_helm(c, fit, LAUNCH_DRIVER)
     obox(cap, (-142, -38, 32), (-112, 38, 34))  # engine hatch
     fit.cyl((-126, -32, 34), (-126, -32, 63), 3.0, seg=seg(c, 10, 6))  # exhaust stack
     if not c.lod1:
@@ -385,7 +399,7 @@ def build_launch(c: VM) -> None:
     for a in (outer, inner, cap, deck, wood, fit, ramp):
         link_v(a, closed=a in CLOSED)
     K.join([o for o in bpy.context.scene.objects if o.type == "MESH"], "hull")
-    tags({"tag_seat_driver": (-102.0, 0.0, 36.0), "tag_seat_pass_1": (64.0, 22.0, 32.0),
+    tags({"tag_seat_driver": LAUNCH_DRIVER, "tag_seat_pass_1": (64.0, 22.0, 32.0),
           "tag_seat_pass_2": (64.0, -22.0, 32.0), "tag_seat_pass_3": (6.0, 22.0, 32.0),
           "tag_seat_pass_4": (6.0, -22.0, 32.0), "tag_seat_pass_5": (-48.0, 0.0, 32.0)})
 
@@ -450,6 +464,7 @@ def build_gunboat(c: VM) -> None:
             arm.hull([a + Vector((0, 0, dz)) + Vector((0, -s * dy, 0)) for dz in (-4, 0) for dy in (0, 2.5)] +
                      [b + Vector((0, 0, dz)) + Vector((0, -s * dy, 0)) for dz in (-4, 0) for dy in (0, 2.5)])
     fit = Acc("fittings", c.dark, units_per_tile=32.0)
+    build_helm(c, fit, GUNBOAT_DRIVER)
     # turret ring base on the forecastle (stays with the hull)
     fit.cyl((GB_PIVOT.x, 0, 52), (GB_PIVOT.x, 0, 56), 20.0, seg=seg(c, 24, 12))
     fit.cyl((-150, 27, 78), (-150, 27, 86), 2.0, seg=6)  # wheelhouse mast stub / aerial base
@@ -460,12 +475,6 @@ def build_gunboat(c: VM) -> None:
             fit.cyl((-154, s * 30, 38), (-154, s * 30, 43), 2.4, seg=8)
             for x in (-40, 20):  # rope fenders
                 fit.cyl((x, s * 54.0, 30), (x, s * 54.0, 46), 3.2, seg=8)
-        obox(arm, (-92, -12, 38), (-81, 12, 54))  # instrument pedestal
-        fit.cyl((-99, 0, 51), (-91, 0, 51), 2, seg=8)
-        fit.cyl((-98, 0, 51), (-96, 0, 51), 7, seg=14, caps=False)
-        for angle in (0, 120, 240):
-            a = math.radians(angle)
-            fit.prism((-97, 0, 51), (-97, 7 * math.cos(a), 51 + 7 * math.sin(a)), 1.0)
         obox(fit, (-161, -1.2, 0), (-153, 1.2, 18))  # rudder
         fit.cyl((-170, 0, 6), (-160, 0, 6), 2.0, seg=8)  # prop shaft stub
         for k in range(3):
@@ -520,7 +529,7 @@ def build_gunboat(c: VM) -> None:
     tur = K.join([sh_o for sh_o in bpy.context.scene.objects
                   if sh_o.type == "MESH" and sh_o.name.startswith("turret_")], "turret_bow")
     K.set_origin(tur, P)
-    tags({"tag_seat_driver": (-108.0, 0.0, 46.0), "tag_seat_gunner": (104.0, 0.0, 44.0),
+    tags({"tag_seat_driver": GUNBOAT_DRIVER, "tag_seat_gunner": (104.0, 0.0, 44.0),
           "tag_seat_pass_1": (34.0, 26.0, 36.0), "tag_seat_pass_2": (34.0, -26.0, 36.0),
           "tag_seat_pass_3": (-30.0, 26.0, 36.0), "tag_seat_pass_4": (-30.0, -26.0, 36.0)})
     K.empty("tag_muzzle_mg", (P.x + 43.0, 0.0, 66.0), parent=tur)
