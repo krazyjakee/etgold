@@ -307,6 +307,7 @@ pub fn compute_vehicle_camera_with_spec(
 pub(super) fn clamp_seat_view_angles(
     spec: &DynamicVehicleSpec,
     chassis: &VehicleMoveState,
+    latest_hull_yaw: f32,
     seat_index: u8,
     view_angles_deg: Vec3,
     mode: VehicleCameraMode,
@@ -315,6 +316,11 @@ pub(super) fn clamp_seat_view_angles(
     let Some(seat) = spec.seats.get(usize::from(seat_index)) else {
         return angles;
     };
+    // Driver commands already include the latest hull turn. Sample just that
+    // part at the rendered hull time, leaving mouse look fully responsive.
+    if seat.role == SeatRole::Driver {
+        angles.y += shortest_deg_delta(latest_hull_yaw, chassis.hull_angles.y);
+    }
     let (pitch_min, pitch_max) = match mode {
         VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),
         // Tank main cannon (`DriverGunner`) stays within the gun's elevation/depression limits so
@@ -360,6 +366,7 @@ pub fn local_vehicle_view(
     let angles = clamp_seat_view_angles(
         &seated.spec,
         &chassis,
+        seated.presentation.to.hull_angles.y,
         seated.seat_index,
         view_angles_deg,
         mode,

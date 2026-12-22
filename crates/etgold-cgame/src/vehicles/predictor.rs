@@ -53,7 +53,7 @@ struct VehicleReplayBaseKey {
 struct VehicleReplayStep {
     input: VehicleMoveInput,
     state: VehicleMoveState,
-    /// Rebased `delta_angles[1]` after this step's hull yaw update (for yaw-limited seats).
+    /// Rebased `delta_angles[1]` after carrying driver yaw or clamping a limited seat.
     delta_yaw: i32,
 }
 
@@ -486,6 +486,14 @@ impl ClientVehiclePredictor {
                 vmove_steps += 1;
                 cur_command_time = st.command_time;
                 cur_hull_yaw = st.hull_angles.y;
+                if seat.role == SeatRole::Driver {
+                    delta_yaw = etgold_net::vehicle::carry_driver_yaw(
+                        delta_yaw,
+                        before.hull_angles.y,
+                        cur_hull_yaw,
+                    );
+                    aim.y = short2angle(cmd_yaw.wrapping_add(delta_yaw) as i16);
+                }
                 if let Some((yaw_min, yaw_max)) = yaw_limits {
                     let rel = shortest_deg_delta(cur_hull_yaw, aim.y);
                     if rel < yaw_min || rel > yaw_max {

@@ -311,6 +311,22 @@ impl NativeVehicleGameHost {
                         ent_num,
                         &self.vmove_config,
                     );
+                    // Preserve free look relative to the hull. Driver-gunners aim
+                    // independently, so a tank pivot must not drag the cannon.
+                    if role == Some(SeatRole::Driver)
+                        && let Some(p) = self.players.get_mut(&client_num)
+                    {
+                        let delta = etgold_net::vehicle::carry_driver_yaw(
+                            p.wire_ps.delta_angles[1],
+                            before.angles.y,
+                            self.vehicles[v_idx].move_state.hull_angles.y,
+                        );
+                        aim_angles.y = short2angle(cmd.angles[1].wrapping_add(delta) as i16);
+                        p.wire_ps.delta_angles[1] = delta;
+                        p.pm_ps.delta_angles.y = short2angle(delta as i16);
+                        p.last_aim_angles.y = aim_angles.y;
+                        p.wire_ps.viewangles.y = aim_angles.y;
+                    }
                     if let Some((yaw_min, yaw_max)) = yaw_limits {
                         let base_yaw = spec.seat_yaw_reference_deg(
                             &self.vehicles[v_idx].move_state,

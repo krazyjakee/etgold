@@ -974,6 +974,25 @@ fn custom_jeep_definition_predicts_with_vmove_with_spec_and_populates_hud_and_se
     assert_eq!(seated.state.origin, server.origin);
     assert_eq!(seated.state.hull_angles, server.hull_angles);
 
+    // A right turn from zero crosses the yaw seam. Keep a live look offset
+    // through the whole rendered tick, including the chase arm's midpoint.
+    let (aim, _) = predictor.last_predicted_view().unwrap();
+    assert!(aim.y < -1.0);
+    for time in [1960, 1964, 1968] {
+        let view = local_vehicle_view(
+            &seated,
+            aim + Vec3::Y * 15.0,
+            VehicleCameraMode::ThirdPerson,
+            &clip,
+            time,
+            0.0,
+        )
+        .unwrap();
+        let hull = seated.presentation_at(time, 0.0).0;
+        let offset = etgold_physics::shortest_deg_delta(hull.hull_angles.y, view.angles_deg.y);
+        assert!((offset - 15.0).abs() < 0.01, "{time}: {offset}");
+    }
+
     // First-person camera uses the custom jeep driver seat offset (`local + eye z = 52`).
     let fp = local_vehicle_view(
         &seated,

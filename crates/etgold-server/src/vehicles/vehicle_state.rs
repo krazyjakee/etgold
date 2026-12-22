@@ -304,7 +304,7 @@ impl ServerVehicle {
         if self.move_state.velocity.length_squared() >= 1.0 {
             return false;
         }
-        if !self.spec.tracked && self.move_state.steer_angle_deg.abs() >= 0.1 {
+        if self.move_state.steer_angle_deg.abs() >= 0.1 {
             return false;
         }
         let has_top_gunner = self.has_occupied_gunner_seat();

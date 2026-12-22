@@ -126,7 +126,7 @@ const MAX_BODY_MOTION_DEG: f32 = 6.0;
 /// Speed (units/s) at which wheeled vehicles reach full steering authority.
 const FULL_STEER_SPEED: f32 = 120.0;
 
-/// Visual front-wheel steering slew (degrees/s).
+/// Steering slew (degrees/s), shared by the rendered wheels and chassis.
 const WHEEL_STEER_RATE_DEG: f32 = 180.0;
 
 /// Velocity magnitude clamp guarding against runaway integration.
@@ -304,20 +304,25 @@ pub(super) fn vmove_single(
     state.velocity = frame.fwd * new_fwd + frame.left * new_left + frame.up * v_up;
     let long_accel = (new_fwd - v_fwd_before) / dt;
 
+    let turn = steering_fraction(spec, state, steer, driving, dt);
     let yaw_delta = if let Some(buoy) = spec.buoyancy
         && water.contacts > 0
         && !(spec.class.is_amphibious() && traction > 0.5)
     {
-        state.steer_angle_deg = 0.0;
         let speed_auth = WATER_MIN_STEER_AUTH
             + (1.0 - WATER_MIN_STEER_AUTH) * (new_fwd.abs() / FULL_STEER_SPEED).clamp(0.0, 1.0);
-        let dir_sign = if new_fwd >= -5.0 { 1.0 } else { -1.0 };
-        -steer * dir_sign * speed_auth * buoy.water_turn_rate * water_frac * dt
+        // Preserve steering at rest and fade through neutral as the boat
+        // backs up instead of flipping the turn rate at -5 u/s.
+        let direction = (1.0 + new_fwd / 5.0).clamp(-1.0, 1.0);
+        turn * direction * speed_auth * buoy.water_turn_rate * water_frac * dt
     } else if spec.class.is_watercraft_only() {
-        state.steer_angle_deg = 0.0;
         0.0
+    } else if spec.tracked {
+        // Tracks can pivot in place.
+        turn * spec.turn_rate_deg_per_sec * traction * dt
     } else {
-        steer_yaw(spec, state, steer, new_fwd, traction, dt)
+        let speed = (new_fwd / FULL_STEER_SPEED).clamp(-1.0, 1.0);
+        turn * speed * spec.turn_rate_deg_per_sec * traction * dt
     };
 
     // Pitch / roll toward the wheel-contact or water plane (+ dive, squat, and lateral lean).
@@ -518,27 +523,29 @@ fn apply_drive(
     (fwd, left)
 }
 
-/// Update the visual steering angle and return the hull yaw change for this sub-step.
-fn steer_yaw(
+/// Keep the steering ramp in snapshot state so replay resumes mid-turn. Tracks and
+/// rudders without a wheel angle use a virtual 27° lock (150 ms from center).
+fn steering_fraction(
     spec: &ChassisSpecRef<'_>,
     state: &mut VehicleMoveState,
     steer: f32,
-    fwd_speed: f32,
-    traction: f32,
+    driving: bool,
     dt: f32,
 ) -> f32 {
-    if spec.tracked {
-        // Tracked vehicles (Tank) neutral-steer in place; positive right_move turns right.
-        state.steer_angle_deg = 0.0;
-        return -steer * spec.turn_rate_deg_per_sec * traction * dt;
+    let lock = if spec.max_steer_angle_deg > 0.0 {
+        spec.max_steer_angle_deg
+    } else {
+        27.0
+    };
+    let step = WHEEL_STEER_RATE_DEG * dt;
+    let angle = state.steer_angle_deg.clamp(-lock, lock);
+    // Positive right_move turns clockwise (negative yaw).
+    state.steer_angle_deg = angle + (-steer * lock - angle).clamp(-step, step);
+    if driving {
+        state.steer_angle_deg / lock
+    } else {
+        0.0
     }
-    // Wheeled vehicles: steering rate scales with motion and flips in reverse.
-    let target_wheel = -steer * spec.max_steer_angle_deg;
-    let wheel_step = WHEEL_STEER_RATE_DEG * dt;
-    state.steer_angle_deg += (target_wheel - state.steer_angle_deg).clamp(-wheel_step, wheel_step);
-    let speed_factor = (fwd_speed.abs() / FULL_STEER_SPEED).clamp(0.0, 1.0);
-    let dir_sign = if fwd_speed >= -1.0 { 1.0 } else { -1.0 };
-    -steer * dir_sign * speed_factor * spec.turn_rate_deg_per_sec * traction * dt
 }
 
 /// Ease hull pitch / roll toward the contact plane plus body motion; level slowly in the air.

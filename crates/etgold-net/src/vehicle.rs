@@ -33,6 +33,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::protocol::{EntityState, NATIVE_MAX_CLIENTS, PlayerState, TrajectoryType};
 
+/// Carry a driver's command yaw offset with the actual hull turn. Subtract the
+/// quantized headings so fractional turns accumulate without drift across wrap.
+#[must_use]
+pub fn carry_driver_yaw(delta: i32, before: f32, after: f32) -> i32 {
+    let turn = crate::angle2short(after).wrapping_sub(crate::angle2short(before));
+    i32::from((delta as i16).wrapping_add(turn))
+}
+
 /// Native-only `entityType_t` value for drivable multi-crew vehicles (above stock W:ET's `58`).
 pub const ET_VEHICLE: i32 = 60;
 
@@ -111,7 +119,7 @@ pub struct VehicleNetState {
     pub turret_pitch: f32,
     /// Main turret world yaw in degrees.
     pub turret_yaw: f32,
-    /// Front wheel steering angle in degrees (wheeled vehicles).
+    /// Steering angle in degrees, including virtual steering for tracks and rudders.
     pub steer_angle_deg: f32,
     /// Top-mounted MG pitch in id Tech 3 degrees.
     pub top_mg_pitch: f32,

@@ -575,6 +575,7 @@ impl ClientVehiclePredictor {
         let chase_angles = clamp_seat_view_angles(
             spec,
             &chassis,
+            presentation.to.hull_angles.y,
             seat_index,
             view_angles,
             VehicleCameraMode::ThirdPerson,

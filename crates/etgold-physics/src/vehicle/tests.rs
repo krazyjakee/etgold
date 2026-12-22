@@ -134,6 +134,31 @@ fn drive(
 }
 
 #[test]
+fn steering_eases_into_a_turn_and_returns_to_center_after_release() {
+    let world = flat_egw_world();
+    let mut tank = VehicleMoveState::spawn(VehicleType::Tank, Vec3::Z * 8.0, 0.0, 0);
+    drive(&mut tank, &world, 500, 0, 0, |_| {});
+    let start = tank.hull_angles.y;
+    drive(&mut tank, &world, 16, 0, 127, |_| {});
+    let first = shortest_deg_delta(start, tank.hull_angles.y);
+    drive(&mut tank, &world, 200, 0, 127, |_| {});
+    let turning = tank.hull_angles.y;
+    drive(&mut tank, &world, 16, 0, 127, |_| {});
+    let full = shortest_deg_delta(turning, tank.hull_angles.y);
+    assert!(full < first && first < 0.0);
+
+    let release = tank.hull_angles.y;
+    drive(&mut tank, &world, 16, 0, 0, |_| {});
+    let coast = shortest_deg_delta(release, tank.hull_angles.y);
+    assert!(full < coast && coast < 0.0);
+    drive(&mut tank, &world, 200, 0, 0, |_| {});
+    assert_eq!(tank.steer_angle_deg, 0.0);
+    let stopped = tank.hull_angles.y;
+    drive(&mut tank, &world, 32, 0, 0, |_| {});
+    assert_eq!(tank.hull_angles.y, stopped);
+}
+
+#[test]
 fn tank_pivots_in_place_drives_forward_and_slews_both_weapons() {
     let world = flat_egw_world();
     let cfg = VmoveConfig::default();

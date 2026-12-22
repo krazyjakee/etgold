@@ -122,7 +122,7 @@ pub struct VehicleMoveState {
     pub top_mg_pitch: f32,
     /// Accumulated wheel/tread rotation phase in degrees.
     pub wheel_spin_deg: f32,
-    /// Current front-wheel visual steering angle in degrees (wheeled vehicles).
+    /// Steering angle in degrees (virtual for tracks and rudders), used for yaw and rendering.
     pub steer_angle_deg: f32,
     /// `true` when at least one suspension probe is in contact (output of [`vmove`]; never read
     /// back, so snapshots need not carry it).
