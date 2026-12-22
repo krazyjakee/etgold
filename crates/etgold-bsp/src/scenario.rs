@@ -265,6 +265,18 @@ pub struct Light {
 }
 
 impl Escort {
+    /// Finale span translation, ET pitch and visibility at the given film time.
+    /// The first joint fails before the second. Rotate around the office instead
+    /// of the brush model origin, which can be far below the deck.
+    pub fn falling_span(&self, seconds: f32) -> (Vec3, f32, bool) {
+        let t = (seconds - 1.6).clamp(0., 2.2);
+        let drop = (400. * t * t).min(1920.);
+        let pitch = -18. * t * (1. - (-2. * t).exp());
+        let pivot = self.point("alarm");
+        let offset = pivot - glam::Quat::from_rotation_y(pitch.to_radians()) * pivot;
+        (offset - Vec3::Z * drop, pitch, t < 2.15)
+    }
+
     pub fn zone(&self, key: &str) -> Option<&Zone> {
         self.zones.get(key)
     }

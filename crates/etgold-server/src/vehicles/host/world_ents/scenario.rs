@@ -951,11 +951,12 @@ impl NativeVehicleGameHost {
             }
             self.sync_train_seats(&s, engine);
         } else {
-            let fall = (t - 1.6).max(0.);
+            let (origin, pitch, visible) = s.cfg.falling_span(t);
             for sb in &mut self.world_ents.statics {
                 if sb.def.targetname == s.cfg.target("span") && !sb.def.targetname.is_empty() {
-                    sb.def.origin.z = -(fall * fall * 400.).min(1920.);
-                    sb.visible = fall < 2.15;
+                    sb.def.origin = origin;
+                    sb.angles.x = pitch;
+                    sb.visible = visible;
                     sb.link_dirty = true;
                 }
             }

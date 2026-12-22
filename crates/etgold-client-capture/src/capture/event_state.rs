@@ -516,23 +516,16 @@ pub(super) fn sync_scene_event_state_system(mut p: EventStateSyncParams<'_, '_>)
         if let Some(span_state) = p.state.desired.span {
             let span_target = cfg.target("span");
             if !span_target.is_empty() {
-                let (vis, offset_y) = match span_state {
-                    SceneSpanState::Intact => (true, 0.0),
-                    SceneSpanState::Falling { elapsed_secs } => {
-                        let fall = (elapsed_secs - 1.6).max(0.0);
-                        let z_drop = -(fall * fall * 400.0).min(1920.0);
-                        (fall < 2.15, z_drop)
-                    }
-                    SceneSpanState::Collapsed => (false, -1920.0),
+                let (offset, pitch, vis) = match span_state {
+                    SceneSpanState::Intact => (Vec3::ZERO, 0., true),
+                    SceneSpanState::Falling { elapsed_secs } => cfg.falling_span(elapsed_secs),
+                    SceneSpanState::Collapsed => (Vec3::NEG_Z * 1920., 0., false),
                 };
+                let rotation = model_rotation(Vec3::X * pitch);
                 for model_idx in resolve_brush_model_indices(bsp, span_target) {
                     target_overrides.insert(
                         model_idx,
-                        (
-                            Some(vis),
-                            None,
-                            Some((Vec3::new(0.0, offset_y, 0.0), Quat::IDENTITY)),
-                        ),
+                        (Some(vis), None, Some((et_to_bevy_pos(offset), rotation))),
                     );
                 }
             }

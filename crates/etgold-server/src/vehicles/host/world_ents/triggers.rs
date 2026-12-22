@@ -143,6 +143,7 @@ pub(super) struct StaticBrush {
     pub def: StaticBrushDef,
     pub mins: Vec3,
     pub maxs: Vec3,
+    pub angles: Vec3,
     pub visible: bool,
     pub link_dirty: bool,
 }
@@ -160,6 +161,7 @@ impl StaticBrush {
             def,
             mins: raw_mins.min(raw_maxs),
             maxs: raw_mins.max(raw_maxs),
+            angles: Vec3::ZERO,
             visible,
             link_dirty: visible,
         }
@@ -170,7 +172,7 @@ impl StaticBrush {
         LinkedEntity::with_world_bounds(
             self.entity_num,
             self.def.origin,
-            Vec3::ZERO,
+            self.angles,
             self.mins,
             self.maxs,
             CONTENTS_SOLID,
@@ -188,7 +190,8 @@ impl StaticBrush {
             modelindex: self.def.model as i32,
             origin: self.def.origin,
             pos: stationary(self.def.origin),
-            apos: stationary(Vec3::ZERO),
+            angles: self.angles,
+            apos: stationary(self.angles),
             ..Default::default()
         }
     }

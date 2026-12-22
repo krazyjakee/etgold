@@ -2227,7 +2227,10 @@ fn norddal_compiled_crossing_and_reset() {
         host.world_ents
             .statics
             .iter()
-            .any(|b| b.def.targetname == "nd_span" && b.visible && b.def.origin.z < -600.)
+            .any(|b| b.def.targetname == "nd_span"
+                && b.visible
+                && b.def.origin.z < -600.
+                && b.angles.x < 0.)
     );
     assert!(host.scenario_film(529100, &mut bridge));
     assert!(

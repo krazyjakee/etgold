@@ -8,7 +8,8 @@ use crate::audio::PlaySoundEvent;
 use crate::render::bsp_loader::{InlineBrushModel, LoadedMapAssets};
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::egw_world::EgwInstanceEntity;
-use crate::vfx::particles::VfxEffectPresets;
+use crate::vfx::explosions::escort;
+use crate::vfx::particles::{VfxEffectPresets, VfxQuality};
 use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 use crate::vfx::sprites::VfxSpriteTextures;
 use crate::vfx::{SceneWeatherOverride, WeatherKind};
@@ -140,6 +141,8 @@ pub(super) struct Scene {
     slide: Option<Entity>,
     office: Option<Entity>,
     collapse: Option<Entity>,
+    fragments: Vec<(Entity, Transform, Vec3)>,
+    collapse_ms: i32,
     snow_intensity: Option<f32>,
 }
 
@@ -368,6 +371,7 @@ pub(super) struct SceneAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<StandardMaterial>>,
     presets: Option<Res<'w, VfxEffectPresets>>,
+    quality: Option<Res<'w, VfxQuality>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -643,7 +647,7 @@ pub(super) fn sync_scene(
         && let Some(egw) = map.as_ref().and_then(|m| m.egw.as_ref())
     {
         let receiver = cfg.point("receiver_prop");
-        if let Some((_, mut pose)) = props.iter_mut().find(|(prop, _)| {
+        if let Some((prop, mut pose)) = props.iter_mut().find(|(prop, _)| {
             egw.manifest
                 .instances
                 .get(prop.instance_index)
@@ -651,8 +655,10 @@ pub(super) fn sync_scene(
                     inst.origin == receiver.to_array()
                         && Some(inst.model_path.as_str()) == cfg.receiver_model.as_deref()
                 })
-        }) {
-            pose.translation = et_to_bevy_pos(receiver) + Vec3::Y * shift;
+        }) && let Some(base) = crate::render::egw_world::props::instance_transform(
+            &egw.manifest.instances[prop.instance_index],
+        ) {
+            *pose = scene_span.unwrap_or_default().mul_transform(base);
         }
         scene.receiver_shift = shift;
     }
@@ -693,50 +699,101 @@ pub(super) fn sync_scene(
             }
         },
     );
+    let quality = assets.quality.as_deref().copied().unwrap_or_default();
     toggle(
         &mut commands,
         &mut scene.slide,
-        live && cfg.points.contains_key("front_start")
-            && (slide_at > now
-                || (storm_end > now
-                    && storm_end.saturating_sub(now) > cfg.storm_ms.saturating_sub(3000))),
+        live && slide_at > now
+            && cfg.points.contains_key("front_start")
+            && cfg.points.contains_key("front_end"),
         Vec3::ZERO,
         |cmd, root| {
-            for i in -3..=3 {
-                mist(
-                    cmd,
-                    root,
-                    Vec3::X * (i as f32 * 118.),
-                    200.,
-                    Vec3::new(-32., 50., 120.),
-                );
-            }
+            let duration = cfg.warning_ms.max(1) as f32 * 0.001;
+            let elapsed = (duration - slide_at.saturating_sub(now) as f32 * 0.001).max(0.);
+            let snow = escort::avalanche(
+                et_to_bevy_pos(cfg.point("front_start")),
+                et_to_bevy_pos(cfg.point("front_end")),
+                duration,
+                elapsed,
+                quality,
+            );
+            cmd.entity(root)
+                .insert(SortedSmokeEmitter::staged_burst(snow));
         },
     );
-    if let Some(id) = scene.slide {
-        let t = (slide_at.saturating_sub(now) as f32 / cfg.warning_ms.max(1) as f32).clamp(0., 1.);
-        let crest = cfg.point("front_end").lerp(cfg.point("front_start"), t);
-        set_scene_transform(
-            &mut commands,
-            &mut scene_transforms,
-            id,
-            Transform::from_translation(et_to_bevy_pos(crest)),
-        );
+
+    // Trigger once on the first falling snapshot. All positions are in world space:
+    // blasts remain at the sheared joints even after the span disappears.
+    let falling = live
+        && (-1900.0..-0.5).contains(&shift)
+        && cfg.points.contains_key("alarm")
+        && cfg.points.contains_key("collapse");
+    if falling && scene.collapse.is_none() {
+        let floor = et_to_bevy_pos(cfg.point("collapse"));
+        let office = et_to_bevy_pos(cfg.point("alarm"));
+        let root = group(&mut commands, Vec3::ZERO);
+        let blast = escort::demolition(office, floor, quality);
+        commands
+            .entity(root)
+            .insert(SortedSmokeEmitter::staged_burst(blast));
+        scene.collapse = Some(root);
+        scene.collapse_ms = now;
+
+        // Broken rail and truss fragments share one mesh and material. Ballistic
+        // motion is sampled from the round clock, independent of render FPS.
+        let mesh = assets.meshes.add(Cuboid::new(1., 1., 1.));
+        let steel = assets.materials.add(StandardMaterial {
+            base_color: Color::srgb(0.19, 0.16, 0.14),
+            metallic: 0.65,
+            perceptual_roughness: 0.72,
+            ..default()
+        });
+        let count = if quality == VfxQuality::Classic {
+            14
+        } else {
+            32
+        };
+        for i in 0..count {
+            let angle = i as f32 * 2.399_963;
+            let (sin, cos) = angle.sin_cos();
+            let side = if i % 2 == 0 { -1. } else { 1. };
+            let pos = office + Vec3::new(side * 527., 124. + sin * 108., cos * 192.);
+            let velocity = Vec3::new(cos * 370., sin * 270. + 100., (angle * 1.7).cos() * 460.);
+            let scale = Vec3::new(28. + (i % 7) as f32 * 16., 6., 11. + sin * 6.);
+            let pose = Transform::from_translation(pos).with_scale(scale);
+            let entity = commands
+                .spawn((
+                    ChildOf(root),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(steel.clone()),
+                    pose,
+                ))
+                .id();
+            scene.fragments.push((entity, pose, velocity));
+        }
     }
-    let span = scene.span_model;
-    toggle(
-        &mut commands,
-        &mut scene.collapse,
-        live && span
-            .and_then(placement)
-            .is_some_and(|p| p.translation.y < -160.),
-        et_to_bevy_pos(cfg.point("collapse")),
-        |cmd, root| {
-            for i in -2..=2 {
-                mist(cmd, root, Vec3::X * (i as f32 * 192.), 290., Vec3::Y * 310.);
-            }
-        },
-    );
+    if let Some(root) = scene.collapse {
+        let age = now.saturating_sub(scene.collapse_ms) as f32 * 0.001;
+        if !live || shift >= 0. || age < 0. {
+            commands.entity(root).try_despawn();
+            scene.collapse = None;
+            scene.fragments.clear();
+        } else {
+            let floor = cfg.point("collapse").z;
+            scene.fragments.retain(|&(entity, mut pose, velocity)| {
+                pose.translation += velocity * age - Vec3::Y * (400. * age * age);
+                if pose.translation.y <= floor || age > 3. {
+                    commands.entity(entity).try_despawn();
+                    return false;
+                }
+                pose.rotation = Quat::from_scaled_axis(
+                    Vec3::new(velocity.z, velocity.x, velocity.y) * (0.012 * age),
+                );
+                set_scene_transform(&mut commands, &mut scene_transforms, entity, pose);
+                true
+            });
+        }
+    }
     // Reveal the actual deposited mesh under the powder front. It remains passable
     // until the server sweeps occupants onto the solid bank at the warning deadline.
     if live

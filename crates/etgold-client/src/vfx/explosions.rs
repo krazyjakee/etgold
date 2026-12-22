@@ -986,5 +986,7 @@ pub fn build_underwater_blast_particles(
     (out, max_end_sec + 0.15)
 }
 
+pub(crate) mod escort;
+
 #[cfg(test)]
 mod tests;
