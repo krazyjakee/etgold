@@ -36,13 +36,15 @@ pub use cvars::{
 pub use dds::{CompressedDdsImage, parse_compressed_dds};
 pub use disk_cache::{
     CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_COSMETIC_SIDECAR, CACHED_TEX_FLAG_HAS_ALPHA,
-    CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC, CACHED_TEX_FLAG_ORM_OCCLUSION, CachedTextureEntry,
-    CachedTextureKind, MAX_TEXTURE_CACHE_FILE_BYTES, MAX_TEXTURE_CACHE_TOTAL_BYTES,
-    TEXTURE_CACHE_FORMAT_VERSION, TEXTURE_CACHE_MAGIC, TEXTURE_CACHE_SUBDIR, TextureDiskCacheKey,
-    decode_cached_texture, disk_cache_entry_exists, encode_cached_texture, hash_file_metadata_sig,
-    hash_pbr_params, load_cached_texture, load_cached_texture_at_path,
+    CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC, CACHED_TEX_FLAG_HAS_EMBEDDED_AVG,
+    CACHED_TEX_FLAG_ORM_OCCLUSION, CachedTextureEntry, CachedTextureKind,
+    MAX_TEXTURE_CACHE_FILE_BYTES, MAX_TEXTURE_CACHE_TOTAL_BYTES, TEXTURE_CACHE_FORMAT_VERSION,
+    TEXTURE_CACHE_MAGIC, TEXTURE_CACHE_SUBDIR, TextureDiskCacheKey, decode_cached_texture,
+    disk_cache_entry_exists, encode_cached_texture, hash_file_metadata_sig, hash_pbr_params,
+    load_cached_texture, load_cached_texture_at_path, pack_embedded_avg_flags,
     prune_texture_cache_to_budget, save_cached_texture, save_cached_texture_slice,
     schedule_texture_cache_prune, texture_disk_cache_dir, texture_disk_cache_path,
+    unpack_embedded_avg_flags,
 };
 pub(crate) use disk_cache::{read_bounded_file, write_file_atomic};
 pub use downsample::{

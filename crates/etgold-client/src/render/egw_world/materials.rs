@@ -2,6 +2,7 @@
 //! and GPU splat material resolution for ETGold World (`.egw`) maps.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,16 +11,21 @@ use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwMaterialRef};
+use etgold_shader::normalize_shader_name;
+use sha2::{Digest, Sha256};
 
 use super::terrain_mesh::{TerrainTileStyle, default_tile_uv_repeat};
 use super::{stock, terrain_material, terrain_quadtree};
 use crate::render::bsp_loader::{
-    decode_rgba, decode_rgba_from_vfs, load_worker_threads, read_vfs_texture_bytes,
+    decode_rgba, decode_rgba_from_vfs, fingerprint_vfs_texture, load_worker_threads,
+    read_vfs_texture_bytes,
 };
 use crate::render::image_quality::{
-    MAX_TEXTURE_DIM, TextureQuality, apply_picmip, build_normal_texture_image_from_raw,
-    build_orm_texture_image_from_raw, build_texture_image_from_raw, compress_normal_mip_image_bc5,
-    compress_orm_mip_image_bc1, compress_rgba8_mip_image_bcn, parse_compressed_dds,
+    CachedTextureKind, MAX_TEXTURE_DIM, MipFilterMode, TextureDiskCacheKey, TextureQuality,
+    apply_picmip, build_normal_texture_image_from_raw, build_orm_texture_image_from_raw,
+    build_texture_image_from_raw, compress_normal_mip_image_bc5, compress_orm_mip_image_bc1,
+    compress_rgba8_mip_image_bcn, load_cached_texture, parse_compressed_dds,
+    save_cached_texture_slice, texture_disk_cache_dir,
 };
 
 /// Maximum dimension of per-layer `.egw` terrain PBR normal / ORM maps (`1024px` BC5 / BC1 is
@@ -280,6 +286,118 @@ fn is_standalone_roughness_path(path: &str) -> bool {
     bytes.len() >= 2 && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"_r")
 }
 
+fn egw_terrain_cache_key(
+    slot: &str,
+    entry_stem: &str,
+    source_checksum: u64,
+    kind: CachedTextureKind,
+    mip_filter: MipFilterMode,
+    quality: TextureQuality,
+    max_dim: u32,
+) -> TextureDiskCacheKey {
+    TextureDiskCacheKey {
+        source_checksum,
+        entry_path: format!("egw_terrain/{slot}/{}", normalize_shader_name(entry_stem)),
+        kind,
+        picmip: quality.picmip,
+        mip_filter,
+        mipmaps: true,
+        clamped: false,
+        base_dim: 0,
+        target_skip: 0,
+        supports_bc: true,
+        pbr_params_hash: u64::from(max_dim),
+    }
+}
+
+fn load_cached_egw_terrain_image(
+    cache_dir: Option<&Path>,
+    key: Option<&TextureDiskCacheKey>,
+    quality: TextureQuality,
+) -> Option<Image> {
+    let cached = load_cached_texture(cache_dir?, key?)?;
+    let sampler = quality.sampler_descriptor(false, cached.mip_level_count > 1);
+    Some(cached.into_bevy_image(sampler))
+}
+
+fn persist_egw_terrain_image(
+    cache_dir: Option<&Path>,
+    key: Option<&TextureDiskCacheKey>,
+    image: &Image,
+) {
+    let (Some(cache_dir), Some(key), Some(data)) = (cache_dir, key, image.data.as_deref()) else {
+        return;
+    };
+    let w = image.texture_descriptor.size.width;
+    let h = image.texture_descriptor.size.height;
+    let mips = image.texture_descriptor.mip_level_count;
+    if let Err(err) = save_cached_texture_slice(
+        cache_dir,
+        key,
+        image.texture_descriptor.format,
+        w,
+        h,
+        mips,
+        w,
+        h,
+        0,
+        0,
+        data,
+    ) {
+        tracing::debug!(
+            texture = %key.entry_path,
+            %err,
+            "failed to persist .egw terrain texture disk cache"
+        );
+    }
+}
+
+fn fingerprint_sidecar_candidates(
+    vfs: &etgold_vfs::Vfs,
+    base_paths: &[&str],
+    suffix: &str,
+) -> Option<(String, u64)> {
+    for &base in base_paths {
+        for candidate in terrain_material::derive_sidecar_candidates(base, suffix) {
+            if let Some(fp) = fingerprint_vfs_texture(vfs, &candidate) {
+                return Some((candidate, fp));
+            }
+        }
+    }
+    None
+}
+
+fn combine_orm_source_fingerprints(
+    orm_fp: Option<(&str, u64)>,
+    rough_fp: Option<(&str, u64)>,
+) -> Option<u64> {
+    if orm_fp.is_none() && rough_fp.is_none() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"ETGORM01");
+    if let Some((path, fp)) = orm_fp {
+        hasher.update([1u8]);
+        hasher.update(fp.to_le_bytes());
+        hasher.update(normalize_shader_name(path).as_bytes());
+    } else {
+        hasher.update([0u8]);
+    }
+    if let Some((path, fp)) = rough_fp {
+        hasher.update([1u8]);
+        hasher.update(fp.to_le_bytes());
+        hasher.update(normalize_shader_name(path).as_bytes());
+    } else {
+        hasher.update([0u8]);
+    }
+    let digest = hasher.finalize();
+    Some(
+        u64::from_le_bytes([
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+        ]) | 1,
+    )
+}
+
 fn prepare_terrain_material(
     vfs: &etgold_vfs::Vfs,
     shaders: Option<&etgold_shader::ShaderLibrary>,
@@ -287,34 +405,66 @@ fn prepare_terrain_material(
     quality: TextureQuality,
     gpu_terrain: bool,
 ) -> (String, PreparedTerrainMaterial) {
+    let cache_dir = texture_disk_cache_dir(&vfs.config().home_path);
     let shader_img = shaders.and_then(|lib| stock::shader_image_path(lib, &mat_ref.fallback_path));
-    let dds_diffuse = gpu_terrain
-        .then(|| {
-            load_egw_dds_image(
-                vfs,
-                &mat_ref.fallback_path,
-                true,
-                true,
+    let diffuse_src = fingerprint_vfs_texture(vfs, &mat_ref.fallback_path)
+        .map(|fp| (mat_ref.fallback_path.as_str(), fp))
+        .or_else(|| {
+            let path = shader_img.as_deref()?;
+            fingerprint_vfs_texture(vfs, path).map(|fp| (path, fp))
+        });
+    let diffuse_cache_key = cache_dir.as_ref().and_then(|_| {
+        diffuse_src.map(|(path, fp)| {
+            egw_terrain_cache_key(
+                "diffuse",
+                path,
+                fp,
+                CachedTextureKind::Diffuse,
+                MipFilterMode::ClassicBox,
                 quality,
                 MAX_TEXTURE_DIM,
             )
-            .or_else(|| {
-                let path = shader_img.as_deref()?;
-                load_egw_dds_image(vfs, path, true, true, quality, MAX_TEXTURE_DIM)
-            })
+        })
+    });
+    let cached_diffuse = gpu_terrain
+        .then(|| {
+            load_cached_egw_terrain_image(cache_dir.as_deref(), diffuse_cache_key.as_ref(), quality)
         })
         .flatten();
-    let (diffuse_rgba, diffuse) = if let Some(dds) = dds_diffuse {
-        (None, Some(dds))
+    let (diffuse_rgba, diffuse) = if let Some(cached) = cached_diffuse {
+        (None, Some(cached))
     } else {
-        let rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path).or_else(|| {
-            let path = shader_img.as_deref()?;
-            load_egw_rgba_image(vfs, path)
-        });
-        let built = rgba
-            .as_ref()
-            .map(|img| build_egw_diffuse_image(img.clone(), true, quality));
-        (rgba, built)
+        let dds_diffuse = gpu_terrain
+            .then(|| {
+                load_egw_dds_image(
+                    vfs,
+                    &mat_ref.fallback_path,
+                    true,
+                    true,
+                    quality,
+                    MAX_TEXTURE_DIM,
+                )
+                .or_else(|| {
+                    let path = shader_img.as_deref()?;
+                    load_egw_dds_image(vfs, path, true, true, quality, MAX_TEXTURE_DIM)
+                })
+            })
+            .flatten();
+        if let Some(dds) = dds_diffuse {
+            (None, Some(dds))
+        } else {
+            let rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path).or_else(|| {
+                let path = shader_img.as_deref()?;
+                load_egw_rgba_image(vfs, path)
+            });
+            let built = rgba
+                .as_ref()
+                .map(|img| build_egw_diffuse_image(img.clone(), true, quality));
+            if let Some(ref img) = built {
+                persist_egw_terrain_image(cache_dir.as_deref(), diffuse_cache_key.as_ref(), img);
+            }
+            (rgba, built)
+        }
     };
 
     let mut sidecar_bases = Vec::with_capacity(2);
@@ -323,56 +473,137 @@ fn prepare_terrain_material(
         sidecar_bases.push(shader_path);
     }
 
-    let normal = mat_ref
+    let normal_src = mat_ref
         .normal_fallback_path
         .as_deref()
-        .and_then(|p| load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
-        .or_else(|| {
-            load_egw_sidecar_dds(vfs, &sidecar_bases, "_n", quality, MAX_EGW_TERRAIN_PBR_DIM)
-        })
-        .or_else(|| {
-            mat_ref
-                .normal_fallback_path
-                .as_deref()
-                .and_then(|p| load_egw_rgba_image(vfs, p))
-                .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
-                .map(|rgba| build_egw_normal_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
-        });
-
-    let orm = mat_ref
-        .orm_fallback_path
-        .as_deref()
-        .filter(|p| !is_standalone_roughness_path(p))
-        .and_then(|p| load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
-        .or_else(|| {
-            load_egw_sidecar_dds(
-                vfs,
-                &sidecar_bases,
-                "_orm",
+        .and_then(|p| fingerprint_vfs_texture(vfs, p).map(|fp| (p.to_owned(), fp)))
+        .or_else(|| fingerprint_sidecar_candidates(vfs, &sidecar_bases, "_n"));
+    let normal_cache_key = cache_dir.as_ref().and_then(|_| {
+        normal_src.as_ref().map(|(path, fp)| {
+            egw_terrain_cache_key(
+                "normal",
+                path,
+                *fp,
+                CachedTextureKind::Normal,
+                MipFilterMode::LinearHighQuality,
                 quality,
                 MAX_EGW_TERRAIN_PBR_DIM,
             )
         })
-        .or_else(|| {
-            let (explicit_orm, explicit_rough) = match mat_ref.orm_fallback_path.as_deref() {
-                Some(path) => match load_egw_rgba_image(vfs, path) {
-                    Some(img) if is_standalone_roughness_path(path) => (None, Some(img)),
-                    Some(img) => (Some(img), None),
-                    None => (None, None),
-                },
-                None => (None, None),
-            };
-            let orm_src =
-                explicit_orm.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_orm"));
-            let rough_src =
-                explicit_rough.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_r"));
-            terrain_material::compose_terrain_orm_rgba(
-                orm_src.as_ref(),
-                rough_src.as_ref(),
-                terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+    });
+    let normal = if normal_src.is_none() {
+        None
+    } else {
+        load_cached_egw_terrain_image(cache_dir.as_deref(), normal_cache_key.as_ref(), quality)
+            .or_else(|| {
+                mat_ref
+                    .normal_fallback_path
+                    .as_deref()
+                    .and_then(|p| {
+                        load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM)
+                    })
+                    .or_else(|| {
+                        load_egw_sidecar_dds(
+                            vfs,
+                            &sidecar_bases,
+                            "_n",
+                            quality,
+                            MAX_EGW_TERRAIN_PBR_DIM,
+                        )
+                    })
+            })
+            .or_else(|| {
+                let built = mat_ref
+                    .normal_fallback_path
+                    .as_deref()
+                    .and_then(|p| load_egw_rgba_image(vfs, p))
+                    .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
+                    .map(|rgba| {
+                        build_egw_normal_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM)
+                    });
+                if let Some(ref img) = built {
+                    persist_egw_terrain_image(cache_dir.as_deref(), normal_cache_key.as_ref(), img);
+                }
+                built
+            })
+    };
+
+    let (explicit_orm_fp, explicit_rough_fp) = match mat_ref.orm_fallback_path.as_deref() {
+        Some(p) => match fingerprint_vfs_texture(vfs, p) {
+            Some(fp) if is_standalone_roughness_path(p) => (None, Some((p.to_owned(), fp))),
+            Some(fp) => (Some((p.to_owned(), fp)), None),
+            None => (None, None),
+        },
+        None => (None, None),
+    };
+    let orm_src_fp = explicit_orm_fp
+        .or_else(|| fingerprint_sidecar_candidates(vfs, &sidecar_bases, "_orm"));
+    let rough_src_fp = explicit_rough_fp
+        .or_else(|| fingerprint_sidecar_candidates(vfs, &sidecar_bases, "_r"));
+    let orm_checksum = combine_orm_source_fingerprints(
+        orm_src_fp.as_ref().map(|(p, fp)| (p.as_str(), *fp)),
+        rough_src_fp.as_ref().map(|(p, fp)| (p.as_str(), *fp)),
+    );
+    let orm_cache_key = cache_dir.as_ref().and_then(|_| {
+        orm_checksum.map(|checksum| {
+            egw_terrain_cache_key(
+                "orm",
+                &mat_ref.name,
+                checksum,
+                CachedTextureKind::Orm,
+                MipFilterMode::LinearHighQuality,
+                quality,
+                MAX_EGW_TERRAIN_PBR_DIM,
             )
-            .map(|rgba| build_egw_orm_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM))
-        });
+        })
+    });
+    let orm = if orm_checksum.is_none() {
+        None
+    } else {
+        load_cached_egw_terrain_image(cache_dir.as_deref(), orm_cache_key.as_ref(), quality)
+            .or_else(|| {
+                mat_ref
+                    .orm_fallback_path
+                    .as_deref()
+                    .filter(|p| !is_standalone_roughness_path(p))
+                    .and_then(|p| {
+                        load_egw_dds_image(vfs, p, false, true, quality, MAX_EGW_TERRAIN_PBR_DIM)
+                    })
+                    .or_else(|| {
+                        load_egw_sidecar_dds(
+                            vfs,
+                            &sidecar_bases,
+                            "_orm",
+                            quality,
+                            MAX_EGW_TERRAIN_PBR_DIM,
+                        )
+                    })
+            })
+            .or_else(|| {
+                let (explicit_orm, explicit_rough) = match mat_ref.orm_fallback_path.as_deref() {
+                    Some(path) => match load_egw_rgba_image(vfs, path) {
+                        Some(img) if is_standalone_roughness_path(path) => (None, Some(img)),
+                        Some(img) => (Some(img), None),
+                        None => (None, None),
+                    },
+                    None => (None, None),
+                };
+                let orm_src =
+                    explicit_orm.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_orm"));
+                let rough_src =
+                    explicit_rough.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_r"));
+                let built = terrain_material::compose_terrain_orm_rgba(
+                    orm_src.as_ref(),
+                    rough_src.as_ref(),
+                    terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+                )
+                .map(|rgba| build_egw_orm_image(rgba, true, quality, MAX_EGW_TERRAIN_PBR_DIM));
+                if let Some(ref img) = built {
+                    persist_egw_terrain_image(cache_dir.as_deref(), orm_cache_key.as_ref(), img);
+                }
+                built
+            })
+    };
 
     (
         mat_ref.name.clone(),

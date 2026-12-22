@@ -11,12 +11,12 @@ use etgold_vfs::Vfs;
 
 use super::textures::decode_model_shader_batch_parallel;
 use super::{MapLoadProgress, MapLoadStep, load_worker_threads, parallel_map_chunks};
-use crate::render::bsp_loader::{StagedImages, TextureCache, decode_rgba};
+use crate::render::bsp_loader::{StagedImages, TextureCache};
 use crate::render::egw_world::{
     EgwWorldAssets, egw_world_fingerprint, load_egw_rgba_image, peek_prepared_egw_scenery_inputs,
     read_glb_scene, stock, store_prepared_q3_texture_averages,
 };
-use crate::render::models::{EmbeddedKey, GlbTextureRole, glb_embedded_mime_hint};
+use crate::render::models::{EmbeddedKey, GlbTextureRole};
 use crate::render::presets::RenderSettings;
 
 /// Limit the extra memory held while the previous world can still be resident.
@@ -69,17 +69,15 @@ impl SceneryBatch {
                         continue;
                     }
                 }
-                let Some(rgba) =
-                    decode_rgba(&image.bytes, glb_embedded_mime_hint(&image.mime_type))
-                else {
+                let Some((handle, average)) = role.load_or_decode_cached(
+                    key,
+                    &image.bytes,
+                    &image.mime_type,
+                    textures,
+                    images,
+                ) else {
                     continue;
                 };
-                let average = if role == BaseColor {
-                    stock::average_rgba_linear_rgb(&rgba)
-                } else {
-                    None
-                };
-                let handle = role.upload(textures, images, rgba);
                 let bytes = images
                     .pending
                     .last()
@@ -347,5 +345,49 @@ mod tests {
         live.begin_map_generation();
         assert!(live.staged_embedded.is_empty());
         assert!(live.embedded.is_empty());
+    }
+
+    #[test]
+    fn scenery_embedded_textures_hit_disk_cache_and_preserve_average() {
+        let dir = std::env::temp_dir().join(format!(
+            "etgold_scenery_disk_cache_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let raw_png = bytes.into_inner();
+        let key = GlbTextureRole::BaseColor.key(&raw_png);
+
+        let mut live = TextureCache::default();
+        live.set_disk_cache_dir(Some(dir.clone()));
+
+        let mut assets = Assets::default();
+        let mut staged = StagedImages::new(&assets);
+        let (_, avg_cold) = GlbTextureRole::BaseColor
+            .load_or_decode_cached(key, &raw_png, "image/png", &live, &mut staged)
+            .expect("cold decode");
+        assert_eq!(avg_cold, Some(Vec3::X));
+        assert_eq!(staged.len(), 1);
+
+        // Passing corrupted bytes with the same key proves the warm path reads straight from
+        // the `.etx` disk cache without decoding the embedded PNG.
+        let (cached_handle, avg_warm) = GlbTextureRole::BaseColor
+            .load_or_decode_cached(key, b"not-a-valid-png", "image/png", &live, &mut staged)
+            .expect("warm disk cache hit");
+        assert!(
+            avg_warm.is_some_and(|v| (v - Vec3::X).length() < 0.01),
+            "cached average should round-trip: {avg_warm:?}"
+        );
+        staged.commit(&mut assets);
+        assert!(assets.get(&cached_handle).is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

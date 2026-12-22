@@ -191,6 +191,12 @@ pub struct PipelineWarmupState {
     pub(super) last_bsp_ptr: Option<usize>,
     /// Hidden until the first view has queued its own visible material pipelines.
     pub(super) deferred_map_proxies: Vec<Entity>,
+    /// Single deferred map-warmup proxy currently unhidden for staggered compilation on macOS.
+    pub(super) active_deferred_proxy: Option<Entity>,
+    /// `true` once the initial visible scene's pipelines have settled so `Connecting` and
+    /// `MapRevealCurtain` can lift while any deferred off-screen proxies trickle in during live
+    /// gameplay on macOS Metal.
+    pub(super) map_visible_settled: bool,
     /// Whether Phase-2 map-wide proxies are currently alive.
     pub(super) map_proxies_active: bool,
     /// Completed render frames observed while at least one primary `Camera3d` was active.
@@ -233,7 +239,8 @@ impl PipelineWarmupState {
     /// committed BSP has not yet spawned its Phase-2 proxies.
     #[must_use]
     pub fn is_map_warmup_pending(&self, loaded_bsp_ptr: Option<usize>) -> bool {
-        self.map_proxies_active || (loaded_bsp_ptr.is_some() && loaded_bsp_ptr != self.last_bsp_ptr)
+        (self.map_proxies_active && !self.map_visible_settled)
+            || (loaded_bsp_ptr.is_some() && loaded_bsp_ptr != self.last_bsp_ptr)
     }
 
     /// `true` when either startup warmup or Phase-2 map warmup needs the primary `Camera3d`
@@ -253,6 +260,9 @@ impl PipelineWarmupState {
     #[cfg(test)]
     pub(crate) fn set_map_proxies_active_for_test(&mut self, active: bool) {
         self.map_proxies_active = active;
+        if active {
+            self.map_visible_settled = false;
+        }
     }
 
     #[cfg(test)]

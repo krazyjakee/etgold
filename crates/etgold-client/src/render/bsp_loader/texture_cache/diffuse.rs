@@ -278,13 +278,9 @@ impl TextureCache {
         )
     }
 
-    /// Uploads a decoded RGBA8 sRGB image (e.g. embedded `.glb` base colour or emissive texture)
-    /// with active `r_picmip`, mip chain, and sampler settings.
-    pub(crate) fn upload_srgb_rgba(
-        &self,
-        images: &mut impl ImageSink,
-        rgba: RgbaImage,
-    ) -> Handle<Image> {
+    /// Builds a processed GPU-only sRGB image (picmip, mip chain, BCn compression, sampler) from
+    /// decoded RGBA8 pixels without inserting it into an [`ImageSink`].
+    pub(crate) fn build_srgb_rgba_image(&self, rgba: RgbaImage) -> Image {
         let has_alpha = rgba_has_alpha(&rgba);
         let rgba = self.picmip(rgba);
         let image = self.make_image(
@@ -293,38 +289,27 @@ impl TextureCache {
             false,
             TextureLoadFlags::default(),
         );
-        let image = if self.supports_bc_compression {
+        if self.supports_bc_compression {
             compress_rgba8_mip_image_bcn(image, has_alpha)
         } else {
             image
-        };
-        images.add_image(image)
+        }
     }
 
-    /// Uploads a decoded RGBA8 linear tangent-space normal map (e.g. embedded `.glb` normal map)
-    /// with active `r_picmip`, renormalized mip chain, and sampler settings.
-    pub(crate) fn upload_normal_rgba(
-        &self,
-        images: &mut impl ImageSink,
-        rgba: RgbaImage,
-    ) -> Handle<Image> {
+    /// Builds a processed GPU-only linear tangent-space normal map from decoded RGBA8 pixels.
+    pub(crate) fn build_normal_rgba_image(&self, rgba: RgbaImage) -> Image {
         let rgba = self.picmip(rgba);
         let (width, height) = rgba.dimensions();
         let (image, _) = self.make_normal_image_with_lengths(width, height, rgba.into_raw());
-        images.add_image(image)
+        image
     }
 
-    /// Uploads a decoded RGBA8 linear ORM / metallic-roughness / occlusion map (e.g. embedded
-    /// `.glb` PBR map) with active `r_picmip`, mip chain, and sampler settings.
-    pub(crate) fn upload_linear_orm_rgba(
-        &self,
-        images: &mut impl ImageSink,
-        rgba: RgbaImage,
-    ) -> Handle<Image> {
+    /// Builds a processed GPU-only linear ORM / metallic-roughness / occlusion map from decoded
+    /// RGBA8 pixels.
+    pub(crate) fn build_linear_orm_rgba_image(&self, rgba: RgbaImage) -> Image {
         let rgba = self.picmip(rgba);
         let (width, height) = rgba.dimensions();
-        let image = self.make_orm_image_with_lengths(width, height, rgba.into_raw(), None);
-        images.add_image(image)
+        self.make_orm_image_with_lengths(width, height, rgba.into_raw(), None)
     }
 
     /// Canonical negative-cache key for [`Self::missing_paths`]: strips standard image extensions

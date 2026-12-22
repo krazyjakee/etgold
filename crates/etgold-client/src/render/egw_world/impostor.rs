@@ -977,5 +977,9 @@ pub fn impostor_chunk_key(origin_xy: [f32; 2]) -> (i32, i32) {
     )
 }
 
+mod cache;
+
+pub use cache::{impostor_cache_dir, load_or_bake_cached_impostor, schedule_impostor_cache_prune};
+
 #[cfg(test)]
 mod tests;

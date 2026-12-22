@@ -20,6 +20,72 @@ use crate::pure::PureManifest;
 use crate::vehicles::{LoadedVehicleDefs, parse_vehicle_spawns};
 use crate::world_bounds::WorldBoundsPolicy;
 
+fn decode_egw_heightfield_tile(
+    vfs: &etgold_vfs::Vfs,
+    tile: &etgold_bsp::EgwHeightfieldTile,
+) -> Result<EgwHeightfieldData, ServerError> {
+    let bytes = vfs
+        .read_bytes(&tile.height_path)
+        .or_else(|_| vfs.read_discoverable_bytes(&tile.height_path))?;
+    let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
+        .map_err(|err| ServerError::Config(err.to_string()))?;
+    let mut hf_data = EgwHeightfieldData::new(tile.clone(), decoded);
+    let cutout_path = etgold_bsp::EgwHeightfieldCutoutMask::vfs_path_for_tile(&tile.height_path);
+    if let Ok(cutout_bytes) = vfs
+        .read_bytes(&cutout_path)
+        .or_else(|_| vfs.read_discoverable_bytes(&cutout_path))
+    {
+        hf_data = hf_data.with_ecm1_cutout(&cutout_bytes);
+    }
+    Ok(hf_data)
+}
+
+fn decode_egw_heightfield_tiles_parallel(
+    vfs: &etgold_vfs::Vfs,
+    tiles: &[etgold_bsp::EgwHeightfieldTile],
+) -> Result<Vec<EgwHeightfieldData>, ServerError> {
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(8)
+        .min(tiles.len());
+    if workers <= 1 {
+        return tiles
+            .iter()
+            .map(|tile| decode_egw_heightfield_tile(vfs, tile))
+            .collect();
+    }
+    let chunk_size = tiles.len().div_ceil(workers);
+    let chunks: Vec<Result<Vec<EgwHeightfieldData>, ServerError>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = tiles
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|tile| decode_egw_heightfield_tile(vfs, tile))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    Err(ServerError::Config(
+                        "heightfield tile decode worker panicked".to_owned(),
+                    ))
+                })
+            })
+            .collect()
+    });
+    let mut out = Vec::with_capacity(tiles.len());
+    for chunk in chunks {
+        out.extend(chunk?);
+    }
+    Ok(out)
+}
+
 impl super::DedicatedServer {
     /// Native objective maps have no qagame script to set the round clock. Use the
     /// arena packaged by the modkit unless the operator supplied a limit (including 0).
@@ -155,27 +221,8 @@ impl super::DedicatedServer {
                 has_vehicles,
                 ..
             } => {
-                let mut tile_data = Vec::with_capacity(manifest.tiles.len());
-                for tile in &manifest.tiles {
-                    let bytes =
-                        self.state.vfs.read_bytes(&tile.height_path).or_else(|_| {
-                            self.state.vfs.read_discoverable_bytes(&tile.height_path)
-                        })?;
-                    let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
-                        .map_err(|err| ServerError::Config(err.to_string()))?;
-                    let mut hf_data = EgwHeightfieldData::new(tile.clone(), decoded);
-                    let cutout_path =
-                        etgold_bsp::EgwHeightfieldCutoutMask::vfs_path_for_tile(&tile.height_path);
-                    if let Ok(cutout_bytes) = self
-                        .state
-                        .vfs
-                        .read_bytes(&cutout_path)
-                        .or_else(|_| self.state.vfs.read_discoverable_bytes(&cutout_path))
-                    {
-                        hf_data = hf_data.with_ecm1_cutout(&cutout_bytes);
-                    }
-                    tile_data.push(hf_data);
-                }
+                let tile_data =
+                    decode_egw_heightfield_tiles_parallel(&self.state.vfs, &manifest.tiles)?;
                 let world = EgwCollisionWorld::from_manifest(&manifest, tile_data);
                 let mut egw_desc = descriptor.clone();
                 egw_desc.is_egw_world = true;

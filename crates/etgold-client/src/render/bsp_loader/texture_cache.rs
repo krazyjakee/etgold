@@ -10,7 +10,7 @@ use etgold_vfs::Vfs;
 
 use crate::render::image_quality::{
     MipFilterMode, NormalMipLengths, PendingStreamRegistration, TextureLoadFlags, TextureQuality,
-    estimate_texture_vram_bytes, texture_disk_cache_dir,
+    estimate_texture_vram_bytes, schedule_texture_cache_prune, texture_disk_cache_dir,
 };
 use crate::render::material::Q3EnhancedMaterial;
 use crate::render::visual_lab::assets::CosmeticSidecarPacks;
@@ -263,7 +263,13 @@ impl TextureCache {
     /// decoded textures across VFS rebuilds with identical active paks.
     pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
         if !self.disk_cache_override {
-            self.disk_cache_dir = texture_disk_cache_dir(&vfs.config().home_path);
+            let next_dir = texture_disk_cache_dir(&vfs.config().home_path);
+            if next_dir != self.disk_cache_dir {
+                if let Some(ref cache_dir) = next_dir {
+                    schedule_texture_cache_prune(cache_dir.clone());
+                }
+                self.disk_cache_dir = next_dir;
+            }
         }
         let id = Arc::as_ptr(vfs) as usize;
         if self.vfs_id == id {

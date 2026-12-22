@@ -195,19 +195,34 @@ impl GlbTextureRole {
         (Sha256::digest(bytes).into(), self)
     }
 
-    pub(crate) fn upload(
+    pub(crate) fn build_image(self, textures: &TextureCache, rgba: image::RgbaImage) -> Image {
+        match self {
+            Self::BaseColor | Self::Emissive => textures.build_srgb_rgba_image(rgba),
+            Self::MetallicRoughness | Self::Occlusion => textures.build_linear_orm_rgba_image(rgba),
+            Self::Normal => textures.build_normal_rgba_image(rgba),
+        }
+    }
+
+    pub(crate) fn load_or_decode_cached(
         self,
+        key: EmbeddedKey,
+        bytes: &[u8],
+        mime_type: &str,
         textures: &TextureCache,
         images: &mut impl ImageSink,
-        rgba: image::RgbaImage,
-    ) -> Handle<Image> {
-        match self {
-            Self::BaseColor | Self::Emissive => textures.upload_srgb_rgba(images, rgba),
-            Self::MetallicRoughness | Self::Occlusion => {
-                textures.upload_linear_orm_rgba(images, rgba)
-            }
-            Self::Normal => textures.upload_normal_rgba(images, rgba),
+    ) -> Option<(Handle<Image>, Option<Vec3>)> {
+        if let Some(hit) = textures.load_cached_embedded_image(key, images) {
+            return Some(hit);
         }
+        let rgba = decode_rgba(bytes, glb_embedded_mime_hint(mime_type))?;
+        let average = if self == Self::BaseColor {
+            crate::render::egw_world::stock::average_rgba_linear_rgb(&rgba)
+        } else {
+            None
+        };
+        let built = self.build_image(textures, rgba);
+        textures.persist_embedded_image(key, &built, average);
+        Some((images.add_image(built), average))
     }
 }
 
@@ -244,9 +259,14 @@ pub(crate) fn decode_glb_texture(
         decoded.insert((tex.image, role), Some(handle.clone()));
         return Some(handle);
     }
-    let hint = glb_embedded_mime_hint(&image.mime_type);
-    let handle = match decode_rgba(&image.bytes, hint) {
-        Some(rgba) => Some(role.upload(ctx.textures, ctx.images, rgba)),
+    let handle = match role.load_or_decode_cached(
+        key,
+        &image.bytes,
+        &image.mime_type,
+        ctx.textures,
+        ctx.images,
+    ) {
+        Some((handle, _)) => Some(handle),
         None => {
             warn!(
                 image = tex.image,

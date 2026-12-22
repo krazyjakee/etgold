@@ -25,6 +25,8 @@ use crate::render::shader_remap::ShaderRemapState;
 use crate::render::sky::SkyPortalCamera;
 use crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT;
 use crate::render::visual_lab::underwater::UnderwaterLensRipple;
+use crate::ui::connection::MapRevealCurtain;
+use crate::ui::state::UiScreen;
 
 /// Compact pipeline-equivalence signature for deduplicating Phase-2 map warmup proxies.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +78,8 @@ pub struct PostPassWarmupInputs<'w> {
     settings: Option<Res<'w, RenderSettings>>,
     occlusion: Option<Res<'w, WorldViewOcclusion>>,
     hw_profile: Option<Res<'w, HardwareProfileState>>,
+    screen: Option<Res<'w, State<UiScreen>>>,
+    curtain: Option<Res<'w, MapRevealCurtain>>,
 }
 
 /// Optional shader-remap and image resources for warming pre-built `.script` remap targets.
@@ -225,6 +229,8 @@ fn handle_no_map_warmup(
         }
         state.canonical_active = false;
         state.map_proxies_active = false;
+        state.map_visible_settled = false;
+        state.active_deferred_proxy = None;
         state.deferred_map_proxies.clear();
         state.last_bsp_ptr = None;
         state.active_3d_frames = 0;
@@ -370,6 +376,8 @@ pub fn spawn_map_pipeline_warmup_system(
     // New map committed: replace Phase-1 / startup proxies with Phase-2 exact map-wide proxies.
     if bsp_ptr.is_some() && bsp_ptr != state.last_bsp_ptr {
         state.deferred_map_proxies.clear();
+        state.active_deferred_proxy = None;
+        state.map_visible_settled = false;
         state.last_bsp_ptr = bsp_ptr;
         state.canonical_active = false;
         state.reset_startup_warmup();
@@ -483,12 +491,14 @@ pub fn spawn_map_pipeline_warmup_system(
         };
         spawned += remap_spawned;
 
-        // Avoid dumping 30 combat `bevy_hanabi` effects (~90 GPU pipelines) onto the 2-thread
-        // AsyncComputeTaskPool during map commit on Classic / Low / <=4-thread CPUs; weather
-        // particles still warm when active on the map.
+        // Avoid dumping ~35 combat `bevy_hanabi` effects (~90+ GPU pipelines) at once during map
+        // commit on macOS (Metal's synchronous serial compiler) or Classic / Low / <=4-thread
+        // CPUs; weather particles still warm when active on the map.
         let combat_key = hanabi_combat_key(&hanabi);
-        let need_combat =
-            !low_tier_or_few_cores && !is_classic && state.hanabi_combat_warmed != Some(combat_key);
+        let need_combat = !cfg!(target_os = "macos")
+            && !low_tier_or_few_cores
+            && !is_classic
+            && state.hanabi_combat_warmed != Some(combat_key);
         let vfx_spawned = spawn_hanabi_warmup_proxies(
             &mut commands,
             &hanabi,
@@ -545,16 +555,31 @@ pub fn spawn_map_pipeline_warmup_system(
             &mut state.last_counted_render_frame,
         );
         if !state.deferred_map_proxies.is_empty() {
-            // Queue the second batch after two visible frames, even when the
-            // pipeline queue is still busy. Respect the normal safety timeout.
-            if !retire
-                && u64::from(state.active_3d_frames)
-                    < super::state::MIN_RENDER_FRAMES_BEFORE_CLEANUP
-            {
+            // Wait until the visible scene's pipelines have actually settled (or hit the safety
+            // cap), then release the loading screen / reveal curtain immediately and trickle
+            // deferred off-screen proxies one at a time during live gameplay so Metal's serial
+            // compiler never stalls the map reveal.
+            if !retire {
                 return;
             }
-            for entity in state.deferred_map_proxies.drain(..) {
+            state.map_visible_settled = true;
+            let loading_overlay_active = post_pass
+                .screen
+                .as_deref()
+                .is_some_and(|s| *s.get() == UiScreen::Connecting)
+                || post_pass
+                    .curtain
+                    .as_deref()
+                    .is_some_and(MapRevealCurtain::is_visible);
+            if loading_overlay_active {
+                return;
+            }
+            if let Some(prev) = state.active_deferred_proxy.take() {
+                commands.entity(prev).try_despawn();
+            }
+            if let Some(entity) = state.deferred_map_proxies.pop() {
                 commands.entity(entity).try_insert(Visibility::Inherited);
+                state.active_deferred_proxy = Some(entity);
             }
             state.active_3d_frames = 0;
             state.map_proxy_age_frames = 0;
@@ -562,7 +587,9 @@ pub fn spawn_map_pipeline_warmup_system(
             for entity in &existing_proxies {
                 commands.entity(entity).try_despawn();
             }
+            state.active_deferred_proxy = None;
             state.map_proxies_active = false;
+            state.map_visible_settled = false;
         }
     }
 }

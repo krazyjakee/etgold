@@ -21,7 +21,10 @@ use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded};
 
 mod reveal;
 
-use reveal::*;
+pub use reveal::MapRevealCurtain;
+use reveal::update_map_reveal_curtain_system;
+#[cfg(test)]
+use reveal::{REVEAL_FADE_SECS, REVEAL_MAX_HOLD_SECS, REVEAL_SETTLE_SECS, RevealSample};
 
 /// Handshake / loading stage shown on the connecting screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

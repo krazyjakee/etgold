@@ -1161,6 +1161,9 @@ pub(super) fn load_egw_world_for_render(
     let impostors_started = std::time::Instant::now();
     let impostor_env = std::env::var(impostor::EGW_OCTAHEDRAL_IMPOSTORS_ENV).ok();
     let baked_impostors = if impostor::octahedral_impostors_enabled(None, impostor_env.as_deref()) {
+        if let Some(cache_dir) = impostor::impostor_cache_dir(&vfs.config().home_path) {
+            impostor::schedule_impostor_cache_prune(cache_dir);
+        }
         let mut seen_imp: HashSet<&str> = HashSet::new();
         let imp_paths: Vec<&str> = manifest
             .instances
@@ -1192,12 +1195,14 @@ pub(super) fn load_egw_world_for_render(
                         continue;
                     }
                     let info = props::EgwPropModelInfo::from_scene(scene);
-                    let atlas = impostor::bake_hemi_octahedral_atlas_from_vfs(
+                    let atlas = impostor::load_or_bake_cached_impostor(
+                        vfs,
+                        shaders,
+                        path,
                         scene,
                         info.as_ref(),
                         impostor::IMPOSTOR_ATLAS_GRID,
                         impostor::IMPOSTOR_CELL_PIXELS,
-                        shaders.map(|lib| (vfs, lib)),
                     );
                     local.push((path.to_owned(), atlas));
                 }

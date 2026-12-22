@@ -320,3 +320,137 @@ fn first_launch_wizard_defers_startup_warmup_and_main_menu_staggers_batches() {
     assert_eq!(st.startup_done_preset, Some(VisualPreset::EtGold));
     assert_eq!(count_proxies(&mut app), 0);
 }
+
+#[test]
+fn deferred_map_proxies_release_curtain_after_visible_settle_and_trickle_one_by_one() {
+    use crate::ui::connection::MapRevealCurtain;
+    use crate::ui::state::UiScreen;
+
+    let mut app = App::new();
+    app.add_plugins(bevy::state::app::StatesPlugin)
+        .init_state::<UiScreen>()
+        .init_resource::<MapRevealCurtain>()
+        .init_resource::<LoadedMapAssets>()
+        .init_resource::<MapLoadState>()
+        .init_resource::<RenderPipelinesReady>()
+        .init_resource::<PipelineWarmupState>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<Q3EnhancedMaterial>>()
+        .add_systems(Update, spawn_map_pipeline_warmup_system);
+
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::InGame);
+    app.world_mut().spawn((
+        Camera3d::default(),
+        Camera {
+            is_active: true,
+            ..default()
+        },
+    ));
+    let p1 = app
+        .world_mut()
+        .spawn((PipelineWarmupProxy, Visibility::Hidden))
+        .id();
+    let p2 = app
+        .world_mut()
+        .spawn((PipelineWarmupProxy, Visibility::Hidden))
+        .id();
+    let bsp = Arc::new(etgold_bsp::BspMap {
+        header: etgold_bsp::BspHeader {
+            magic: etgold_bsp::BSP_MAGIC,
+            version: etgold_bsp::BSP_VERSION,
+            lumps: [etgold_bsp::LumpDirEntry {
+                offset: 0,
+                length: 0,
+            }; etgold_bsp::LUMP_COUNT],
+        },
+        entities: Vec::new(),
+        shaders: Vec::new(),
+        planes: Vec::new(),
+        nodes: Vec::new(),
+        leaves: Vec::new(),
+        leaf_faces: Vec::new(),
+        leaf_brushes: Vec::new(),
+        models: Vec::new(),
+        brushes: Vec::new(),
+        brush_sides: Vec::new(),
+        draw_verts: Vec::new(),
+        draw_indexes: Vec::new(),
+        fogs: Vec::new(),
+        faces: Vec::new(),
+        lightmaps: Vec::new(),
+        light_grid: etgold_bsp::LightGrid {
+            origin: glam::Vec3::ZERO,
+            cell_size: glam::Vec3::splat(64.0),
+            bounds: [0, 0, 0],
+            cells: Vec::new(),
+        },
+        vis_data: etgold_bsp::BspVisData::default(),
+    });
+    let ptr = Arc::as_ptr(&bsp) as usize;
+    app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(bsp);
+    {
+        let mut st = app.world_mut().resource_mut::<PipelineWarmupState>();
+        st.last_bsp_ptr = Some(ptr);
+        st.deferred_map_proxies.extend([p1, p2]);
+        st.map_proxies_active = true;
+        st.last_counted_render_frame = 0;
+    }
+    app.world_mut()
+        .resource_mut::<MapRevealCurtain>()
+        .begin(1.0, 0);
+
+    let ready = app.world().resource::<RenderPipelinesReady>().clone();
+    // While visible scene pipelines are still compiling, warmup remains pending.
+    ready.waiting.store(2, Ordering::Relaxed);
+    ready.frames_rendered.store(2, Ordering::Relaxed);
+    app.update();
+    assert!(
+        app.world()
+            .resource::<PipelineWarmupState>()
+            .is_map_warmup_pending(Some(ptr))
+    );
+    assert_eq!(app.world().get::<Visibility>(p1), Some(&Visibility::Hidden));
+    assert_eq!(app.world().get::<Visibility>(p2), Some(&Visibility::Hidden));
+
+    // Once visible scene pipelines settle, the curtain is released immediately while deferred
+    // proxies stay hidden until the curtain actually lifts.
+    ready.waiting.store(0, Ordering::Relaxed);
+    ready.frames_rendered.store(4, Ordering::Relaxed);
+    app.update();
+    assert!(
+        !app.world()
+            .resource::<PipelineWarmupState>()
+            .is_map_warmup_pending(Some(ptr))
+    );
+    assert_eq!(app.world().get::<Visibility>(p1), Some(&Visibility::Hidden));
+    assert_eq!(app.world().get::<Visibility>(p2), Some(&Visibility::Hidden));
+
+    // Once the curtain drops, deferred proxies trickle out one at a time and despawn cleanly.
+    app.world_mut().resource_mut::<MapRevealCurtain>().cancel();
+    ready.frames_rendered.store(6, Ordering::Relaxed);
+    app.update();
+    assert_eq!(app.world().get::<Visibility>(p1), Some(&Visibility::Hidden));
+    assert_eq!(
+        app.world().get::<Visibility>(p2),
+        Some(&Visibility::Inherited)
+    );
+
+    ready.frames_rendered.store(8, Ordering::Relaxed);
+    app.update();
+    assert!(app.world().get_entity(p2).is_err());
+    assert_eq!(
+        app.world().get::<Visibility>(p1),
+        Some(&Visibility::Inherited)
+    );
+
+    ready.frames_rendered.store(10, Ordering::Relaxed);
+    app.update();
+    assert!(app.world().get_entity(p1).is_err());
+    assert!(
+        !app.world()
+            .resource::<PipelineWarmupState>()
+            .map_proxies_active
+    );
+}

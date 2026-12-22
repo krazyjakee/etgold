@@ -50,6 +50,37 @@ pub const CACHED_TEX_FLAG_COMPRESSED_DDS: u32 = 1 << 2;
 pub const CACHED_TEX_FLAG_COSMETIC_SIDECAR: u32 = 1 << 3;
 /// Entry flag: `_orm` sidecar also populates indirect occlusion unless overridden by `_ao`.
 pub const CACHED_TEX_FLAG_ORM_OCCLUSION: u32 = 1 << 4;
+/// Entry flag: upper 24 bits (`8..=31`) store the quantized linear RGB average color of an
+/// embedded `.glb` base-color texture (`r` in `8..=15`, `g` in `16..=23`, `b` in `24..=31`).
+pub const CACHED_TEX_FLAG_HAS_EMBEDDED_AVG: u32 = 1 << 5;
+
+/// Packs a linear RGB `[0, 1]` average color into [`CachedTextureEntry::flags`] bits `8..=31`
+/// alongside [`CACHED_TEX_FLAG_HAS_EMBEDDED_AVG`].
+#[must_use]
+pub fn pack_embedded_avg_flags(avg: Option<[f32; 3]>) -> u32 {
+    let Some([r, g, b]) = avg else {
+        return 0;
+    };
+    if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+        return 0;
+    }
+    let qr = (r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let qg = (g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let qb = (b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    CACHED_TEX_FLAG_HAS_EMBEDDED_AVG | (qr << 8) | (qg << 16) | (qb << 24)
+}
+
+/// Unpacks a linear RGB `[0, 1]` average color stored by [`pack_embedded_avg_flags`].
+#[must_use]
+pub fn unpack_embedded_avg_flags(flags: u32) -> Option<[f32; 3]> {
+    if (flags & CACHED_TEX_FLAG_HAS_EMBEDDED_AVG) == 0 {
+        return None;
+    }
+    let r = ((flags >> 8) & 0xff) as f32 / 255.0;
+    let g = ((flags >> 16) & 0xff) as f32 / 255.0;
+    let b = ((flags >> 24) & 0xff) as f32 / 255.0;
+    Some([r, g, b])
+}
 
 /// Processing role of a texture cached in `<fs_homepath>/cache/textures/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -879,5 +910,17 @@ mod tests {
         assert!(texture_disk_cache_dir(Path::new("")).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_avg_flags_round_trip() {
+        assert_eq!(pack_embedded_avg_flags(None), 0);
+        assert_eq!(unpack_embedded_avg_flags(0), None);
+        assert_eq!(pack_embedded_avg_flags(Some([f32::NAN, 0.5, 0.5])), 0);
+        let packed = pack_embedded_avg_flags(Some([1.0, 0.5, 0.0]));
+        let unpacked = unpack_embedded_avg_flags(packed).expect("unpacked avg");
+        assert!((unpacked[0] - 1.0).abs() < 0.005);
+        assert!((unpacked[1] - 0.5).abs() < 0.005);
+        assert!(unpacked[2].abs() < 0.005);
     }
 }
