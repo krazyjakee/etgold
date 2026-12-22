@@ -799,7 +799,9 @@ impl PredictionState {
                                 for &c in dynamic_colliders {
                                     let num = match c {
                                         DynamicEntityCollider::TempBox { entity_num, .. }
-                                        | DynamicEntityCollider::InlineModel { entity_num, .. }
+                                        | DynamicEntityCollider::InlineModel {
+                                            entity_num, ..
+                                        }
                                         | DynamicEntityCollider::OrientedBox {
                                             entity_num, ..
                                         } => entity_num,

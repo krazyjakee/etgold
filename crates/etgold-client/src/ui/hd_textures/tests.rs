@@ -82,9 +82,7 @@ fn release_input_parser_validates_url_size_sha256_and_local_http() {
     assert_eq!(parsed.0.sha256, valid_sha.to_ascii_lowercase());
     assert!(parsed.1);
 
-    assert!(
-        parse_release_inputs(Some("  "), Some("4096"), Some(&valid_sha), None, None).is_none()
-    );
+    assert!(parse_release_inputs(Some("  "), Some("4096"), Some(&valid_sha), None, None).is_none());
     assert!(
         parse_release_inputs(
             Some("https://mirror.etgold.app/hd.pk3"),

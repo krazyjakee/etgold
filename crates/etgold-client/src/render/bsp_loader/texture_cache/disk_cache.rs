@@ -100,9 +100,7 @@ impl TextureCache {
         let kind = match role {
             GlbTextureRole::BaseColor | GlbTextureRole::Emissive => CachedTextureKind::Diffuse,
             GlbTextureRole::Normal => CachedTextureKind::Normal,
-            GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => {
-                CachedTextureKind::Orm
-            }
+            GlbTextureRole::MetallicRoughness | GlbTextureRole::Occlusion => CachedTextureKind::Orm,
         };
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut hex = String::with_capacity(64);

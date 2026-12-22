@@ -9,8 +9,7 @@ pub(super) const PBR_PACK_DIR_NAME: &str = "etgold-pbr";
 pub(super) const PAK_FILENAME: &str = "z_etgold_hd_v1.pk3";
 
 // v0.2.3 and v0.3.0 already pin this object. Never replace it on the mirror.
-const LEGACY_PACK_SHA256: &str =
-    "9acb4de2bf15e0657584c0c2ad85850ded9ac430f28e8f5f2689edef8c55937b";
+const LEGACY_PACK_SHA256: &str = "9acb4de2bf15e0657584c0c2ad85850ded9ac430f28e8f5f2689edef8c55937b";
 
 // Update only these two values for a new pack. See docs/mirror-hosting.md.
 const HOSTED_PACK_BYTES: Option<u64> = Some(344_220_801);

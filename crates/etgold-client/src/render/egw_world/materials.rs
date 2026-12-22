@@ -536,10 +536,10 @@ fn prepare_terrain_material(
         },
         None => (None, None),
     };
-    let orm_src_fp = explicit_orm_fp
-        .or_else(|| fingerprint_sidecar_candidates(vfs, &sidecar_bases, "_orm"));
-    let rough_src_fp = explicit_rough_fp
-        .or_else(|| fingerprint_sidecar_candidates(vfs, &sidecar_bases, "_r"));
+    let orm_src_fp =
+        explicit_orm_fp.or_else(|| fingerprint_sidecar_candidates(vfs, &sidecar_bases, "_orm"));
+    let rough_src_fp =
+        explicit_rough_fp.or_else(|| fingerprint_sidecar_candidates(vfs, &sidecar_bases, "_r"));
     let orm_checksum = combine_orm_source_fingerprints(
         orm_src_fp.as_ref().map(|(p, fp)| (p.as_str(), *fp)),
         rough_src_fp.as_ref().map(|(p, fp)| (p.as_str(), *fp)),
