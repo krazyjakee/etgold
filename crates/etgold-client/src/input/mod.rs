@@ -152,6 +152,11 @@ impl Plugin for EtInputPlugin {
                 cursor::cursor_grab_system.after(crate::bridge::world::sync_live_camera_system),
             )
             .add_plugins(pacing::FramePacingPlugin);
+        #[cfg(target_os = "macos")]
+        app.add_systems(
+            PostUpdate,
+            cursor::macos_cursor_system.after(cursor::cursor_grab_system),
+        );
         configure_input_sets(app);
     }
 }

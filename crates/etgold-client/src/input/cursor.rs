@@ -178,6 +178,50 @@ pub(super) fn cursor_grab_system(
     }
 }
 
+// On macOS winit substitutes a transparent cursor in the view's cursor rect. Also
+// hide the system pointer during capture so an OS cursor override cannot reveal it.
+// Core Graphics counts hides, so pair each successful hide with exactly one show.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(super) struct MacCursorHide(Option<core_graphics::display::CGDisplay>);
+
+#[cfg(target_os = "macos")]
+impl MacCursorHide {
+    fn release(&mut self) {
+        if let Some(display) = self.0
+            && display.show_cursor().is_ok()
+        {
+            self.0 = None;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for MacCursorHide {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn macos_cursor_system(
+    _main_thread: bevy::ecs::system::NonSendMarker,
+    cursor: Query<(&CursorOptions, &Window), With<PrimaryWindow>>,
+    mut hidden: Local<MacCursorHide>,
+) {
+    let captured = cursor.single().is_ok_and(|(options, window)| {
+        window.focused && !options.visible && options.grab_mode != CursorGrabMode::None
+    });
+    if !captured {
+        hidden.release();
+    } else if hidden.0.is_none() {
+        let display = core_graphics::display::CGDisplay::main();
+        if display.hide_cursor().is_ok() {
+            hidden.0 = Some(display);
+        }
+    }
+}
+
 /// Pixel-aligned window centre in physical pixels: a warp target the OS can reach exactly, so
 /// a stationary mouse reads zero motion on odd-sized or fractionally scaled windows.
 #[must_use]

@@ -2828,6 +2828,7 @@ dependencies = [
  "bevy_egui",
  "bevy_hanabi",
  "bevy_seedling",
+ "core-graphics",
  "crc32fast",
  "etgold-bridge32",
  "etgold-bsp",
