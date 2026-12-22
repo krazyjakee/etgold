@@ -162,7 +162,7 @@ impl TextureCache {
         let Some(cache_key) = self.embedded_disk_cache_key(key) else {
             return;
         };
-        let flags = pack_embedded_avg_flags(average.map(Vec3::to_array));
+        let flags = pack_embedded_avg_flags(average.map(|v| v.to_array()));
         let _ = self.persist_image_to_disk_cache(
             Some(&cache_key),
             image,
