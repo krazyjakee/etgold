@@ -3,6 +3,28 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.7]
+
+### Added
+
+- Added hull-fitted hydrodynamic boat wakes and spray VFX on watercraft, with fuller crests on Enhanced and Ultra settings (#228, #284).
+- Placed a blasting plunger on the Norddal avalanche lookout desk (#279, #283).
+- Added live map loading progress reporting as scenery models and textures stream in (#278, #284).
+
+### Changed
+
+- Reduced client input latency by pacing frames after render extraction and lowering macOS swapchain queue depth (#277).
+- Accelerated large-map loading and repeat loads by preparing terrain and scenery off-thread, persisting embedded model/terrain textures and prop impostors to disk cache, and releasing the macOS loading screen once visible Metal pipelines settle (#276, #278, #284).
+- Broad performance pass across rendering, UI, physics, navigation, and servers: zero-egui gameplay HUD path, cached weapon rigs and selected vehicle LODs, pooled combat VFX, in-place GPU texture updates, faster terrain/OBB collisions, precomputed PVS, and lazy line-of-sight checks (#276, #284).
+- Versioned future HD texture pack download URLs by digest while keeping the existing pack link intact, and clarified error messages when a download size does not match.
+
+### Fixed
+
+- Reserved snapshot bandwidth for unacknowledged entity updates to eliminate movement jitter and rubber-banding at higher ping on large maps (#272).
+- Kept distant running players animated on lower quality tiers and fell back to matching held weapon assets when a variant model is missing (#273, #275, #283).
+- Improved bot objective play: Allied bots now press the Norddal train along the rails, and bots keep forest detours while prioritizing dropped objective recovery (#274, #280, #283).
+- Carried mounted guns cleanly through Norddal’s train exit runout and cleared overview fog during the exit cutscene (#281, #283).
+
 ## [0.3.6]
 
 ### Fixed

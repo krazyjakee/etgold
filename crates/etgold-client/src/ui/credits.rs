@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.7",
+        &[
+            "Cut input latency and accelerated large-map loading with persistent asset caches",
+            "Full-stack rendering, UI, physics and server performance optimizations",
+            "Added hull-fitted boat wakes/spray VFX and Norddal’s lookout blasting plunger",
+            "Fixed high-ping rubber-banding, distant player animation and weapon fallbacks",
+            "Improved bot train assaults, forest detours, objective recovery and Norddal exits",
+        ],
+    ),
+    (
         "0.3.6",
         &[
             "Both teams can build contested objectives in hosted Native matches",
