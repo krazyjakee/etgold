@@ -259,10 +259,21 @@ impl WeaponAssets {
             .map(|id| id.def().worldmodel_path)
             .filter(|path| !path.is_empty());
         let pickup = self.file.pickup_model.as_deref();
-        let replacement = [stock, pickup]
-            .into_iter()
-            .flatten()
-            .find(|path| !path.eq_ignore_ascii_case(requested) && loadable(path));
+        // Some stock scripts repeat the missing held path for the pickup. The
+        // corresponding item can still have an independent world mesh (#275).
+        // Slot 1 is the first-person rig and must never go on a hand socket.
+        let item = etgold_cgame::items::BG_ITEMLIST.iter().find(|item| {
+            item.item_type == etgold_cgame::items::ItemType::Weapon && item.raw_weapon == weapon
+        });
+        let replacement = [
+            stock,
+            pickup,
+            item.and_then(|i| i.model()),
+            item.map(|i| i.world_model[2]),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|path| !path.is_empty() && !path.eq_ignore_ascii_case(requested) && loadable(path));
         tracing::warn!(
             weapon,
             requested,

@@ -77,6 +77,29 @@ fn held_weapon_prefers_script_then_stock_then_matching_pickup() {
 }
 
 #[test]
+fn covert_weapons_can_use_their_item_mesh_when_the_script_repeats_a_missing_path() {
+    for (weapon, world) in [
+        (WeaponId::Sten, "models/weapons2/sten/sten.md3"),
+        (WeaponId::Luger, "models/weapons2/luger/luger.md3"),
+        (
+            WeaponId::SilencedLuger,
+            "models/weapons2/silencer/pu_silencer.md3",
+        ),
+        (WeaponId::Fg42Scope, "models/weapons2/fg42/pu_fg42.md3"),
+        (
+            WeaponId::K43Scope,
+            "models/multiplayer/mauser/mauser_pickup.md3",
+        ),
+    ] {
+        let mut assets = WeaponAssets::default();
+        assets.file.third_person.model = Some(weapon.def().worldmodel_path.to_owned());
+        assets.file.pickup_model = assets.file.third_person.model.clone();
+        assets.resolve_held_model(weapon.as_i32(), |path| path == world);
+        assert_eq!(assets.third_person_model(), Some(world));
+    }
+}
+
+#[test]
 fn held_weapon_rules() {
     assert!(held_weapon_hidden(0, 0));
     assert!(!held_weapon_hidden(3, 0));
