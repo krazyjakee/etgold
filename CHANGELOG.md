@@ -3,6 +3,22 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.8]
+
+### Changed
+
+- Smoothed vehicle steering and made the driver’s view follow turns while preserving free look and independent turret aim (#206).
+- Staged Norddal’s bridge demolition and downhill avalanche effects. Dublon Island’s tunnels now collapse in sections with impact dust and debris sounds (#56, #228).
+
+### Fixed
+
+- Regraded the south causeway shoulders on Dublon Island, aligned the gatehouse guns with their firing slits, and moved both large boat drivers to the stern wheels (#228).
+- Helped bots leave Norddal’s spawn shelters and limited the work they spend searching for detours (#227).
+- Separated passenger weapon controls and cleared lingering zoom when boarding a vehicle (#288).
+- Restored running animations for other grounded Native players and used matching item models when held weapon models are missing (#273, #275).
+- Restored vote previews for maps that are inactive or haven’t been downloaded yet (#193).
+- Hid the macOS system pointer while the game captures the mouse (#289).
+
 ## [0.3.7]
 
 ### Added

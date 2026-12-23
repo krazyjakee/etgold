@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.8",
+        &[
+            "Smoothed steering and driver camera turns, and fixed passenger controls and zoom",
+            "Repaired Dublon Island’s causeway, gatehouse guns, boat helms and tunnel collapses",
+            "Improved Norddal demolition and avalanche effects and helped bots leave spawn",
+            "Fixed Native running animations, missing weapon models and map vote previews",
+            "Hid the macOS pointer during mouse capture",
+        ],
+    ),
+    (
         "0.3.7",
         &[
             "Cut input latency and accelerated large-map loading with persistent asset caches",
