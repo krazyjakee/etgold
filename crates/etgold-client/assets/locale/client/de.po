@@ -2417,6 +2417,10 @@ msgstr "Zum Schiedsrichter ernennen"
 msgid "Map: %s"
 msgstr "Karte: %s"
 
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:877
+msgid "Match monitor"
+msgstr "Wie Monitor"
+
 #: crates/etgold-client/src/ui/settings/controls_tab.rs:125
 msgid "Matches W:ET / ET:Legacy m_yaw (0.022°/count at sensitivity 1.0). Click the number to type values outside 0.05–10.0."
 msgstr "Entspricht W:ET / ET:Legacy m_yaw (0,022°/Schritt bei Empfindlichkeit 1,0). Zahl anklicken für Werte außerhalb von 0,05–10,0."
@@ -3333,6 +3337,10 @@ msgstr "Demo aufnehmen"
 #: crates/etgold-client/src/ui/settings/hud_tab.rs:147
 msgid "Red"
 msgstr "Rot"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:890
+msgid "Refresh rate unavailable"
+msgstr "Bildwiederholrate unbekannt"
 
 #: crates/etgold-client/src/ui/browser/view.rs:442
 msgid "Refresh selected server"

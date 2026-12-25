@@ -2428,6 +2428,10 @@ msgstr "Nadaj sędziego"
 msgid "Map: %s"
 msgstr "Mapa: %s"
 
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:877
+msgid "Match monitor"
+msgstr "Jak monitor"
+
 #: crates/etgold-client/src/ui/settings/controls_tab.rs:125
 msgid "Matches W:ET / ET:Legacy m_yaw (0.022°/count at sensitivity 1.0). Click the number to type values outside 0.05–10.0."
 msgstr "Odpowiada m_yaw z W:ET / ET:Legacy (0,022°/jednostkę przy czułości 1,0). Kliknij liczbę, aby wpisać wartość spoza 0,05–10,0."
@@ -3344,6 +3348,10 @@ msgstr "Nagrywaj demo"
 #: crates/etgold-client/src/ui/settings/hud_tab.rs:147
 msgid "Red"
 msgstr "Czerwony"
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:890
+msgid "Refresh rate unavailable"
+msgstr "Nieznana częstotliwość odświeżania"
 
 #: crates/etgold-client/src/ui/browser/view.rs:442
 msgid "Refresh selected server"

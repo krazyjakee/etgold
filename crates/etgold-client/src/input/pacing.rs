@@ -46,6 +46,9 @@ pub const DEFAULT_FRAME_LATENCY: Option<std::num::NonZeroU32> = if cfg!(target_o
 
 pub use self::telemetry::{FramePhaseSummary, FramePhaseTelemetry};
 
+/// `r_maxfps` value that follows the active display's refresh rate.
+pub(crate) const MATCH_MONITOR: i32 = -1;
+
 /// `com_maxfpsMinimized -1`: 10 fps while minimized.
 const DEFAULT_MINIMIZED_MSEC: u32 = 100;
 /// Default unfocused render cap when `r_maxfps` is `0` (unlimited) and `com_maxfpsUnfocused` is
@@ -74,9 +77,9 @@ pub fn tick_interval_msec(com_maxfps: i32) -> u32 {
 /// `com_maxfpsMinimized` when minimized/occluded. With VSync and a display refreshing at or
 /// slower than the cap, returns `0` so the swapchain paces without a competing CPU sleep.
 ///
-/// Focused with `r_maxfps 0` and VRR on, paces to [`vrr_target_fps`] (`refresh_hz - 3`) and
-/// keeps that wait even under VSync present modes: sitting just below the VSync ceiling is what
-/// removes the VSync queue back-pressure.
+/// `r_maxfps -1` follows the active display, leaving pacing to VSync when enabled. Without a
+/// reported rate there is no software cap. With `r_maxfps 0` and VRR on, the focused window
+/// paces to [`vrr_target_fps`] (`refresh_hz - 3`) even under VSync to avoid queue back-pressure.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn render_target_interval_us(
@@ -90,10 +93,13 @@ pub fn render_target_interval_us(
     vrr_enabled: bool,
 ) -> u64 {
     let us_for_fps = |fps: i32| 1_000_000u64 / u64::from(fps.clamp(1, 2000) as u32);
-    let r_maxfps_us = if r_maxfps > 0 {
-        us_for_fps(r_maxfps)
-    } else {
-        0
+    let r_maxfps_us = match r_maxfps {
+        // Keep fractional rates (e.g. 59.94 Hz) and round the wait up to avoid overshooting.
+        MATCH_MONITOR if !is_vsync(present_mode) => refresh_millihertz
+            .filter(|&mhz| mhz >= 1000)
+            .map_or(0, |mhz| 1_000_000_000u64.div_ceil(u64::from(mhz))),
+        fps if fps > 0 => us_for_fps(fps),
+        _ => 0,
     };
     let mut vrr_paced = false;
     let mut target_us = if minimized {
@@ -109,13 +115,11 @@ pub fn render_target_interval_us(
             v if v > 0 => us_for_fps(v),
             _ => r_maxfps_us,
         }
-    } else if r_maxfps > 0 {
-        r_maxfps_us
     } else if let (Some(vrr_fps), _) = vrr_target_fps(refresh_millihertz, r_maxfps, vrr_enabled) {
         vrr_paced = true;
         1_000_000u64 / u64::from(vrr_fps)
     } else {
-        0
+        r_maxfps_us
     };
 
     if !vrr_paced
@@ -182,6 +186,8 @@ struct SpeedsWindow {
 /// Frame pacing state kept by the main world.
 #[derive(Resource, Debug, Default)]
 pub struct FramePacer {
+    /// Active display rate used by the limiter, shown in Display settings.
+    pub(crate) refresh_millihertz: Option<u32>,
     /// Whether the primary window is occluded / minimized.
     minimized: bool,
     speeds: SpeedsWindow,
@@ -374,33 +380,41 @@ impl PaceInputs<'_, '_> {
         let present_mode = primary.map_or(PresentMode::AutoNoVsync, |(w, _)| w.present_mode);
         let refresh_millihertz =
             active_monitor_refresh_millihertz(primary, &self.monitors, &mut self.monitor_buf);
+        pacer.refresh_millihertz = refresh_millihertz.filter(|&mhz| mhz >= 1000);
         let cvars = self.cvars.as_deref();
-        let target_us = render_target_interval_us(
-            cvar_i32(cvars, "r_maxfps", 0),
-            cvar_i32(cvars, "com_maxfpsUnfocused", -1),
-            cvar_i32(cvars, "com_maxfpsMinimized", -1),
-            focused,
-            pacer.minimized || zero_size,
-            present_mode,
-            refresh_millihertz,
-            self.vrr.effective_vrr(),
-        );
+        let r_maxfps = cvar_i32(cvars, "r_maxfps", 0);
+        let minimized = pacer.minimized || zero_size;
+        let map_loading = self
+            .map_load
+            .as_deref()
+            .is_some_and(MapLoadState::is_loading);
+        // Staged uploads and pipeline warmup advance once per frame. Don't throttle them
+        // to the monitor rate, but keep explicit FPS and background limits in effect.
+        let target_us = if map_loading && focused && !minimized && r_maxfps == MATCH_MONITOR {
+            0
+        } else {
+            render_target_interval_us(
+                r_maxfps,
+                cvar_i32(cvars, "com_maxfpsUnfocused", -1),
+                cvar_i32(cvars, "com_maxfpsMinimized", -1),
+                focused,
+                minimized,
+                present_mode,
+                refresh_millihertz,
+                self.vrr.effective_vrr(),
+            )
+        };
         let in_game = self
             .screen
             .as_deref()
             .is_none_or(|s| *s.get() == UiScreen::InGame);
-        // Idle front-end screens never need more than the display refresh rate. Map loads keep
-        // running uncapped: their staged uploads and pipeline warmup advance once per frame.
+        // Idle front-end screens never need more than the display refresh rate.
         let front_end_screen = self.screen.as_deref().is_some_and(|s| {
             matches!(
                 *s.get(),
                 UiScreen::FirstLaunchWizard | UiScreen::MainMenu | UiScreen::ServerBrowser
             )
         });
-        let map_loading = self
-            .map_load
-            .as_deref()
-            .is_some_and(MapLoadState::is_loading);
         let idle_front_end = front_end_screen && !map_loading;
         let target_us = if target_us == 0 && idle_front_end && !is_vsync(present_mode) {
             front_end_interval_us(refresh_millihertz)

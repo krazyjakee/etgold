@@ -1,6 +1,7 @@
 //! Options window shell: category sidebar, tab switching and page dispatch.
 
 use super::*;
+use crate::input::pacing::FramePacer;
 
 /// Whether this frame's Esc press closes Options: never while a remap is listening, nor on the
 /// frame in which [`capture_keybind_remap_system`] (earlier, in `Update`) used that Esc to cancel
@@ -22,7 +23,7 @@ pub fn render_settings_window_system(
     mut binds: ResMut<KeyBindTable>,
     mut hud: ResMut<HudViewModel>,
     mut preset_writer: MessageWriter<GraphicsPresetChangedEvent>,
-    mut video: Option<ResMut<VideoState>>,
+    (mut video, pacer): (Option<ResMut<VideoState>>, Option<Res<FramePacer>>),
     telemetry: Option<Res<GamepadTelemetry>>,
     mut rumble_queue: Option<ResMut<ControllerRumbleQueue>>,
     visual_lab_diag: Option<Res<VisualLabDiagnostics>>,
@@ -219,6 +220,7 @@ pub fn render_settings_window_system(
                                         &mut hud,
                                         &mut preset_writer,
                                         video.as_deref_mut(),
+                                        pacer.as_ref().and_then(|p| p.refresh_millihertz),
                                         telemetry_ref,
                                         rumble_queue.as_deref_mut(),
                                         diag_ref,
@@ -461,6 +463,7 @@ pub(super) fn render_active_settings_page(
     hud: &mut HudViewModel,
     preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
     video: Option<&mut VideoState>,
+    refresh_millihertz: Option<u32>,
     telemetry: &GamepadTelemetry,
     rumble_queue: Option<&mut ControllerRumbleQueue>,
     visual_lab_diag: &VisualLabDiagnostics,
@@ -477,7 +480,15 @@ pub(super) fn render_active_settings_page(
     match draft.active_tab {
         SettingsTab::Display => {
             let monitor_names = monitor_names(monitors);
-            render_display_tab(ui, draft, cvars, video, now, &monitor_names);
+            render_display_tab(
+                ui,
+                draft,
+                cvars,
+                video,
+                now,
+                &monitor_names,
+                refresh_millihertz,
+            );
         }
         SettingsTab::Game => render_game_tab(ui, draft, cvars),
         SettingsTab::Downloads => render_downloads_tab(ui, cvars),

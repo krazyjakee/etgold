@@ -353,7 +353,7 @@ impl SettingsTab {
                 "graphics preset etgold classic custom shadows ssao bloom anti-aliasing fxaa msaa water particles fov hd textures streaming vram ibl foliage pbr r_shadowquality r_ssao cg_fov"
             }
             Self::Display => {
-                "display resolution monitor fullscreen borderless windowed vsync fps cap maxfps gamma intensity ui scale render scale vid_restart r_mode r_scale ui_scale com_maxfps r_maxfps"
+                "display resolution match monitor refresh rate hz fullscreen borderless windowed vsync fps cap maxfps gamma intensity ui scale render scale vid_restart r_mode r_scale ui_scale com_maxfps r_maxfps"
             }
             Self::Audio => {
                 "audio sound volume master sfx music voice ui announcer vsay output device mute unfocused minimized reinforce warning s_volume s_device"

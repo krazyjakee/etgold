@@ -55,7 +55,7 @@ const INPUT_CVARS: &[(&str, &str, CvarFlags)] = &[
     ("j_up_axis", "4", ARCHIVE_ND),
     // Frame pacing (`common.c`, `sdl_glimp.c`).
     // `com_maxfps` paces physics / `usercmd` ticks (server-compliant via `sv_cvar`);
-    // `r_maxfps` caps the decoupled render loop (`0` = unlimited / VSync).
+    // `r_maxfps` caps rendering (`-1` = match monitor, `0` = unlimited / VSync, positive = FPS).
     ("com_maxfps", "125", CvarFlags::ARCHIVE),
     ("r_maxfps", "0", CvarFlags::ARCHIVE),
     ("com_maxfpsUnfocused", "-1", CvarFlags::ARCHIVE),

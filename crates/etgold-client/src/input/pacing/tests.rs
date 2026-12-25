@@ -31,6 +31,50 @@ fn vsync_at_or_below_the_cap_skips_the_cpu_wait() {
 }
 
 #[test]
+fn match_monitor_preserves_fractional_rates_and_yields_to_vsync() {
+    let interval = |refresh, mode, vrr| {
+        render_target_interval_us(MATCH_MONITOR, -1, -1, true, false, mode, refresh, vrr)
+    };
+    let mode = PresentMode::AutoNoVsync;
+    assert_eq!(interval(Some(59_940), mode, false), 16_684);
+    assert_eq!(interval(Some(60_000), mode, false), 16_667);
+    assert_eq!(interval(Some(360_000), mode, false), 2_778);
+    assert_eq!(interval(None, mode, false), 0);
+    assert_eq!(interval(Some(0), mode, false), 0);
+    assert_eq!(interval(Some(144_000), PresentMode::Fifo, false), 0);
+    assert_eq!(interval(Some(144_000), PresentMode::AutoVsync, true), 0);
+    assert_eq!(
+        vrr_target_fps(Some(144_000), MATCH_MONITOR, true),
+        (None, VrrBypassReason::ExplicitMaxFps)
+    );
+    // Unlimited still means no CPU cap even when the refresh rate is known.
+    assert_eq!(
+        render_target_interval_us(0, -1, -1, true, false, mode, Some(144_000), false),
+        0
+    );
+}
+
+#[test]
+fn match_monitor_respects_background_caps() {
+    let interval = |unfocused, minimized| {
+        render_target_interval_us(
+            MATCH_MONITOR,
+            unfocused,
+            -1,
+            false,
+            minimized,
+            PresentMode::AutoNoVsync,
+            Some(144_000),
+            false,
+        )
+    };
+    assert_eq!(interval(-1, false), 16_666);
+    assert_eq!(interval(30, false), 33_333);
+    assert_eq!(interval(0, false), 6_945);
+    assert_eq!(interval(-1, true), 100_000);
+}
+
+#[test]
 fn idle_front_end_paces_to_the_display_refresh_rate() {
     // Unknown or implausible refresh rates fall back to 60 fps.
     assert_eq!(front_end_interval_us(None), 16_666);
@@ -327,9 +371,23 @@ fn active_monitor_resolution_tracks_window_across_multimonitor_layout() {
     ];
 
     // Window residing on the 144 Hz secondary monitor resolves 144 Hz, not 240 Hz primary.
+    let interval = |win: &Window| {
+        let refresh = resolve_active_monitor_refresh_millihertz(Some(win), None, &monitors);
+        render_target_interval_us(
+            MATCH_MONITOR,
+            -1,
+            -1,
+            true,
+            false,
+            PresentMode::AutoNoVsync,
+            refresh,
+            false,
+        )
+    };
     let mut win = Window::default();
     win.resolution.set_physical_resolution(1280, 720);
     win.position = WindowPosition::At(IVec2::new(2100, 120));
+    assert_eq!(interval(&win), 6_945);
     assert_eq!(
         resolve_active_monitor_refresh_millihertz(Some(&win), None, &monitors),
         Some(144_000)
@@ -337,6 +395,7 @@ fn active_monitor_resolution_tracks_window_across_multimonitor_layout() {
 
     // Moving back onto the 240 Hz primary resolves 240 Hz.
     win.position = WindowPosition::At(IVec2::new(100, 80));
+    assert_eq!(interval(&win), 4_167);
     assert_eq!(
         resolve_active_monitor_refresh_millihertz(Some(&win), None, &monitors),
         Some(240_000)

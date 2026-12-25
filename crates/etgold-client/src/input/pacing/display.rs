@@ -49,7 +49,7 @@ pub fn vrr_target_fps(
     if !vrr_enabled {
         return (None, VrrBypassReason::Disabled);
     }
-    if r_maxfps > 0 {
+    if r_maxfps == super::MATCH_MONITOR || r_maxfps > 0 {
         return (None, VrrBypassReason::ExplicitMaxFps);
     }
     let Some(mhz) = refresh_millihertz.filter(|&m| m > 0) else {

@@ -2413,6 +2413,10 @@ msgstr ""
 msgid "Map: %s"
 msgstr ""
 
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:877
+msgid "Match monitor"
+msgstr ""
+
 #: crates/etgold-client/src/ui/settings/controls_tab.rs:125
 msgid "Matches W:ET / ET:Legacy m_yaw (0.022°/count at sensitivity 1.0). Click the number to type values outside 0.05–10.0."
 msgstr ""
@@ -3328,6 +3332,10 @@ msgstr ""
 #: crates/etgold-client/src/ui/settings/hud_tab.rs:119
 #: crates/etgold-client/src/ui/settings/hud_tab.rs:147
 msgid "Red"
+msgstr ""
+
+#: crates/etgold-client/src/ui/settings/graphics_tab.rs:890
+msgid "Refresh rate unavailable"
 msgstr ""
 
 #: crates/etgold-client/src/ui/browser/view.rs:442

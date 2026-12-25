@@ -647,7 +647,10 @@ pub(super) fn render_display_tab(
     mut video: Option<&mut VideoState>,
     now: f64,
     monitors: &[String],
+    refresh_millihertz: Option<u32>,
 ) {
+    use crate::input::pacing::MATCH_MONITOR;
+
     let display = draft
         .display
         .get_or_insert_with(|| DisplayDraft::from_cvars(cvars));
@@ -871,6 +874,7 @@ pub(super) fn render_display_tab(
                         cvars,
                         "r_maxfps",
                         &[
+                            (tr_noop("Match monitor"), MATCH_MONITOR),
                             ("60", 60),
                             ("120", 120),
                             ("144", 144),
@@ -879,7 +883,15 @@ pub(super) fn render_display_tab(
                             (tr_noop("Unlimited"), 0),
                         ],
                     );
-                    cvar_slider_i32(ui, cvars, "r_maxfps", 0..=1000);
+                    if cvars.get_i32("r_maxfps") == Some(MATCH_MONITOR) {
+                        if let Some(mhz) = refresh_millihertz {
+                            ui.label(format!("{} Hz", f64::from(mhz) / 1000.0));
+                        } else {
+                            ui.label(tr("Refresh rate unavailable"));
+                        }
+                    } else {
+                        cvar_slider_i32(ui, cvars, "r_maxfps", 0..=1000);
+                    }
                 });
                 ui.end_row();
                 ui.label(tr("Physics / Tick rate (com_maxfps)"));

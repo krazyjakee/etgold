@@ -188,7 +188,7 @@ pub enum VrrBypassReason {
     NoMonitorMetadata,
     /// Active monitor refreshes at `<= 60 Hz`, so no VRR headroom cap is imposed.
     LowRefreshRate,
-    /// Explicit `r_maxfps > 0` user cap takes precedence over the automatic `refresh_hz - 3` cap.
+    /// Matching the monitor or setting a fixed FPS overrides the automatic `refresh_hz - 3` cap.
     ExplicitMaxFps,
 }
 
