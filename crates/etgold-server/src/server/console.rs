@@ -3,7 +3,7 @@ mod fingerprint;
 
 use std::time::Instant;
 
-use etgold_cvar::{Cvar, CvarFlags};
+use etgold_cvar::{Cvar, CvarFlags, strip_colors};
 
 use super::engine_bridge::ServerState;
 use super::io_helpers::split_console_commands;
@@ -145,26 +145,49 @@ impl super::DedicatedServer {
         }
     }
 
+    fn live_client_name(&self, slot: usize) -> Option<&str> {
+        let client = self.state.clients.get(slot)?.as_ref()?;
+        ServerState::is_live_client_state(client.state).then(|| client.name())
+    }
+
     pub(super) fn resolve_live_client_target(&self, token: &str) -> Option<(usize, String)> {
         let trimmed = token.trim();
         if trimmed.is_empty() {
             return None;
         }
         if let Ok(slot_idx) = trimmed.parse::<usize>()
-            && let Some(Some(client)) = self.state.clients.get(slot_idx)
-            && ServerState::is_live_client_state(client.state)
+            && let Some(name) = self.live_client_name(slot_idx)
         {
-            return Some((slot_idx, client.name().to_owned()));
+            return Some((slot_idx, name.to_owned()));
         }
-        self.state
-            .clients
-            .iter()
-            .enumerate()
-            .find_map(|(idx, slot)| {
-                let c = slot.as_ref()?;
-                (ServerState::is_live_client_state(c.state)
-                    && c.name().eq_ignore_ascii_case(trimmed))
-                .then(|| (idx, c.name().to_owned()))
-            })
+        (0..self.state.clients.len()).find_map(|idx| {
+            let name = self.live_client_name(idx)?;
+            name.eq_ignore_ascii_case(trimmed).then(|| (idx, name.to_owned()))
+        })
+    }
+
+    pub(super) fn resolve_kick_target(&self, token: &str) -> Result<(usize, String), &'static str> {
+        let target = token.trim();
+        if target.is_empty() {
+            return Err("Player not found.");
+        }
+        // Never reinterpret a vacated slot as another player's numeric name.
+        if let Ok(slot) = target.parse::<usize>() {
+            let name = self.live_client_name(slot).ok_or("Player not found.")?;
+            return Ok((slot, name.to_owned()));
+        }
+
+        // Older menus send the display name with Quake colors removed.
+        let mut matches = (0..self.state.clients.len()).filter_map(|slot| {
+            let name = self.live_client_name(slot)?;
+            (name.eq_ignore_ascii_case(target)
+                || strip_colors(name).trim().eq_ignore_ascii_case(target))
+            .then_some((slot, name))
+        });
+        let (slot, name) = matches.next().ok_or("Player not found.")?;
+        if matches.next().is_some() {
+            return Err("Multiple players match. Use callvote kick <slot>.");
+        }
+        Ok((slot, name.to_owned()))
     }
 }

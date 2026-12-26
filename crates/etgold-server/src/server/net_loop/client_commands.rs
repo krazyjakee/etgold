@@ -284,11 +284,13 @@ impl DedicatedServer {
                 );
                 return;
             }
-            let Some((target_slot, target_name)) = self.resolve_live_client_target(args.argv(2))
-            else {
-                self.state
-                    .send_server_command(slot_idx as i32, "cpm \"Player not found.\"");
-                return;
+            let (target_slot, target_name) = match self.resolve_kick_target(&args.args_from(2)) {
+                Ok(target) => target,
+                Err(message) => {
+                    self.state
+                        .send_server_command(slot_idx as i32, &format!("cpm \"{message}\""));
+                    return;
+                }
             };
             let target_suspicion = self.suspicion.score(target_slot as i32);
             let active_players = self.state.active_client_count();

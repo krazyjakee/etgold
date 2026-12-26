@@ -209,12 +209,9 @@ pub(super) fn render_vote_players_page(
             });
     });
 
-    let target = menu.selected_player.and_then(|n| {
-        live.players
-            .iter()
-            .find(|(num, _, _)| *num == n)
-            .map(|(_, name, _)| clean_player_name(name))
-    });
+    let target = menu
+        .selected_player
+        .and_then(|n| live.players.iter().find(|(num, _, _)| *num == n));
 
     ui.add_space(6.0);
     et_subwindow(ui, &tr("VOTE"), |ui| {
@@ -225,9 +222,9 @@ pub(super) fn render_vote_players_page(
             {
                 let ok = target.is_some() && vote_menu::vote_allowed(disabled, *flag);
                 if vote_button(ui, label, ok)
-                    && let Some(t) = &target
+                    && let Some((slot, name, _)) = target
                 {
-                    send.push(callvote_command(vote, Some(t.as_str())));
+                    send.push(vote_menu::player_vote_command(vote, *slot, name));
                     *close = true;
                 }
             }
@@ -235,6 +232,7 @@ pub(super) fn render_vote_players_page(
     });
 
     if vote_menu::show_referee_ui(live.is_native) {
+        let target = target.map(|(_, name, _)| clean_player_name(name));
         ui.add_space(6.0);
         et_subwindow(ui, &tr("REFEREE"), |ui| {
             ui.horizontal_wrapped(|ui| {

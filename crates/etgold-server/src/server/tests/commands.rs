@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn kick_vote_targets_the_selected_slot_or_a_unique_display_name() {
+    let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
+    let now = Instant::now();
+    for (slot, name) in [(0, "Caller"), (1, "^1Bad ^7Guy"), (2, "3"), (4, "^2Bad Guy")] {
+        let client = make_active_native_client(slot, name, 45000 + slot as u16, now);
+        server.state.set_client_slot(slot, client);
+    }
+
+    // Slot 3 is empty. The player named "3" must not become the target.
+    server.execute_client_command(0, "callvote kick 3", false, now);
+    assert!(!server.callvote().is_active());
+
+    server.execute_client_command(0, r#"callvote kick "Bad Guy""#, false, now);
+    assert!(!server.callvote().is_active());
+    let replies = client_queued_commands(server.state.clients[0].as_ref().unwrap());
+    assert!(replies.iter().any(|s| s.contains("Multiple players match")));
+
+    server.execute_client_command(0, "callvote kick 4", false, now);
+    assert_eq!(server.callvote().active_kick_target(), Some(4));
+    assert!(server.drop_client_slot(4, "left", now));
+
+    // The remaining name is now unique, even though the disconnected slot is still a zombie.
+    server.execute_client_command(0, r#"cv kick "bad guy""#, false, now);
+    assert_eq!(server.callvote().active_kick_target(), Some(1));
+}
+
+#[test]
 fn rcon_status_and_startup_warnings_work_and_malformed_udp_never_panics() {
     let mut cfg = test_server_config();
     cfg.etgold_required_message_override = Some("bad \u{2014} em-dash".to_owned());

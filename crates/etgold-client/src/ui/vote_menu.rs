@@ -468,7 +468,19 @@ pub fn heading(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-/// Clean player name for `callvote kick "<name>"` (`uiInfo.playerNames`).
+/// Kick votes accept a client slot, which stays unambiguous across name colors and duplicates.
+/// Other Classic player votes use the cleaned display name.
+#[must_use]
+pub(super) fn player_vote_command(vote: &str, slot: i32, name: &str) -> String {
+    let target = if vote == "kick" {
+        slot.to_string()
+    } else {
+        clean_player_name(name)
+    };
+    callvote_command(vote, Some(&target))
+}
+
+/// Clean player name for sorting and name-based commands (`uiInfo.playerNames`).
 #[must_use]
 pub fn clean_player_name(name: &str) -> String {
     strip_colors(name).trim().to_owned()
@@ -536,8 +548,13 @@ mod tests {
         );
         assert_eq!(callvote_command("nextmap", None), "callvote nextmap");
         assert_eq!(
-            callvote_command("kick", Some(clean_player_name("^1Bad ^7Guy").as_str())),
-            "callvote kick \"Bad Guy\""
+            player_vote_command("kick", 95, "^1Bad ^7Guy"),
+            "callvote kick 95"
+        );
+        assert_eq!(player_vote_command("kick", 0, "12"), "callvote kick 0");
+        assert_eq!(
+            player_vote_command("mute", 3, "^1Bad ^7Guy"),
+            "callvote mute \"Bad Guy\""
         );
         assert_eq!(
             callvote_command("poll", Some("a;b")),
