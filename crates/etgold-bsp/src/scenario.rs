@@ -302,19 +302,19 @@ impl Escort {
         self.targets.get(key).map_or("", String::as_str)
     }
     pub fn label<'a>(&'a self, key: &'a str) -> &'a str {
-        self.labels.get(key).map_or_else(
-            || match key {
-                "board" => "Board escort",
-                "guard_mover" => "Guard escort",
-                "reverse" => "Board to reverse",
-                "stop" => "Stop escort",
-                "retake" => "Retake escort",
-                "escort" => "Escort",
-                "capture" => "Capture",
-                _ => key,
-            },
-            String::as_str,
-        )
+        if let Some(label) = self.labels.get(key) {
+            return label;
+        }
+        match key {
+            "board" => "Board escort",
+            "guard_mover" => "Guard escort",
+            "reverse" => "Board to reverse",
+            "stop" => "Stop escort",
+            "retake" => "Retake escort",
+            "escort" => "Escort",
+            "capture" => "Capture",
+            _ => key,
+        }
     }
     pub fn finish(&self) -> f32 {
         self.path.iter().map(|s| s[0]).sum()
