@@ -90,7 +90,7 @@ pub fn sync_server_render_state_system(
         .cgame
         .state
         .wire_configstring_index(CS_GLOBALFOGVARS)
-        .map_or("", &cs);
+        .map_or("", cs);
     if applied.globalfogvars.as_deref() != Some(globalfog) {
         fog.apply_cs_globalfogvars(globalfog);
         applied.globalfogvars = Some(globalfog.to_owned());

@@ -46,7 +46,7 @@ pub(super) fn validate_world_instances(instances: &[WorldInstanceSpec]) -> Resul
     for (i, inst) in instances.iter().enumerate() {
         let at = |msg: String| format!("[[world.instances]] #{} ({}): {msg}", i + 1, inst.model);
         check_pk3_path(&inst.model).map_err(|m| at(format!("model: {m}")))?;
-        check_vec3_bound("origin", inst.origin).map_err(&at)?;
+        check_vec3_bound("origin", inst.origin).map_err(at)?;
         if !inst.angles_deg.iter().all(|v| v.is_finite()) {
             return Err(at("angles_deg must be finite".to_owned()));
         }
@@ -192,7 +192,7 @@ pub(super) fn validate_world_scatter(rules: &[WorldScatterSpec]) -> Result<(), S
         }
         match (rule.bounds_mins, rule.bounds_maxs) {
             (Some(lo), Some(hi)) => {
-                check_bounds2("bounds", lo, hi).map_err(&at)?;
+                check_bounds2("bounds", lo, hi).map_err(at)?;
                 if lo[0] >= hi[0] || lo[1] >= hi[1] {
                     return Err(at("bounds_mins must be < bounds_maxs".to_owned()));
                 }

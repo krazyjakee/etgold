@@ -114,7 +114,7 @@ pub(super) fn validate_world_heightmap(hm: &WorldHeightmapSpec) -> Result<(), St
     }
     let (_, world_size) = hm.resolved_sizes();
     let max_xy = [hm.origin_xy[0] + world_size, hm.origin_xy[1] + world_size];
-    check_bounds2("bounds", hm.origin_xy, max_xy).map_err(&at)?;
+    check_bounds2("bounds", hm.origin_xy, max_xy).map_err(at)?;
 
     if !is_valid_coord(hm.min_z) || !is_valid_coord(hm.max_z) {
         return Err(at(format!(
@@ -129,7 +129,7 @@ pub(super) fn validate_world_heightmap(hm: &WorldHeightmapSpec) -> Result<(), St
         )));
     }
     if let Some(res) = hm.tile_resolution {
-        check_tile_resolution(res).map_err(&at)?;
+        check_tile_resolution(res).map_err(at)?;
     }
     if let Some(splat) = &hm.splat_image {
         if !is_relative_inside(splat) {
@@ -181,7 +181,7 @@ pub(super) fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String
             tile.origin_xy[0] + tile.tile_size,
             tile.origin_xy[1] + tile.tile_size,
         ];
-        check_bounds2("bounds", tile.origin_xy, max_xy).map_err(&at)?;
+        check_bounds2("bounds", tile.origin_xy, max_xy).map_err(at)?;
 
         for (j, prev) in tiles[..i].iter().enumerate() {
             let b_min = prev.origin_xy;
@@ -220,7 +220,7 @@ pub(super) fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String
                 )));
             }
             if let Some(res) = tile.resolution {
-                check_tile_resolution(res).map_err(&at)?;
+                check_tile_resolution(res).map_err(at)?;
             }
             if let Some(min_z) = tile.min_z
                 && !is_valid_coord(min_z)
@@ -251,7 +251,7 @@ pub(super) fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String
                 )));
             }
             if let Some(res) = tile.resolution {
-                check_tile_resolution(res).map_err(&at)?;
+                check_tile_resolution(res).map_err(at)?;
             }
             let min_z = tile
                 .min_z
@@ -277,7 +277,7 @@ pub(super) fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String
                 )));
             }
             let res = tile.resolution.unwrap_or(2);
-            check_tile_resolution(res).map_err(&at)?;
+            check_tile_resolution(res).map_err(at)?;
             let min_z = tile.min_z.unwrap_or(flat_z);
             let max_z = tile.max_z.unwrap_or(flat_z);
             if !is_valid_coord(min_z) || !is_valid_coord(max_z) || min_z > flat_z || flat_z > max_z
@@ -290,7 +290,7 @@ pub(super) fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String
             let res = tile
                 .resolution
                 .ok_or_else(|| at("samples requires resolution".to_owned()))?;
-            check_tile_resolution(res).map_err(&at)?;
+            check_tile_resolution(res).map_err(at)?;
             let min_z = tile
                 .min_z
                 .ok_or_else(|| at("samples requires min_z".to_owned()))?;

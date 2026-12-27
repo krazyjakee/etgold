@@ -563,7 +563,7 @@ fn load_tile_input(
                         "resolution {res} must be in 2..={MAX_EGW_TILE_RESOLUTION}"
                     )));
                 }
-                let resampled = resample_u16_grid(&decoded, res, res).map_err(&at)?;
+                let resampled = resample_u16_grid(&decoded, res, res).map_err(at)?;
                 (res, resampled)
             }
             None => {

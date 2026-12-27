@@ -79,7 +79,7 @@ pub(super) fn apply_seated_pose(skeleton: &[MdxBoneInfo], bones: &mut [Mat4]) ->
     };
     let mut legs = [([0usize; 3], 0.0f32); 2];
     for (slot, (names, side)) in legs.iter_mut().zip(LEGS) {
-        let [Some(thigh), Some(calf), Some(foot)] = names.map(&find) else {
+        let [Some(thigh), Some(calf), Some(foot)] = names.map(find) else {
             return false;
         };
         *slot = ([thigh, calf, foot], side);

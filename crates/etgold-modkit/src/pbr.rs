@@ -591,10 +591,10 @@ fn write_deterministic_pk3(
         let mut zw = ZipWriter::new(BufWriter::with_capacity(PK3_WRITE_BUF_BYTES, file));
         let mut copy_buf = vec![0u8; 64 * 1024];
         for (name, src_path) in files {
-            zw.start_file(name.as_str(), options).map_err(&zip_err)?;
+            zw.start_file(name.as_str(), options).map_err(zip_err)?;
             copy_file_to_zip(src_path, &mut zw, &tmp, &mut copy_buf)?;
         }
-        let mut writer = zw.finish().map_err(&zip_err)?;
+        let mut writer = zw.finish().map_err(zip_err)?;
         writer.flush().map_err(io_err(&tmp))?;
         Ok(())
     })();
