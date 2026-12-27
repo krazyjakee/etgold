@@ -140,7 +140,11 @@ impl FrameTimeDelta {
     #[must_use]
     pub fn delta_percent(&self) -> Option<f32> {
         let d = self.delta_ms()?;
-        (self.baseline_ms > 1e-3).then(|| d / self.baseline_ms * 100.0)
+        if self.baseline_ms > 1e-3 {
+            Some(d / self.baseline_ms * 100.0)
+        } else {
+            None
+        }
     }
 
     /// Human-readable readout for the Options screen.

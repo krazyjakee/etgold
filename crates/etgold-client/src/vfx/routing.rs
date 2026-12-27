@@ -766,16 +766,11 @@ pub fn route_cgame_vfx_into(
                         .map(|h| et_to_bevy_pos(h.normal))
                         .unwrap_or(dir)
                         .normalize_or(Vec3::Y);
-                    let surface = hit.map_or_else(
-                        || {
-                            if normal.y > 0.6 {
-                                ImpactSurface::Dirt
-                            } else {
-                                ImpactSurface::Stone
-                            }
-                        },
-                        |h| impact_surface_from_flags(h.surface_flags),
-                    );
+                    let surface = match hit {
+                        Some(h) => impact_surface_from_flags(h.surface_flags),
+                        None if normal.y > 0.6 => ImpactSurface::Dirt,
+                        None => ImpactSurface::Stone,
+                    };
                     SpawnVfxEvent::Explosion {
                         pos,
                         normal,
