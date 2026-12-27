@@ -320,11 +320,20 @@ pub(super) fn update_character_anim(
     let own_corpse =
         e.predicted() && flags.contains(PmFlags::LIMBO) && !flags.contains(PmFlags::FOLLOW);
     anim.set_presentation(team, e.e_type == ET_CORPSE || own_corpse, lean);
-    anim.native_player = e.e_type == ET_PLAYER
-        && (view.session.cgame.state.server_etgold_native
+    let native_host =
+        view.session.cgame.state.server_etgold_native
             || view.session.net.as_ref().is_some_and(|net| {
                 net.config().profile == etgold_net::ProtocolProfile::EtGoldNative
-            }));
+            });
+    anim.native_player = e.e_type == ET_PLAYER && native_host;
+    anim.native_legacy_anims = native_host
+        && view
+            .session
+            .cgame
+            .state
+            .server_fs_game
+            .as_deref()
+            .is_some_and(|game| game.eq_ignore_ascii_case("legacy"));
     let native = anim.native_player;
     let grounded = |ground| {
         ground != ENTITYNUM_NONE && !(native && ground == etgold_net::NATIVE_ENTITYNUM_NONE)

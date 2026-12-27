@@ -381,6 +381,10 @@ pub fn animate_characters_system(
         // Skip characters no view (main camera or shadow cascade) sees after their initial pose
         // has been evaluated at least once (never skip active impostors whose `pivot` is hidden).
         if !is_impostor_active && !preview && rig.unseen(&view_vis) {
+            tracing::trace!(
+                target: "etgold::stride", client = state.client_num, now_ms,
+                "No visible body surface"
+            );
             if !ragdoll_allowed && state.ragdoll.owns_pose() {
                 state.ragdoll.cancel();
             }
@@ -400,6 +404,14 @@ pub fn animate_characters_system(
             smooth_animations,
             state.ragdoll.owns_pose(),
         ) && materials.is_some();
+        tracing::trace!(
+            target: "etgold::stride", client = state.client_num, now_ms, native = state.native_player,
+            ground = ?state.on_ground, seated = state.vehicle_seated, flags = state.e_flags,
+            speed = state.smoothed_velocity.truncate().length(), server_legs = state.legs_anim,
+            origin = ?root_local.map(|t| bevy_to_et_pos(t.translation)),
+            legs = clips.legs, clip = ?ch.animations.get(clips.legs).map(|a| &a.name),
+            distance = ?eff_dist, lod = ?pose_anim_lod, use_impostor, "Selected body animation"
+        );
         if use_impostor {
             stages::sync_player_impostor(
                 entity,
@@ -629,6 +641,21 @@ pub fn animate_characters_system(
     // swap discrete LOD handles, and update skeletal tag attachments.
     let mut pose_jobs = std::mem::take(&mut scratch.pose_jobs);
     for mut job in pose_jobs.drain(..) {
+        if tracing::enabled!(target: "etgold::stride", tracing::Level::TRACE)
+            && let Ok((_, state, rig, _, _, _, _)) = rigs.get(job.entity)
+        {
+            let foot = rig
+                .character
+                .reference_skeleton()
+                .and_then(|skel| skel.find_bone("Bip01 L Foot"))
+                .and_then(|idx| job.bone_matrices.get(idx))
+                .map(|bone| bone.w_axis.truncate());
+            tracing::trace!(
+                target: "etgold::stride", client = state.client_num, now_ms, ok = job.ok,
+                frame = job.legs.frame, model = job.legs.frame_model, gpu_slot = ?rig.gpu_slot,
+                ?foot, "Evaluated body pose"
+            );
+        }
         if job.ok
             && let Ok((_, mut state, mut rig, _, _, _, _)) = rigs.get_mut(job.entity)
         {

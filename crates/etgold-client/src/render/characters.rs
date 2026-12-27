@@ -417,6 +417,8 @@ pub struct CharacterAnimState {
     pub client_num: i32,
     /// Native infantry can need a local stride even with a networked torso clip.
     pub(crate) native_player: bool,
+    /// Native host using the Legacy mod's animation numbering.
+    pub(crate) native_legacy_anims: bool,
     /// `entityState_t::legsAnim` (with toggle bit).
     pub legs_anim: i32,
     /// `entityState_t::torsoAnim` (with toggle bit).
@@ -489,6 +491,7 @@ impl CharacterAnimState {
             char_path: char_path.into(),
             client_num,
             native_player: false,
+            native_legacy_anims: false,
             legs_anim: 0,
             torso_anim: 0,
             view_angles: glam::Vec3::ZERO,

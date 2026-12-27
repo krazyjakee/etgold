@@ -25,6 +25,58 @@ const STRIDE_BITS: u32 = (1 << movetype::WALK)
     | (1 << movetype::PRONE)
     | (1 << movetype::PRONEBK);
 
+// ETGold Native servers running the bundled Legacy mod use its 209-entry human_base.anim
+// (ET:Legacy v2.86.2). On non-pure servers a client can mount fs_game=legacy but have only
+// etmain/pak0.pk3, whose 232-entry group indexes different clips. For example, 12 is a run
+// on the host and a non-looping head hit locally. Translate before any idle/stride checks.
+//
+// Indexed by Legacy clip number, values are etmain clip numbers matched by name. Legacy-only
+// variants use the nearest stock action (e.g. fast reload -> ordinary reload). No frame data.
+#[rustfmt::skip]
+const LEGACY_TO_ETMAIN: [u8; 209] = [
+      0,   1,   0,   3,   5, 192,   8,   9,  10,  11, //   0: default_animation
+     30,  45,  37,  38,  39,  40,  41,  46,  42,  43, //  10: relaxed_walk_1h_1
+     44,  45,  46,  47,  52,  54,  50,  50,  51,  54, //  20: alert_bk_2h
+     56,  57,  62,  62, 174,  63,  64,  65,  66,  65, //  30: firing_crbk_1h
+     80,  80,  65,  65,  67,  72,  72,  74,  70,  75, //  40: reload_fg42
+     76,  78, 131,  79,  80,  82,  83,  83,  84,  83, //  50: firing_pistolb_2
+     85,  84,  85,  85,  84,  82,  86,  87,  90,  91, //  60: throw_underhand
+     92,  94,  95,  97,  98,  98,  98,  52,  99,  99, //  70: firing_knife
+    100, 101, 102, 104, 105, 106, 110, 111, 112, 110, //  80: jump_nostep_1h
+    113, 112, 112, 115, 117, 117, 116, 117, 118, 119, //  90: reload_bazooka
+    120, 127, 121, 122, 123, 124, 125, 126, 127, 128, // 100: raise_sniper
+    129,  79, 131, 129, 138, 139, 141, 142, 143, 143, // 110: firing_srifle
+    144, 145, 146, 147, 148, 148, 148, 150, 151,  82, // 120: detach_grenlauncher
+     84, 155, 156, 157, 159, 160, 161, 162, 163, 164, // 130: throw_satchel
+    164, 165, 166, 167, 168, 169, 173, 174, 175, 175, // 140: prone_pistol_freload
+    176, 177, 178, 179, 180, 181, 182, 182, 181, 183, // 150: prone_mg_idle
+    184, 184, 185, 186, 187, 188, 189, 190, 191, 187, // 160: throw_proned
+    193, 133, 133,  19,  30, 194, 195, 196, 197, 198, // 170: prone_legs
+    199, 200, 201, 202, 206, 207, 210, 211, 214, 213, // 180: raise_akimbo
+    215, 216, 217, 218, 177, 177, 219, 220, 221, 222, // 190: e_prone_rifle_detach
+    223, 224, 225, 226, 227, 228, 229, 230, 231, // 200: e_prone_pistols_reload
+];
+
+fn local_animation_numbers(state: &CharacterAnimState, anims: &CharacterAnimations) -> (i32, i32) {
+    // Match the stock layout, not merely the mod directory. A matching Legacy client
+    // and custom animation groups must keep their original network numbers.
+    if !state.native_legacy_anims
+        || anims.len() != 232
+        || anims.get(12).is_none_or(|a| a.name != "pain_head")
+        || anims.get(37).is_none_or(|a| a.name != "alert_run_2h")
+        || anims.get(63).is_none_or(|a| a.name != "stand_machinegun")
+    {
+        return (state.legs_anim, state.torso_anim);
+    }
+    let translate = |wire: i32| {
+        let index = (wire & !ANIM_TOGGLEBIT) as usize;
+        LEGACY_TO_ETMAIN
+            .get(index)
+            .map_or(wire, |&local| i32::from(local) | (wire & ANIM_TOGGLEBIT))
+    };
+    (translate(state.legs_anim), translate(state.torso_anim))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PlayerClips {
     pub(super) legs: i32,
@@ -82,7 +134,8 @@ impl PlayerClips {
             };
             return local_clips(anims, script, weapon, state.client_num, EF_CROUCHING, 0.0);
         }
-        let legs = anims.get(state.legs_anim);
+        let (legs_anim, torso_anim) = local_animation_numbers(state, anims);
+        let legs = anims.get(legs_anim);
         let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
         let idle = legs.is_none_or(|a| a.movetype & idle_bits != 0);
         if state.e_flags & EF_DEAD == 0 && !state.corpse && !state.vehicle_seated {
@@ -96,7 +149,7 @@ impl PlayerClips {
                 && state.e_flags & (EF_MG42_ACTIVE | EF_MOUNTEDTANK | EF_AAGUN_ACTIVE) == 0
                 && speed > MIN_STRIDE_SPEED
                 && (idle
-                    || state.legs_anim & !ANIM_TOGGLEBIT == 0
+                    || legs_anim & !ANIM_TOGGLEBIT == 0
                     || legs.is_some_and(|a| {
                         let cycle = a.calc_loop_frames();
                         a.num_frames <= 1
@@ -113,16 +166,15 @@ impl PlayerClips {
                     state.e_flags,
                     speed,
                 );
-                if state.torso_anim & !ANIM_TOGGLEBIT != 0 && anims.get(state.torso_anim).is_some()
-                {
-                    clips.torso = state.torso_anim;
+                if torso_anim & !ANIM_TOGGLEBIT != 0 && anims.get(torso_anim).is_some() {
+                    clips.torso = torso_anim;
                 }
                 return clips;
             }
         }
         Self {
-            legs: state.legs_anim,
-            torso: state.torso_anim,
+            legs: legs_anim,
+            torso: torso_anim,
             idle,
         }
     }
@@ -324,6 +376,72 @@ mod tests {
         let stopped = PlayerClips::resolve(&state, &anims, None);
         assert!(stopped.idle);
         assert_eq!((stopped.legs, stopped.torso), (1, 1));
+    }
+
+    #[test]
+    fn legacy_run_keeps_cycling_on_a_stock_client_and_stops_at_idle() {
+        let mut anims = animations();
+        let mut pain = anims.animations[6].clone();
+        pain.name = "pain_head".into();
+        anims.animations.resize(232, pain);
+        anims.animations[37] = anims.animations[2].clone();
+        anims.animations[63] = anims.animations[1].clone();
+        anims.animations[63].name = "stand_machinegun".into();
+        anims.animations[63].movetype = 1 << movetype::IDLE;
+
+        let mut state = CharacterAnimState::new("player.char", 7);
+        state.native_player = true;
+        state.set_on_ground(Some(true));
+        state.velocity = glam::Vec3::X * 250.0;
+        state.update_smoothed_velocity(16.0);
+        state.legs_anim = 12 | ANIM_TOGGLEBIT;
+        state.torso_anim = 35 | ANIM_TOGGLEBIT;
+        // Stock servers really do mean pain_head, even when the player is moving.
+        let stock = PlayerClips::resolve(&state, &anims, None);
+        assert_eq!(
+            (stock.legs, stock.torso),
+            (state.legs_anim, state.torso_anim)
+        );
+
+        state.native_legacy_anims = true;
+        let mut frames = std::collections::HashSet::new();
+        for now in (0..2000).step_by(16) {
+            let clips = PlayerClips::resolve(&state, &anims, None);
+            assert_eq!(clips.legs, 37 | ANIM_TOGGLEBIT);
+            assert_eq!(clips.torso, 63 | ANIM_TOGGLEBIT);
+            state
+                .legs
+                .run(&anims, clips.legs, now, LerpPart::Legs, Some(250.0), None);
+            if now > 1000 {
+                frames.insert(state.legs.frame);
+            }
+        }
+        assert_eq!(frames.len(), 8);
+        state.velocity = glam::Vec3::ZERO;
+        state.update_smoothed_velocity(300.0);
+        state.legs_anim = 35;
+        state.torso_anim = 36;
+        let stopped = PlayerClips::resolve(&state, &anims, None);
+        assert!(stopped.idle);
+        assert_eq!((stopped.legs, stopped.torso), (63, 64));
+
+        for (wire, stock) in [
+            (10, 30),
+            (13, 38),
+            (15, 40),
+            (21, 45),
+            (105, 124),
+            (511, 511),
+        ] {
+            state.legs_anim = wire;
+            assert_eq!(local_animation_numbers(&state, &anims), (stock, 64));
+        }
+        // A custom group with the same length, or a matching Legacy group, is already local.
+        anims.animations[12].name = "alert_run_2h".into();
+        state.legs_anim = 12;
+        assert_eq!(local_animation_numbers(&state, &anims), (12, 36));
+        anims.animations.truncate(209);
+        assert_eq!(local_animation_numbers(&state, &anims), (12, 36));
     }
 
     #[test]
