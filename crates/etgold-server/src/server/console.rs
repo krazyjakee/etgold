@@ -162,7 +162,8 @@ impl super::DedicatedServer {
         }
         (0..self.state.clients.len()).find_map(|idx| {
             let name = self.live_client_name(idx)?;
-            name.eq_ignore_ascii_case(trimmed).then(|| (idx, name.to_owned()))
+            name.eq_ignore_ascii_case(trimmed)
+                .then(|| (idx, name.to_owned()))
         })
     }
 

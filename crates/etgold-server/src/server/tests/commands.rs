@@ -4,7 +4,12 @@ use super::*;
 fn kick_vote_targets_the_selected_slot_or_a_unique_display_name() {
     let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
     let now = Instant::now();
-    for (slot, name) in [(0, "Caller"), (1, "^1Bad ^7Guy"), (2, "3"), (4, "^2Bad Guy")] {
+    for (slot, name) in [
+        (0, "Caller"),
+        (1, "^1Bad ^7Guy"),
+        (2, "3"),
+        (4, "^2Bad Guy"),
+    ] {
         let client = make_active_native_client(slot, name, 45000 + slot as u16, now);
         server.state.set_client_slot(slot, client);
     }
