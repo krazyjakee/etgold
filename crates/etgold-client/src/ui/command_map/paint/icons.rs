@@ -338,6 +338,7 @@ fn paint_icon(
 ) {
     let color = match icon.kind {
         MapIconKind::FireteamMate => egui_colors::ACCENT_COMPATIBLE,
+        _ if icon.friendly => egui_colors::ACCENT_RADIO,
         MapIconKind::ObjectiveCarrier | MapIconKind::Objective => egui_colors::ACCENT_GOLD,
         MapIconKind::LocalPlayer => egui::Color32::WHITE,
         _ => team_color(icon.team),

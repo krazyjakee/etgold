@@ -230,9 +230,34 @@ pub struct WeaponAssets {
     pub file: WeaponFile,
     /// `weapon.cfg` animations (empty = rest pose).
     pub anims: Vec<WeaponAnimation>,
+    /// Use the borrowed rig's part visibility rules without changing the held weapon.
+    pub(crate) viewmodel_override: Option<WeaponId>,
 }
 
 impl WeaponAssets {
+    // A viewmodel needs its animated carrier and either a gun or linked weapon parts.
+    // A pickup or third-person mesh has no first-person attachment transform.
+    fn has_launcher_rig(&self, mut loadable: impl FnMut(&str) -> bool) -> bool {
+        let view = &self.file.first_person;
+        self.file.hands_model.as_deref().is_some_and(&mut loadable)
+            && match view.model.as_deref() {
+                Some(model) => loadable(model),
+                None => view.parts.iter().any(|part| loadable(&part.model)),
+            }
+    }
+
+    fn use_viewmodel(&mut self, weapon: WeaponId, source: &Self) {
+        self.viewmodel_override = Some(weapon);
+        self.file.hands_model.clone_from(&source.file.hands_model);
+        self.file.first_person.clone_from(&source.file.first_person);
+        self.file
+            .weapon_config
+            .clone_from(&source.file.weapon_config);
+        self.file.offset = source.file.offset;
+        self.file.fore_shorten = source.file.fore_shorten;
+        self.anims.clone_from(&source.anims);
+    }
+
     /// Third-person (held) model path.
     #[must_use]
     fn third_person_model(&self) -> Option<&str> {
@@ -589,7 +614,21 @@ impl WeaponAssetCache {
                     .ok()
             })
             .unwrap_or_default();
-        let mut assets = WeaponAssets { file, anims };
+        let mut assets = WeaponAssets {
+            file,
+            anims,
+            viewmodel_override: None,
+        };
+        // Vanilla installations lack the Legacy Bazooka. Borrow only the first-person
+        // Panzerfaust rig, preserving Bazooka pickups, missiles and third-person assets.
+        if weapon == WeaponId::Bazooka.as_i32()
+            && !assets.has_launcher_rig(|path| self.model(vfs, path).is_some())
+        {
+            let stock = self.weapon(vfs, WeaponId::Panzerfaust.as_i32());
+            if stock.has_launcher_rig(|path| self.model(vfs, path).is_some()) {
+                assets.use_viewmodel(WeaponId::Panzerfaust, &stock);
+            }
+        }
         assets.resolve_held_model(weapon, |path| self.model(vfs, path).is_some());
         let assets = Arc::new(assets);
         self.weapons.insert(weapon, Arc::clone(&assets));

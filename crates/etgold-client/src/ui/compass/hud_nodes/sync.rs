@@ -590,6 +590,7 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
         // Icon visual body: VFS texture, procedural player arrow, or procedural glyph disc.
         let base_color = match icon.kind {
             MapIconKind::FireteamMate => Color::srgb_u8(0x4e, 0xa6, 0x4e),
+            _ if icon.friendly => theme::ACCENT_RADIO,
             MapIconKind::ObjectiveCarrier | MapIconKind::Objective => theme::ACCENT_GOLD,
             MapIconKind::LocalPlayer => Color::WHITE,
             _ => bevy_team_color(icon.team),

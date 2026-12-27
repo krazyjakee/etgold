@@ -222,7 +222,9 @@ pub(super) fn render_map_explorer_modal(
                                                 == Some(map.as_str());
                                             let resp = ui.selectable_label(
                                                 selected,
-                                                egui::RichText::new(map).monospace().size(12.0),
+                                                egui::RichText::new(crate::ui::map_label(map))
+                                                    .monospace()
+                                                    .size(12.0),
                                             );
                                             if resp.clicked() {
                                                 map_explorer.selected_map = Some(map.clone());
@@ -259,8 +261,10 @@ pub(super) fn render_map_explorer_modal(
                             }
                             if let Some(map) = &map_explorer.selected_map {
                                 ui.add(
-                                    egui::Label::new(egui::RichText::new(map).monospace())
-                                        .truncate(),
+                                    egui::Label::new(
+                                        egui::RichText::new(crate::ui::map_label(map)).monospace(),
+                                    )
+                                    .truncate(),
                                 );
                             }
                         }
@@ -312,6 +316,7 @@ pub(super) fn render_map_explorer_modal(
                                 let label = map_explorer
                                     .selected_map
                                     .as_deref()
+                                    .map(crate::ui::map_label)
                                     .unwrap_or("NO LEVELSHOT");
                                 ui.painter().text(
                                     rect.center(),

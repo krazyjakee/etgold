@@ -415,8 +415,8 @@ pub struct CharacterAnimState {
     pub char_path: String,
     /// Client number (`commands[client % n]` script selection).
     pub client_num: i32,
-    /// Remote Native infantry can need a local stride even with a networked torso clip.
-    pub(crate) native_remote: bool,
+    /// Native infantry can need a local stride even with a networked torso clip.
+    pub(crate) native_player: bool,
     /// `entityState_t::legsAnim` (with toggle bit).
     pub legs_anim: i32,
     /// `entityState_t::torsoAnim` (with toggle bit).
@@ -465,6 +465,8 @@ pub struct CharacterAnimState {
     /// Low-pass filtered velocity used for `travel_lean` and locomotion speed scaling.
     smoothed_velocity: glam::Vec3,
     velocity_initialized: bool,
+    /// Last presented remote position, for sparse snapshots without horizontal velocity.
+    motion_sample: Option<(i32, glam::Vec3)>,
     /// Output: legs yaw (degrees).
     pub legs_yaw: f32,
     /// Output: torso yaw (degrees).
@@ -486,7 +488,7 @@ impl CharacterAnimState {
         Self {
             char_path: char_path.into(),
             client_num,
-            native_remote: false,
+            native_player: false,
             legs_anim: 0,
             torso_anim: 0,
             view_angles: glam::Vec3::ZERO,
@@ -508,6 +510,7 @@ impl CharacterAnimState {
             lean: 0.0,
             smoothed_velocity: glam::Vec3::ZERO,
             velocity_initialized: false,
+            motion_sample: None,
             legs_yaw: 0.0,
             torso_yaw: 0.0,
             torso_pitch: 0.0,
@@ -541,7 +544,7 @@ impl CharacterAnimState {
         velocity: glam::Vec3,
     ) {
         if (self.e_flags ^ e_flags) & EF_DEAD != 0 {
-            self.velocity_initialized = false;
+            self.reset_velocity_smoothing();
         }
         self.legs_anim = legs_anim;
         self.torso_anim = torso_anim;
@@ -562,6 +565,33 @@ impl CharacterAnimState {
     /// (used on teleports and respawns).
     pub fn reset_velocity_smoothing(&mut self) {
         self.velocity_initialized = false;
+        self.motion_sample = None;
+    }
+
+    /// Sparse Native snapshots can carry a stationary trajectory while the rendered body
+    /// is still interpolating. Use its actual horizontal travel when velocity is missing.
+    pub(crate) fn sample_remote_motion(&mut self, now: i32, origin: glam::Vec3) {
+        if !self.native_player
+            || self.vehicle_seated
+            || self.on_ground != Some(true)
+            || self.e_flags & EF_DEAD != 0
+            || !origin.is_finite()
+        {
+            self.motion_sample = None;
+            return;
+        }
+        let Some((then, previous)) = self.motion_sample.replace((now, origin)) else {
+            return;
+        };
+        let dt = now.saturating_sub(then);
+        if !(1..=250).contains(&dt) || self.velocity.truncate().length_squared() > 1.0 {
+            return;
+        }
+        let measured = (origin - previous).truncate() * (1000.0 / dt as f32);
+        // Ignore warps and sub-unit jitter. Keep the vertical component for ragdoll physics.
+        if (25.0..=640.0 * 640.0).contains(&measured.length_squared()) {
+            self.velocity = measured.extend(self.velocity.z);
+        }
     }
 
     /// Low-pass filters [`Self::velocity`] over `frametime_ms` so 20 Hz snapshot velocity steps

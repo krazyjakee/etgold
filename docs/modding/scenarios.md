@@ -89,6 +89,7 @@ scalar settings in `[escort]` before its nested tables.
 | `bounds` | Inner and outer escort half-widths, maximum side height, maximum rider height and deck offset relative to a pivot. Defaults to `[72.0, 208.0, 80.0, 236.0, 16.0]`. |
 | `capture_ms`, `contributors` | Require an initial uncontested hold in `[escort.zones.capture]`. The default is immediate departure when escorted. |
 | `sender` and `receiver` zones | Enable a parallel relay for the other team. Set positive `transmission_ms`, `return_ms`, `countdown_ms`. A courier may beat automatic transmission. `relay_wins_tie` defaults to false. |
+| `relay_end_distance` | Optional distance along the path where the relay closes permanently, cancelling any countdown. Defenders then win at the time limit if the escort has not finished. |
 | `outpost` and `hazard` zones | Optional controlled reinforcement point and one-shot environmental change. Use `warning_ms`, `storm_ms`, `fog` and `snow` for weather. |
 | `[escort.points]`, `[escort.targets]` | Positions for effects, prompts and bot destinations, and entity targetnames for changes and sounds. Escort zones use the same centre and half-size fields as hold zones. |
 | `[escort.labels]` | Task text, `back0`, `back1`, … for reverse destinations, and optional `brief_*` WAV paths for briefings. |
@@ -99,7 +100,7 @@ scalar settings in `[escort]` before its nested tables.
 
 A spawn's `when` controls availability. Spaces mean AND, `|` means OR, and
 `!` negates a condition. Use `always`, `captured`, `checkpoint1` through the last
-checkpoint, `outpost`, `sent`, `relay` or `countdown`. The highest nonnegative
+checkpoint, `outpost`, `sent`, `relay`, `relay_closed` or `countdown`. The highest nonnegative
 `priority` wins automatic selection. `auto_when` further restricts that choice.
 For example, `when = "checkpoint2|relay"` with `auto_when = "checkpoint2|countdown"`
 allows manual deployment as soon as the relay is active. Optional `bot` values

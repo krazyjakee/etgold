@@ -85,7 +85,10 @@ pub(super) fn render_vote_map_page(
                     }
                     for map in matching {
                         let sel = menu.selected_map.as_deref() == Some(map.as_str());
-                        if ui.selectable_label(sel, map).clicked() {
+                        if ui
+                            .selectable_label(sel, crate::ui::map_label(map))
+                            .clicked()
+                        {
                             menu.selected_map = Some(map.clone());
                         }
                     }

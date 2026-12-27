@@ -83,6 +83,16 @@ pub use state::{
 };
 pub use wizard::{WizardState, validate_et_data_dir};
 
+/// Display Norddal by title even before its arena metadata is mounted.
+/// Keep the original stem for voting, connecting and VFS lookups.
+pub(crate) fn map_label(stem: &str) -> &str {
+    if stem.eq_ignore_ascii_case("norddal") {
+        "Norddal"
+    } else {
+        stem
+    }
+}
+
 /// Full-size absolute `bevy_ui` container node (`0,0`, `100% × 100%`).
 pub(crate) fn fill_abs() -> Node {
     Node {

@@ -25,6 +25,9 @@ the east, the fort in the west and the telegraph hut across the northern ice.
   connected, defend it for 35 seconds to win. Axis can press Use there to
   disconnect it before delivery or cancel the countdown. Allies can reconnect
   it without repeating the hut trip. Nobody has to stay beside either desk.
+* **After the last coach clears the west bridgehead**, the bridge countdown
+  and dispatch end, even if the train backs up later. Allies can spawn at
+  the west fort and must keep the train out of the tunnel until time runs out.
 * **Reverse the train as Allies** by boarding any coach once all Axis riders
   and trackside escorts are gone. Stay aboard. After braking, the train backs
   up automatically at 45 units per second. An Axis escort or the last Allied

@@ -97,7 +97,7 @@ pub fn render_map_explorer_overlay_system(
                             .color(egui_colors::ACCENT_GOLD),
                     );
                     ui.label(
-                        egui::RichText::new(map_name)
+                        egui::RichText::new(crate::ui::map_label(map_name))
                             .size(12.5)
                             .strong()
                             .color(egui_colors::TEXT_PARCHMENT),

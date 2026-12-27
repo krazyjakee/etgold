@@ -1,3 +1,11 @@
+#[test]
+fn norddal_title_preserves_the_map_key_and_unrelated_names() {
+    let maps = super::vote_menu::map_names_from_paths(&["maps/Norddal.egw"]);
+    assert_eq!(maps[0], "norddal");
+    assert_eq!(super::map_label(&maps[0]), "Norddal");
+    assert_eq!(super::map_label("norddal_beta"), "norddal_beta");
+}
+
 mod ui_scale_tests {
     use super::super::*;
 

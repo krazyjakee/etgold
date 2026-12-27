@@ -149,6 +149,7 @@ pub(in crate::vehicles) struct Scenario {
     anchors: Vec<(usize, Vec3)>,
     distance: f32,
     station: i32,
+    relay_closed: bool,
     signal_due: Option<i32>,
     connected: bool,
     dispatch: Dispatch,
@@ -187,6 +188,7 @@ impl Scenario {
                     "outpost" => self.camp,
                     "sent" => self.dispatch != Dispatch::Waiting,
                     "relay" => self.relay_active(),
+                    "relay_closed" => self.relay_closed,
                     "countdown" => self.deadline.is_some(),
                     key => {
                         return key
@@ -237,7 +239,7 @@ impl Scenario {
 
     // The hand hint and the Use button must agree about ownership and prerequisites.
     fn use_action(&self, a: Actor, now: i32, held: bool) -> Option<UseAction> {
-        if self.cfg.inside("receiver", a.pos) {
+        if !self.relay_closed && self.cfg.inside("receiver", a.pos) {
             return match (a.team, self.connected) {
                 (Allies, false) => Some(UseAction::Connect),
                 (Axis, true) if self.deadline.is_none_or(|at| now < at) => {
@@ -246,7 +248,8 @@ impl Scenario {
                 _ => None,
             };
         }
-        if a.team == Allies
+        if !self.relay_closed
+            && a.team == Allies
             && self.cfg.inside("sender", a.pos)
             && self.dispatch == Dispatch::Waiting
         {
@@ -402,6 +405,30 @@ impl Scenario {
         self.velocity != 0. && !self.blocked && self.ending.is_none()
     }
 
+    // Check committed travel only. A blocked move must never retire a live objective.
+    // Once the last coach clears the span, reversing cannot reopen the relay.
+    fn close_relay(&mut self, actors: &[Actor]) -> bool {
+        if self.relay_closed
+            || self
+                .cfg
+                .relay_end_distance
+                .is_none_or(|d| self.distance < d)
+        {
+            return false;
+        }
+        self.relay_closed = true;
+        self.connected = false;
+        self.signal_due = None;
+        self.dispatch = Dispatch::Waiting;
+        for a in actors {
+            if self.cfg.inside("sender", a.pos) || self.cfg.inside("receiver", a.pos) {
+                self.usable.remove(&a.id);
+            }
+        }
+        self.deadline = None;
+        true
+    }
+
     fn finish(&mut self, now: i32, distance: f32) -> Option<EntityTeam> {
         let team = if distance >= self.cfg.finish()
             && !(self.cfg.relay_wins_tie && self.deadline.is_some_and(|at| now >= at))
@@ -478,7 +505,9 @@ impl Scenario {
             hud.push_str(" camp-contested");
         }
         // Preserve the legacy HUD prefix. Deadlines use server time, including on late joins.
-        if self.cfg.zone("sender").is_some() {
+        if self.relay_closed {
+            hud.push_str(" relay-closed");
+        } else if self.cfg.zone("sender").is_some() {
             hud.push_str(" relay");
         }
         if self.connected {
@@ -635,6 +664,11 @@ impl WorldEntState {
         self.scenario.as_ref().is_some_and(|s| s.ending.is_some())
     }
 
+    pub(in crate::vehicles) fn scenario_timeout_winner(&self) -> Option<EntityTeam> {
+        let s = self.scenario.as_ref()?;
+        s.relay_closed.then(|| role(&s.cfg, Allies))
+    }
+
     pub(in crate::vehicles) fn scenario_winner(&self, now: i32) -> Option<EntityTeam> {
         let s = self.scenario.as_ref()?;
         s.ending.and_then(|(team, at)| {
@@ -703,7 +737,8 @@ impl NativeVehicleGameHost {
         s.activations.clear();
         let old_storm = s.storm;
         let dt = now.saturating_sub(s.last_tick.unwrap_or(now)).clamp(0, 200);
-        let cues = s.advance(now, &actors, s.distance);
+        let alarm_was_on = s.deadline.is_some();
+        let mut cues = s.advance(now, &actors, s.distance);
         if cues.contains(&"drift")
             && let Some(drift) =
                 self.world_ents.statics.iter().find(|b| {
@@ -742,9 +777,15 @@ impl NativeVehicleGameHost {
                 }
             }
         }
-        for cue in &cues {
+        // Defer relay sounds until the push commits. Other targets (e.g. the drift)
+        // must change the world before collision is evaluated.
+        cues.retain(|&cue| {
+            if matches!(cue, "order" | "delivery" | "bell") {
+                return true;
+            }
             self.fire_target(s.cfg.target(cue), None, now, engine.collision_world());
-        }
+            false
+        });
         if s.storm != old_storm
             && let Some([near, far, density, r, g, b]) = s.cfg.fog
         {
@@ -805,6 +846,16 @@ impl NativeVehicleGameHost {
                     self.world_ents.doors[idx].state = MoverState::Pos1;
                 }
             }
+        }
+        if s.close_relay(&actors) {
+            // The bell toggles. A countdown starting on this tick never sounded.
+            cues.clear();
+            if alarm_was_on {
+                cues.push("bell");
+            }
+        }
+        for cue in cues {
+            self.fire_target(s.cfg.target(cue), None, now, engine.collision_world());
         }
         let winner = s.finish(now, s.distance);
         let rolling = s.rolling();
@@ -1227,6 +1278,43 @@ mod tests {
         assert_eq!(world.scenario_spawn(Axis, Some(3)), Some(3));
         world.scenario.as_mut().unwrap().deadline = None;
         assert_eq!(world.scenario_spawn(Axis, None), Some(3));
+    }
+
+    #[test]
+    fn only_a_committed_crossing_retires_the_relay_and_redirects_defenders() {
+        let mut s = fixture();
+        s.station = s.cfg.capture_ms;
+        s.dispatch = Dispatch::Delivered;
+        s.connected = true;
+        s.deadline = Some(35000);
+        let mut office = actor(2, Allies, 0., 32., 1434.);
+        office.activate = true;
+        let hut = actor(3, Allies, 2048., 6656., 542.);
+        let cutoff = s.cfg.relay_end_distance.unwrap();
+        let rear = s.cfg.units.last().unwrap();
+        let tail = s.cfg.pose(cutoff - rear.pivot - rear.half_length).0;
+        assert!((tail.x + 2880.).abs() < 0.1);
+        s.distance = cutoff - 1.;
+        assert!(!s.close_relay(&[office]));
+        assert_eq!(s.clone().finish(35000, s.distance), Some(Allies));
+
+        s.distance = cutoff;
+        assert!(s.close_relay(&[office]));
+        assert_eq!(s.finish(35000, s.distance), None);
+        assert!(s.hud(&[]).contains("relay-closed"));
+        assert!(s.condition("relay_closed"));
+        assert!(!s.condition("relay|countdown"));
+        s.distance = BRIDGE;
+        s.advance(36000, &[office, hut], s.distance);
+        assert!(s.usable.is_empty());
+        assert_eq!(s.dispatch, Dispatch::Waiting);
+        assert!(!s.connected);
+        let world = WorldEntState {
+            scenario: Some(s),
+            ..Default::default()
+        };
+        assert_eq!(world.scenario_timeout_winner(), Some(Allies));
+        assert_eq!(world.scenario_spawn(Allies, None), Some(8));
     }
 
     #[test]

@@ -6,6 +6,8 @@ start = [20480.0,-9472.0,1792.0]
 yaw = 0.0
 path = [[5120.0, 0.0], [4825.486315913922, -60.0], [5616.46341867668, 0.0], [4825.486315913922, 60.0], [12250.478169384274, 0.0]]
 checkpoints = [14231.734714377704, 22077.9142198888]
+# East bridgehead + 5760 units of deck + 2304 units to the tail of coach 3.
+relay_end_distance = 30141.9142198888
 marker = 2
 bounds = [72.0,208.0,80.0,236.0,16.0]
 seats = [1,3]
@@ -214,7 +216,7 @@ priority = -1
 [[escort.spawns]]
 name = "West fort"
 team = "allies"
-when = "sent"
+when = "sent|relay_closed"
 priority = 10
 
 [[escort.speakers]]

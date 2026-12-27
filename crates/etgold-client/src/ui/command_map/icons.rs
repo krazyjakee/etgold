@@ -156,6 +156,8 @@ pub struct MapIcon {
     pub world: Vec2,
     /// Icon kind.
     pub kind: MapIconKind,
+    /// Team-relative tint for playing clients. Spectators retain faction colors.
+    pub(in crate::ui) friendly: bool,
     /// Active medic on an ordinary teammate or fireteam marker.
     pub medic: bool,
     /// Owning team.
@@ -225,6 +227,7 @@ impl MapIcon {
         Self {
             world,
             kind,
+            friendly: false,
             medic: false,
             team,
             label: String::new(),
@@ -374,6 +377,7 @@ fn next_icon<'a>(
         let icon = &mut out[*n];
         icon.world = world;
         icon.kind = kind;
+        icon.friendly = false;
         icon.medic = false;
         icon.team = team;
         icon.label.clear();
@@ -480,6 +484,8 @@ pub fn collect_map_icons_into(
                     icon.world = origin.truncate();
                     icon.yaw = yaw.or(icon.yaw);
                 }
+                icon.friendly =
+                    !spectator && matches!(kind, MapIconKind::Teammate | MapIconKind::Disguised);
                 if kind == MapIconKind::Teammate {
                     icon.medic = state
                         .players

@@ -649,7 +649,10 @@ fn resolve_map_vote_names(mv: &mut MapVoteState, vfs: &Vfs) {
             ),
             None => (entry.bsp.clone(), String::new()),
         };
-        mv.display_names.insert(entry.bsp.clone(), longname);
+        mv.display_names.insert(
+            entry.bsp.clone(),
+            crate::ui::map_label(&longname).to_owned(),
+        );
         if !description.is_empty() {
             mv.descriptions.insert(entry.bsp.clone(), description);
         }

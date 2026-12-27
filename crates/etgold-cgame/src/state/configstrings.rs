@@ -35,7 +35,8 @@ impl CGameState {
                 || scene.escort.as_ref().is_some_and(|s| {
                     def.escort.as_ref().is_none_or(|e| {
                         s.checkpoint_index > e.checkpoints.len()
-                            || s.relay != e.zone("sender").is_some()
+                            || (s.relay || s.relay_closed) != e.zone("sender").is_some()
+                            || s.relay_closed && e.relay_end_distance.is_none()
                     })
                 })
             {

@@ -509,7 +509,7 @@ pub(super) fn render_mission_panel(
                     ui.label(
                         egui::RichText::new(format!(
                             "Map: {} ({})",
-                            state.match_info.map_name.trim(),
+                            crate::ui::map_label(state.match_info.map_name.trim()),
                             gametype_label(state.match_info.gametype)
                         ))
                         .size(10.5)

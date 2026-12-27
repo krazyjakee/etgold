@@ -120,8 +120,12 @@ pub(super) fn render_switch_map_page(
                     }
                     for map in matching {
                         let sel = menu.selected_map.as_deref() == Some(map.as_str());
-                        let resp = ui
-                            .selectable_label(sel, egui::RichText::new(map).monospace().size(12.0));
+                        let resp = ui.selectable_label(
+                            sel,
+                            egui::RichText::new(crate::ui::map_label(map))
+                                .monospace()
+                                .size(12.0),
+                        );
                         if resp.clicked() {
                             menu.selected_map = Some(map.clone());
                         }
@@ -153,7 +157,11 @@ pub(super) fn render_switch_map_page(
                 );
             } else {
                 let fallback = tr("NO LEVELSHOT");
-                let label = menu.selected_map.as_deref().unwrap_or(fallback.as_str());
+                let label = menu
+                    .selected_map
+                    .as_deref()
+                    .map(crate::ui::map_label)
+                    .unwrap_or(fallback.as_str());
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,

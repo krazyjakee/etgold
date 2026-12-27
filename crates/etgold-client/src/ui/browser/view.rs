@@ -178,7 +178,7 @@ pub(super) fn render_server_inspector(
             );
         } else {
             let label = selected_entry
-                .map(|s| s.map_name.as_str())
+                .map(|s| crate::ui::map_label(&s.map_name))
                 .filter(|m| !m.is_empty() && *m != "?")
                 .unwrap_or("NO PREVIEW");
             ui.painter().text(
@@ -237,7 +237,7 @@ pub(super) fn render_server_inspector(
                             .color(egui_colors::TEXT_MUTED),
                     );
                     ui.label(
-                        egui::RichText::new(&srv.map_name)
+                        egui::RichText::new(crate::ui::map_label(&srv.map_name))
                             .monospace()
                             .size(11.0)
                             .color(egui_colors::ET_TEXT_HOVER),

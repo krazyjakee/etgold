@@ -161,7 +161,16 @@ impl Escort {
                     }
                 }
             }
-            relay(old, &m, p, radio, self.counted, now);
+            if !m.relay_closed {
+                relay(old, &m, p, radio, self.counted, now);
+            } else if !old.relay_closed {
+                for topic in ["office", "dispatch", "courier", "bridgehead", "fort"] {
+                    radio.cancel(topic);
+                }
+                if m.role(p.team) == Team::Allies {
+                    radio.say("train", "escort_escort_local", Major);
+                }
+            }
         }
         self.departed |= m.moving || m.checkpoint_known && (m.checkpoint_index != 0 || !m.at_limit);
         self.counted |= m.countdown > 0;

@@ -50,6 +50,32 @@ fn fallback_uses_weapon_table_models() {
 }
 
 #[test]
+fn bazooka_viewmodel_fallback_keeps_the_world_weapon() {
+    let mut bazooka = WeaponAssets {
+        file: fallback_weapon_file(WeaponId::Bazooka.as_i32()),
+        ..Default::default()
+    };
+    let world = bazooka.file.third_person.clone();
+    assert!(!bazooka.has_launcher_rig(|_| true));
+    bazooka.file.hands_model = Some("hands.md3".into());
+    assert!(!bazooka.has_launcher_rig(|path| path == "hands.md3"));
+    assert!(bazooka.has_launcher_rig(|_| true));
+
+    let mut stock = WeaponAssets {
+        file: fallback_weapon_file(WeaponId::Panzerfaust.as_i32()),
+        ..Default::default()
+    };
+    stock.file.hands_model = Some("pf_hands.md3".into());
+    stock.file.offset = Some([1., 2., 3.]);
+    bazooka.use_viewmodel(WeaponId::Panzerfaust, &stock);
+    assert_eq!(bazooka.viewmodel_override, Some(WeaponId::Panzerfaust));
+    assert_eq!(bazooka.file.first_person, stock.file.first_person);
+    assert_eq!(bazooka.file.hands_model, stock.file.hands_model);
+    assert_eq!(bazooka.file.offset, stock.file.offset);
+    assert_eq!(bazooka.file.third_person, world);
+}
+
+#[test]
 fn held_weapon_prefers_script_then_stock_then_matching_pickup() {
     let weapon = WeaponId::Sten;
     let stock = weapon.def().worldmodel_path;

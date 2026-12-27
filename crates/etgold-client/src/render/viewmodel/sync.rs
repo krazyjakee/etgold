@@ -665,7 +665,7 @@ pub fn sync_viewmodel_system(
         });
         let hidden = current_anim.is_some_and(|a| a.hides_part(part.index))
             || part_hidden(
-                weapon,
+                assets.viewmodel_override.map_or(weapon, |w| w.as_i32()),
                 part.index,
                 ps.weaponstate,
                 anim_index,

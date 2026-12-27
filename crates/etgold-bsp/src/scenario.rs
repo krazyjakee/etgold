@@ -153,6 +153,8 @@ pub struct Escort {
     pub bounds: [f32; 5],
     #[serde(default)]
     pub checkpoints: Vec<f32>,
+    /// Committed path distance at which the relay closes for the rest of the round.
+    pub relay_end_distance: Option<f32>,
     pub speed: f32,
     pub reverse_speed: f32,
     pub brake: f32,
@@ -630,7 +632,13 @@ impl Escort {
                             let flag = term.strip_prefix('!').unwrap_or(term);
                             matches!(
                                 flag,
-                                "always" | "captured" | "outpost" | "sent" | "relay" | "countdown"
+                                "always"
+                                    | "captured"
+                                    | "outpost"
+                                    | "sent"
+                                    | "relay"
+                                    | "countdown"
+                                    | "relay_closed"
                             ) || flag
                                 .strip_prefix("checkpoint")
                                 .and_then(|v| v.parse::<usize>().ok())
@@ -714,6 +722,9 @@ impl Escort {
                 .checkpoints
                 .iter()
                 .any(|&v| !(0.1..self.finish()).contains(&v))
+            || self.relay_end_distance.is_some_and(|d| {
+                self.zone("sender").is_none() || !(0.1..self.finish()).contains(&d)
+            })
             || self.checkpoints.windows(2).any(|w| w[0] >= w[1])
             || self.shots.iter().any(|v| {
                 !point(v.origin) || !point(v.angles) || v.after.is_some_and(|d| !d.is_finite())

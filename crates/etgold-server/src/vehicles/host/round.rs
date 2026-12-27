@@ -782,6 +782,9 @@ impl NativeVehicleGameHost {
             && timelimit_hit(now, self.reinforce.level_start_ms, timelimit)
         {
             engine.send_server_command(-1, "print \"Timelimit hit.\n\"");
+            if let Some(team) = self.world_ents.scenario_timeout_winner() {
+                set_map_winner(engine, Some(team));
+            }
             self.log_exit("Timelimit hit.", engine);
         }
     }

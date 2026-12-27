@@ -26,6 +26,13 @@ impl Mission<'_> {
         if self.slide > now {
             return Some(timer("warning", self.slide));
         }
+        if self.relay_closed
+            && (self.cfg.inside("sender", origin)
+                || self.cfg.inside("receiver", origin)
+                || self.cfg.inside("overlook", origin))
+        {
+            return Some(message(if axis { "escort" } else { "stop" }, false));
+        }
         if self.cfg.zone("receiver").is_none()
             && !self.cfg.inside("hazard", origin)
             && !self.cfg.inside("outpost", origin)
@@ -272,7 +279,7 @@ impl Mission<'_> {
                     None,
                 ));
             }
-        } else if self.cfg.zone("sender").is_some() {
+        } else if !self.relay_closed && self.cfg.zone("sender").is_some() {
             match self.phase {
                 "waiting" | "signalling"
                     if allied

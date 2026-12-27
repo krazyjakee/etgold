@@ -119,7 +119,9 @@ pub(super) fn render_server_info_modal(
                     ui.label(
                         egui::RichText::new(format!(
                             "{}  •  {}  •  {}",
-                            entry.address, entry.map_name, entry.fs_game
+                            entry.address,
+                            crate::ui::map_label(&entry.map_name),
+                            entry.fs_game
                         ))
                         .monospace()
                         .size(11.5)

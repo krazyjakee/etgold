@@ -14,6 +14,16 @@ use super::{CharacterAnimState, EF_DEAD};
 /// Stock two-handed stance for weapons absent from a character's script.
 const WP_MP40: i32 = WeaponId::Mp40.as_i32();
 const MIN_STRIDE_SPEED: f32 = 5.0;
+const STRIDE_BITS: u32 = (1 << movetype::WALK)
+    | (1 << movetype::WALKBK)
+    | (1 << movetype::WALKCR)
+    | (1 << movetype::WALKCRBK)
+    | (1 << movetype::RUN)
+    | (1 << movetype::RUNBK)
+    | (1 << movetype::STRAFELEFT)
+    | (1 << movetype::STRAFERIGHT)
+    | (1 << movetype::PRONE)
+    | (1 << movetype::PRONEBK);
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PlayerClips {
@@ -78,16 +88,22 @@ impl PlayerClips {
         if state.e_flags & EF_DEAD == 0 && !state.corpse && !state.vehicle_seated {
             let speed = state.smoothed_velocity.truncate().length();
             let unscripted = state.legs_anim == 0 && state.torso_anim == 0;
-            // Native can send a torso action while the legs still point at default_animation
-            // or a standing pose. Resolve before distance LOD can freeze that pose. Leave
-            // other server clips (including one-shot jumps and landings) in control.
-            let needs_stride = state.native_remote
+            // The host and the client may have different animation groups. A nonzero
+            // server index can resolve to a static frame or an untagged standing loop.
+            // Keep real strides and one-shot actions (jump, land, pain) under server control.
+            let needs_stride = state.native_player
                 && state.on_ground == Some(true)
                 && state.e_flags & (EF_MG42_ACTIVE | EF_MOUNTEDTANK | EF_AAGUN_ACTIVE) == 0
                 && speed > MIN_STRIDE_SPEED
                 && (idle
                     || state.legs_anim & !ANIM_TOGGLEBIT == 0
-                    || legs.is_some_and(|a| a.movetype & (1 << movetype::IDLEPRONE) != 0));
+                    || legs.is_some_and(|a| {
+                        let cycle = a.calc_loop_frames();
+                        a.num_frames <= 1
+                            || a.movetype & (1 << movetype::IDLEPRONE) != 0
+                            || (a.movetype & STRIDE_BITS != 0 && cycle <= 1)
+                            || (a.movetype == 0 && cycle > 0 && (a.move_speed == 0 || cycle == 1))
+                    }));
             if unscripted || needs_stride {
                 let mut clips = local_clips(
                     anims,
@@ -189,11 +205,35 @@ pub(super) fn local_clips(
                 };
             }
         }
-        if let Some(legs) = ["alert_run_2h", "run", "walk"]
-            .into_iter()
-            .filter_map(|name| anims.index_of(name))
-            .find(loops)
-        {
+        // Stock and community packs also use qualified names (walk_slow, run_mg).
+        // Prefer the requested gait even when no local animation script parsed.
+        let named = |gait: &str| {
+            let alert = if gait == "run" {
+                "alert_run_2h"
+            } else {
+                "alert_walk_2h"
+            };
+            [alert, gait]
+                .into_iter()
+                .filter_map(|name| anims.index_of(name))
+                .find(loops)
+                .or_else(|| {
+                    anims.animations.iter().enumerate().find_map(|(idx, clip)| {
+                        (loops(&idx)
+                            && clip
+                                .name
+                                .split('_')
+                                .any(|word| word.eq_ignore_ascii_case(gait)))
+                        .then_some(idx)
+                    })
+                })
+        };
+        let (preferred, alternate) = if movement == movetype::RUN {
+            ("run", "walk")
+        } else {
+            ("walk", "run")
+        };
+        if let Some(legs) = named(preferred).or_else(|| named(alternate)) {
             return PlayerClips {
                 legs: legs as i32,
                 torso: idle_clip(BodyPart::Torso),
@@ -291,7 +331,7 @@ mod tests {
         let mut anims = animations();
         anims.animations[1].movetype = 1 << movetype::IDLE;
         let mut state = CharacterAnimState::new("player.char", 83);
-        state.native_remote = true;
+        state.native_player = true;
         state.set_on_ground(Some(true));
         state.velocity = glam::Vec3::X * 250.0;
         state.torso_anim = ANIM_TOGGLEBIT | 4;
@@ -318,6 +358,41 @@ mod tests {
     }
 
     #[test]
+    fn native_travel_recovers_untagged_standing_loops_and_static_legs() {
+        let mut anims = animations();
+        anims.animations[7].num_frames = 1;
+        let mut state = CharacterAnimState::new("player.char", 83);
+        state.native_player = true;
+        state.set_on_ground(Some(true));
+        state.torso_anim = ANIM_TOGGLEBIT | 4;
+        state.sample_remote_motion(0, glam::Vec3::ZERO);
+        let mut x = 0.0;
+        for (start, speed, server_legs, expected) in [(0, 80., 1, 3), (1000, 250., 7, 2)] {
+            let mut frames = std::collections::HashSet::new();
+            for now in (start + 50..=start + 1000).step_by(50) {
+                x += speed * 0.05;
+                state.velocity = glam::Vec3::ZERO;
+                state.legs_anim = server_legs | ANIM_TOGGLEBIT;
+                state.sample_remote_motion(now, glam::Vec3::X * x);
+                state.update_smoothed_velocity(50.);
+                let clips = PlayerClips::resolve(&state, &anims, None);
+                if now >= start + 300 {
+                    assert_eq!((clips.legs, clips.torso), (expected, state.torso_anim));
+                    frames.insert(state.legs.frame);
+                }
+                state
+                    .legs
+                    .run(&anims, clips.legs, now, LerpPart::Legs, Some(speed), None);
+            }
+            assert!(frames.len() > 3);
+        }
+        state.reset_velocity_smoothing();
+        state.velocity = glam::Vec3::ZERO;
+        state.sample_remote_motion(2050, glam::Vec3::X * 10000.);
+        assert_eq!(state.velocity, glam::Vec3::ZERO);
+    }
+
+    #[test]
     fn native_stride_recovery_respects_server_actions_and_other_profiles() {
         let anims = animations();
         let mut state = CharacterAnimState::new("player.char", 7);
@@ -332,7 +407,7 @@ mod tests {
             (true, true, 0, ANIM_TOGGLEBIT | 3),
             (true, true, 0, 6),
         ] {
-            state.native_remote = native;
+            state.native_player = native;
             state.set_on_ground(Some(grounded));
             state.e_flags = flags;
             state.legs_anim = legs;

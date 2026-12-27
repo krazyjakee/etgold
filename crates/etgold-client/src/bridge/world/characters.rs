@@ -320,12 +320,15 @@ pub(super) fn update_character_anim(
     let own_corpse =
         e.predicted() && flags.contains(PmFlags::LIMBO) && !flags.contains(PmFlags::FOLLOW);
     anim.set_presentation(team, e.e_type == ET_CORPSE || own_corpse, lean);
-    anim.native_remote =
-        !e.is_local
-            && e.e_type == ET_PLAYER
-            && view.session.net.as_ref().is_some_and(|net| {
+    anim.native_player = e.e_type == ET_PLAYER
+        && (view.session.cgame.state.server_etgold_native
+            || view.session.net.as_ref().is_some_and(|net| {
                 net.config().profile == etgold_net::ProtocolProfile::EtGoldNative
-            });
+            }));
+    let native = anim.native_player;
+    let grounded = |ground| {
+        ground != ENTITYNUM_NONE && !(native && ground == etgold_net::NATIVE_ENTITYNUM_NONE)
+    };
     anim.corpse_anim_end = if e.e_type == ET_CORPSE && view.legacy {
         e.state.map_or(0, |s| s.effect1_time)
     } else {
@@ -341,7 +344,7 @@ pub(super) fn update_character_anim(
             ps.weapon,
             ps.velocity,
         );
-        anim.set_on_ground(Some(ps.ground_entity_num != ENTITYNUM_NONE));
+        anim.set_on_ground(Some(grounded(ps.ground_entity_num)));
         resolve_vehicle_seat_anim(
             view.session,
             etgold_net::decode_player_vehicle_seat(ps),
@@ -380,7 +383,10 @@ pub(super) fn update_character_anim(
         );
         // Only a live player's body has a meaningful ground entity (ragdoll landing).
         anim.set_on_ground(
-            (e.e_type == ET_PLAYER).then_some(ent.state.ground_entity_num != ENTITYNUM_NONE),
+            (e.e_type == ET_PLAYER).then_some(grounded(ent.state.ground_entity_num)),
         );
+        if !e.is_local {
+            anim.sample_remote_motion(view.cg_time_ms, e.origin);
+        }
     }
 }

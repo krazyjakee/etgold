@@ -469,7 +469,8 @@ class Layout:
             "AXIS: Take the ticket hall together and escort the train to Narvik. "
             "Use the lower office to cut the link or cancel the countdown. "
             "ALLIES: Use the north hut telegraph and the receiver below the bridge in either order. "
-            "Run the dispatch to beat the signal, then defend the office for 35 seconds."
+            "Run the dispatch to beat the signal, then defend the office for 35 seconds. "
+            "After the last coach crosses, stop the train until time runs out."
         )
         world = entity(
             "worldspawn",

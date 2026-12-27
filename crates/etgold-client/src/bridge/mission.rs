@@ -43,11 +43,15 @@ impl<'a> Mission<'a> {
         };
         if self.station < self.duration() && near("capture") {
             Some("escort_station_order")
-        } else if self.phase == "waiting" && near("sender") {
+        } else if !self.relay_closed && self.phase == "waiting" && near("sender") {
             Some("escort_hut_local")
-        } else if !self.connected && self.cfg.inside("receiver", origin) {
+        } else if !self.relay_closed && !self.connected && self.cfg.inside("receiver", origin) {
             Some("escort_desk")
-        } else if !self.connected && near("receiver") && self.cfg.inside("overlook", origin) {
+        } else if !self.relay_closed
+            && !self.connected
+            && near("receiver")
+            && self.cfg.inside("overlook", origin)
+        {
             Some("escort_stairs")
         } else if !self.fire && near("outpost") {
             Some("escort_camp")
@@ -80,6 +84,8 @@ impl<'a> Mission<'a> {
         }
         Some(if self.slide > now {
             "slide"
+        } else if self.relay_closed {
+            if axis { "escort" } else { "escort_local" }
         } else if self.countdown > now {
             if axis { "cancel" } else { "guard" }
         } else if axis && self.connected {

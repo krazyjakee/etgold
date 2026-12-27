@@ -134,6 +134,7 @@ pub struct EscortState {
     pub board: bool,
     pub phase: &'static str,
     pub relay: bool,
+    pub relay_closed: bool,
     pub connected: bool,
     pub signal_due: Option<i32>,
     pub local_courier: Option<bool>,
@@ -198,6 +199,7 @@ impl EscortState {
         let mut board = false;
         let mut local_courier = None;
         let mut relay = false;
+        let mut relay_closed = false;
         let mut connected = false;
         let mut signal_due = None;
         let mut hall_contested = false;
@@ -233,6 +235,7 @@ impl EscortState {
                 "train-win" => winner = Some(true),
                 "bridge-win" => winner = Some(false),
                 "relay" => relay = true,
+                "relay-closed" => relay_closed = true,
                 "connected" => connected = true,
                 "hall-contested" => hall_contested = true,
                 "hut-contested" => hut_contested = true,
@@ -267,6 +270,19 @@ impl EscortState {
                     }
                 }
             }
+        }
+        // The retired relay has no pending actions, package or deadlines.
+        if relay_closed
+            && (relay
+                || connected
+                || phase != "waiting"
+                || order != 0
+                || return_at != 0
+                || countdown != 0
+                || signal_due.is_some()
+                || local_courier.is_some())
+        {
+            return None;
         }
         let pickup = match phase {
             "dropped" | "ready" if fields.clone().next().is_some() => {
@@ -305,6 +321,7 @@ impl EscortState {
             board,
             phase,
             relay,
+            relay_closed,
             connected,
             signal_due,
             local_courier,
@@ -323,6 +340,17 @@ impl EscortState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_relay_cannot_carry_live_orders_or_a_countdown() {
+        let wire = "sc1 1234 0 0 0 0 0 hud 15 0 -3648 0 waiting 1 0 relay-closed cp=2";
+        let escort = Scene::decode(wire, 3).unwrap().escort.unwrap();
+        assert!(escort.relay_closed && !escort.relay);
+        for hint in ["relay", "connected", "signal=100", "courier=3"] {
+            assert!(Scene::decode(&format!("{wire} {hint}"), 3).is_none());
+        }
+        assert!(Scene::decode(&wire.replace("0 hud", "35000 hud"), 3).is_none());
+    }
 
     #[test]
     fn public_record_has_bounded_progress_and_numeric_checkpoints() {

@@ -551,9 +551,9 @@ fn render_loading_panel(
             );
         } else {
             let placeholder = if !state.map_title.is_empty() {
-                etgold_cvar::strip_colors(&state.map_title)
+                etgold_cvar::strip_colors(crate::ui::map_label(&state.map_title))
             } else if !state.map.is_empty() {
-                state.map.clone()
+                crate::ui::map_label(&state.map).to_owned()
             } else {
                 "WOLFENSTEIN: ENEMY TERRITORY".to_owned()
             };
@@ -684,7 +684,11 @@ fn render_parchment_log(
         state.map.as_str()
     };
     if !map_label.is_empty() {
-        parchment_colored_label(ui, &tr_fmt("Map: %s", &[map_label]), 11.5);
+        parchment_colored_label(
+            ui,
+            &tr_fmt("Map: %s", &[crate::ui::map_label(map_label)]),
+            11.5,
+        );
     }
     if let Some(pure_line) = pure_status_text(state.pure) {
         ui.label(

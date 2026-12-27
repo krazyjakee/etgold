@@ -403,6 +403,23 @@ fn medic_marker_tracks_active_class_and_preserves_special_icons() {
 }
 
 #[test]
+fn friendly_tint_is_relative_to_the_viewer_and_resets_on_reuse() {
+    let mut icons = Vec::new();
+    for team in [CgTeam::Axis, CgTeam::Allies] {
+        let mut state = CGameState::new();
+        state
+            .map_entities
+            .push(ent(map_entity_type::PLAYER, team, 3));
+        let mut live = LiveMapView { team, ..default() };
+        collect_map_icons_into(&mut icons, &state, &live, &[], false, false);
+        assert!(icons[0].friendly);
+        live.team = CgTeam::Spectator;
+        collect_map_icons_into(&mut icons, &state, &live, &[], false, false);
+        assert!(!icons[0].friendly);
+    }
+}
+
+#[test]
 fn collect_into_reuses_icons_and_matches_fresh_list() {
     use map_entity_type as me;
     let mut state = CGameState::new();
@@ -1080,6 +1097,37 @@ fn norddal_compass_shows_reverse_opportunities_and_destination() {
     live.movers.insert(2, Vec3::new(19993.5, -9472., 1792.));
     let icons = collect_map_icons(&state, &live, &[], false, false);
     assert_eq!(icons[0].world, Vec2::new(19993.5, -9472.));
+}
+
+#[test]
+fn norddal_after_crossing_only_the_train_remains_for_allies() {
+    let mut state = CGameState::new();
+    state.match_info.map_name = "norddal".into();
+    crate::bridge::mission::fixture(&mut state);
+    let digest = state.scenario.as_ref().unwrap().digest;
+    let scene = etgold_net::scenario::Scene::encode(
+        digest,
+        &[],
+        "0 0 0 0 hud 15 0 -3648 0 waiting 1 0 relay-closed cp=2",
+    )
+    .unwrap();
+    state.apply_configstring(922, &scene);
+    let live = LiveMapView {
+        team: CgTeam::Allies,
+        origin: Vec3::new(0., 32., 1434.),
+        ..default()
+    };
+    let icons = collect_map_icons(&state, &live, &[], false, false);
+    assert_eq!(icons.len(), 2); // Train and local player.
+    assert_eq!(icons[0].tag_override, Some("STOP"));
+    assert_eq!(icons[0].label, "Stop train");
+    assert_eq!(
+        local_prompt(&state, live.team, live.origin).unwrap().text,
+        "Stop train"
+    );
+    let mission = guidance::mission(&state).unwrap();
+    assert_eq!(mission.briefing(live.team, 0), Some("escort_local"));
+    assert_eq!(mission.approach(live.origin, live.team), None);
 }
 
 #[test]

@@ -97,7 +97,7 @@ impl HostMenu {
                         tr("Starting server...")
                     });
                 });
-                ui.label(map.unwrap_or_default());
+                ui.label(crate::ui::map_label(map.unwrap_or_default()));
                 return;
             }
             let settings = &mut self.settings;

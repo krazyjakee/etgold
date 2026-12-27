@@ -71,7 +71,7 @@ impl Scenario {
     // Keep the first pair on the relay, even during the countdown. The other
     // four spawn at the hall while available, then cover consecutive coaches.
     fn defender_slot(&self, rank: usize) -> Option<usize> {
-        if self.cfg.zone("sender").is_none() {
+        if self.relay_closed || self.cfg.zone("sender").is_none() {
             return Some(rank);
         }
         let slot = (rank % SQUAD_SIZE).checked_sub(2)?;
@@ -430,6 +430,29 @@ mod tests {
             )
             .activate
         );
+    }
+
+    #[test]
+    fn former_courier_and_office_guard_rejoin_the_train_after_crossing() {
+        let mut s = Scenario {
+            station: STATION_MS,
+            dispatch: Dispatch::Carried(3, HUT),
+            connected: true,
+            ..fixture()
+        };
+        s.distance = s.cfg.relay_end_distance.unwrap();
+        s.close_relay(&[]);
+        for (rank, pos) in [(0, HUT), (1, OFFICE)] {
+            let bot = Actor {
+                id: 3 + rank as i32,
+                team: Allies,
+                pos,
+                activate: false,
+            };
+            let goal = s.goal(bot, rank);
+            assert!(!goal.activate);
+            assert_eq!(goal.target, s.boarding_goal(pos, rank).target);
+        }
     }
 
     #[test]

@@ -369,7 +369,11 @@ pub(super) fn render_server_table(
                                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.set_clip_rect(rect.intersect(scroll_clip));
-                            cell.label(egui::RichText::new(&srv.map_name).size(11.5).monospace());
+                            cell.label(
+                                egui::RichText::new(crate::ui::map_label(&srv.map_name))
+                                    .size(11.5)
+                                    .monospace(),
+                            );
                         }
                         x += w_map;
 
