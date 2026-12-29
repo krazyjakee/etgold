@@ -343,7 +343,7 @@ pub(super) fn apply_swap_interval_system(
         return;
     };
     let swap_interval = cvar_i32(cvars.as_deref(), "r_swapInterval", 0);
-    let r_maxfps = cvar_i32(cvars.as_deref(), "r_maxfps", 0);
+    let r_maxfps = cvar_i32(cvars.as_deref(), "r_maxfps", super::AUTO_FPS);
     let eff_vrr = vrr_params.effective_vrr();
     let (target_mode, target_latency) = swapchain_settings_for(swap_interval, eff_vrr);
 

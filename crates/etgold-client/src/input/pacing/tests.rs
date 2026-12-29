@@ -31,6 +31,101 @@ fn vsync_at_or_below_the_cap_skips_the_cpu_wait() {
 }
 
 #[test]
+fn auto_follows_refresh_and_allows_vrr_headroom() {
+    let interval = |refresh, mode, vrr| {
+        render_target_interval_us(AUTO_FPS, -1, -1, true, false, mode, refresh, vrr)
+    };
+    let mode = PresentMode::AutoNoVsync;
+    for missing in [None, Some(0), Some(999)] {
+        assert_eq!(interval(missing, mode, false), 16_667);
+        assert_eq!(interval(missing, PresentMode::Fifo, false), 0);
+    }
+    assert_eq!(interval(Some(59_940), mode, false), 16_684);
+    assert_eq!(interval(Some(120_000), mode, false), 8_334);
+    assert_eq!(interval(Some(144_000), PresentMode::Fifo, false), 0);
+    assert_eq!(
+        interval(Some(144_000), PresentMode::AutoVsync, true),
+        1_000_000 / 141
+    );
+
+    let background = |refresh, minimized| {
+        render_target_interval_us(
+            AUTO_FPS,
+            -1,
+            -1,
+            false,
+            minimized,
+            mode,
+            Some(refresh),
+            false,
+        )
+    };
+    assert_eq!(background(30_000, false), 33_334);
+    assert_eq!(background(144_000, false), 16_667);
+    assert_eq!(background(144_000, true), 100_000);
+    assert_eq!(background(5_000, true), 200_000);
+}
+
+#[test]
+fn auto_skips_visible_warmup_and_benchmarks_without_changing_settings() {
+    // Inspect requests before extraction so the test does not need to sleep or run a renderer.
+    let mut app = App::new();
+    let mut store = CvarStore::default();
+    crate::input::cvars::register_input_cvars(&mut store.0);
+    app.add_plugins(bevy::time::TimePlugin)
+        .add_message::<WindowOccluded>()
+        .insert_resource(store)
+        .init_resource::<FramePacer>()
+        .init_resource::<PipelineWarmupState>()
+        .init_resource::<RenderPaceBridge>()
+        .add_systems(Last, prepare_render_pace_system);
+    let interval = |app: &mut App| {
+        app.update();
+        let state = lock(&app.world().resource::<RenderPaceBridge>().0);
+        let Some(RenderPaceRequest::Pace { target_us, .. }) = state.request else {
+            panic!("expected a frame pacing request");
+        };
+        target_us
+    };
+    assert_eq!(interval(&mut app), 16_667);
+    assert_eq!(
+        app.world().resource::<FramePacer>().auto_cap_fps(),
+        Some(60)
+    );
+    app.world_mut()
+        .resource_mut::<PipelineWarmupState>()
+        .set_map_proxies_active_for_test(true);
+    assert_eq!(interval(&mut app), 0);
+    app.world_mut()
+        .resource_mut::<PipelineWarmupState>()
+        .set_map_proxies_active_for_test(false);
+    assert_eq!(interval(&mut app), 16_667);
+
+    app.insert_resource(DemoPlayback {
+        timedemo: Some(crate::demo_play::player::TimedemoStats::new(
+            std::time::Instant::now(),
+        )),
+        ..Default::default()
+    });
+    assert_eq!(interval(&mut app), 0);
+    app.world_mut().remove_resource::<DemoPlayback>();
+
+    app.insert_resource(State::new(UiScreen::MainMenu));
+    app.insert_resource(FrameBenchmark);
+    assert_eq!(interval(&mut app), 0);
+    assert_eq!(
+        app.world().resource::<CvarStore>().0.get_i32("r_maxfps"),
+        Some(AUTO_FPS)
+    );
+    app.world_mut()
+        .resource_mut::<CvarStore>()
+        .0
+        .set_i32("r_maxfps", 125)
+        .unwrap();
+    assert_eq!(interval(&mut app), 8_000);
+}
+
+#[test]
 fn match_monitor_preserves_fractional_rates_and_yields_to_vsync() {
     let interval = |refresh, mode, vrr| {
         render_target_interval_us(MATCH_MONITOR, -1, -1, true, false, mode, refresh, vrr)
@@ -373,16 +468,20 @@ fn active_monitor_resolution_tracks_window_across_multimonitor_layout() {
     // Window residing on the 144 Hz secondary monitor resolves 144 Hz, not 240 Hz primary.
     let interval = |win: &Window| {
         let refresh = resolve_active_monitor_refresh_millihertz(Some(win), None, &monitors);
-        render_target_interval_us(
-            MATCH_MONITOR,
-            -1,
-            -1,
-            true,
-            false,
-            PresentMode::AutoNoVsync,
-            refresh,
-            false,
-        )
+        let cap = |fps| {
+            render_target_interval_us(
+                fps,
+                -1,
+                -1,
+                true,
+                false,
+                PresentMode::AutoNoVsync,
+                refresh,
+                false,
+            )
+        };
+        assert_eq!(cap(AUTO_FPS), cap(MATCH_MONITOR));
+        cap(AUTO_FPS)
     };
     let mut win = Window::default();
     win.resolution.set_physical_resolution(1280, 720);

@@ -55,9 +55,9 @@ const INPUT_CVARS: &[(&str, &str, CvarFlags)] = &[
     ("j_up_axis", "4", ARCHIVE_ND),
     // Frame pacing (`common.c`, `sdl_glimp.c`).
     // `com_maxfps` paces physics / `usercmd` ticks (server-compliant via `sv_cvar`);
-    // `r_maxfps` caps rendering (`-1` = match monitor, `0` = unlimited / VSync, positive = FPS).
+    // `r_maxfps` caps rendering (-2 = auto, -1 = match monitor, 0 = unlimited, positive = FPS).
     ("com_maxfps", "125", CvarFlags::ARCHIVE),
-    ("r_maxfps", "0", CvarFlags::ARCHIVE),
+    ("r_maxfps", "-2", CvarFlags::ARCHIVE),
     ("com_maxfpsUnfocused", "-1", CvarFlags::ARCHIVE),
     ("com_maxfpsMinimized", "-1", CvarFlags::ARCHIVE),
     ("com_speeds", "0", CvarFlags::empty()),
@@ -127,6 +127,24 @@ pub fn register_input_cvars_system(
 mod tests {
     use super::*;
     use crate::input::InputSettings;
+
+    #[test]
+    fn auto_render_cap_is_the_default_but_never_replaces_a_saved_choice() {
+        let mut fresh = CvarRegistry::new();
+        register_input_cvars(&mut fresh);
+        assert_eq!(
+            fresh.get_i32("r_maxfps"),
+            Some(crate::input::pacing::AUTO_FPS)
+        );
+        assert_eq!(fresh.get_i32("com_maxfps"), Some(125));
+
+        for cap in [-1, 0, 144] {
+            let mut saved = CvarRegistry::new();
+            saved.set_i32("r_maxfps", cap).unwrap();
+            register_input_cvars(&mut saved);
+            assert_eq!(saved.get_i32("r_maxfps"), Some(cap));
+        }
+    }
 
     #[test]
     fn registered_defaults_sync_to_settings() {
