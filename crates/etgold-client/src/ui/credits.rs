@@ -43,6 +43,16 @@ pub const CREDITS: &[(&str, &[&str])] = &[
 /// Built-in changelog: `(version, entries)`, newest first.
 pub const CHANGELOG: &[(&str, &[&str])] = &[
     (
+        "0.3.9",
+        &[
+            "Added a Match monitor FPS cap in Display settings",
+            "On Norddal, Allies now defend the tunnel once the train clears the bridge",
+            "Made friendly markers easier to spot on the command map and compass",
+            "Fixed Native infantry animations and missing first-person Bazooka models",
+            "Fixed kick votes for players with duplicate, colored or numeric names",
+        ],
+    ),
+    (
         "0.3.8",
         &[
             "Smoothed steering and driver camera turns, and fixed passenger controls and zoom",

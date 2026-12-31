@@ -3,6 +3,23 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.9]
+
+### Added
+
+- Choose “Match monitor” in Display settings or set `r_maxfps -1` to cap gameplay at the active monitor’s refresh rate, including fractional rates. VSync takes precedence when enabled (#277).
+
+### Changed
+
+- On Norddal, the bridge demolition objective ends once the last coach clears the west bridgehead. Allied players and bots must then keep the train out of the tunnel until time runs out. Hosts should update `norddal.pk3` on the server and download mirror (#264).
+- Friendly markers now stand out on the command map and compass. Spectators still see faction colors (#264).
+
+### Fixed
+
+- Restored walking and running animations in Native matches, including on clients using stock assets with Legacy animation IDs (#273).
+- The Bazooka now uses the Panzerfaust model in first person when the Bazooka model is missing (#273).
+- Kick votes now target the selected player by slot, so duplicate, colored or numeric names no longer confuse the vote (#81).
+
 ## [0.3.8]
 
 ### Changed
