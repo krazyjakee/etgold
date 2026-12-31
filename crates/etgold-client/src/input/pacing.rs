@@ -31,9 +31,10 @@ use bevy::window::{
 use self::display::{
     MonitorSnapshot, VisualLabVrrParams, active_monitor_refresh_millihertz, vrr_target_fps,
 };
-use crate::demo_play::VideoCapture;
+use crate::demo_play::{DemoPlayback, VideoCapture};
 use crate::diagnostics::RenderWorkloadStats;
 use crate::render::MapLoadState;
+use crate::render::pipeline_warmup::PipelineWarmupState;
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 /// Bevy 0.20 copies the requested queue depth when it first extracts the window.
@@ -46,13 +47,19 @@ pub const DEFAULT_FRAME_LATENCY: Option<std::num::NonZeroU32> = if cfg!(target_o
 
 pub use self::telemetry::{FramePhaseSummary, FramePhaseTelemetry};
 
-/// `r_maxfps` value that follows the active display's refresh rate.
+/// Default render cap. Allow VRR headroom and fall back to 60 FPS without monitor metadata.
+pub(crate) const AUTO_FPS: i32 = -2;
+const FALLBACK_FPS: u64 = 60;
+/// Explicitly match the monitor without VRR headroom or a fallback cap.
 pub(crate) const MATCH_MONITOR: i32 = -1;
+
+/// Disable automatic pacing during frame benchmarks without changing the archived preference.
+#[derive(Resource)]
+pub struct FrameBenchmark;
 
 /// `com_maxfpsMinimized -1`: 10 fps while minimized.
 const DEFAULT_MINIMIZED_MSEC: u32 = 100;
-/// Default unfocused render cap when `r_maxfps` is `0` (unlimited) and `com_maxfpsUnfocused` is
-/// `-1` (auto), so an unfocused window doesn't spin the GPU flat out.
+/// Background ceiling for automatic and unlimited rendering with `com_maxfpsUnfocused -1`.
 const DEFAULT_UNFOCUSED_RENDER_FPS: u64 = 60;
 /// Sleep until this close to the target, then spin for sub-millisecond accuracy.
 const SPIN_MARGIN: Duration = Duration::from_micros(250);
@@ -77,9 +84,9 @@ pub fn tick_interval_msec(com_maxfps: i32) -> u32 {
 /// `com_maxfpsMinimized` when minimized/occluded. With VSync and a display refreshing at or
 /// slower than the cap, returns `0` so the swapchain paces without a competing CPU sleep.
 ///
-/// `r_maxfps -1` follows the active display, leaving pacing to VSync when enabled. Without a
-/// reported rate there is no software cap. With `r_maxfps 0` and VRR on, the focused window
-/// paces to [`vrr_target_fps`] (`refresh_hz - 3`) even under VSync to avoid queue back-pressure.
+/// Auto and Match monitor follow the active display, leaving pacing to VSync when enabled.
+/// Auto falls back to 60 FPS without a usable refresh rate. Auto and Unlimited both allow
+/// [`vrr_target_fps`] to pace below refresh even under VSync to avoid queue back-pressure.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn render_target_interval_us(
@@ -93,24 +100,37 @@ pub fn render_target_interval_us(
     vrr_enabled: bool,
 ) -> u64 {
     let us_for_fps = |fps: i32| 1_000_000u64 / u64::from(fps.clamp(1, 2000) as u32);
+    let refresh_millihertz = refresh_millihertz.filter(|&mhz| mhz >= 1000);
     let r_maxfps_us = match r_maxfps {
         // Keep fractional rates (e.g. 59.94 Hz) and round the wait up to avoid overshooting.
-        MATCH_MONITOR if !is_vsync(present_mode) => refresh_millihertz
-            .filter(|&mhz| mhz >= 1000)
-            .map_or(0, |mhz| 1_000_000_000u64.div_ceil(u64::from(mhz))),
+        AUTO_FPS | MATCH_MONITOR if is_vsync(present_mode) => 0,
+        AUTO_FPS if refresh_millihertz.is_none() => 1_000_000u64.div_ceil(FALLBACK_FPS),
+        AUTO_FPS | MATCH_MONITOR => {
+            refresh_millihertz.map_or(0, |mhz| 1_000_000_000u64.div_ceil(u64::from(mhz)))
+        }
         fps if fps > 0 => us_for_fps(fps),
         _ => 0,
     };
     let mut vrr_paced = false;
     let mut target_us = if minimized {
         match maxfps_minimized {
-            v if v < 0 => u64::from(DEFAULT_MINIMIZED_MSEC) * 1000,
+            v if v < 0 => {
+                let interval = u64::from(DEFAULT_MINIMIZED_MSEC) * 1000;
+                if r_maxfps == AUTO_FPS {
+                    interval.max(r_maxfps_us)
+                } else {
+                    interval
+                }
+            }
             v if v > 0 => us_for_fps(v),
             _ => r_maxfps_us,
         }
     } else if !focused {
         match maxfps_unfocused {
             v if v < 0 && r_maxfps > 1 => us_for_fps(r_maxfps / 2),
+            v if v < 0 && r_maxfps == AUTO_FPS && !is_vsync(present_mode) => {
+                r_maxfps_us.max(1_000_000u64.div_ceil(DEFAULT_UNFOCUSED_RENDER_FPS))
+            }
             v if v < 0 => 1_000_000 / DEFAULT_UNFOCUSED_RENDER_FPS,
             v if v > 0 => us_for_fps(v),
             _ => r_maxfps_us,
@@ -124,7 +144,7 @@ pub fn render_target_interval_us(
 
     if !vrr_paced
         && target_us > 0
-        && let Some(mhz) = refresh_millihertz.filter(|&m| m > 0)
+        && let Some(mhz) = refresh_millihertz
         && is_vsync(present_mode)
     {
         let refresh_period_us = 1_000_000_000 / u64::from(mhz);
@@ -144,7 +164,7 @@ const FRONT_END_MAX_FPS: u32 = 240;
 /// browser) when neither `r_maxfps` nor VSync paces the frame: the display refresh rate, clamped
 /// to [`FRONT_END_MIN_FPS`]`..=`[`FRONT_END_MAX_FPS`] (`60` fps when the refresh rate is unknown).
 ///
-/// The default `r_maxfps 0` + `r_swapInterval 0` otherwise redraws a static menu thousands of
+/// Unlimited (`r_maxfps 0` + `r_swapInterval 0`) otherwise redraws a static menu thousands of
 /// times a second, which heat-soaks low-power laptops before a map is even loaded.
 #[must_use]
 pub fn front_end_interval_us(refresh_millihertz: Option<u32>) -> u64 {
@@ -188,10 +208,24 @@ struct SpeedsWindow {
 pub struct FramePacer {
     /// Active display rate used by the limiter, shown in Display settings.
     pub(crate) refresh_millihertz: Option<u32>,
+    /// Current software interval. Zero when uncapped or paced by the swapchain alone.
+    target_us: u64,
     /// Whether the primary window is occluded / minimized.
     minimized: bool,
     speeds: SpeedsWindow,
     speeds_last_print_ms: u64,
+}
+
+impl FramePacer {
+    /// Show a separate FPS value only when the software cap adds information to the Hz label.
+    pub(crate) fn auto_cap_fps(&self) -> Option<u32> {
+        if self.target_us == 0 {
+            return None;
+        }
+        let fps = (1_000_000.0 / self.target_us as f64).round() as u32;
+        let hz = display::refresh_hz_from_millihertz(self.refresh_millihertz);
+        (hz == 0 || fps < hz).then_some(fps)
+    }
 }
 
 /// Request handed off in `Last` to pace the next input poll after render extraction.
@@ -315,6 +349,8 @@ fn run_pace_wait(
 ) -> RenderPaceResult {
     let work_start = Instant::now();
 
+    // A slow frame already spent its budget. Never add a full interval after GPU backpressure
+    // or carry missed deadlines forward into a burst of catch-up frames.
     if target_us > 0 {
         let target = frame_start + Duration::from_micros(target_us);
         loop {
@@ -353,6 +389,9 @@ struct PaceInputs<'w, 's> {
     vrr: VisualLabVrrParams<'w>,
     screen: Option<Res<'w, State<UiScreen>>>,
     map_load: Option<Res<'w, MapLoadState>>,
+    warmup: Option<Res<'w, PipelineWarmupState>>,
+    benchmark: Option<Res<'w, FrameBenchmark>>,
+    demo: Option<Res<'w, DemoPlayback>>,
     video: Option<Res<'w, VideoCapture>>,
     windows: Query<'w, 's, (&'static Window, Option<&'static OnMonitor>), With<PrimaryWindow>>,
     monitors: Query<'w, 's, (Entity, &'static Monitor, Has<PrimaryMonitor>)>,
@@ -367,6 +406,7 @@ impl PaceInputs<'_, '_> {
             pacer.minimized = ev.occluded;
         }
         if let Some(video) = self.video.as_deref().filter(|v| v.recording()) {
+            pacer.target_us = 0;
             return Some(RenderPaceRequest::VideoStall(video.stall()));
         }
         let origin = self.real_time.first_update()?;
@@ -382,15 +422,25 @@ impl PaceInputs<'_, '_> {
             active_monitor_refresh_millihertz(primary, &self.monitors, &mut self.monitor_buf);
         pacer.refresh_millihertz = refresh_millihertz.filter(|&mhz| mhz >= 1000);
         let cvars = self.cvars.as_deref();
-        let r_maxfps = cvar_i32(cvars, "r_maxfps", 0);
+        let r_maxfps = cvar_i32(cvars, "r_maxfps", AUTO_FPS);
         let minimized = pacer.minimized || zero_size;
         let map_loading = self
             .map_load
             .as_deref()
-            .is_some_and(MapLoadState::is_loading);
-        // Staged uploads and pipeline warmup advance once per frame. Don't throttle them
-        // to the monitor rate, but keep explicit FPS and background limits in effect.
-        let target_us = if map_loading && focused && !minimized && r_maxfps == MATCH_MONITOR {
+            .is_some_and(MapLoadState::is_loading)
+            || self
+                .warmup
+                .as_deref()
+                .is_some_and(|w| w.is_map_warmup_pending(None));
+        let benchmarking =
+            self.benchmark.is_some() || self.demo.as_deref().is_some_and(|d| d.timedemo.is_some());
+        // Staged uploads and visible-scene warmup advance per frame. Deferred Metal proxies
+        // run at gameplay FPS once the visible scene settles. Keep explicit and background caps.
+        let bypass = focused
+            && !minimized
+            && ((map_loading && matches!(r_maxfps, AUTO_FPS | MATCH_MONITOR))
+                || (benchmarking && r_maxfps == AUTO_FPS));
+        let target_us = if bypass {
             0
         } else {
             render_target_interval_us(
@@ -415,12 +465,15 @@ impl PaceInputs<'_, '_> {
                 UiScreen::FirstLaunchWizard | UiScreen::MainMenu | UiScreen::ServerBrowser
             )
         });
-        let idle_front_end = front_end_screen && !map_loading;
+        let idle_front_end = front_end_screen && !map_loading && !bypass;
         let target_us = if target_us == 0 && idle_front_end && !is_vsync(present_mode) {
             front_end_interval_us(refresh_millihertz)
+        } else if idle_front_end && r_maxfps == AUTO_FPS && focused && !minimized && target_us > 0 {
+            target_us.max(1_000_000u64.div_ceil(u64::from(FRONT_END_MAX_FPS)))
         } else {
             target_us
         };
+        pacer.target_us = target_us;
         // Avoid busy-spinning on <=4-thread CPUs where Main, Render, and Audio threads compete
         // for the same 2 physical cores.
         let allow_spin = std::thread::available_parallelism()

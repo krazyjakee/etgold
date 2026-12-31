@@ -647,9 +647,9 @@ pub(super) fn render_display_tab(
     mut video: Option<&mut VideoState>,
     now: f64,
     monitors: &[String],
-    refresh_millihertz: Option<u32>,
+    pacer: Option<&crate::input::pacing::FramePacer>,
 ) {
-    use crate::input::pacing::MATCH_MONITOR;
+    use crate::input::pacing::{AUTO_FPS, MATCH_MONITOR};
 
     let display = draft
         .display
@@ -874,6 +874,7 @@ pub(super) fn render_display_tab(
                         cvars,
                         "r_maxfps",
                         &[
+                            (tr_noop("Auto"), AUTO_FPS),
                             (tr_noop("Match monitor"), MATCH_MONITOR),
                             ("60", 60),
                             ("120", 120),
@@ -883,11 +884,17 @@ pub(super) fn render_display_tab(
                             (tr_noop("Unlimited"), 0),
                         ],
                     );
-                    if cvars.get_i32("r_maxfps") == Some(MATCH_MONITOR) {
-                        if let Some(mhz) = refresh_millihertz {
+                    let cap = cvars.get_i32("r_maxfps");
+                    if matches!(cap, Some(AUTO_FPS | MATCH_MONITOR)) {
+                        if let Some(mhz) = pacer.and_then(|p| p.refresh_millihertz) {
                             ui.label(format!("{} Hz", f64::from(mhz) / 1000.0));
                         } else {
                             ui.label(tr("Refresh rate unavailable"));
+                        }
+                        if cap == Some(AUTO_FPS)
+                            && let Some(fps) = pacer.and_then(|p| p.auto_cap_fps())
+                        {
+                            ui.label(format!("{fps} FPS"));
                         }
                     } else {
                         cvar_slider_i32(ui, cvars, "r_maxfps", 0..=1000);

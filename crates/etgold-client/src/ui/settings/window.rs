@@ -220,7 +220,7 @@ pub fn render_settings_window_system(
                                         &mut hud,
                                         &mut preset_writer,
                                         video.as_deref_mut(),
-                                        pacer.as_ref().and_then(|p| p.refresh_millihertz),
+                                        pacer.as_deref(),
                                         telemetry_ref,
                                         rumble_queue.as_deref_mut(),
                                         diag_ref,
@@ -463,7 +463,7 @@ pub(super) fn render_active_settings_page(
     hud: &mut HudViewModel,
     preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
     video: Option<&mut VideoState>,
-    refresh_millihertz: Option<u32>,
+    pacer: Option<&FramePacer>,
     telemetry: &GamepadTelemetry,
     rumble_queue: Option<&mut ControllerRumbleQueue>,
     visual_lab_diag: &VisualLabDiagnostics,
@@ -480,15 +480,7 @@ pub(super) fn render_active_settings_page(
     match draft.active_tab {
         SettingsTab::Display => {
             let monitor_names = monitor_names(monitors);
-            render_display_tab(
-                ui,
-                draft,
-                cvars,
-                video,
-                now,
-                &monitor_names,
-                refresh_millihertz,
-            );
+            render_display_tab(ui, draft, cvars, video, now, &monitor_names, pacer);
         }
         SettingsTab::Game => render_game_tab(ui, draft, cvars),
         SettingsTab::Downloads => render_downloads_tab(ui, cvars),

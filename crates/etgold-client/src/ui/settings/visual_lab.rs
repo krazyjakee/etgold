@@ -571,11 +571,11 @@ pub(super) fn render_visual_lab_tab(
                 ui.end_row();
 
                 ui.label("VRR Smart Frame Pacing (r_expVrr)")
-                    .on_hover_text("Automatically caps render FPS at refresh_hz - 3 when r_maxfps is 0 on >60 Hz displays with low-latency swapchain pacing.");
+                    .on_hover_text("On displays above 60 Hz, Auto and Unlimited leave 3 FPS of headroom below the refresh rate.");
                 if ui
                     .checkbox(
                         &mut cfg.vrr,
-                        "G-Sync / FreeSync low-latency cap (refresh_hz - 3 when r_maxfps 0)",
+                        "G-Sync / FreeSync low-latency cap (Auto or Unlimited)",
                     )
                     .changed()
                 {

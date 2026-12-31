@@ -114,6 +114,9 @@ pub fn configure(app: &mut App) {
     let warmup_frames = launch.benchmark_warmup.unwrap_or(BENCHMARK_WARMUP_FRAMES);
     let scene_cfg = launch.scene.clone();
     let watch_mode = launch.watch;
+    if enable_bench_telemetry {
+        app.insert_resource(crate::input::pacing::FrameBenchmark);
+    }
     if let Some(frames) = benchmark_frames {
         app.insert_resource(BenchmarkState {
             recorder: BenchmarkRecorder::new(frames, warmup_frames),

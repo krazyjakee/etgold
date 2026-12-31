@@ -130,6 +130,16 @@ Switch live at any time under **Options &rarr; SYSTEM &rarr; Graphics**, and opt
 | **Classic** | Pure competitive clarity &amp; older hardware | Faithful original Wolfenstein: Enemy Territory look with flat lighting and no extra post-processing for maximum frame rates |
 | **Custom** | Tailoring visuals to your machine | Selected automatically whenever you adjust individual graphics sliders (shadows, SSAO, bloom, anti-aliasing, water, or particles) |
 
+Under **Options → Video &amp; Graphics → Display → Frame Pacing**, the default **Auto** render cap
+(`r_maxfps -2`) follows the active monitor. VSync handles pacing when enabled. Otherwise,
+Auto falls back to 60 FPS if the display reports no refresh rate. With Visual Lab VRR enabled
+above 60 Hz, Auto leaves 3 FPS of headroom. Physics and input commands keep their own rate
+(`com_maxfps`, 125 by default).
+
+Existing profiles keep their saved cap. If yours says **Unlimited** (`r_maxfps 0`), select
+**Auto** to enable display-aware pacing. **Match monitor** (`r_maxfps -1`) follows the reported
+rate without VRR headroom or a fallback. A positive value sets a fixed FPS cap.
+
 ---
 
 ## Guides &amp; Resources
